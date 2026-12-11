@@ -1,0 +1,376 @@
+# CLI and feature map
+
+This document specifies the [proposed Go CLI](design.md). A maintainer familiar with Git should be able to repair a sync without a guide. The PR supplies the first command. Each command explains what happened, what remains local and what to do next.
+
+## 1. Today's CLI
+
+The Python CLI has 29 flags, no subcommands and no structured output. Both a conflict and a crash exit 1. See the [CLI audit](research/cli-audit.md).
+
+## 2. Shape
+
+The Git layer works offline on a local repo and pinned inputs. The forge layer fetches those inputs and publishes results to GitHub or the [local forge](design.md#5-a-fresh-general-purpose-rebasebot-in-go). Both use the same saved session.
+
+`rebasebot` shows common commands and examples. `rebasebot help --all` also lists the lower-level commands. Output defaults to readable text. Every command accepts `--json` for a versioned response with the same findings, next actions and exit status. Normal use requires no interactive prompts.
+
+```text
+Porcelain
+
+  Run a sync (CI, stage 1)
+    rebasebot sync       replay, publish and update the PR (--no-publish stops before publishing)
+
+  Resolve (stage 2: agent or human)
+    rebasebot resume     rebuild state from a sync PR in any fresh checkout (--onto <new> moves an open PR onto newer upstream)
+    rebasebot status     show saved progress, local edits and the next safe command
+    rebasebot next       open the next unresolved carry in a worktree
+    rebasebot show       inspect a carry, its diff, checks and advisory notes
+    rebasebot continue   submit the worktree and recheck affected carries
+    rebasebot edit       amend any carry or fold a reviewer's fix into it
+    rebasebot drop       omit a carry from this sync or undo that decision
+    rebasebot accept     record a reason for accepting specific flags
+    rebasebot publish    update the remembered PR with a lease
+
+  Onboard
+    rebasebot init       write a commented skeleton .rebasebot.yaml (upstream, onto); infers nothing
+    rebasebot audit      rerun the upstream-preserved check over past syncs; list losses still on the branch
+
+Plumbing
+
+    rebasebot plan       what would be replayed, classified, and which rules apply (--explain for why)
+    rebasebot replay     replay every carry without stopping, or the one merge under strategy: merge
+                         (--sync <merge> replays a past sync and diffs it against what landed)
+    rebasebot verify     rerun the checks (--regenerate reruns regenerate and diffs its output;
+                         --pr <url> checks the current head against the published session)
+    rebasebot push       write the chain's commits and push (--shape linear omits the synthetic merge)
+    rebasebot pr         open or update the PR and its check run from the report
+    rebasebot report     render the report as Markdown or JSON
+```
+
+`sync` prepares and verifies a result, then runs the publication steps when needed. `publish` uses the saved result, subject to the same checks. `verify --pr` retrieves the [published session](design.md#published-sessions) as `resume` does. It needs read access to the inputs and permission to write the check. `replay --sync` requires a historical synthetic merge with the upstream tree followed by the carries. Plain merge histories support `audit` instead.
+
+### First local run
+
+From a downstream checkout with a local upstream ref, try a sync without a config file, credentials or a push. This example has a remote named `rebase` for publishing.
+
+```console
+$ rebasebot sync --onto refs/remotes/upstream/main --no-publish
+Replayed 3 commits onto upstream/main. All built-in checks passed.
+No repository checks configured. Nothing pushed.
+Inspect the result with rebasebot report
+To publish to the rebase remote, run rebasebot publish --to rebase/main
+```
+
+Use the current branch tip as dest. Without `.rebasebot.yaml`, default to replay, keep unclassified commits, and apply the built-in checks and delete-shaped handling. Assume no path ownership, external scripts, included PRs or preparation commands. If the upstream is unknown, show available local refs and a command using `--onto`. `init` can write a starter config when the maintainer wants recurring policy. Local runs need a target only at publication.
+
+### Saved progress
+
+Each session has a unique directory under `.git/rebasebot/<sync-id>/`. It holds pinned inputs, the plan, findings, decisions, saved trees, active carry, PR URL, publish target and expected remote head. Two runs can use the same commits with different policies or exclusions. Keep their worktrees separate under `.rebasebot/wt/<sync-id>/<carry>/` and exclude that directory locally.
+
+Save each completed action before printing success. `status` is read-only and works from the checkout or a repair worktree. It shows the current file paths, unsaved worktree changes, decisions that have yet to reach the PR and the next command. Use `status --all` to list sessions. If the choice is ambiguous, print the exact `--state-dir` command for each. Never guess which PR to change.
+
+A local restart finds the saved session and leaves edits in place. A fresh checkout recovers the last published revision. `resume` remembers the PR's head repo and branch. `publish` reuses that target and refuses to overwrite a newer head. On a stale lease, keep local work and print the exact `resume` command to reconcile it with the updated PR.
+
+### Unattended run, in two stages
+
+```sh
+# Stage 1 runs on a schedule. The job supplies the optional Slack sender.
+rebasebot sync --to rebase/main --json \
+    --notify 'rebasebot-notify-slack --webhook-file /secrets/slack --on error,needs-resolver,verification-failed,ready' \
+    > report.json
+```
+
+Stage 2 starts with the URL in the report. An agent follows the returned actions and exit codes. For example, a single successful repair takes these steps.
+
+```sh
+rebasebot resume https://github.com/org/repo/pull/123 --json
+rebasebot next --json
+# The resolver edits the files in the reported worktree.
+rebasebot continue --json
+rebasebot publish --json
+```
+
+`--onto` overrides the configured selector for this run. An explicit `resume <PR> --onto <new>` rechecks earlier decisions on the new base. To replay a release that dest reverted, run `rebasebot sync --force-rebase --onto <release-commit> --to rebase/main`. Moving to an older upstream requires both `--force-rebase` and `--onto`. The [publication rules](design.md#when-to-publish) still protect the PR branch.
+
+### Preflight for pinned releases
+
+For a job such as OADP's Velero sync, check the selected tag before replay or preparation. The job fetches the tag from the expected upstream, resolves it to a commit and compares it with the expected SHA from its release configuration. Abort on a missing tag or mismatch. Pass the verified SHA to `--onto` so a subsequent tag move cannot change the input.
+
+```sh
+set -eu
+git fetch --no-tags upstream "refs/tags/${tag}"
+actual=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+if [ "$actual" != "$expected_sha" ]; then
+    printf 'Tag %s resolved to %s, expected %s\n' "$tag" "$actual" "$expected_sha" >&2
+    exit 1
+fi
+rebasebot sync --onto "$actual" --to rebase/main --json
+```
+
+### Exit codes and outcomes
+
+`sync` reports an `outcome` and reason on stdout. Its default exit code tells CI whether the job ran successfully. The table describes a publishing run. A local preview shows what would happen without updating the forge.
+
+| Outcome | Exit | Where it shows |
+| --- | --- | --- |
+| `error`: auth, a failed push or PR update, a required command or merge driver that cannot run | 1 | The CI job goes red, and the notify commands get the reason. Someone fixes the job. |
+| `needs-resolver` or `verification-failed` | 0 | A PR marked as needing a resolver, a failing `rebasebot` check, and the notify commands |
+| `ready` or `up-to-date` | 0 | A ready PR, or nothing to do |
+
+`sync --exit-code` returns 2 when a resolver is needed and 3 when verification fails. Stage 2 and the lower-level replay and verification commands use these codes by default. Exit 0 means success and exit 1 means an operational error. A successful read such as `status` exits 0 even if the session has pending work.
+
+A sync writes its report and runs configured notifications even on exit 1. Notification failure is logged and leaves the exit code unchanged. Read-only inspection and dry runs send no notifications. A dry run also leaves the saved session, repair worktree and remote refs unchanged. Use `sync --no-publish` to keep a local result for later publication.
+
+Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. A sender can be tested by hand on a saved report.
+
+### A human going through one carry at a time
+
+A PR that needs attention says which changes need review and prints the exact command to start. This example follows a maintainer from the PR through a failed check to publication.
+
+```console
+$ rebasebot resume https://github.com/org/repo/pull/123
+Resumed PR #123. The publish target is rebase/main.
+41 commits. 37 clean, 2 resolved by rules, 2 pending.
+Run rebasebot next to open the first conflict.
+
+$ rebasebot next
+Commit 14 of 41 · c89a67e · Add support for dual networking stack services
+Two conflicts in pkg/providers/v1/aws.go. Upstream commit cb19f3f1 touched these lines.
+Edit .rebasebot/wt/s123/c89a67e/pkg/providers/v1/aws.go
+Your main checkout is unchanged. Progress is saved locally.
+
+After editing, run rebasebot continue
+To inspect the original change, run rebasebot show
+To preview removing this commit, run rebasebot drop --dry-run
+To return later, run rebasebot status
+
+$ rebasebot continue
+Saved your edit. One flag needs review. Nothing pushed.
+pkg/providers/v1/aws.go:2329 lost nlbListenerIPProtocol from upstream cb19f3f1.
+Edit .rebasebot/wt/s123/c89a67e/pkg/providers/v1/aws.go and run rebasebot continue
+To inspect the flagged change, run rebasebot show
+If intentional, run rebasebot accept --check upstream-preserved --reason "explain why"
+
+$ rebasebot status
+PR #123 · c89a67e · one unpublished edit and one flag
+Repair worktree .rebasebot/wt/s123/c89a67e
+After restoring the missing function, run rebasebot continue
+
+$ rebasebot continue
+Verified c89a67e. The dependent commit 3f1d2aa now replays cleanly.
+All 41 commits resolved. Final tree and repository checks passed.
+Preview the update with rebasebot publish --dry-run
+
+$ rebasebot publish --dry-run
+Would update rebase/main on PR #123 and mark it ready. Nothing pushed.
+Run rebasebot publish to apply this update.
+
+$ rebasebot publish
+Updated https://github.com/org/repo/pull/123 at 9ef3112. Waiting for PR checks.
+Follow the checks on the PR.
+```
+
+`next` opens a registered Git worktree with markers and unmerged index entries where Git provides them. Use any editor or `git mergetool`. Repeating `next` returns to unfinished work. `show`, `continue`, `drop` and `accept` use the active carry. Commands that select a carry also accept its original SHA or unambiguous prefix. `edit <carry>` opens even a clean carry. `replay --stop-at conflicts|all|<carry>` lets a maintainer inspect the replay as it proceeds.
+
+After each repair, print `rebasebot next` if another carry needs work. Offer `rebasebot publish --dry-run` when the last one passes. If a repair makes later conflicts disappear, list the commits that now replay cleanly.
+
+`next --json` returns the worktree path, original diff, subject, body, rationale trailer, upstream commits touching the conflicted lines, verification commands and failing PR checks. People and agents use the same verifier.
+
+### Dropping a carry
+
+If upstream fixed a problem differently, a maintainer can retire the workaround without editing configuration. A bare `drop` previews the active commit, its diff and affected dependents. It prints the command that records the decision.
+
+```console
+$ rebasebot drop
+Would omit this commit from this sync only.
+72e44a5 · Work around the old service API
+Original change in pkg/service/client.go
+-    client.Connect()
++    client.ConnectLegacy()
+One later commit uses the affected file. Nothing changed.
+To omit it, run rebasebot drop --reason "explain why"
+To keep it, edit the file and run rebasebot continue
+
+$ rebasebot drop --reason "Upstream now handles this case"
+Dropped 72e44a5 locally. Replayed and verified the remaining commits.
+Undo with rebasebot drop --undo 72e44a5
+Preview the PR update with rebasebot publish --dry-run
+```
+
+`drop [<carry>] --reason <text>` selects one original commit in this session. Keep its identity, actor, reason and diff. Recompute the suffix of the stack, including preparation and final checks. `drop --undo <carry>` restores its original position and repeats those checks before publication. Keep the decision through local retries and, once published, fresh resumes of this PR. After the PR lands, the next replay starts with the surviving carries. A later commit with the same subject remains eligible.
+
+For a one-run exclusion before replay, `sync --exclude-commits d280039db 7366cf5b6 --reason "Replaced by regeneration"` records a decision for each selected carry. `replay` accepts the same flags. Resolve each SHA or prefix against the original plan. Reject unknown or ambiguous selections and show candidates. Use `classify` for recurring conventions. Merge strategy rejects carry exclusions and directs the maintainer to revert the change in an ordinary PR.
+
+### Accepting flags
+
+`accept --check <name> --reason <text>` applies to a single matching flag on the active carry. When several match, list them with their IDs and show how to preview a selection. Use repeated `--flag` arguments to accept related findings with one reason. Each ID identifies the exact evidence and proposal, including for findings on preparation commits.
+
+```sh
+rebasebot accept --flag f12 --flag f13 --dry-run
+rebasebot accept --flag f12 --flag f13 --reason "Both paths use the downstream API"
+```
+
+The preview shows every selected path, diff and check. If any ID is stale or points to a failure, reject the whole selection and show how to inspect current findings. Record the actor and reason on each accepted flag. The PR displays them for review. Acceptance cannot clear a pending conflict or a failed check.
+
+### Advisory findings
+
+If the only findings are advisory notes, the PR stays ready. Show the next action before the optional details.
+
+```text
+All required checks passed. One optional review note.
+Preview the update with rebasebot publish --dry-run
+
+cdc0df2 · Do the cost and models slots survive the new outline layout?
+Inspect the evidence with rebasebot show cdc0df2
+```
+
+`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json` includes every note and its [line provenance](design.md#advisory-checks-on-clean-picks). `next --json` includes the findings and cited ranges for the carry it opens. A note alone never schedules a repair. `accept` applies only to flags.
+
+### What `continue` accepts
+
+`continue` reads tracked files from the repair worktree. You can leave text edits unstaged. Stage new files to include them. For a conflict without text markers, `next` shows both versions and the exact `git add` or `git rm` command to confirm the choice. The tool shows the proposed diff and runs the same checks for all resolutions.
+
+| What the resolver did | `continue` |
+|---|---|
+| Edited the conflicted files | Accepted and verified. |
+| Edited files the carry never touched | List the extra edits and flag changes outside the original intent. If the fix belongs earlier, show the exact `rebasebot edit <carry>` command. |
+| Created new files | Accepted if staged with `git add`. Untracked files are listed and left out. |
+| Left conflict markers | Verification fails with exit 3. |
+| Changed nothing | Show the worktree path. To keep the current files deliberately, run `rebasebot continue --allow-unchanged`. This still checks markers, unresolved paths and intent. |
+| Committed in the worktree | Accepted if HEAD descends from where `next` left it. The commits fold into the carry, which keeps its message unless `--message` is given. |
+| Checked out another branch, reset to an unrelated commit, or left a rebase, merge or cherry-pick in progress | Refused, with `rebasebot next --reset <carry>`. |
+| Deleted the worktree | Refused. `rebasebot next` recreates it. |
+| Edited files in the state directory | Refused. Records are checksummed. |
+| Upstream moved during the session | No effect. The sync is pinned to its `onto` commit, and the resolution reaches the next sync through phase 1. |
+
+If a reviewer pushed a fix-up on top of a replay PR, `resume` preserves it, shows its diff and lists candidate carries. It offers an explicit command such as `rebasebot edit c89a67e --fold-in 16ab03f`. Apply the fix in that carry's worktree, inspect it, then use `continue` to replay and verify the rest. Keep the original PR head intact until publication. Never silently assign or discard an unmapped commit. Block publication until each has a verified mapping.
+
+For `strategy: merge`, a merge commit pushed to the PR is the expected resolution. Verify it as one merge. See [stage 2](design.md#32-pipeline) for concurrent pushes.
+
+### Help
+
+Each subcommand ends its help with runnable examples. Running `rebasebot` alone shows a scheduled run and a human repair. At each step, print the recommended next command first, followed by relevant alternatives. Fill in known URLs, paths and commit IDs. State when the task is complete. For errors, explain what was preserved and print a concrete recovery command.
+
+```console
+$ rebasebot publish
+PR #123 changed since you resumed it. Nothing pushed. Local edits are saved.
+Inspect the new head and reapply matching decisions with
+  rebasebot resume https://github.com/org/repo/pull/123
+```
+
+### Acceptance test
+
+Give a Git user who has never used rebasebot a conflicted test PR and a checkout with the tool installed. Supply no guide or coaching. Starting with the PR text, the user must find the right file, recover from an interrupted edit with `status`, fix a flagged loss, preview and undo a drop, and publish to the original PR. Check that they can tell which changes are local and which reached the PR. Repeat with an intentional drop and a stale lease. The test fails if the user needs external instructions, loses work or updates another branch. Exercise the same decisions through `--json` without a terminal or prompts.
+
+## 3. Features: keep, replace or drop
+
+The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who uses each Python flag. Jobs [migrate](design.md#6-migration-in-units-that-each-prove-themselves) to subcommands and structured results. A few options retain their names.
+
+| Today | New path | Why |
+|---|---|---|
+| Synthetic merge with the upstream tree | Keep | It matches OpenShift's `merge -s ours` and the kernel's rule to never rewrite published history. |
+| Phase 1: replay the previous sync PR's carries first | Keep | It is the resolution cache, so rerere has nothing to do. |
+| Phase 2: `--topo-order` | First-parent merge order, then topo order | [design §3.2](design.md#32-pipeline) step 1 |
+| `--conflict-policy auto` (`-Xtheirs`, no check) | Choose per-path `rules` after inspecting replay evidence | `auto` can [lose upstream content](design.md#1-what-the-problem-actually-is). |
+| Probe with `--no-commit`, pick with `-Xtheirs`, check line sets (`strict`, `warn`) | Compare proposed changes with the original and the Git replay. Verify the final tree. | Rules and drivers can lose content. |
+| `_resolve_conflict` delete-shaped handling | Keep the built-in `delete-shaped` proposal and verify it | Deleting a path can erase a carry. |
+| `_resolve_rebase_conflicts` recursion | Delete | It recurses while an error persists, and `merge-tree` removes its cause. |
+| Stop at the first conflict, with no PR | Publish pending work for repair and list every conflict | A fresh checkout can resume with the PR URL. |
+| OADP's dry-run, triage and real-run pipeline | `replay` offline, plus `rules` for the conflicts it expects | The triage step becomes data in the repo. |
+| `--update-go-modules`, `--post-rebase-hook` that regenerates files | `regenerate:` commands, committed as one trailing drop commit | Works for any ecosystem, and most hook use is regeneration. |
+| `--always-run-hooks` | `refresh:` commands | OADP's hooks pull the velero branch head. Naming that step keeps `regenerate` deterministic and shows external changes. |
+| `--pre-rebase-hook` | [Job preflight](#preflight-for-pinned-releases) before replay | Four Velero jobs check that a tag still points to an expected commit. |
+| `--pre-push-rebase-branch-hook` | `regenerate` for openperouter, a `verify` check for t3code | One hook point held two jobs. |
+| `--pre-carry-commit-hook`, `--pre-create-pr-hook` | Drop | No consumer, and `PRE_CARRY_COMMIT` runs once before the replay, not per carry. |
+| `--source-ref-hook` with builtin `latest-stable-release.sh` | `onto:` selectors, or `--onto "$(command)"` | The builtin becomes a selector. Custom logic is shell. |
+| `--exclude-commits` | [One-run exclusions or a manual drop](#dropping-a-carry) with a reason | A repair can omit an exact commit without changing future policy. |
+| `--bot-emails` squash | Drop. Bot commits replay in place, and generated ones go through `regenerate`. | Squashing moves bot commits to the end of the chain (`bot.py:582-631`), so later carries replay without them. |
+| `--force-rebase` | `sync --force-rebase` requests replay even if upstream is already reachable | Recover a reverted release while keeping verification, pause and lease checks. Replay strategy only. |
+| `--tag-policy`, `UPSTREAM:` tags | `classify:` rules in the repo's config, checked with `plan --explain` | The tags are the metadata patch-stack practice recommends, and OpenShift's grammar lives in a shared file. |
+| ART PR cherry-pick | `include-prs:` with an author and title pattern | Any fork can carry a bot's open PRs. |
+| `--working-dir` | Run in a checkout and select a saved session with `--state-dir` | A job can reuse a clone and keep sessions separate. |
+| `rebase/manual` label | `pause-labels` and `needs-resolver-labels` | Existing holds and agent triggers keep working. |
+| `--ignore-manual-label` | `sync --ignore-pause` | The override exists only where the pause applies. |
+| Failure reason in Slack only, consumers grep logs | `report.json` with an `outcome`, and `rebasebot-notify-slack` | The PR #97 wording change already broke OADP's grep. A schema'd file can't drift that way. |
+| Jobs with no alerting | A marked PR with a failing check, plus a notify command ([onboarding](design.md#33-what-a-repo-declares)) | A red job means the job is broken, and someone still has to listen. |
+| `--dry-run` that needs credentials | `plan`, `replay`, `verify` and `status` need none, except `verify --pr`. Every write command has `--dry-run`. | A full local preview with no secrets |
+| Hard-coded App ID defaults | Job credentials only ([design §3.3](design.md#33-what-a-repo-declares)). The same four inputs, same key for both still allowed. | No team's App is baked into the tool. |
+| `--sync-mode merge` | `strategy: merge` | Merge users get the full pipeline ([design §3.4](design.md#34-replay-or-merge)). |
+| `--title-prefix`, PR title format | `pr.title` template, with today's format as the default | Jira automation and t3code parse the title. |
+| `_check_upstream_content_loss` | Check 4.2, refined and run on every carry | A good invariant, but noisy as written |
+
+## 4. Repo configuration
+
+Recurring policy lives in `.rebasebot.yaml` on dest. This OpenShift example can inherit shared conventions through `extends`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Listing a semantic file in `outputs` preserves its normal checks. Omit either command if the repo does not need it.
+
+```yaml
+extends: git:https://example.com/shared-config.git@main:openshift.yaml   # shared policy, pinned per run
+upstream: https://github.com/kubernetes/cloud-provider-aws
+onto: latest-branch:release-*          # or latest-tag:v*, a ref, or --onto "$(cmd)" at the CLI
+strategy: replay                       # or merge
+classify:                              # first match wins; unmatched commits are carries
+  - {subject: '^UPSTREAM: <drop>:', as: drop}
+  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
+include-prs:                           # open PRs replayed as carries
+  - author: openshift-bot
+    title: '^Updating .* images to be consistent with ART'
+rules:
+  - {paths: [OWNERS, OWNERS_ALIASES, .ci-operator.yaml], as: owned}
+  - {paths: [Makefile, "**/Dockerfile*"], as: prefer-fork}
+  - {paths: [.gitignore], as: union}
+  - {paths: ["vendor/**", go.sum, "openshift/manifests/**"], as: generated}
+  - paths: ["apps/web/src/i18n/translations/*.json"]
+    as: driver
+    driver: ./hack/merge-flat-json %O %A %B   # git's merge-driver protocol
+regenerate:
+  run: go mod tidy && go mod vendor && make update
+  outputs: [go.mod, go.sum, "vendor/**", "openshift/manifests/**"]
+# refresh:
+#   run: ./hack/update-dependency
+#   outputs: [go.mod, go.sum]
+verify:
+  - make verify
+  - go build ./... && go test ./pkg/...
+# analyze: ./hack/check-carry-impact
+# triage: ./hack/triage
+subjects:                              # commits the tool writes
+  regenerate: 'UPSTREAM: <drop>: regenerate'
+  refresh: 'UPSTREAM: <drop>: refresh'
+  recovered: 'UPSTREAM: <carry>: changes made in merge {{.Merge.Short}}'
+pr:
+  title: 'UPSTREAM-SYNC: {{.Onto.Short}} into {{.Dest.Branch}}'
+  pause-labels: [rebase/manual]
+  needs-resolver: [draft, labels]      # default [draft]
+  needs-resolver-labels: [do-not-merge/hold, rebase/agent]
+  rebuild-when-dest-moves: true        # default
+```
+
+### Analyzer input and output
+
+`analyze` receives one JSON object on stdin. Version 1 supplies `version`, `strategy`, `source_old`, `source_new`, `dest_tip`, `head`, `final_tree`, `carries` (pairs of `original_sha` and `replayed_sha` for surviving carries), `regen_commit` and `refresh_commit`. Use full object IDs and `null` for absent commits. The command can read those objects from the local repo. It runs with the same pinned scripts and credential restrictions as `verify`.
+
+Return a JSON object on stdout. Each note names an original carry SHA or `merge` under merge strategy. Give each location a commit, repo-relative path and one-based line number. An optional `end_line` is inclusive. This example groups two observations from the [sidebar case](research/corpus-replay.md#checking-clean-picks-in-t3code) into one question.
+
+```json
+{
+  "version": 1,
+  "notes": [{
+    "target": "cdc0df22bdb5945cd8e322f5cf0284dfe4bcd85c",
+    "check": "sibling-set",
+    "message": "Do the cost and models slots survive the new outline layout?",
+    "evidence": [
+      {
+        "commit": "98a435d242584e85c1053ce7996f6e0e6ed9f9c8",
+        "path": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+        "line": 1702
+      },
+      {
+        "commit": "e780f7aaa78c188814bcdba297561ed80ba39f9f",
+        "path": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+        "line": 1618,
+        "end_line": 1619
+      }
+    ]
+  }]
+}
+```
+
+Exit zero with `{"version":1,"notes":[]}` for a completed run with no findings. The core assigns finding IDs and checks targets, revisions and locations against the pinned inputs and result. On a timeout, nonzero exit, invalid response or stale reference, discard that response and report `analysis unavailable` with the reason. A failed `triage` leaves the original findings visible. Neither advisory command changes the sync outcome or exit code. Required checks run even when analysis is unavailable.
