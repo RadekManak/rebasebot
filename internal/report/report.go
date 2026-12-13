@@ -1,0 +1,305 @@
+// Package report holds the one typed result every command returns. The
+// CLI text, the JSON output and the saved session all render this value.
+package report
+
+import (
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Version is the JSON schema version.
+const Version = 1
+
+// Outcome is the overall verdict of a command.
+type Outcome string
+
+const (
+	Ready              Outcome = "ready"
+	UpToDate           Outcome = "up-to-date"
+	NeedsResolver      Outcome = "needs-resolver"
+	VerificationFailed Outcome = "verification-failed"
+	Error              Outcome = "error"
+)
+
+// ExitCode maps an outcome to the CLI exit code when exit codes are on.
+func (o Outcome) ExitCode() int {
+	switch o {
+	case NeedsResolver:
+		return 2
+	case VerificationFailed:
+		return 3
+	case Error:
+		return 1
+	}
+	return 0
+}
+
+// CarryOutcome is what replay did with one carry.
+type CarryOutcome string
+
+const (
+	Clean    CarryOutcome = "Clean"
+	Pending  CarryOutcome = "Pending"
+	Empty    CarryOutcome = "Empty"
+	Dropped  CarryOutcome = "Dropped"
+	Rule     CarryOutcome = "Rule"
+	Proposed CarryOutcome = "Proposed"
+)
+
+// Level is a check verdict. Only pass and note allow a ready result.
+type Level string
+
+const (
+	Pass Level = "pass"
+	Note Level = "note"
+	Flag Level = "flag"
+	Fail Level = "fail"
+)
+
+// Check is one verification finding.
+type Check struct {
+	Name     string   `json:"name"`
+	Result   Level    `json:"result"`
+	Evidence string   `json:"evidence"`
+	Path     string   `json:"path,omitempty"`
+	Line     int      `json:"line,omitempty"`
+	Lines    []string `json:"lines,omitempty"`
+	// Kind refines the name, such as lost or resurrected for upstream-preserved.
+	Kind string `json:"kind,omitempty"`
+}
+
+// Kind of a planned carry.
+const (
+	KindCommit    = "commit"
+	KindRecovered = "recovered-merge"
+)
+
+// Carry is one downstream change in replay order.
+type Carry struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
+	Author  string `json:"author"`
+	Kind    string `json:"kind"`
+	// Phase is 1 for the previous sync PR's carries and 2 for the rest.
+	Phase            int    `json:"phase"`
+	FirstParentIndex int    `json:"first_parent_index"`
+	TopoIndex        int    `json:"topo_index"`
+	BaseTree         string `json:"base_tree"`
+	Tree             string `json:"tree"`
+	Reason           string `json:"reason"`
+}
+
+// Plan is the pinned replay plan.
+type Plan struct {
+	Strategy     string   `json:"strategy"`
+	SourceOld    string   `json:"source_old"`
+	SourceNew    string   `json:"source_new"`
+	DestTip      string   `json:"dest_tip"`
+	PreviousSync string   `json:"previous_sync,omitempty"`
+	LandingMerge string   `json:"landing_merge,omitempty"`
+	Carries      []Carry  `json:"carries"`
+	Reproduction Check    `json:"reproduction"`
+	Explain      []string `json:"explain,omitempty"`
+}
+
+// Conflict is one conflicted path from Git's replay.
+type Conflict struct {
+	Path   string   `json:"path"`
+	Types  []string `json:"types"`
+	Stages []Stage  `json:"stages"`
+}
+
+// Stage is one index stage of a conflicted path.
+type Stage struct {
+	Stage int    `json:"stage"`
+	Mode  string `json:"mode"`
+	OID   string `json:"oid"`
+}
+
+// CarryRef names a carry in a result.
+type CarryRef struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
+}
+
+// Landed pairs a result with the commit that landed in history.
+type Landed struct {
+	SHA            string   `json:"sha"`
+	TreeEqual      bool     `json:"tree_equal"`
+	DifferingPaths []string `json:"differing_paths,omitempty"`
+}
+
+// Result is the replay outcome of one carry.
+type Result struct {
+	Carry       CarryRef     `json:"carry"`
+	Outcome     CarryOutcome `json:"outcome"`
+	ReplayedSHA string       `json:"replayed_sha,omitempty"`
+	ParentTree  string       `json:"parent_tree"`
+	FinalTree   string       `json:"final_tree"`
+	Conflicts   []Conflict   `json:"conflicts"`
+	BlockedBy   []string     `json:"blocked_by"`
+	Checks      []Check      `json:"checks"`
+	Evidence    string       `json:"evidence,omitempty"`
+	Landed      *Landed      `json:"landed,omitempty"`
+}
+
+// Committer is the pinned identity for commits the tool writes.
+type Committer struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Date  string `json:"date"`
+}
+
+// Inputs are everything that determines the result.
+type Inputs struct {
+	DestTip      string    `json:"dest_tip"`
+	Onto         string    `json:"onto"`
+	OntoArg      string    `json:"onto_arg,omitempty"`
+	Committer    Committer `json:"committer"`
+	MergeOptions []string  `json:"merge_options"`
+	GitVersion   string    `json:"git_version"`
+	Policy       string    `json:"policy"`
+}
+
+// Comparison summarizes replay --sync against what landed.
+type Comparison struct {
+	SyncMerge         string   `json:"sync_merge"`
+	LandedTip         string   `json:"landed_tip"`
+	Matched           int      `json:"matched"`
+	SameTree          int      `json:"same_tree"`
+	UnmatchedOriginal []string `json:"unmatched_original"`
+	UnmatchedLanded   []Result `json:"unmatched_landed"`
+}
+
+// Session locates saved local state.
+type Session struct {
+	ID  string `json:"id"`
+	Dir string `json:"dir"`
+	Ref string `json:"ref,omitempty"`
+}
+
+// Action is a next step the user can run now.
+type Action struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// Report is the single result of every command.
+type Report struct {
+	Version     int         `json:"version"`
+	Command     string      `json:"command"`
+	Outcome     Outcome     `json:"outcome"`
+	Reason      string      `json:"reason"`
+	Inputs      Inputs      `json:"inputs"`
+	Plan        Plan        `json:"plan"`
+	Results     []Result    `json:"results"`
+	SyncMerge   string      `json:"sync_merge,omitempty"`
+	Head        string      `json:"head"`
+	FinalTree   string      `json:"final_tree"`
+	FinalChecks []Check     `json:"final_checks"`
+	Comparison  *Comparison `json:"comparison,omitempty"`
+	Session     *Session    `json:"session,omitempty"`
+	Published   bool        `json:"published"`
+	NextActions []Action    `json:"next_actions"`
+}
+
+// Worst returns the most severe level in checks.
+func Worst(checks []Check) Level {
+	w := Pass
+	rank := map[Level]int{Pass: 0, Note: 1, Flag: 2, Fail: 3}
+	for _, c := range checks {
+		if rank[c.Result] > rank[w] {
+			w = c.Result
+		}
+	}
+	return w
+}
+
+// Decide derives the outcome from the plan, results and checks. It is the
+// only place that turns findings into a verdict, so no caller can report
+// ready while work is pending or a check is not clear.
+func (r *Report) Decide() {
+	if r.Outcome == Error || r.Outcome == UpToDate {
+		return
+	}
+	var pending []string
+	flagged, commits := 0, 0
+	tally := func(cs []Check) bool {
+		n := 0
+		for _, c := range cs {
+			if c.Result == Flag || c.Result == Fail {
+				n++
+			}
+		}
+		flagged += n
+		return n > 0
+	}
+	tally([]Check{r.Plan.Reproduction})
+	results := r.Results
+	if r.Comparison != nil {
+		results = append(slices.Clip(results), r.Comparison.UnmatchedLanded...)
+	}
+	for _, res := range results {
+		if res.Outcome == Pending {
+			pending = append(pending, res.Carry.SHA)
+		}
+		if tally(res.Checks) {
+			commits++
+		}
+	}
+	var where []string
+	if commits > 0 {
+		where = append(where, plural(commits, "commit", "commits"))
+	}
+	if tally(r.FinalChecks) {
+		where = append(where, "the final tree")
+	}
+	switch {
+	case r.Plan.Reproduction.Result == Fail:
+		r.Outcome = NeedsResolver
+		r.Reason = "the plan does not reproduce the destination branch"
+	case len(pending) > 0:
+		r.Outcome = NeedsResolver
+		r.Reason = plural(len(pending), "carry has", "carries have") + " unresolved conflicts"
+	case flagged > 0:
+		r.Outcome = VerificationFailed
+		r.Reason = "review " + plural(flagged, "finding", "findings")
+		if len(where) > 0 {
+			r.Reason += " on " + strings.Join(where, " and ")
+		}
+	case len(r.Results) == 0 && r.Command != "audit":
+		r.Outcome = Ready
+		r.Reason = "no carries to replay"
+	default:
+		r.Outcome = Ready
+		r.Reason = "all checks passed"
+	}
+}
+
+// Counts tallies results by outcome.
+func (r *Report) Counts() map[CarryOutcome]int {
+	m := map[CarryOutcome]int{}
+	for _, res := range r.Results {
+		m[res.Outcome]++
+	}
+	return m
+}
+
+// SortedKeys returns map keys in order.
+func SortedKeys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
