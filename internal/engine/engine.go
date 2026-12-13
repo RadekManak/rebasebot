@@ -1,0 +1,627 @@
+// Package engine runs the offline commands: plan, sync without publishing,
+// replay, audit and verify. Each returns one report.
+package engine
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/plan"
+	"github.com/openshift-eng/rebasebot/internal/replay"
+	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/verify"
+)
+
+// PolicyFile is the repository policy this build cannot apply yet.
+const PolicyFile = ".rebasebot.yaml"
+
+// Plan plans a replay of HEAD's carries onto onto.
+func Plan(dir, onto string) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	r, err := start(g, "plan", "HEAD", onto)
+	if err != nil || r.Outcome == report.UpToDate {
+		return r, err
+	}
+	if err := buildPlan(g, r); err != nil {
+		return nil, err
+	}
+	r.Decide()
+	if r.Outcome == report.Ready {
+		r.Reason = "the plan reproduces the destination branch"
+	}
+	r.NextActions = []report.Action{{Command: "rebasebot sync --onto " + r.Inputs.Onto + " --no-publish", Description: "replay these carries locally and verify the result"}}
+	return r, nil
+}
+
+// Sync replays HEAD's carries onto onto, verifies the result and saves a
+// local session. It never publishes.
+func Sync(dir, onto, command string) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	r, err := start(g, command, "HEAD", onto)
+	if err != nil || r.Outcome == report.UpToDate {
+		return r, err
+	}
+	if err := run(g, r, ""); err != nil {
+		return nil, err
+	}
+	return r, save(g, r)
+}
+
+// ReplaySync replays a historical sync from its own inputs and compares
+// each carry with the commit that landed.
+func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	m, dest, onto, err := syncMerge(g, merge)
+	if err != nil {
+		return nil, err
+	}
+	tip, err := landingTip(g, m, landedTip)
+	if err != nil {
+		return nil, err
+	}
+	r, err := start(g, "replay", dest, onto)
+	if err != nil {
+		return nil, err
+	}
+	if err := run(g, r, m); err != nil {
+		return nil, err
+	}
+	landed, err := landedCommits(g, m, tip)
+	if err != nil {
+		return nil, err
+	}
+	cmp := &report.Comparison{SyncMerge: m, LandedTip: tip, UnmatchedOriginal: []string{}, UnmatchedLanded: []report.Result{}}
+	pairs, rest := pair(r.Plan.Carries, landed)
+	for i, res := range r.Results {
+		l, ok := pairs[i]
+		if !ok {
+			cmp.UnmatchedOriginal = append(cmp.UnmatchedOriginal, res.Carry.SHA)
+			continue
+		}
+		mine := res.FinalTree
+		if res.Outcome == report.Empty {
+			mine = res.ParentTree
+		}
+		paths, err := diffPaths(g, mine, l.tree)
+		if err != nil {
+			return nil, err
+		}
+		r.Results[i].Landed = &report.Landed{SHA: l.sha, TreeEqual: len(paths) == 0, DifferingPaths: limit(paths, 20)}
+		cmp.Matched++
+		if len(paths) == 0 {
+			cmp.SameTree++
+		}
+	}
+	for _, l := range rest {
+		cmp.UnmatchedLanded = append(cmp.UnmatchedLanded, report.Result{Carry: report.CarryRef{SHA: l.sha, Subject: l.subject},
+			Outcome: report.Proposed, ReplayedSHA: l.sha, Evidence: "landed with no original carry of the same subject and author",
+			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
+	}
+	r.Comparison = cmp
+	r.Decide()
+	return r, save(g, r)
+}
+
+// Audit checks the carries that landed after a historical sync merge
+// against the originals they replayed, on their actual parents.
+func Audit(dir, merge, landedTip string) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	m, dest, onto, err := syncMerge(g, merge)
+	if err != nil {
+		return nil, err
+	}
+	tip, err := landingTip(g, m, landedTip)
+	if err != nil {
+		return nil, err
+	}
+	r, err := start(g, "audit", dest, onto)
+	if err != nil {
+		return nil, err
+	}
+	r.SyncMerge = m
+	if err := buildPlan(g, r); err != nil {
+		return nil, err
+	}
+	landed, err := landedCommits(g, m, tip)
+	if err != nil {
+		return nil, err
+	}
+	v, err := verify.Open(g)
+	if err != nil {
+		return nil, err
+	}
+	defer v.Close()
+	pairs, _ := pair(r.Plan.Carries, landed)
+	byLanded := map[string]int{}
+	for i, l := range pairs {
+		byLanded[l.sha] = i
+	}
+	merger, err := replay.NewPicker(g)
+	if err != nil {
+		return nil, err
+	}
+	defer merger.Close()
+	for _, l := range landed {
+		parent, err := g.Tree(l.sha + "^")
+		if err != nil {
+			return nil, err
+		}
+		res := report.Result{ReplayedSHA: l.sha, ParentTree: parent, FinalTree: l.tree, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Landed: &report.Landed{SHA: l.sha}}
+		i, ok := byLanded[l.sha]
+		if !ok {
+			res.Carry = report.CarryRef{SHA: l.sha, Subject: l.subject}
+			res.Outcome = report.Proposed
+			res.Evidence = "landed with no original carry of the same subject and author"
+			res.Checks = []report.Check{{Name: "inventory", Result: report.Flag, Evidence: "no original carry pairs with this landed commit, so its changes are unverified"}}
+			r.Results = append(r.Results, res)
+			continue
+		}
+		c := r.Plan.Carries[i]
+		res.Carry = report.CarryRef{SHA: c.SHA, Subject: c.Subject}
+		pick, err := merger.Pick(c.BaseTree, parent, c.Tree)
+		if err != nil {
+			return nil, err
+		}
+		res.Landed.TreeEqual = pick.Clean && pick.Tree == l.tree
+		switch {
+		case res.Landed.TreeEqual:
+			res.Outcome = report.Clean
+		case pick.Clean:
+			res.Outcome = report.Proposed
+			res.Evidence = "the landed commit differs from plain Git's clean replay of the original on the same parent"
+		default:
+			res.Outcome = report.Proposed
+			res.Conflicts = pick.Conflicts
+			res.Evidence = "plain Git conflicts replaying the original on the landed parent; the landed commit is a resolution"
+		}
+		orig, err := v.Original(c.SHA)
+		if err != nil {
+			return nil, err
+		}
+		if res.Checks, err = v.Carry(orig, parent, l.tree); err != nil {
+			return nil, err
+		}
+		r.Results = append(r.Results, res)
+	}
+	for i, c := range r.Plan.Carries {
+		if _, ok := pairs[i]; ok {
+			continue
+		}
+		r.Results = append(r.Results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
+			Evidence: "no landed commit has this carry's subject and author", Conflicts: []report.Conflict{}, BlockedBy: []string{},
+			Checks: []report.Check{{Name: "inventory", Result: report.Flag, Evidence: "the original carry has no landed counterpart, so its omission is unexplained"}}})
+	}
+	r.Head = tip
+	if r.FinalTree, err = g.Tree(tip); err != nil {
+		return nil, err
+	}
+	if r.FinalChecks, err = finalChecks(g, v, r); err != nil {
+		return nil, err
+	}
+	r.Decide()
+	r.NextActions = auditActions(r)
+	return r, nil
+}
+
+// start pins the inputs and handles the up-to-date case.
+func start(g git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
+	if ontoRev == "" {
+		return nil, fmt.Errorf("--onto is required")
+	}
+	dest, err := g.Commit(destRev)
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve the destination %s: %w", destRev, err)
+	}
+	onto, err := g.Commit(ontoRev)
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve --onto %s: %w", ontoRev, err)
+	}
+	g.AttrSource = dest
+	in, err := inputs(g, dest, onto)
+	if err != nil {
+		return nil, err
+	}
+	in.OntoArg = ontoRev
+	r := &report.Report{Version: report.Version, Command: command, Inputs: in, Results: []report.Result{},
+		FinalChecks: []report.Check{}, NextActions: []report.Action{},
+		Plan: report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}}
+	up, err := g.IsAncestor(onto, dest)
+	if err != nil {
+		return nil, err
+	}
+	if up {
+		r.Outcome = report.UpToDate
+		r.Reason = "onto is already part of the destination branch"
+	}
+	return r, nil
+}
+
+func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
+	in := report.Inputs{DestTip: dest, Onto: onto, MergeOptions: replay.MergeOptions, Policy: "none"}
+	ident, err := g.Out("var", "GIT_COMMITTER_IDENT")
+	if err != nil {
+		return in, fmt.Errorf("no committer identity; set user.name and user.email: %w", err)
+	}
+	name, rest, _ := strings.Cut(ident, " <")
+	email, _, _ := strings.Cut(rest, ">")
+	date := int64(0)
+	for _, c := range []string{dest, onto} {
+		s, err := g.Out("show", "-s", "--format=%ct", c)
+		if err != nil {
+			return in, err
+		}
+		t, _ := strconv.ParseInt(s, 10, 64)
+		date = max(date, t)
+	}
+	in.Committer = report.Committer{Name: name, Email: email, Date: fmt.Sprintf("%d +0000", date)}
+	if in.GitVersion, err = g.Out("version"); err != nil {
+		return in, err
+	}
+	if _, err := g.Run(nil, []string{"cat-file", "-e", dest + ":" + PolicyFile}, 128, 1); err == nil {
+		in.Policy = "unapplied: " + PolicyFile + " at the destination tip"
+	}
+	return in, nil
+}
+
+// buildPlan plans the carries and checks that replaying them onto the old
+// upstream reproduces the destination tree.
+func buildPlan(g git.Repo, r *report.Report) error {
+	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
+	if err != nil {
+		return err
+	}
+	r.Plan = p
+	oldTree, err := g.Tree(p.SourceOld)
+	if err != nil {
+		return err
+	}
+	destTree, err := g.Tree(p.DestTip)
+	if err != nil {
+		return err
+	}
+	results, err := replay.Run(g, oldTree, p.Carries)
+	if err != nil {
+		return err
+	}
+	final := oldTree
+	for _, res := range results {
+		if res.Outcome == report.Pending {
+			r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Fail,
+				Evidence: fmt.Sprintf("carry %s conflicts when replayed onto the previous upstream in plan order", short(res.Carry.SHA))}
+			return nil
+		}
+		final = res.FinalTree
+	}
+	paths, err := diffPaths(g, final, destTree)
+	if err != nil {
+		return err
+	}
+	if len(paths) > 0 {
+		r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Fail, Lines: limit(paths, 50),
+			Evidence: fmt.Sprintf("replaying the planned carries onto the previous upstream differs from the destination tree in %d paths", len(paths))}
+		return nil
+	}
+	r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Pass,
+		Evidence: fmt.Sprintf("replaying the %d planned carries onto %s reproduces the destination tree", len(p.Carries), short(p.SourceOld))}
+	return nil
+}
+
+// run plans, replays, writes and verifies. syncMerge is set for replay --sync.
+func run(g git.Repo, r *report.Report, syncMerge string) error {
+	g.AttrSource = r.Inputs.DestTip
+	if err := buildPlan(g, r); err != nil {
+		return err
+	}
+	r.Session = sessionFor(r, syncMerge)
+	if r.Plan.Reproduction.Result == report.Fail {
+		r.Decide()
+		r.NextActions = []report.Action{{Command: "rebasebot plan --onto " + r.Inputs.Onto + " --explain", Description: "show how the carries were chosen and where the plan differs from the destination"}}
+		return nil
+	}
+	ontoTree, err := g.Tree(r.Inputs.Onto)
+	if err != nil {
+		return err
+	}
+	results, err := replay.Run(g, ontoTree, r.Plan.Carries)
+	if err != nil {
+		return err
+	}
+	for i := range results {
+		if results[i].Outcome != report.Empty {
+			continue
+		}
+		c := r.Plan.Carries[i]
+		if src, err := replay.PatchSource(g, c.BaseTree, c.Tree, r.Plan.SourceOld, r.Inputs.Onto); err != nil {
+			return err
+		} else if src != "" {
+			results[i].Evidence = "upstream commit " + src + " has the same patch ID; " + results[i].Evidence
+		}
+	}
+	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
+	merge, head, err := replay.Write(g, replay.Chain{Ref: r.Session.Ref, Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
+	if err != nil {
+		return err
+	}
+	r.Results, r.SyncMerge, r.Head = results, merge, head
+	if r.FinalTree, err = g.Tree(head); err != nil {
+		return err
+	}
+	if err := verifyAll(g, r); err != nil {
+		return err
+	}
+	r.Decide()
+	r.NextActions = syncActions(r)
+	return nil
+}
+
+// verifyAll reruns every check from the written commits.
+func verifyAll(g git.Repo, r *report.Report) error {
+	v, err := verify.Open(g)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	for i := range r.Results {
+		res := &r.Results[i]
+		orig, err := v.Original(res.Carry.SHA)
+		if err != nil {
+			return err
+		}
+		switch {
+		case res.ReplayedSHA != "":
+			parent, err := g.Tree(res.ReplayedSHA + "^")
+			if err != nil {
+				return err
+			}
+			tree, err := g.Tree(res.ReplayedSHA)
+			if err != nil {
+				return err
+			}
+			if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
+				return err
+			}
+		case res.Outcome == report.Empty:
+			if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
+				return err
+			}
+		}
+		if r.Plan.Carries[i].Kind == report.KindRecovered {
+			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
+				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
+		}
+		if len(res.BlockedBy) > 0 {
+			res.Checks = append(res.Checks, report.Check{Name: "dependencies-resolved", Result: report.Flag,
+				Evidence: "this carry touches paths left unresolved by " + shorts(res.BlockedBy) + "; verify it again after they are resolved"})
+		}
+	}
+	var err2 error
+	r.FinalChecks, err2 = finalChecks(g, v, r)
+	return err2
+}
+
+func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Check, error) {
+	oldTree, err := g.Tree(r.Plan.SourceOld)
+	if err != nil {
+		return nil, err
+	}
+	destTree, err := g.Tree(r.Plan.DestTip)
+	if err != nil {
+		return nil, err
+	}
+	ontoTree, err := g.Tree(r.Inputs.Onto)
+	if err != nil {
+		return nil, err
+	}
+	checks, err := v.Final(verify.Change{Base: oldTree, Tree: destTree}, ontoTree, r.FinalTree)
+	if err != nil {
+		return nil, err
+	}
+	if r.Inputs.Policy != "none" {
+		checks = append(checks, report.Check{Name: "repository-policy", Result: report.Fail, Path: PolicyFile,
+			Evidence: PolicyFile + " exists at the destination tip, and this build cannot apply repository policy; none of its requirements ran"})
+	} else {
+		checks = append(checks, report.Check{Name: "repository-checks", Result: report.Note, Evidence: "no repository checks are configured"})
+	}
+	return checks, nil
+}
+
+// Verify reruns the checks for a saved session from its commits.
+func Verify(dir, stateDir string) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	r, err := Load(g, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	r.Command = "verify"
+	if r.Outcome == report.UpToDate || r.Head == "" {
+		return r, nil
+	}
+	g.AttrSource = r.Inputs.DestTip
+	if r.Session != nil {
+		got, err := g.Commit(r.Session.Ref)
+		if err != nil || got != r.Head {
+			return nil, fmt.Errorf("session ref %s no longer points to the saved head %s", r.Session.Ref, r.Head)
+		}
+	}
+	if r.FinalTree, err = g.Tree(r.Head); err != nil {
+		return nil, err
+	}
+	r.Outcome, r.Reason = "", ""
+	if err := verifyAll(g, r); err != nil {
+		return nil, err
+	}
+	r.Decide()
+	r.NextActions = syncActions(r)
+	return r, save(g, r)
+}
+
+func sessionFor(r *report.Report, syncMerge string) *report.Session {
+	b, _ := json.Marshal(struct {
+		Inputs report.Inputs
+		Sync   string
+	}{r.Inputs, syncMerge})
+	sum := sha256.Sum256(b)
+	id := hex.EncodeToString(sum[:])[:12]
+	return &report.Session{ID: id, Ref: "refs/rebasebot/sessions/" + id}
+}
+
+type landedCommit struct {
+	sha, tree, subject, email string
+}
+
+// syncMerge validates a historical synthetic sync merge.
+func syncMerge(g git.Repo, rev string) (string, string, string, error) {
+	m, err := g.Commit(rev)
+	if err != nil {
+		return "", "", "", fmt.Errorf("cannot resolve --sync %s: %w", rev, err)
+	}
+	f, err := g.Lines("rev-list", "--no-walk", "--parents", "-n1", m)
+	if err != nil {
+		return "", "", "", err
+	}
+	ps := strings.Fields(f[0])[1:]
+	if len(ps) != 2 {
+		return "", "", "", fmt.Errorf("%s is not a synthetic sync merge: it has %d parents", short(m), len(ps))
+	}
+	mt, _ := g.Tree(m)
+	pt, _ := g.Tree(ps[1])
+	if mt != pt {
+		return "", "", "", fmt.Errorf("%s is not a synthetic sync merge: its tree differs from its second parent's", short(m))
+	}
+	return m, ps[0], ps[1], nil
+}
+
+// landingTip finds the head of the sync PR that landed m: the second
+// parent of the first first-parent merge on a local branch that contains m.
+func landingTip(g git.Repo, m, explicit string) (string, error) {
+	if explicit != "" {
+		tip, err := g.Commit(explicit)
+		if err != nil {
+			return "", err
+		}
+		ok, err := g.IsAncestor(m, tip)
+		if err != nil || !ok {
+			return "", fmt.Errorf("--landed %s does not contain %s", explicit, short(m))
+		}
+		return tip, nil
+	}
+	refs, err := g.Lines("for-each-ref", "--contains", m, "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return "", err
+	}
+	for _, ref := range append([]string{"HEAD"}, refs...) {
+		merges, err := g.Lines("rev-list", "--reverse", "--first-parent", "--merges", m+".."+ref)
+		if err != nil {
+			continue
+		}
+		for _, h := range merges {
+			f, err := g.Lines("rev-list", "--no-walk", "--parents", "-n1", h)
+			if err != nil {
+				return "", err
+			}
+			ps := strings.Fields(f[0])[1:]
+			if len(ps) < 2 {
+				continue
+			}
+			in2, err := g.IsAncestor(m, ps[1])
+			if err != nil {
+				return "", err
+			}
+			in1, err := g.IsAncestor(m, ps[0])
+			if err != nil {
+				return "", err
+			}
+			if in2 && !in1 {
+				return ps[1], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no branch merges %s as a pull request; pass the landed PR head with --landed <commit>", short(m))
+}
+
+func landedCommits(g git.Repo, m, tip string) ([]landedCommit, error) {
+	out, err := g.Run(nil, []string{"log", "-z", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%T%x1f%s%x1f%ae", tip, "^" + m})
+	if err != nil {
+		return nil, err
+	}
+	var ls []landedCommit
+	for _, rec := range strings.Split(string(out), "\x00") {
+		f := strings.Split(rec, "\x1f")
+		if len(f) == 4 {
+			ls = append(ls, landedCommit{f[0], f[1], f[2], f[3]})
+		}
+	}
+	return ls, nil
+}
+
+// pair matches original carries with landed commits by subject and author
+// email, taking the first remaining landed match in order.
+func pair(carries []report.Carry, landed []landedCommit) (map[int]landedCommit, []landedCommit) {
+	used := make([]bool, len(landed))
+	pairs := map[int]landedCommit{}
+	for i, c := range carries {
+		if c.Kind != report.KindCommit {
+			continue
+		}
+		_, email, _ := strings.Cut(c.Author, " <")
+		email = strings.TrimSuffix(email, ">")
+		for j, l := range landed {
+			if !used[j] && l.subject == c.Subject && l.email == email {
+				used[j] = true
+				pairs[i] = l
+				break
+			}
+		}
+	}
+	var rest []landedCommit
+	for j, l := range landed {
+		if !used[j] {
+			rest = append(rest, l)
+		}
+	}
+	return pairs, rest
+}
+
+func diffPaths(g git.Repo, a, b string) ([]string, error) {
+	if a == b {
+		return nil, nil
+	}
+	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b})
+	if err != nil {
+		return nil, err
+	}
+	var ps []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			ps = append(ps, p)
+		}
+	}
+	return ps, nil
+}
+
+func limit(xs []string, n int) []string {
+	if len(xs) > n {
+		return xs[:n]
+	}
+	return xs
+}
+
+func short(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+func shorts(xs []string) string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = short(x)
+	}
+	return strings.Join(out, ", ")
+}

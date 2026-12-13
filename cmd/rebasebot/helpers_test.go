@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+var binary string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "rebasebot-bin")
+	if err != nil {
+		panic(err)
+	}
+	binary = filepath.Join(dir, "rebasebot")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// repo is a scratch Git repository with deterministic commit dates.
+type repo struct {
+	t    *testing.T
+	dir  string
+	home string
+	tick int
+}
+
+func newRepo(t *testing.T) *repo {
+	t.Helper()
+	r := &repo{t: t, dir: t.TempDir(), home: t.TempDir()}
+	r.git("init", "-q", "-b", "main")
+	return r
+}
+
+func (r *repo) env() []string {
+	date := fmt.Sprintf("%d +0000", 1700000000+r.tick*60)
+	return append(os.Environ(),
+		"HOME="+r.home, "XDG_CONFIG_HOME="+r.home, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_AUTHOR_DATE="+date,
+		"GIT_COMMITTER_NAME=Bot", "GIT_COMMITTER_EMAIL=bot@example.com", "GIT_COMMITTER_DATE="+date)
+}
+
+func (r *repo) git(args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = r.dir
+	cmd.Env = r.env()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit writes files (empty content deletes) and commits them on the
+// current branch.
+func (r *repo) commit(msg string, files map[string]string) string {
+	r.t.Helper()
+	r.tick++
+	for p, c := range files {
+		full := filepath.Join(r.dir, p)
+		if c == "" {
+			os.Remove(full)
+			continue
+		}
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	r.git("add", "-A")
+	r.git("commit", "-q", "--allow-empty", "-m", msg)
+	return r.git("rev-parse", "HEAD")
+}
+
+// syncMerge writes a synthetic sync merge: dest and upstream as parents,
+// upstream's tree.
+func (r *repo) syncMerge(dest, upstream string) string {
+	r.t.Helper()
+	r.tick++
+	return r.git("commit-tree", upstream+"^{tree}", "-p", dest, "-p", upstream, "-m", "merge upstream into main")
+}
+
+// mergeNoFF merges branch into the current branch with a merge commit.
+func (r *repo) mergeNoFF(branch, msg string) string {
+	r.t.Helper()
+	r.tick++
+	r.git("merge", "-q", "--no-ff", "-m", msg, branch)
+	return r.git("rev-parse", "HEAD")
+}
+
+type result struct {
+	stdout, stderr string
+	code           int
+}
+
+func (r *repo) cli(args ...string) result {
+	r.t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = r.dir
+	cmd.Env = r.env()
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		r.t.Fatal(err)
+	}
+	return result{out.String(), errb.String(), code}
+}
+
+// json runs the CLI with --json and decodes the single report on stdout.
+func (r *repo) json(args ...string) (report.Report, int) {
+	r.t.Helper()
+	res := r.cli(append(args, "--json")...)
+	var rep report.Report
+	dec := json.NewDecoder(strings.NewReader(res.stdout))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rep); err != nil {
+		r.t.Fatalf("rebasebot %v: stdout is not one report: %v\nstdout:\n%s\nstderr:\n%s", args, err, res.stdout, res.stderr)
+	}
+	if dec.More() {
+		r.t.Fatalf("rebasebot %v: more than one JSON value on stdout", args)
+	}
+	return rep, res.code
+}
+
+func lines(ls ...string) string { return strings.Join(ls, "\n") + "\n" }
+
+// numbered returns n lines "line 1".."line n" with overrides by 1-based index.
+func numbered(n int, over map[int]string) string {
+	var ls []string
+	for i := 1; i <= n; i++ {
+		if s, ok := over[i]; ok {
+			ls = append(ls, s)
+		} else {
+			ls = append(ls, fmt.Sprintf("line %d", i))
+		}
+	}
+	return lines(ls...)
+}
+
+func checksNamed(cs []report.Check, name string) []report.Check {
+	var out []report.Check
+	for _, c := range cs {
+		if c.Name == name {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func resultFor(t *testing.T, rep report.Report, sha string) report.Result {
+	t.Helper()
+	for _, r := range rep.Results {
+		if r.Carry.SHA == sha {
+			return r
+		}
+	}
+	t.Fatalf("no result for %s in %+v", sha, rep.Results)
+	return report.Result{}
+}
+
+func subjects(cs []report.Carry) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, c.Subject)
+	}
+	return out
+}

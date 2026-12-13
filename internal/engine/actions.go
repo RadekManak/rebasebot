@@ -1,0 +1,45 @@
+package engine
+
+import (
+	"fmt"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// syncActions lists commands that work now for a local session. Nothing
+// here publishes, because this build has no publishing.
+func syncActions(r *report.Report) []report.Action {
+	var as []report.Action
+	for _, res := range r.Results {
+		if res.Outcome == report.Pending && len(res.Conflicts) > 0 {
+			as = append(as, report.Action{
+				Command:     fmt.Sprintf("git show %s:%s", short(res.ReplayedSHA), res.Conflicts[0].Path),
+				Description: fmt.Sprintf("inspect the first conflict of %s with Git's markers", short(res.Carry.SHA)),
+			})
+			break
+		}
+	}
+	as = append(as,
+		report.Action{Command: "rebasebot report", Description: "show the saved result again"},
+		report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"},
+	)
+	if r.Head != "" {
+		as = append(as, report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)),
+			Description: "list the local commits"})
+	}
+	return as
+}
+
+func auditActions(r *report.Report) []report.Action {
+	var as []report.Action
+	for _, res := range r.Results {
+		for _, c := range res.Checks {
+			if c.Name == "upstream-preserved" && c.Result == report.Flag && c.Path != "" {
+				as = append(as, report.Action{Command: fmt.Sprintf("git diff %s^ %s -- %s", short(res.ReplayedSHA), short(res.ReplayedSHA), c.Path),
+					Description: fmt.Sprintf("inspect the change in %s that the flag cites", short(res.ReplayedSHA))})
+				return as
+			}
+		}
+	}
+	return as
+}
