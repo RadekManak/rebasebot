@@ -1,0 +1,174 @@
+package verify
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// trees writes each file set as a tree object in a fresh bare repository.
+func trees(t *testing.T, sets ...map[string]string) (git.Repo, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(env []string, stdin string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), append([]string{"GIT_CONFIG_NOSYSTEM=1", "HOME=" + dir}, env...)...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(nil, "", "init", "-q", "--bare")
+	var ids []string
+	for i, files := range sets {
+		env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, fmt.Sprintf("index%d", i))}
+		for path, body := range files {
+			oid := run(nil, body, "hash-object", "-w", "--stdin")
+			run(env, "", "update-index", "--add", "--cacheinfo", "100644,"+oid+","+path)
+		}
+		ids = append(ids, run(env, "", "write-tree"))
+	}
+	return git.Repo{Dir: dir}, ids
+}
+
+func carry(t *testing.T, b, c, p, r map[string]string) []report.Check {
+	t.Helper()
+	g, ts := trees(t, b, c, p, r)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checks
+}
+
+func flagged(checks []report.Check) []string {
+	var out []string
+	for _, c := range checks {
+		if c.Result != report.Pass {
+			out = append(out, fmt.Sprintf("%s %s %s", c.Name, c.Kind, c.Path))
+		}
+	}
+	return out
+}
+
+func numbered(prefix string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "%s %d\n", prefix, i)
+	}
+	return b.String()
+}
+
+func TestReplayThatRepeatsTheOriginalPasses(t *testing.T) {
+	vendored := numbered("vendored", 5000)
+	b := map[string]string{"go.mod": "module x\n"}
+	c := map[string]string{"go.mod": "module x\n", "vendor/a.go": vendored}
+	p := map[string]string{"go.mod": "module x\n", "upstream.go": "new\n"}
+	r := map[string]string{"go.mod": "module x\n", "upstream.go": "new\n", "vendor/a.go": vendored}
+	if got := flagged(carry(t, b, c, p, r)); len(got) != 0 {
+		t.Fatalf("flagged %v", got)
+	}
+}
+
+// The carry never touched these files, so only the replay's listing names
+// them. In up.txt the replay drops a line upstream added whose text also
+// sits above it; in other.txt it drops a line upstream never changed.
+func TestUpstreamLinesAreCheckedWhereUpstreamChangedThem(t *testing.T) {
+	b := map[string]string{"carry.txt": "one\n", "up.txt": "dup\na\nb\n", "other.txt": "k\nl\nm\n"}
+	c := map[string]string{"carry.txt": "one\ntwo\n", "up.txt": "dup\na\nb\n", "other.txt": "k\nl\nm\n"}
+	p := map[string]string{"carry.txt": "one\n", "up.txt": "dup\na\ndup\nb\n", "other.txt": "k\nl\nm\nn\n"}
+	r := map[string]string{"carry.txt": "one\ntwo\n", "up.txt": "dup\na\nb\n", "other.txt": "k\nm\nn\n"}
+	got := strings.Join(flagged(carry(t, b, c, p, r)), "\n")
+	if !strings.Contains(got, "upstream-preserved lost up.txt") {
+		t.Errorf("want a lost upstream line in up.txt, got\n%s", got)
+	}
+	if strings.Contains(got, "upstream-preserved lost other.txt") {
+		t.Errorf("other.txt lost no line upstream changed, got\n%s", got)
+	}
+}
+
+// Upstream made the fork's change itself, so the final tree has it without
+// any replayed edit and only the fork's listing names the file.
+func TestFinalPassesWhenUpstreamMadeTheForksChange(t *testing.T) {
+	oldUp := map[string]string{"f.txt": "a\nb\n", "g.txt": "x\n"}
+	dest := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "x\n"}
+	newUp := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "y\n"}
+	g, ts := trees(t, oldUp, dest, newUp)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	checks, err := v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); len(got) != 0 {
+		t.Fatalf("flagged %v", got)
+	}
+}
+
+// The replay resolved the carry's conflict to upstream's side and kept
+// its other edit, so only the original's listing names the conflicted file.
+func TestCarryEditMissingFromTheReplayIsFlagged(t *testing.T) {
+	b := map[string]string{"f.txt": "a\nb\nc\n", "g.txt": "x\n"}
+	c := map[string]string{"f.txt": "a\ncarry\nc\n", "g.txt": "x\ny\n"}
+	p := map[string]string{"f.txt": "a\nupstream\nc\n", "g.txt": "x\n"}
+	r := map[string]string{"f.txt": "a\nupstream\nc\n", "g.txt": "x\ny\n"}
+	got := strings.Join(flagged(carry(t, b, c, p, r)), "\n")
+	if !strings.Contains(got, "intent-preserved lost-addition f.txt") {
+		t.Fatalf("want the dropped edit flagged, got\n%s", got)
+	}
+}
+
+func flagsOn(checks []report.Check, path string) []string {
+	return slices.DeleteFunc(flagged(checks), func(s string) bool { return !strings.HasSuffix(s, " "+path) })
+}
+
+// The carry sorted a line that upstream also sorted, and conflicted in
+// another file. The result has the line where the carry put it.
+func TestMoveUpstreamAlsoMadePasses(t *testing.T) {
+	b := map[string]string{"f.txt": "x\nb\na\nc\n", "h.txt": "1\n2\n3\n"}
+	c := map[string]string{"f.txt": "x\na\nb\nc\n", "h.txt": "1\ncarry\n3\n"}
+	p := map[string]string{"f.txt": "x\na\nb\nc\n", "h.txt": "1\nupstream\n3\n"}
+	r := map[string]string{"f.txt": "x\na\nb\nc\n", "h.txt": "1\nupstream\ncarry\n3\n"}
+	if got := flagsOn(carry(t, b, c, p, r), "f.txt"); len(got) != 0 {
+		t.Fatalf("flagged %v", got)
+	}
+}
+
+// The carry's move conflicts with an upstream edit next to it. Keeping
+// the line where it was, in both places or somewhere else loses the move;
+// moving it keeps it.
+func TestMoveIsJudgedByPosition(t *testing.T) {
+	b := map[string]string{"f.txt": "x\nb\na\nc\n"}
+	c := map[string]string{"f.txt": "x\na\nb\nc\n"}
+	p := map[string]string{"f.txt": "x\nb\nA\nc\n"}
+	kept := map[string]string{"f.txt": "x\nb\nA\nc\nend\n"}
+	both := map[string]string{"f.txt": "x\nb\nA\nb\nc\n"}
+	elsewhere := map[string]string{"f.txt": "x\nA\nc\nb\n"}
+	moved := map[string]string{"f.txt": "x\nA\nb\nc\n"}
+	for name, r := range map[string]map[string]string{"kept": kept, "both": both, "elsewhere": elsewhere} {
+		if got := flagsOn(carry(t, b, c, p, r), "f.txt"); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "intent-preserved ") }) {
+			t.Errorf("%s: want the lost move flagged, got %v", name, got)
+		}
+	}
+	if got := flagsOn(carry(t, b, c, p, moved), "f.txt"); len(got) != 0 {
+		t.Errorf("flagged %v", got)
+	}
+}

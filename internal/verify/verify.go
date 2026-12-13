@@ -1,0 +1,723 @@
+// Package verify checks a replayed result against the original carries and
+// upstream. It reads only Git objects and shares no code with plan or
+// replay, so a bug that produces a wrong result cannot also hide it.
+package verify
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// Check names.
+const (
+	CheckMarkers  = "no-new-markers"
+	CheckUpstream = "upstream-preserved"
+	CheckIntent   = "intent-preserved"
+	CheckEmpty    = "empty-replay"
+)
+
+// Change is what a carry did: the tree before it and the tree after it.
+type Change struct {
+	Base, Tree string
+}
+
+// Verifier runs the checks against one repository.
+type Verifier struct {
+	g   git.Repo
+	obj *objects
+}
+
+// Open starts a verifier.
+func Open(g git.Repo) (*Verifier, error) {
+	o, err := openObjects(g)
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{g: g, obj: o}, nil
+}
+
+// Close stops the verifier's git process.
+func (v *Verifier) Close() error { return v.obj.close() }
+
+// Original returns the change a commit made. For a merge it is the
+// difference between Git's own merge of the parents and the merge's tree,
+// so a merge's own edits are checked like any other carry.
+func (v *Verifier) Original(sha string) (Change, error) {
+	parents, err := v.g.Lines("rev-list", "--no-walk", "--parents", "-n1", sha)
+	if err != nil {
+		return Change{}, err
+	}
+	f := strings.Fields(parents[0])
+	tree, err := v.g.Tree(sha)
+	if err != nil {
+		return Change{}, err
+	}
+	switch len(f) {
+	case 1:
+		empty, err := v.g.EmptyTree()
+		return Change{Base: empty, Tree: tree}, err
+	case 2:
+		base, err := v.g.Tree(f[1])
+		return Change{Base: base, Tree: tree}, err
+	case 3:
+		out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", f[1], f[2]}, 1)
+		if err != nil && git.ExitCode(err) != 1 {
+			return Change{}, err
+		}
+		base, _, _ := strings.Cut(string(out), "\x00")
+		return Change{Base: base, Tree: tree}, nil
+	}
+	return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(f)-1)
+}
+
+// Empty confirms that the original change is already present on parent:
+// plain Git replays it cleanly and leaves parent unchanged.
+func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
+	tree, clean, _, err := gitMerge(v.g, orig.Base, parent, orig.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if clean && tree == parent {
+		return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged"}}, nil
+	}
+	return []report.Check{{Name: CheckEmpty, Result: report.Fail, Evidence: "the carry is reported empty, but plain Git's replay of the original on the same parent changes the tree"}}, nil
+}
+
+// Carry checks one replayed carry: orig is the change as originally
+// written, parent and result are the trees before and after its replay.
+func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, error) {
+	rep, err := changes(v.g, parent, result)
+	if err != nil {
+		return nil, err
+	}
+	origCh, err := changes(v.g, orig.Base, orig.Tree)
+	if err != nil {
+		return nil, err
+	}
+	s := v.scope(orig, parent, result, origCh, rep)
+	checks, marked, err := s.markers(rep, "no conflict markers beyond those in the original and the parent")
+	if err != nil {
+		return nil, err
+	}
+	intent, err := v.intent(s, origCh, rep, marked)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, intent...)
+	up, err := s.upstream(rep, marked, "every line upstream added or deleted since the original's parent survives, except the original's own deletions")
+	return append(checks, up...), err
+}
+
+func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool) ([]report.Check, error) {
+	if len(origCh) == 0 {
+		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the original change is empty"}}, nil
+	}
+	gitTree, clean, conflicted, err := gitMerge(v.g, s.orig.Base, s.parent, s.orig.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if clean && gitTree == s.result {
+		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent"}}, nil
+	}
+	if clean {
+		diffs, err := changes(v.g, gitTree, s.result)
+		if err != nil {
+			return nil, err
+		}
+		var cs []report.Check
+		for _, d := range diffs {
+			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: d.Path, Kind: "differs-from-git",
+				Evidence: "plain Git replays the original cleanly on the same parent, and the result differs from it at this path"})
+		}
+		return cs, nil
+	}
+	if s.parent == s.result {
+		return []report.Check{{Name: CheckIntent, Result: report.Flag, Kind: "empty-after-conflict",
+			Evidence: fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; dropping the change needs a decision", strings.Join(conflicted, ", "))}}, nil
+	}
+	cs, err := s.edits(origCh, marked, fmt.Sprintf("the replay conflicted in %s; every original addition and deletion is present at its original anchor", strings.Join(conflicted, ", ")))
+	if err != nil {
+		return nil, err
+	}
+	origPaths := map[string]bool{}
+	for _, c := range origCh {
+		origPaths[c.Path] = true
+	}
+	for _, c := range rep {
+		if !origPaths[c.Path] {
+			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: c.Path, Kind: "outside-original",
+				Evidence: "the result changes a path the original carry did not touch"})
+		}
+	}
+	return dropPassIfFound(cs), nil
+}
+
+// Final checks the final tree against the fork's whole delta and upstream:
+// fork is the old upstream to the old destination, upstream is the new
+// upstream tree and final the candidate tree.
+func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, error) {
+	out, err := changes(v.g, upstream, final)
+	if err != nil {
+		return nil, err
+	}
+	forkCh, err := changes(v.g, fork.Base, fork.Tree)
+	if err != nil {
+		return nil, err
+	}
+	s := v.scope(fork, upstream, final, forkCh, out)
+	checks, marked, err := s.markers(out, "the final tree has no conflict markers beyond upstream's and the destination's")
+	if err != nil {
+		return nil, err
+	}
+	up, err := s.upstream(out, marked, "every line upstream changed in this range survives in the final tree, except the fork's own deletions")
+	if err != nil {
+		return nil, err
+	}
+	in, err := s.edits(forkCh, marked, "every addition and deletion of the fork's delta is present in the final tree")
+	return append(append(checks, up...), in...), err
+}
+
+// scope is one comparison: an original change, and the parent and result
+// trees of its replay. It caches each path's four versions.
+type scope struct {
+	v              *Verifier
+	orig           Change
+	parent, result string
+	// listed holds what the two diff listings say about a path: the
+	// original's fills slots 0 and 1, the replay's slots 2 and 3.
+	listed map[string]*listing
+	files  map[string]*quad
+}
+
+type listing struct {
+	e   [4]entry
+	has [2]bool
+}
+
+func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []change) *scope {
+	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, files: map[string]*quad{}}
+	for pair, cs := range [2][]change{origCh, rep} {
+		for _, c := range cs {
+			l := s.listed[c.Path]
+			if l == nil {
+				l = &listing{}
+				s.listed[c.Path] = l
+			}
+			l.e[2*pair], l.e[2*pair+1] = entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)
+			l.has[pair] = true
+		}
+	}
+	return s
+}
+
+func entryOf(mode, oid string) entry {
+	switch mode {
+	case "000000":
+		return entry{}
+	case "160000":
+		return entry{oid: oid, typ: "commit"}
+	case "040000":
+		return entry{oid: oid, typ: "tree"}
+	}
+	return entry{oid: oid, typ: "blob"}
+}
+
+// prepare fills in the four versions of every path. A path missing from
+// one diff listing is the same in both of that listing's trees, so one
+// lookup fills the pair. It reads content only where the replay differs
+// from the original.
+func (s *scope) prepare(cs []change) error {
+	trees := [2]string{s.orig.Base, s.parent}
+	type lookup struct {
+		path string
+		pair int
+	}
+	var todo []lookup
+	var specs []string
+	for _, c := range cs {
+		if s.files[c.Path] != nil {
+			continue
+		}
+		l := s.listed[c.Path]
+		if l == nil {
+			l = &listing{}
+			s.listed[c.Path] = l
+		}
+		for pair := range 2 {
+			if !l.has[pair] {
+				todo = append(todo, lookup{c.Path, pair})
+				specs = append(specs, trees[pair]+":"+c.Path)
+			}
+		}
+	}
+	es, err := s.v.obj.resolve(specs)
+	if err != nil {
+		return err
+	}
+	for i, t := range todo {
+		l := s.listed[t.path]
+		l.e[2*t.pair], l.e[2*t.pair+1] = es[i], es[i]
+		l.has[t.pair] = true
+	}
+	for _, c := range cs {
+		if s.files[c.Path] != nil {
+			continue
+		}
+		q, err := s.v.quad(s.listed[c.Path].e)
+		if err != nil {
+			return err
+		}
+		s.files[c.Path] = q
+	}
+	return nil
+}
+
+// markers checks the changed paths for new conflict markers and returns
+// the paths that have them. Line checks skip those paths: their content is
+// Git's conflict, and the marker failure already blocks readiness.
+func (s *scope) markers(cs []change, passEvidence string) ([]report.Check, map[string]bool, error) {
+	if err := s.prepare(cs); err != nil {
+		return nil, nil, err
+	}
+	var found []report.Check
+	marked := map[string]bool{}
+	for _, c := range cs {
+		if ch, bad := markers(c.Path, s.files[c.Path]); bad {
+			found = append(found, ch)
+			marked[c.Path] = true
+		}
+	}
+	return orPass(found, CheckMarkers, passEvidence), marked, nil
+}
+
+func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
+	if err := s.prepare(cs); err != nil {
+		return nil, err
+	}
+	var found []report.Check
+	for _, c := range cs {
+		if !marked[c.Path] {
+			found = append(found, upstreamPreserved(c.Path, s.files[c.Path])...)
+		}
+	}
+	return orPass(found, CheckUpstream, skipped(passEvidence, marked)), nil
+}
+
+func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
+	if err := s.prepare(cs); err != nil {
+		return nil, err
+	}
+	var found []report.Check
+	for _, c := range cs {
+		if !marked[c.Path] {
+			found = append(found, editsPresent(c.Path, s.files[c.Path])...)
+		}
+	}
+	return orPass(found, CheckIntent, skipped(passEvidence, marked)), nil
+}
+
+func skipped(evidence string, marked map[string]bool) string {
+	if len(marked) == 0 {
+		return evidence
+	}
+	return fmt.Sprintf("%s; %d paths with conflict markers are checked once resolved", evidence, len(marked))
+}
+
+func dropPassIfFound(cs []report.Check) []report.Check {
+	var found []report.Check
+	for _, c := range cs {
+		if c.Result != report.Pass {
+			found = append(found, c)
+		}
+	}
+	if len(found) > 0 {
+		return found
+	}
+	return cs
+}
+
+// quad holds one path in the four trees: the original's base (b) and
+// result (c), and the replay's parent (p) and result (r). When the replay
+// starts and ends where the original did (b equals p and c equals r) every
+// line check passes by construction, so same is set and no content is read.
+type quad struct {
+	same       bool
+	b, c, p, r []string
+}
+
+func (v *Verifier) quad(es [4]entry) (*quad, error) {
+	if es[0] == es[2] && es[1] == es[3] {
+		return &quad{same: true}, nil
+	}
+	var ls [4][]string
+	read := map[entry][]string{}
+	for i, e := range es {
+		if e.oid == "" {
+			continue
+		}
+		l, ok := read[e]
+		if !ok {
+			data, err := v.obj.content(e)
+			if err != nil {
+				return nil, err
+			}
+			l = lines(data)
+			read[e] = l
+		}
+		ls[i] = l
+	}
+	return &quad{b: ls[0], c: ls[1], p: ls[2], r: ls[3]}, nil
+}
+
+// lines splits a blob into lines. A binary blob is one line naming its hash.
+func lines(data []byte) []string {
+	head := data
+	if len(head) > 8000 {
+		head = head[:8000]
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		sum := sha256.Sum256(data)
+		return []string{"binary content " + hex.EncodeToString(sum[:8])}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func blank(s string) bool { return strings.TrimSpace(s) == "" }
+
+type bag map[string]int
+
+func (m bag) take(s string) bool {
+	if m[s] > 0 {
+		m[s]--
+		return true
+	}
+	return false
+}
+
+func removedLines(a []string, hs []hunk) bag {
+	m := bag{}
+	for _, h := range hs {
+		for _, s := range a[h.OldStart:h.OldEnd] {
+			if !blank(s) {
+				m[s]++
+			}
+		}
+	}
+	return m
+}
+
+func addedLines(b []string, hs []hunk) bag {
+	m := bag{}
+	for _, h := range hs {
+		for _, s := range b[h.NewStart:h.NewEnd] {
+			if !blank(s) {
+				m[s]++
+			}
+		}
+	}
+	return m
+}
+
+func isMarker(s string) bool {
+	for _, p := range []string{"<<<<<<<", ">>>>>>>", "|||||||"} {
+		if s == p || strings.HasPrefix(s, p+" ") {
+			return true
+		}
+	}
+	return s == "======="
+}
+
+func countMarkers(ls []string) int {
+	n := 0
+	for _, s := range ls {
+		if isMarker(s) {
+			n++
+		}
+	}
+	return n
+}
+
+// markers reports conflict markers in the result beyond those already in
+// the original and the parent.
+func markers(path string, q *quad) (report.Check, bool) {
+	if q.same {
+		return report.Check{}, false
+	}
+	n := countMarkers(q.r)
+	allowed := max(countMarkers(q.c), countMarkers(q.p))
+	if n <= allowed {
+		return report.Check{}, false
+	}
+	first := 0
+	for i, s := range q.r {
+		if isMarker(s) {
+			first = i + 1
+			break
+		}
+	}
+	return report.Check{Name: CheckMarkers, Result: report.Fail, Path: path, Line: first,
+		Evidence: fmt.Sprintf("%d conflict marker lines, %d more than the original and parent", n, n-allowed)}, true
+}
+
+// upstreamPreserved counts, within each region upstream changed between
+// the original's parent (b) and the replay's parent (p), the lines the
+// replay removed or restored. A removed line is lost unless the replay
+// adds the same text back in that region or the original carry deleted
+// that text. A restored line upstream deleted is flagged unless the
+// original carry added it.
+func upstreamPreserved(path string, q *quad) []report.Check {
+	if q.same {
+		return nil
+	}
+	up := diff(q.b, q.p)
+	if len(up) == 0 {
+		return nil
+	}
+	rep := diff(q.p, q.r)
+	orig := diff(q.b, q.c)
+	origDel := removedLines(q.b, orig)
+	origAdd := addedLines(q.c, orig)
+	var lost, resurrected []int
+	for _, u := range up {
+		readd := bag{}
+		var gone []int
+		back := bag{}
+		var restored []int
+		for _, g := range rep {
+			if g.OldStart < u.NewEnd && g.OldEnd > u.NewStart ||
+				g.OldStart == g.OldEnd && g.OldStart >= u.NewStart && g.OldStart <= u.NewEnd {
+				for i := max(g.OldStart, u.NewStart); i < min(g.OldEnd, u.NewEnd); i++ {
+					if !blank(q.p[i]) {
+						gone = append(gone, i)
+					}
+				}
+				for _, s := range q.r[g.NewStart:g.NewEnd] {
+					readd[s]++
+				}
+			}
+			if u.OldStart < u.OldEnd && g.OldStart <= u.NewEnd && g.OldEnd >= u.NewStart {
+				deleted := bag{}
+				for _, s := range q.b[u.OldStart:u.OldEnd] {
+					deleted[s]++
+				}
+				for _, s := range q.p[g.OldStart:g.OldEnd] {
+					back[s]++
+				}
+				for j := g.NewStart; j < g.NewEnd; j++ {
+					if s := q.r[j]; !blank(s) && deleted.take(s) {
+						restored = append(restored, j)
+					}
+				}
+			}
+		}
+		for _, i := range gone {
+			s := q.p[i]
+			if !readd.take(s) && !origDel.take(s) {
+				lost = append(lost, i)
+			}
+		}
+		for _, j := range restored {
+			s := q.r[j]
+			if !back.take(s) && !origAdd.take(s) {
+				resurrected = append(resurrected, j)
+			}
+		}
+	}
+	var cs []report.Check
+	if len(lost) > 0 {
+		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost",
+			Line: lost[0] + 1, Lines: texts(q.p, lost),
+			Evidence: fmt.Sprintf("%s upstream changed since the original carry's parent missing from the result, and the original carry did not delete them (line numbers refer to the parent)", count(len(lost), "line"))})
+	}
+	if len(resurrected) > 0 {
+		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "resurrected",
+			Line: resurrected[0] + 1, Lines: texts(q.r, resurrected),
+			Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry did not add them", count(len(resurrected), "line"))})
+	}
+	return cs
+}
+
+// editsPresent checks that the original's additions and deletions show up
+// in the result, allowing for upstream having made the same change, and
+// that each added block still sits next to its original context.
+func editsPresent(path string, q *quad) []report.Check {
+	if q.same {
+		return nil
+	}
+	orig := diff(q.b, q.c)
+	rep := diff(q.p, q.r)
+	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
+	repAdd, repDel := addedLines(q.r, rep), removedLines(q.p, rep)
+	cb, cp := counts(q.b), counts(q.p)
+	var missingAdd, missingDel []string
+	for _, s := range slices.Sorted(maps.Keys(origAdd)) {
+		if origAdd[s] > repAdd[s]+max(0, cp[s]-cb[s]) && !(origDel[s] > 0 && movedInto(s, q.c, orig, q.r)) {
+			missingAdd = append(missingAdd, s)
+		}
+	}
+	for _, s := range slices.Sorted(maps.Keys(origDel)) {
+		if origDel[s] > repDel[s]+max(0, cb[s]-cp[s]) && !(origAdd[s] > 0 && movedOutOf(s, q.b, orig, q.r)) {
+			missingDel = append(missingDel, s)
+		}
+	}
+	var cs []report.Check
+	if len(missingAdd) > 0 {
+		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-addition", Lines: missingAdd,
+			Evidence: fmt.Sprintf("%s the original carry added missing from the result", count(len(missingAdd), "line"))})
+	}
+	if len(missingDel) > 0 {
+		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-deletion", Lines: missingDel,
+			Evidence: fmt.Sprintf("%s the original carry deleted still in the result", count(len(missingDel), "line"))})
+	}
+	if len(missingAdd) == 0 {
+		for _, h := range orig {
+			if !anchored(q.c, h, q.r) {
+				block := q.c[h.NewStart:h.NewEnd]
+				cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "moved-edit", Line: h.NewStart + 1, Lines: block,
+					Evidence: "lines the original carry added are present, but not next to any of their original surrounding lines"})
+			}
+		}
+	}
+	return cs
+}
+
+// A line the original both deleted and added moved within the file, and
+// counts cannot tell where it sits, so these two decide by position. The
+// move is in the result when every block that added s appears next to its
+// nearest original neighbour.
+func movedInto(s string, c []string, hs []hunk, r []string) bool {
+	for _, h := range hs {
+		block := c[h.NewStart:h.NewEnd]
+		if slices.Contains(block, s) {
+			before, after := nearest(c, h.NewStart-1, -1), nearest(c, h.NewEnd, 1)
+			if !slices.ContainsFunc(occurrences(block, r), func(i int) bool {
+				return nearest(r, i-1, -1) == before || nearest(r, i+len(block), 1) == after
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// movedOutOf reports whether every block that deleted s is gone from its
+// old place: it no longer sits next to either of its old neighbours.
+func movedOutOf(s string, b []string, hs []hunk, r []string) bool {
+	for _, h := range hs {
+		block := b[h.OldStart:h.OldEnd]
+		if slices.Contains(block, s) {
+			before, after := nearest(b, h.OldStart-1, -1), nearest(b, h.OldEnd, 1)
+			if slices.ContainsFunc(occurrences(block, r), func(i int) bool {
+				return nearest(r, i-1, -1) == before || nearest(r, i+len(block), 1) == after
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func occurrences(block, r []string) []int {
+	var at []int
+	for i := 0; i+len(block) <= len(r); i++ {
+		if slices.Equal(r[i:i+len(block)], block) {
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+// nearest is the closest non-blank line from index from in direction step,
+// or "" at the edge of the file.
+func nearest(ls []string, from, step int) string {
+	if n := neighbours(ls, from, step); len(n) > 0 {
+		return n[0]
+	}
+	return ""
+}
+
+// anchored reports whether the block h added to c appears in r next to at
+// least one of its three nearest non-blank neighbours on either side.
+func anchored(c []string, h hunk, r []string) bool {
+	block := c[h.NewStart:h.NewEnd]
+	nonBlank := false
+	for _, s := range block {
+		if !blank(s) {
+			nonBlank = true
+		}
+	}
+	if !nonBlank {
+		return true
+	}
+	before := neighbours(c, h.NewStart-1, -1)
+	after := neighbours(c, h.NewEnd, 1)
+	for i := 0; i+len(block) <= len(r); i++ {
+		if !slices.Equal(r[i:i+len(block)], block) {
+			continue
+		}
+		if h.NewStart == 0 && i == 0 || h.NewEnd == len(c) && i+len(block) == len(r) {
+			return true
+		}
+		if rb := neighbours(r, i-1, -1); len(rb) > 0 && slices.Contains(before, rb[0]) {
+			return true
+		}
+		if ra := neighbours(r, i+len(block), 1); len(ra) > 0 && slices.Contains(after, ra[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func neighbours(ls []string, from, step int) []string {
+	var out []string
+	for i := from; i >= 0 && i < len(ls) && len(out) < 3; i += step {
+		if !blank(ls[i]) {
+			out = append(out, ls[i])
+		}
+	}
+	return out
+}
+
+func counts(ls []string) bag {
+	m := bag{}
+	for _, s := range ls {
+		if !blank(s) {
+			m[s]++
+		}
+	}
+	return m
+}
+
+func texts(ls []string, idx []int) []string {
+	out := make([]string, len(idx))
+	for i, j := range idx {
+		out[i] = ls[j]
+	}
+	return out
+}
+
+// orPass returns the findings, or one passing check when there are none.
+func orPass(found []report.Check, name, evidence string) []report.Check {
+	if len(found) > 0 {
+		return found
+	}
+	return []report.Check{{Name: name, Result: report.Pass, Evidence: evidence}}
+}
+
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
