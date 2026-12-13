@@ -1,0 +1,227 @@
+// Package replay replays carries onto a new base without stopping and
+// writes the resulting commits.
+package replay
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// Run replays each carry's change onto start, a tree, in order. A
+// conflicted carry keeps Git's tree with markers and replay continues.
+// A later carry that touches a path some pending carry left unresolved
+// records that carry, directly or through another blocked carry, in
+// BlockedBy.
+func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, error) {
+	m, err := startMerger(g)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]report.Result, 0, len(carries))
+	unresolved := map[string][]string{}
+	cur := start
+	for _, c := range carries {
+		res, err := m.merge(c.BaseTree, cur, c.Tree)
+		if err != nil {
+			m.close()
+			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+		}
+		touched, err := touchedPaths(g, c.BaseTree, c.Tree)
+		if err != nil {
+			m.close()
+			return nil, err
+		}
+		var blockers []string
+		for _, p := range touched {
+			for _, b := range unresolved[p] {
+				if !slices.Contains(blockers, b) {
+					blockers = append(blockers, b)
+				}
+			}
+		}
+		r := report.Result{
+			Carry:      report.CarryRef{SHA: c.SHA, Subject: c.Subject},
+			ParentTree: cur,
+			FinalTree:  res.Tree,
+			Conflicts:  res.Conflicts,
+			BlockedBy:  blockers,
+			Checks:     []report.Check{},
+		}
+		if r.Conflicts == nil {
+			r.Conflicts = []report.Conflict{}
+		}
+		if r.BlockedBy == nil {
+			r.BlockedBy = []string{}
+		}
+		switch {
+		case !res.Clean:
+			r.Outcome = report.Pending
+			for _, cf := range res.Conflicts {
+				unresolved[cf.Path] = appendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
+			}
+		case res.Tree == cur:
+			r.Outcome = report.Empty
+			r.Evidence = "plain Git replays this change cleanly and leaves the parent tree unchanged"
+		default:
+			r.Outcome = report.Clean
+		}
+		if len(blockers) > 0 {
+			for _, p := range touched {
+				unresolved[p] = appendNew(unresolved[p], blockers...)
+			}
+		}
+		results = append(results, r)
+		cur = res.Tree
+	}
+	return results, m.close()
+}
+
+func appendNew(xs []string, ys ...string) []string {
+	for _, y := range ys {
+		if !slices.Contains(xs, y) {
+			xs = append(xs, y)
+		}
+	}
+	return xs
+}
+
+func touchedPaths(g git.Repo, a, b string) ([]string, error) {
+	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b})
+	if err != nil {
+		return nil, err
+	}
+	var ps []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			ps = append(ps, p)
+		}
+	}
+	return ps, nil
+}
+
+// PatchSource finds an upstream commit in from..to whose patch ID equals
+// the change base→tree, or returns "".
+func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
+	patch, err := g.Run(nil, []string{"diff-tree", "-p", "--no-renames", base, tree})
+	if err != nil || len(patch) == 0 {
+		return "", err
+	}
+	want, err := g.Run(patch, []string{"patch-id", "--stable"})
+	if err != nil {
+		return "", err
+	}
+	id, _, _ := strings.Cut(strings.TrimSpace(string(want)), " ")
+	paths, err := touchedPaths(g, base, tree)
+	if err != nil {
+		return "", err
+	}
+	args := append([]string{"log", "-p", "--no-merges", "--no-renames", "--format=commit %H", from + ".." + to, "--"}, paths...)
+	log, err := g.Run(nil, args)
+	if err != nil {
+		return "", err
+	}
+	ids, err := g.Run(log, []string{"patch-id", "--stable"})
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(ids), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == id {
+			return f[1], nil
+		}
+	}
+	return "", nil
+}
+
+// Chain describes the commits to write: a synthetic merge of dest and
+// onto with onto's tree, then one commit per written result.
+type Chain struct {
+	Ref       string
+	Dest      string
+	Onto      string
+	OntoTree  string
+	Committer report.Committer
+	Message   string
+}
+
+// Write writes the synthetic merge and a commit for each Clean or Pending
+// result through one fast-import stream, and points Chain.Ref at the
+// head. It fills ReplayedSHA and returns the synthetic merge and head.
+func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result) (string, string, error) {
+	var s bytes.Buffer
+	committer := fmt.Sprintf("%s <%s> %s", ch.Committer.Name, ch.Committer.Email, ch.Committer.Date)
+	fmt.Fprintf(&s, "commit %s\nmark :1\nauthor %s\ncommitter %s\ndata %d\n%s\nfrom %s\nmerge %s\nM 040000 %s \"\"\n\n",
+		ch.Ref, committer, committer, len(ch.Message), ch.Message, ch.Dest, ch.Onto, ch.OntoTree)
+	written := []int{}
+	mark := 1
+	for i, r := range results {
+		if r.Outcome != report.Clean && r.Outcome != report.Pending {
+			continue
+		}
+		author, msg, err := metadata(g, carries[i])
+		if err != nil {
+			return "", "", err
+		}
+		mark++
+		fmt.Fprintf(&s, "commit %s\nmark :%d\nauthor %s\ncommitter %s\ndata %d\n%s\nfrom :%d\nM 040000 %s \"\"\n\n",
+			ch.Ref, mark, author, committer, len(msg), msg, mark-1, r.FinalTree)
+		written = append(written, i)
+	}
+	for k := 1; k <= mark; k++ {
+		fmt.Fprintf(&s, "get-mark :%d\n", k)
+	}
+	s.WriteString("done\n")
+	p, err := g.Start("fast-import", "--quiet", "--done", "--force")
+	if err != nil {
+		return "", "", err
+	}
+	outc := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(p.Out)
+		outc <- b
+	}()
+	if _, err := p.In.Write(s.Bytes()); err != nil {
+		p.Close()
+		return "", "", fmt.Errorf("git fast-import: %w: %s", err, p.Stderr())
+	}
+	out := <-outc
+	if err := p.Close(); err != nil {
+		return "", "", err
+	}
+	marks := strings.Fields(string(out))
+	if len(marks) != mark {
+		return "", "", fmt.Errorf("git fast-import returned %d marks for %d commits", len(marks), mark)
+	}
+	for k, i := range written {
+		results[i].ReplayedSHA = marks[k+1]
+	}
+	return marks[0], marks[len(marks)-1], nil
+}
+
+// metadata returns the raw author line and message for a carry's commit.
+func metadata(g git.Repo, c report.Carry) (string, string, error) {
+	raw, err := g.Run(nil, []string{"cat-file", "commit", c.SHA})
+	if err != nil {
+		return "", "", err
+	}
+	head, msg, _ := strings.Cut(string(raw), "\n\n")
+	author := ""
+	for _, l := range strings.Split(head, "\n") {
+		if a, ok := strings.CutPrefix(l, "author "); ok {
+			author = a
+		}
+	}
+	if author == "" {
+		return "", "", fmt.Errorf("commit %s has no author", c.SHA)
+	}
+	if c.Kind == report.KindRecovered {
+		msg = fmt.Sprintf("%s\n\nRecovered by rebasebot from merge %s.\n", c.Subject, c.SHA)
+	}
+	return author, msg, nil
+}
