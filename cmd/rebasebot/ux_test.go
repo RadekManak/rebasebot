@@ -101,6 +101,16 @@ func TestEditFailuresKeepTheRepair(t *testing.T) {
 		t.Fatalf("no editor: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
 	}
 
+	res = f.cliEnv([]string{"EDITOR=false", "GIT_EDITOR=false"}, "next", "--edit")
+	if res.code != 1 || !strings.Contains(res.stderr, "set $VISUAL or $EDITOR") {
+		t.Fatalf("EDITOR=false: exit %d\n%s", res.code, res.stderr)
+	}
+
+	res = f.cliEnv([]string{"VISUAL=" + script}, "edit", f.third[:8], "--edit")
+	if res.code != 1 || !strings.Contains(res.stderr, "rebasebot edit "+f.third[:12]+" --edit") {
+		t.Fatalf("failing edit --edit recovery hint: exit %d\n%s", res.code, res.stderr)
+	}
+
 	res = f.cliEnv(nil, "next", "--edit", "--json")
 	if res.code != 1 || !strings.Contains(res.stderr, "cannot be combined with --json") || !strings.Contains(res.stdout, `"outcome": "error"`) {
 		t.Fatalf("--edit --json: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)

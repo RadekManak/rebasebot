@@ -130,9 +130,24 @@ func (p *printer) actions(title string, as []Action) {
 	}
 	p.heading(title)
 	for _, a := range as {
-		p.write("  " + p.prose(capitalize(a.Description)))
+		desc := capitalize(a.Description)
+		if (a.Command == "rebasebot next" || strings.HasPrefix(a.Command, "rebasebot next ")) && !strings.Contains(a.Command, "--edit") && !strings.Contains(a.Command, "--reset") {
+			desc += " (or add --edit to open in your editor)"
+		}
+		p.write("  " + p.prose(desc))
 		p.command("    ", a.Command)
 	}
+}
+
+// stateDirSuffix returns the --state-dir flag ScopeActions appended to
+// follow-up commands when another session exists, or "".
+func stateDirSuffix(as []Action) string {
+	for _, a := range as {
+		if _, rest, ok := strings.Cut(a.Command, " --state-dir "); ok {
+			return " --state-dir " + rest
+		}
+	}
+	return ""
 }
 
 // command writes one runnable command on its own line.

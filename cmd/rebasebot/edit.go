@@ -35,7 +35,11 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 	}
 	fmt.Fprintf(stdout, "Opening %s in %s. Save and quit the editor to come back here.\n", strings.Join(shown, ", "), displayPath(dir, editor))
 	if err := runEditor(editor, dir, paths, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "rebasebot %s: the editor %v. The repair worktree %s keeps your edits and the session is saved; reopen it with rebasebot %s --edit, or check it with rebasebot status.\n", cmd, err, wt, cmd)
+		reopen := "rebasebot " + cmd + " --edit"
+		if cmd == "edit" && len(r.Repair.Carry) >= 12 {
+			reopen = "rebasebot edit " + r.Repair.Carry[:12] + " --edit"
+		}
+		fmt.Fprintf(stderr, "rebasebot %s: the editor %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
 		return 1
 	}
 	st, err := engine.Status(dir, r.Session.Dir)
@@ -51,8 +55,9 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 // then EDITOR, then git var GIT_EDITOR, which reads GIT_EDITOR and
 // core.editor. False or a no-op is no editor.
 func editorCommand(dir string) (string, error) {
+	usable := func(e string) bool { return e != "" && e != "false" && e != ":" }
 	for _, v := range []string{"VISUAL", "EDITOR"} {
-		if e := strings.TrimSpace(os.Getenv(v)); e != "" {
+		if e := strings.TrimSpace(os.Getenv(v)); usable(e) {
 			return e, nil
 		}
 	}
@@ -60,7 +65,7 @@ func editorCommand(dir string) (string, error) {
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	e := strings.TrimSpace(string(out))
-	if err != nil || e == "" || e == "false" || e == ":" {
+	if err != nil || !usable(e) {
 		return "", errors.New("--edit found no editor; set $VISUAL or $EDITOR, as in export EDITOR=vim or EDITOR=\"code --wait\"")
 	}
 	return e, nil

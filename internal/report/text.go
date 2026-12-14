@@ -167,7 +167,11 @@ func (p *printer) finish() bool {
 	}
 	p.heading("Next")
 	p.line("  Publish it for review as a PR; %s is unchanged", where)
-	p.command("    ", "rebasebot publish --to "+remote+"/"+branch)
+	pubCmd := "rebasebot publish --to " + remote + "/" + branch
+	if suffix := stateDirSuffix(r.NextActions); suffix != "" {
+		pubCmd += suffix
+	}
+	p.command("    ", pubCmd)
 	p.line("  Or review the commits and apply them locally")
 	p.command("    ", "git log --oneline "+dest+".."+r.Session.Ref)
 	if p.o.DestRef != "" {

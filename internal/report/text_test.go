@@ -139,3 +139,34 @@ func TestGraphFoldsLongCleanRuns(t *testing.T) {
 		t.Errorf("color is off, yet the output has escapes:\n%s", out)
 	}
 }
+
+// A ready local sync preserves --state-dir on its publish suggestion when
+// other sessions exist, and next hints at --edit in its prose.
+func TestFinishScopesPublishAndNextHintsEdit(t *testing.T) {
+	cwd := "/w"
+	r := &Report{
+		Command: "sync",
+		Outcome: Ready,
+		Reason:  "all checks passed",
+		Inputs:  Inputs{DestTip: destSHA, Onto: ontoSHA},
+		Head:    carrySHA,
+		Session: &Session{ID: "5c6457d75a4d", Dir: cwd + "/.git/rebasebot/5c6457d75a4d", Ref: "refs/rebasebot/sessions/5c6457d75a4d"},
+		NextActions: []Action{
+			{Command: "rebasebot report --state-dir " + cwd + "/.git/rebasebot/5c6457d75a4d", Description: "show the saved result again"},
+		},
+	}
+	out := render(r, TextOptions{Cwd: cwd, DestRef: "fork", Remote: "origin"})
+	if !strings.Contains(out, "\n    rebasebot publish --to origin/rebase-fork --state-dir .git/rebasebot/5c6457d75a4d\n") {
+		t.Fatalf("multi-session publish line missing --state-dir:\n%s", out)
+	}
+	r2 := &Report{
+		Command:     "sync",
+		Outcome:     NeedsResolver,
+		Reason:      "1 carry has unresolved conflicts",
+		NextActions: []Action{{Command: "rebasebot next", Description: "open 2a014867706d in a repair worktree"}},
+	}
+	out2 := render(r2, TextOptions{})
+	if !strings.Contains(out2, "(or add --edit to open in your editor)") || !strings.Contains(out2, "\n    rebasebot next\n") {
+		t.Fatalf("next action missing --edit hint or pure command:\n%s", out2)
+	}
+}
