@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,5 +196,91 @@ func TestStopAtKeepsUnsavedEditsElsewhere(t *testing.T) {
 	}
 	if f.read(filepath.Join(opened.Repair.Worktree, settings)) != lines("half done") {
 		t.Fatal("the unsaved edit was lost")
+	}
+}
+
+// stopFork has a repository check that records each run, and two clean
+// carries.
+func stopFork(t *testing.T) (r *repo, runs, one, two string) {
+	r = newRepo(t)
+	runs = filepath.Join(t.TempDir(), "runs")
+	r.commit("base", map[string]string{"x": lines("x"), ".rebasebot.yaml": policyYAML(fmt.Sprintf("git rev-parse HEAD >> %q", runs))})
+	r.git("branch", "upstream")
+	one = r.commit("Add one", map[string]string{"one": lines("one")})
+	two = r.commit("Add two", map[string]string{"two": lines("two")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"up": lines("up")})
+	r.git("checkout", "-q", "main")
+	return r, runs, one, two
+}
+
+// Repository checks never run on the provisional candidate of a stopped
+// replay, from continue or verify. They run once, against the finished
+// candidate, when the last stop is passed.
+func TestStopAtDefersRepositoryChecks(t *testing.T) {
+	r, runs, one, two := stopFork(t)
+	rep, code := r.json("replay", "--onto", "upstream", "--stop-at", "all")
+	if code != 2 || rep.Stop == nil || rep.Stop.At != one || rep.Repair == nil {
+		t.Fatalf("replay exit %d stop %+v", code, rep.Stop)
+	}
+	r.write(filepath.Join(rep.Repair.Worktree, "one"), lines("one", "more"))
+	rep, code = r.json("continue")
+	if code != 2 || rep.Stop == nil || rep.Stop.At != one || exists(runs) {
+		t.Fatalf("continue exit %d (%s) stop %+v, check ran %v", code, rep.Reason, rep.Stop, exists(runs))
+	}
+	if rep.Repair != nil {
+		args := []string{"accept"}
+		for _, c := range resultFor(t, rep, one).Checks {
+			if c.Open() {
+				args = append(args, "--flag", c.ID)
+			}
+		}
+		if out := r.cli(append(args, "--reason", "one needs more")...); len(args) == 1 || out.code != 2 {
+			t.Fatalf("%v exit %d\n%s", args, out.code, out.stderr)
+		}
+		rep, code = r.json("report")
+	}
+	if rep.Stop == nil || rep.Stop.At != two || rep.Repair != nil {
+		t.Fatalf("after the first stop: exit %d (%s) stop %+v repair %+v", code, rep.Reason, rep.Stop, rep.Repair)
+	}
+	if exists(runs) {
+		t.Fatalf("a repository check ran while the replay was stopped at %s", two[:12])
+	}
+	cs := repoChecks(rep)
+	if len(cs) != 1 || cs[0].Kind != "not-run" || !strings.Contains(cs[0].Evidence, "stopped for review (--stop-at all)") {
+		t.Fatalf("checks while stopped %+v", cs)
+	}
+	if v, code := r.json("verify"); code != 2 || v.Stop == nil || exists(runs) {
+		t.Fatalf("verify while stopped: exit %d (%s), check ran %v", code, v.Reason, exists(runs))
+	}
+
+	if opened, code := r.json("next"); code != 0 || opened.Repair == nil || opened.Repair.Carry != two {
+		t.Fatalf("next exit %d repair %+v", code, opened.Repair)
+	}
+	rep, code = r.json("continue")
+	if code != 0 || rep.Stop != nil || rep.Outcome != report.Ready {
+		t.Fatalf("after the last stop: exit %d (%s) stop %+v", code, rep.Reason, rep.Stop)
+	}
+	if got := r.read(runs); got != lines(rep.Head) {
+		t.Fatalf("check runs %q, want one on %s", got, rep.Head)
+	}
+	if cs := repoChecks(rep); len(cs) != 1 || cs[0].Kind != "passed" {
+		t.Fatalf("checks after the stop %+v", cs)
+	}
+}
+
+// Dropping the carry a replay stops at ends the stop, and the checks then
+// run on the candidate without it.
+func TestStopAtDropRunsChecksOnceFinished(t *testing.T) {
+	r, runs, _, two := stopFork(t)
+	if rep, code := r.json("replay", "--onto", "upstream", "--stop-at", two[:8]); code != 2 || rep.Stop == nil || rep.Stop.At != two {
+		t.Fatalf("replay exit %d stop %+v", code, rep.Stop)
+	}
+	rep, code := r.json("drop", two[:8], "--reason", "not needed")
+	if code != 0 || rep.Stop != nil || rep.Outcome != report.Ready {
+		t.Fatalf("drop exit %d (%s) stop %+v", code, rep.Reason, rep.Stop)
+	}
+	if got := r.read(runs); got != lines(rep.Head) {
+		t.Fatalf("check runs %q, want one on %s", got, rep.Head)
 	}
 }

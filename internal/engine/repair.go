@@ -1009,10 +1009,12 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if st.tree == rep.InitialTree && len(st.staged) == 0 && r.Stop != nil && r.Stop.At == rep.Carry && !needsWork(r.Results[i]) {
 		// Stepping past a carry kept as replayed records nothing.
 		res := r.Results[i]
+		if err := s.step(i); err != nil {
+			return nil, err
+		}
 		if err := s.close(); err != nil {
 			return nil, err
 		}
-		s.step(i)
 		r.NextActions = syncActions(r)
 		if err := save(s.g, r); err != nil {
 			return nil, err
@@ -1102,10 +1104,12 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 			report.Action{Command: "rebasebot drop --dry-run", Description: "preview removing this commit instead"})
 		return r, nil
 	}
+	if err := s.step(i); err != nil {
+		return nil, err
+	}
 	if err := s.close(); err != nil {
 		return nil, err
 	}
-	s.step(i)
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
@@ -1368,7 +1372,9 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err := replayAll(s.g, r, slices.Clone(r.Results)); err != nil {
 		return nil, err
 	}
-	s.step(i)
+	if err := s.step(i); err != nil {
+		return nil, err
+	}
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
@@ -1510,10 +1516,12 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 	r.Decide()
 	if rep := r.Repair; rep != nil {
 		if k := s.index(rep.Carry); k >= 0 && !needsWork(r.Results[k]) {
+			if err := s.step(k); err != nil {
+				return nil, err
+			}
 			if err := s.close(); err != nil {
 				return nil, err
 			}
-			s.step(k)
 		}
 	}
 	if err := save(s.g, r); err != nil {

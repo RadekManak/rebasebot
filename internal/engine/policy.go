@@ -85,6 +85,9 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	case r.Head == "":
 		return notRun(report.Fail, "there is no candidate head"), nil
 	}
+	if r.Stop != nil && r.Stop.At != "" {
+		return notRun(report.Fail, "the replay is stopped for review (--stop-at "+r.Stop.Arg()+"), so the candidate is provisional; they run once it passes the last stop"), nil
+	}
 	if n := incomplete(r); n > 0 {
 		return notRun(report.Fail, fmt.Sprintf("%d carries are unresolved or wait on unresolved carries, so the candidate is incomplete", n)), nil
 	}

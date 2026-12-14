@@ -119,11 +119,13 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 }
 
 // step moves the stop past result i once that carry is kept, resolved or
-// dropped, and reports where the replay stops next.
-func (s *session) step(i int) {
+// dropped, and reports where the replay stops next. Repository checks do
+// not run while the replay is stopped, so passing the last stop reruns
+// the final checks against the finished candidate.
+func (s *session) step(i int) error {
 	r := s.r
 	if r.Stop == nil || r.Stop.At != r.Results[i].Carry.SHA {
-		return
+		return nil
 	}
 	next := -1
 	if r.Stop.Mode != report.StopCarry {
@@ -132,11 +134,15 @@ func (s *session) step(i int) {
 	if next < 0 {
 		r.Summary = append(r.Summary, fmt.Sprintf("That was the last stop for --stop-at %s; the replay no longer stops.", r.Stop.Arg()))
 		r.Stop = nil
+		if err := verifyAll(s.g, r, slices.Clone(r.Results)); err != nil {
+			return err
+		}
 	} else {
 		r.Stop.At = r.Results[next].Carry.SHA
 	}
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
+	return nil
 }
 
 // stopLine describes where the replay is stopped.
