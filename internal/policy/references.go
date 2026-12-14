@@ -27,13 +27,19 @@ import (
 func References(command string) ([]string, error) {
 	var refs refScan
 	refs.code(command, 0)
+	if refs.moved && len(refs.paths) > 0 {
+		refs.fail("it changes directory, so %s may name other files", strings.Join(refs.paths, ", "))
+	}
 	return refs.paths, errors.Join(refs.errs...)
 }
 
 type refScan struct {
 	paths []string
 	errs  []error
+	moved bool
 }
+
+var riskyEnv = []string{"PATH", "BASH_ENV", "ENV"}
 
 func (s *refScan) fail(format string, a ...any) {
 	s.errs = append(s.errs, fmt.Errorf(format, a...))
@@ -51,30 +57,45 @@ func (s *refScan) code(src string, depth int) {
 		s.fail("cannot parse %q as POSIX sh: %v", src, err)
 		return
 	}
-	moved := false
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if st, ok := n.(*syntax.Stmt); ok {
-			if call, ok := st.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-				if w, ok := literal(call.Args[0]); ok && slices.Contains([]string{"cd", "pushd", "popd"}, w) {
-					moved = true
+			switch cmd := st.Cmd.(type) {
+			case *syntax.CallExpr:
+				for _, as := range cmd.Assigns {
+					if as.Name != nil && slices.Contains(riskyEnv, as.Name.Value) {
+						s.fail("setting %s can redirect what commands run", as.Name.Value)
+					}
 				}
-				s.call(call.Args, st.Redirs, depth)
+				if len(cmd.Args) > 0 {
+					s.call(cmd.Args, st.Redirs, depth)
+				}
+			case *syntax.DeclClause:
+				for _, as := range cmd.Args {
+					if as.Name != nil && slices.Contains(riskyEnv, as.Name.Value) {
+						s.fail("setting %s can redirect what commands run", as.Name.Value)
+					}
+				}
 			}
 		}
 		return true
 	})
-	if moved && len(s.paths) > 0 {
-		s.fail("it changes directory, so %s may name other files", strings.Join(s.paths, ", "))
-	}
 }
 
 func (s *refScan) add(word string) {
 	if strings.HasPrefix(word, "/") {
 		return
 	}
-	p := path.Clean(word)
-	if p == ".." || strings.HasPrefix(p, "../") {
+	p := word
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
+	}
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") {
 		return
+	}
+	// Only clean paths without ".." so Resolve walks symlinks before
+	// stepping up, matching the kernel.
+	if !strings.Contains(p, "..") {
+		p = path.Clean(p)
 	}
 	if !slices.Contains(s.paths, p) {
 		s.paths = append(s.paths, p)
@@ -94,6 +115,8 @@ var wrappers = map[string]struct {
 	"builtin": {},
 	"nohup":   {},
 	"nice":    {opts: []string{"-n="}},
+	"setsid":  {opts: []string{"-c", "--ctty", "-f", "--fork", "-w", "--wait"}},
+	"stdbuf":  {opts: []string{"-i=", "--input=", "-o=", "--output=", "-e=", "--error="}},
 	"time":    {opts: []string{"-p"}},
 	"xargs":   {},
 	"timeout": {opts: []string{"--foreground", "--preserve-status", "-v", "--verbose", "-s=", "--signal=", "-k=", "--kill-after="}, operands: 1},
@@ -134,6 +157,11 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			}
 			switch {
 			case name == "env" && !strings.HasPrefix(words[i], "-"):
+				if k, _, ok := strings.Cut(words[i], "="); ok && slices.Contains(riskyEnv, k) {
+					s.fail("setting %s can redirect what commands run", k)
+					return
+				}
+			case name == "stdbuf" && len(words[i]) > 2 && words[i][0] == '-' && strings.ContainsRune("ioe", rune(words[i][1])):
 			case slices.Contains(w.opts, words[i]):
 			case slices.Contains(w.opts, words[i]+"="):
 				i++
@@ -155,6 +183,13 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 		return
 	}
 	cmd, rest := words[i], i+1
+	if slices.Contains([]string{"cd", "pushd", "popd"}, cmd) {
+		s.moved = true
+	}
+	if cmd == "export" || cmd == "readonly" {
+		s.checkExport(cmd, args[rest:], words[rest:], known[rest:])
+		return
+	}
 	if strings.Contains(cmd, "/") {
 		s.add(cmd)
 	}
@@ -226,6 +261,35 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			return
 		}
 		s.script(args, words, known, rest, redirs, cmd)
+	}
+}
+
+// checkExport refuses export/readonly assignments to variables that can
+// redirect command execution, while allowing harmless assignments such as
+// export FOO="$BAR".
+func (s *refScan) checkExport(cmd string, args []*syntax.Word, words []string, known []bool) {
+	for j, a := range args {
+		if known[j] {
+			if words[j] == "-p" || words[j] == "--" {
+				continue
+			}
+			k, _, _ := strings.Cut(words[j], "=")
+			if slices.Contains(riskyEnv, k) {
+				s.fail("setting %s can redirect what commands run", k)
+			}
+			continue
+		}
+		if len(a.Parts) > 0 {
+			if lit, ok := a.Parts[0].(*syntax.Lit); ok {
+				if k, _, hasEq := strings.Cut(lit.Value, "="); hasEq {
+					if slices.Contains(riskyEnv, k) {
+						s.fail("setting %s can redirect what commands run", k)
+					}
+					continue
+				}
+			}
+		}
+		s.fail("%s is given %s, which is not a fixed variable name", cmd, source(a))
 	}
 }
 

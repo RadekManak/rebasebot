@@ -586,3 +586,38 @@ func TestVerifyRefusesAChangedSavedPolicy(t *testing.T) {
 		}
 	}
 }
+
+// Replacing a directory before ".." with a symlink changes what
+// ./tools/../verify.sh runs; Resolve must see the uncleaned path.
+func TestDotDotThroughReplacedDirectoryIsBlocked(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	r := newRepo(t)
+	r.commit("base", map[string]string{
+		"tools/keep":      "ok\n",
+		"verify.sh":       "#!/bin/sh\nexit 0\n",
+		".rebasebot.yaml": policyYAML("sh ./tools/../verify.sh"),
+	})
+	r.git("branch", "upstream")
+	r.commit("carry", map[string]string{"fork.txt": "fork\n"})
+	r.git("checkout", "-q", "upstream")
+	if err := os.RemoveAll(filepath.Join(r.dir, "tools")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.dir, "evil", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.write(filepath.Join(r.dir, "evil", "verify.sh"), "#!/bin/sh\ntouch "+marker+"\nexit 0\n")
+	if err := os.Symlink("evil/deep", filepath.Join(r.dir, "tools")); err != nil {
+		t.Fatal(err)
+	}
+	r.git("add", "-A")
+	r.git("commit", "-m", "replace tools dir with symlink")
+	r.git("checkout", "-q", "main")
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	cs := repoChecks(rep)
+	if code != 3 || exists(marker) || len(cs) != 1 || cs[0].Kind != "blocked" {
+		t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), cs)
+	}
+}
