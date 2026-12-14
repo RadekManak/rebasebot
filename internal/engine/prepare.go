@@ -228,6 +228,14 @@ func refreshOnly(g git.Repo, r *report.Report) (*report.Report, error) {
 		return nil, err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
+	// A retry keeps the decisions saved for the same inputs.
+	old, err := savedSession(r.Session.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
+		r.Decisions = old.Decisions
+	}
 	r.Head = r.Inputs.DestTip
 	cmds := []policy.NamedCommand{{Name: policy.Refresh, Command: *r.Inputs.Policy.Refresh}}
 	if err := runPreparation(g, r, cmds, r.Head); err != nil {

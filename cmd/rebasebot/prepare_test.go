@@ -319,6 +319,33 @@ func refreshPolicy(run string) string {
 	return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
 }
 
+// A retried refresh keeps the decisions saved for the same inputs, and
+// refuses to overwrite a session it cannot read.
+func TestRefreshRetryKeepsItsSession(t *testing.T) {
+	isolate(t)
+	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt && echo stray > stray.txt"))
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	bad := failing(rep)
+	if code == 0 || rep.Outcome != report.VerificationFailed || len(bad) != 1 || bad[0].Path != "stray.txt" {
+		t.Fatalf("exit %d outcome %s findings %+v", code, rep.Outcome, bad)
+	}
+	acc, _ := r.json("accept", "--flag", bad[0].ID, "--reason", "the refresh writes stray.txt on purpose")
+	if acc.Outcome != report.Ready || len(acc.Decisions) != 1 {
+		t.Fatalf("accept: outcome %s decisions %+v", acc.Outcome, acc.Decisions)
+	}
+	again, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || again.Outcome != report.Ready || len(again.Decisions) != 1 || again.Head != rep.Head {
+		t.Fatalf("retry: exit %d outcome %s decisions %+v", code, again.Outcome, again.Decisions)
+	}
+
+	record := filepath.Join(again.Session.Dir, "report.json")
+	os.WriteFile(record, []byte("{"), 0o644)
+	res := r.cli("sync", "--onto", "upstream", "--no-publish")
+	if b, _ := os.ReadFile(record); res.code == 0 || !strings.Contains(res.stderr, "move it aside first") || string(b) != "{" {
+		t.Fatalf("damaged session: exit %d record %q\n%s", res.code, b, res.stderr)
+	}
+}
+
 // A refresh that fails on an up-to-date destination has no prepared tree;
 // the text heads its findings without one.
 func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {

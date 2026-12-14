@@ -442,10 +442,12 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	var prev []report.Result
-	if old, err := read(r.Session.Dir); err == nil {
+	old, err := savedSession(r.Session.Dir)
+	if err != nil {
+		return err
+	}
+	if old != nil {
 		r.Decisions, r.Repair, prev = old.Decisions, old.Repair, old.Results
-	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
-		return fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To start this session again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
 	}
 	if len(excluded) > 0 {
 		who, err := actor(g)
@@ -470,6 +472,20 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 		return nil
 	}
 	return replayAll(g, r, prev)
+}
+
+// savedSession reads the session saved in dir, or returns nil when there
+// is none. A directory it cannot read is refused rather than overwritten,
+// since it may hold decisions.
+func savedSession(dir string) (*report.Report, error) {
+	old, err := read(dir)
+	if err == nil {
+		return old, nil
+	}
+	if _, serr := os.Stat(dir); serr == nil {
+		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To start this session again, move it aside first: mv %s %s.damaged", err, quote(dir), quote(dir))
+	}
+	return nil, nil
 }
 
 // replayAll applies the saved decisions, prepares the candidate and moves
