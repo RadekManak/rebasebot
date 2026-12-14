@@ -63,7 +63,8 @@ type Request struct {
 	Body               string
 }
 
-// Server is the fake. Set its fields before the first request.
+// Server is the fake. Change its fields through Set: requests from
+// another process give the race detector no ordering of their own.
 type Server struct {
 	*httptest.Server
 	// Host is the web host PR URLs name.
@@ -98,6 +99,13 @@ func New(host string, tokens ...string) *Server {
 	s := &Server{Host: host, Tokens: tokens, PerPage: 100}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
+}
+
+// Set changes the fake's fields while it serves.
+func (s *Server) Set(f func(*Server)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f(s)
 }
 
 // PRs returns a copy of every PR.
