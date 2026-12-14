@@ -53,7 +53,7 @@ func newPrinter(w io.Writer, r *Report, o TextOptions) *printer {
 // commitsOf lists the commit and tree names a report mentions, so prose
 // can shorten them without touching other hex, such as session IDs.
 func commitsOf(r *Report) []string {
-	xs := []string{r.Head, r.FinalTree, r.SyncMerge, r.RegenCommit, r.RefreshCommit,
+	xs := []string{r.Head, r.FinalTree, r.SyncMerge, r.StepsCommit, r.RegenCommit, r.RefreshCommit,
 		r.Inputs.DestTip, r.Inputs.Onto, r.Plan.SourceOld, r.Plan.SourceNew, r.Plan.DestTip, r.Plan.PreviousSync, r.Plan.LandingMerge}
 	for _, c := range r.Plan.Carries {
 		xs = append(xs, c.SHA)

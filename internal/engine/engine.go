@@ -78,11 +78,13 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	}
 	r.Inputs.ForceRebase = o.Force
 	if o.Publish != nil && o.Publish.DryRun {
-		restore, err := keepRefs(g, "refs/rebasebot/sessions/")
-		if err != nil {
-			return nil, err
+		for _, prefix := range []string{"refs/rebasebot/sessions/", "refs/rebasebot/steps/"} {
+			restore, err := keepRefs(g, prefix)
+			if err != nil {
+				return nil, err
+			}
+			defer restore()
 		}
-		defer restore()
 	}
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
 		// Only refresh can find work on a destination that already
@@ -606,7 +608,17 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			dropStaging(g, r)
 		}
 	}()
+	// A carry that leads its commit after the carries before it in its
+	// group were dropped is not folded into anything.
+	for i := range results {
+		if op := results[i].ArrangeOp; results[i].SquashedInto == "" && (op == report.ArrangeSquash || op == report.ArrangeFixup) {
+			results[i].ArrangeOp = ""
+		}
+	}
 	r.Results, r.SyncMerge, r.Head = results, merge, head
+	if r.StepsCommit, err = writeSteps(g, r); err != nil {
+		return err
+	}
 	// A new candidate is prepared afresh.
 	r.Preparation, r.RegenCommit, r.RefreshCommit = nil, "", ""
 	if r.FinalTree, err = g.Tree(head); err != nil {
@@ -803,6 +815,9 @@ func squashedChecks(g git.Repo, v *verify.Verifier, r *report.Report, ks []int, 
 	case tree != last.FinalTree:
 		c.Result, c.Evidence = report.Fail, fmt.Sprintf("commit %s has tree %s, but %s replayed to %s; its carries' checks do not cover it", short(commit), short(tree), short(last.Carry.SHA), short(last.FinalTree))
 	}
+	if gap := foldGap(r, ks); c.Result == report.Pass && gap != "" {
+		c.Result, c.Evidence = report.Fail, fmt.Sprintf("commit %s folds %s; its carries' checks do not cover the gap", short(commit), gap)
+	}
 	// A pending carry's markers fail its own check; the commit that
 	// holds it would only repeat them.
 	if slices.ContainsFunc(ks, func(k int) bool { return r.Results[k].Outcome == report.Pending }) {
@@ -816,6 +831,19 @@ func squashedChecks(g git.Repo, v *verify.Verifier, r *report.Report, ks []int, 
 		ms[i].Kind = checkSquashed
 	}
 	return append([]report.Check{c}, ms...), nil
+}
+
+// foldGap describes the first pair of adjacent folded carries ks where
+// the later one did not replay onto the earlier one's result, or is
+// empty when each replayed onto the one before.
+func foldGap(r *report.Report, ks []int) string {
+	for j := 0; j+1 < len(ks); j++ {
+		a, b := r.Results[ks[j]], r.Results[ks[j+1]]
+		if b.ParentTree != a.FinalTree {
+			return fmt.Sprintf("%s, which replayed onto %s, after %s, which replayed to %s", short(b.Carry.SHA), short(b.ParentTree), short(a.Carry.SHA), short(a.FinalTree))
+		}
+	}
+	return ""
 }
 
 // finalChecks checks the final, prepared tree against upstream and the

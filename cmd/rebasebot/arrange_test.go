@@ -230,10 +230,13 @@ func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
 	f := newTidyFork(t)
 	rep, _ := f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	saved := savedFile(f.repo, rep)
-	for _, field := range []string{"arrangement", "squashed_into", "arrange_op", "reworded_subject"} {
+	for _, field := range []string{"arrangement", "squashed_into", "arrange_op", "reworded_subject", "steps_commit"} {
 		if strings.Contains(saved, field) {
 			t.Fatalf("an unarranged session has %q", field)
 		}
+	}
+	if refs := f.git("for-each-ref", "refs/rebasebot/steps/"); refs != "" {
+		t.Fatalf("an unarranged session pins steps: %s", refs)
 	}
 	plan := f.cli("arrange", "--print").stdout
 	if _, code := f.arrangeFile(plan); code != 0 || savedFile(f.repo, rep) != saved {
@@ -566,4 +569,51 @@ func TestArrangeInTheEditor(t *testing.T) {
 		t.Fatalf("the saved todo %s lacks the edit", kept)
 	}
 	os.Remove(kept)
+}
+
+// The trees between folded carries belong to no commit on the branch.
+// Publishing pins them, so a fresh clone that resumes the PR can verify
+// it and repair a folded carry, and garbage collection keeps them.
+func TestArrangeFoldedStepsSurviveResumeAndGC(t *testing.T) {
+	f := newTidyFork(t)
+	p := attachBareRemote(t, f.repo)
+	f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
+	rep, _ := f.arrangeFile(f.todo())
+	if rep.StepsCommit == "" || f.git("rev-parse", "refs/rebasebot/steps/"+rep.Session.ID) != rep.StepsCommit {
+		t.Fatalf("steps commit %q is not pinned", rep.StepsCommit)
+	}
+	if pub, code := f.json("publish", "--to", "origin/rebase-main"); code != 0 {
+		t.Fatalf("publish exit %d (%s)", code, pub.Reason)
+	}
+
+	c := p.clone()
+	res, code := c.json("resume", p.url)
+	if code != 0 || res.StepsCommit != rep.StepsCommit || c.git("rev-parse", "refs/rebasebot/steps/"+res.Session.ID) != rep.StepsCommit {
+		t.Fatalf("resume exit %d (%s) steps %q", code, res.Reason, res.StepsCommit)
+	}
+	gc := func() {
+		c.git("reflog", "expire", "--expire=now", "--all")
+		c.git("gc", "-q", "--prune=now")
+	}
+	gc()
+	if v, code := c.json("verify"); code != 0 || v.Outcome != report.Ready {
+		t.Fatalf("verify after resume: exit %d (%s)", code, v.Reason)
+	}
+	opened, code := c.json("edit", f.a2)
+	if code != 0 || opened.Repair == nil || c.git("-C", opened.Repair.Worktree, "rev-parse", "HEAD^{tree}") != resultFor(t, res, f.a2).ParentTree {
+		t.Fatalf("edit the folded carry: exit %d (%s)", code, opened.Reason)
+	}
+	if done, code := c.json("continue", "--allow-unchanged"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	gc()
+	if v, code := c.json("verify"); code != 0 || v.Outcome != report.Ready {
+		t.Fatalf("verify after gc: exit %d (%s)", code, v.Reason)
+	}
+
+	// Undoing the arrangement unpins the steps.
+	reset, _ := f.json("arrange", "--reset")
+	if reset.StepsCommit != "" || f.git("for-each-ref", "refs/rebasebot/steps/") != "" {
+		t.Fatalf("steps after reset: %q", reset.StepsCommit)
+	}
 }

@@ -82,6 +82,21 @@ func TestParseTodoFailsClosed(t *testing.T) {
 	}
 }
 
+// A drop line gets the drop command for its carry, or a placeholder.
+func TestParseTodoPointsADropAtDrop(t *testing.T) {
+	for todo, want := range map[string]string{
+		"drop aaaa1111\n":       `rebasebot drop aaaa1111 --reason "explain why"`,
+		"d 'aaaa1111 x'\n":      `rebasebot drop ''\''aaaa1111' --reason "explain why"`,
+		"pick aaaa1111\ndrop\n": `rebasebot drop <sha> --reason "explain why"`,
+	} {
+		_, err := parseTodo(todoReport(), todo)
+		var amb *AmbiguousError
+		if !errors.As(err, &amb) || amb.Choices[0].Command != want {
+			t.Errorf("todo %q: got %v, want %s", todo, err, want)
+		}
+	}
+}
+
 // A carry dropped in the session is left out of the todo and refused in
 // it, with the command that restores it.
 func TestParseTodoRefusesADroppedCarry(t *testing.T) {
@@ -130,4 +145,20 @@ func shas(cs []report.Carry) []string {
 		out = append(out, c.SHA)
 	}
 	return out
+}
+
+// Folded carries must chain: each replays onto the result of the one
+// before it in the commit.
+func TestFoldGap(t *testing.T) {
+	r := &report.Report{Results: []report.Result{
+		{Carry: report.CarryRef{SHA: "aaaa111111111111"}, ParentTree: "t0", FinalTree: "t1"},
+		{Carry: report.CarryRef{SHA: "aaaa222222222222"}, ParentTree: "t1", FinalTree: "t2"},
+		{Carry: report.CarryRef{SHA: "bbbb333333333333"}, ParentTree: "t9", FinalTree: "t3"},
+	}}
+	if gap := foldGap(r, []int{0, 1}); gap != "" {
+		t.Fatalf("a chain has a gap: %s", gap)
+	}
+	if gap := foldGap(r, []int{0, 1, 2}); gap != "bbbb33333333, which replayed onto t9, after aaaa22222222, which replayed to t2" {
+		t.Fatalf("gap %q", gap)
+	}
 }

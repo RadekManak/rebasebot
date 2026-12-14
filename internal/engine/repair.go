@@ -358,11 +358,8 @@ func (s *session) base(i int) (string, error) {
 	if err != nil || tree == res.ParentTree {
 		return start, err
 	}
-	c := r.Inputs.Committer
-	env := []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
-		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
 	msg := fmt.Sprintf("rebasebot base of %s\n\nThe tree %s replays onto. An arrangement folds the carries before it into %s.\n", short(res.Carry.SHA), short(res.ParentTree), short(start))
-	out, err := s.g.RunEnv(env, []byte(msg), []string{"commit-tree", res.ParentTree, "-p", start})
+	out, err := s.g.RunEnv(committerEnv(r), []byte(msg), []string{"commit-tree", res.ParentTree, "-p", start})
 	if err != nil {
 		return "", err
 	}

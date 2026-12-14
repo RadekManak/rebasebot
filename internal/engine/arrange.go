@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -114,6 +115,48 @@ func kept(r *report.Report, grp []int) []int {
 		}
 	}
 	return out
+}
+
+// writeSteps writes the steps commit: one tree whose entries, named by
+// object ID, are the parent and result trees of every carry folded with
+// others into one commit. The commit is the same for the same trees, and
+// there is none when nothing is folded.
+func writeSteps(g git.Repo, r *report.Report) (string, error) {
+	var trees []string
+	for _, grp := range groupsOf(r) {
+		if ks := kept(r, grp); len(ks) > 1 {
+			for _, k := range ks {
+				trees = append(trees, r.Results[k].ParentTree, r.Results[k].FinalTree)
+			}
+		}
+	}
+	trees = slices.DeleteFunc(trees, func(t string) bool { return t == "" })
+	if len(trees) == 0 {
+		return "", nil
+	}
+	slices.Sort(trees)
+	var b strings.Builder
+	for _, t := range slices.Compact(trees) {
+		fmt.Fprintf(&b, "040000 tree %s\t%s\n", t, t)
+	}
+	tree, err := g.Run([]byte(b.String()), []string{"mktree"})
+	if err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("rebasebot steps of session %s\n\nThe trees between the carries an arrangement folds into one commit.\n", r.Session.ID)
+	out, err := g.RunEnv(committerEnv(r), []byte(msg), []string{"commit-tree", strings.TrimSpace(string(tree))})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// committerEnv pins a written commit's author and committer to the
+// session's committer, so the same content is the same commit.
+func committerEnv(r *report.Report) []string {
+	c := r.Inputs.Committer
+	return []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
+		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
 }
 
 // ArrangeOptions are the choices of arrange.
@@ -247,8 +290,12 @@ func parseTodo(r *report.Report, todo string) ([]report.ArrangeEntry, error) {
 			"squash": report.ArrangeSquash, "s": report.ArrangeSquash, "fixup": report.ArrangeFixup, "f": report.ArrangeFixup}[f[0]]
 		switch {
 		case f[0] == "drop" || f[0] == "d":
+			sha := "<sha>"
+			if len(f) > 1 {
+				sha = quote(f[1])
+			}
 			return nil, &AmbiguousError{Msg: fmt.Sprintf("todo line %d: arrange never drops a carry; record why with rebasebot drop instead; nothing changed", n),
-				Choices: []report.Action{{Command: "rebasebot drop " + strings.Join(f[1:min(2, len(f))], "") + ` --reason "explain why"`, Description: "omit the carry from this sync with a reason the session keeps, then arrange the rest"}}}
+				Choices: []report.Action{{Command: "rebasebot drop " + sha + ` --reason "explain why"`, Description: "omit the carry from this sync with a reason the session keeps, then arrange the rest"}}}
 		case op == "":
 			return nil, fail(n, "unknown action %q; use pick, reword, squash or fixup", f[0])
 		case len(f) < 2:

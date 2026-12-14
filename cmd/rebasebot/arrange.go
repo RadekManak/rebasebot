@@ -113,7 +113,7 @@ func arrangeInEditor(dir string, f arrangeFlags, stdout, stderr io.Writer) (*rep
 	if err != nil {
 		var amb *engine.AmbiguousError
 		if errors.As(err, &amb) {
-			amb.Choices = append(amb.Choices, report.Action{Command: "rebasebot arrange --file " + path, Description: "fix the todo you saved and apply it"})
+			amb.Choices = append(amb.Choices, report.Action{Command: "rebasebot arrange --file " + shellQuote(path), Description: "fix the todo you saved and apply it"})
 		}
 		return nil, err
 	}
@@ -130,4 +130,15 @@ func hasActions(todo string) bool {
 		}
 	}
 	return false
+}
+
+// shellQuote makes s one shell word, so a printed command with a path
+// that holds spaces runs as shown.
+func shellQuote(s string) string {
+	if s != "" && strings.IndexFunc(s, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_./:@%+=,", c))
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

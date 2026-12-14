@@ -126,6 +126,9 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	for _, c := range m.Saved {
 		need = append(need, c)
 	}
+	if r.StepsCommit != "" {
+		need = append(need, r.StepsCommit)
+	}
 	for _, sha := range need {
 		if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
 			return nil, fmt.Errorf("the published session of PR #%d names commit %s, which the fetched inputs do not contain; nothing resumed", pr.Number, short(sha))
@@ -162,7 +165,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 			if err := replayAll(g, r, r.Results); err != nil {
 				return nil, err
 			}
-		} else if _, err := g.Run(nil, []string{"update-ref", r.Session.Ref, r.Head}); err != nil {
+		} else if err := promote(g, r); err != nil {
 			return nil, err
 		}
 		if kept > 0 {
@@ -173,7 +176,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		}
 	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
 		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To resume again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
-	} else if _, err := g.Run(nil, []string{"update-ref", r.Session.Ref, r.Head}); err != nil {
+	} else if err := promote(g, r); err != nil {
 		return nil, err
 	}
 	if o.Onto != "" {

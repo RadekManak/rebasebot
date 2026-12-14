@@ -441,6 +441,9 @@ type Report struct {
 	SyncMerge string   `json:"sync_merge,omitempty"`
 	Head      string   `json:"head"`
 	FinalTree string   `json:"final_tree"`
+	// StepsCommit holds the trees between carries that an arrangement
+	// folds into one commit, which no commit on the branch holds.
+	StepsCommit string `json:"steps_commit,omitempty"`
 	// RegenCommit and RefreshCommit are the trailing preparation commits,
 	// and Preparation records how each command ran or why it did not.
 	RegenCommit   string      `json:"regen_commit,omitempty"`

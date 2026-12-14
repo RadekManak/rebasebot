@@ -157,13 +157,25 @@ func holdCandidate(g git.Repo, r *report.Report, head string) error {
 	return err
 }
 
-// promote moves the session ref to the verified head and deletes the
-// staging ref, in one transaction.
+// stepsRef keeps the session's steps commit, so garbage collection
+// keeps the trees between folded carries.
+func stepsRef(r *report.Report) string {
+	return "refs/rebasebot/steps/" + r.Session.ID
+}
+
+// promote moves the session ref to the verified head, points the steps
+// ref at the steps commit or deletes it when there is none, and deletes
+// the staging ref, in one transaction.
 func promote(g git.Repo, r *report.Report) error {
 	if r.Session == nil || r.Session.Ref == "" || r.Head == "" {
 		return nil
 	}
 	updates := fmt.Sprintf("update %s %s\ndelete %s\n", r.Session.Ref, r.Head, stagingRef(r))
+	if r.StepsCommit != "" {
+		updates += fmt.Sprintf("update %s %s\n", stepsRef(r), r.StepsCommit)
+	} else {
+		updates += fmt.Sprintf("delete %s\n", stepsRef(r))
+	}
 	_, err := g.Run([]byte(updates), []string{"update-ref", "--no-deref", "--stdin"})
 	return err
 }

@@ -254,6 +254,12 @@ func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, 
 	m.Inputs[pre+"inputs/onto"] = r.Inputs.Onto
 	m.Inputs[pre+"heads/"+r.Head] = r.Head
 	m.Inputs[pre+"heads/"+head] = head
+	if r.StepsCommit != "" {
+		if _, err := g.Commit(r.StepsCommit); err != nil {
+			return nil, "", fmt.Errorf("the session keeps the trees between its folded carries in %s, which is gone; rerun rebasebot arrange or verify from a checkout that has it: %w", short(r.StepsCommit), err)
+		}
+		m.Inputs[pre+"inputs/steps"] = r.StepsCommit
+	}
 	for _, d := range r.Decisions {
 		if d.Saved == "" {
 			continue
