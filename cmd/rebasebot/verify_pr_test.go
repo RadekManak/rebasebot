@@ -180,7 +180,8 @@ func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
 		t.Fatal("verify --pr changed the local session")
 	}
 	if text := d.cli("verify", "--pr", f.url); text.code != 0 || !strings.Contains(text.stdout, "Verified PR #1 ("+f.url+"), revision 2") ||
-		!strings.Contains(text.stdout, "already says this") {
+		!strings.Contains(text.stdout, "Verified published session ") || strings.Contains(text.stdout, "Verified saved session") ||
+		strings.Contains(text.stdout, "Saved head ") || !strings.Contains(text.stdout, "already says this") {
 		t.Fatalf("verify --pr text: exit %d\n%s%s", text.code, text.stdout, text.stderr)
 	}
 }
@@ -314,8 +315,9 @@ func TestPRPlumbingOpensThePRForAPushedSession(t *testing.T) {
 	resolution := f.bare("rev-parse", review)
 	f.bare("update-ref", "-d", review)
 	before = f.remoteState()
+	localBefore := localState(b)
 	reason, actions = failure(t, b.cli("pr", "--json"))
-	if !strings.Contains(reason, "review refs") || !hasAction(actions, "rebasebot push --to origin/rebase-main") || f.remoteState() != before {
+	if !strings.Contains(reason, "review refs") || !hasAction(actions, "rebasebot push --to origin/rebase-main") || f.remoteState() != before || localState(b) != localBefore {
 		t.Fatalf("pr without the review ref: %s %v", reason, actions)
 	}
 	if rep, code := b.json("push"); code != 0 || rep.Publish.Action != "unchanged" || f.bare("rev-parse", review) != resolution {

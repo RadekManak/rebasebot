@@ -59,10 +59,15 @@ func (p *printer) sync() {
 		switch r.Command {
 		case "verify":
 			if r.Session != nil {
+				verifiedPR := r.Publish != nil && r.Publish.Action == "verified"
+				label := "Verified saved session " + r.Session.ID
+				if verifiedPR {
+					label = "Verified published session " + r.Session.ID
+				}
 				if len(r.Inputs.Policy.Verify) == 0 {
-					p.line("Verified saved session %s (built-in checks only; no repository verify commands configured).", r.Session.ID)
+					p.line("%s (built-in checks only; no repository verify commands configured).", label)
 				} else {
-					p.line("Verified saved session %s.", r.Session.ID)
+					p.line("%s.", label)
 				}
 			}
 		case "report":
@@ -115,7 +120,7 @@ func (p *printer) sync() {
 	default:
 		p.line("%s Nothing pushed.", repositoryLine(r))
 	}
-	if r.Session != nil && r.Head != "" && !p.pending() {
+	if r.Session != nil && r.Head != "" && !p.pending() && !(r.Publish != nil && r.Publish.Action == "verified") {
 		p.line("Saved head %s at %s.", abbrev(r.Head), r.Session.Ref)
 	}
 	if r.Publish != nil {

@@ -34,7 +34,7 @@ func scopeActionList(r *report.Report, actions []report.Action) {
 		}
 		verb, _, _ := strings.Cut(rest, " ")
 		switch verb {
-		case "status", "next", "edit", "show", "continue", "drop", "accept", "arrange", "report", "verify", "publish", "push":
+		case "status", "next", "edit", "show", "continue", "drop", "accept", "arrange", "report", "verify", "publish", "push", "pr":
 			actions[i].Command += " --state-dir " + quote(r.Session.Dir)
 		}
 	}

@@ -831,18 +831,18 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = rev, mc, head, head, id, content
 		pub.Unmapped = nil
 	}
-	if !o.DryRun {
-		r.Publication, r.Published = pub, true
-		if err := save(g, r); err != nil {
-			return err
-		}
-	}
 	// The review refs follow the branch: a rerun after a partial push
 	// rebuilds them, and refs for carries no longer reviewed go.
 	rvUpdates, rvSpecs := reviewUpdates(refs, pub.Base, rv)
 	if o.PROnly && len(rvSpecs) > 0 {
 		return &AmbiguousError{Msg: fmt.Sprintf("the review refs under %s on %s do not match this session, so the PR would link resolutions that are not there; rebasebot pr pushes nothing", reviewPrefix(pub.Base), pub.Remote),
 			Choices: pushChoices(pub)}
+	}
+	if !o.DryRun {
+		r.Publication, r.Published = pub, true
+		if err := save(g, r); err != nil {
+			return err
+		}
 	}
 	res.Pushed = append(res.Pushed, rvUpdates...)
 	if !o.DryRun && len(rvSpecs) > 0 {
