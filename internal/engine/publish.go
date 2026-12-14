@@ -244,7 +244,7 @@ func published(r *report.Report) *report.Report {
 // buildManifest describes what publishing r at head would record. Its
 // content hash leaves out the revision, so an unchanged session
 // publishes nothing new.
-func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, head string) (*manifest, string, error) {
+func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, head string, pushed map[string]string) (*manifest, string, error) {
 	id := r.Session.ID
 	m := &manifest{Version: manifestVersion, SyncID: id, Repo: repo, Branch: pub.Branch, Base: pub.Base, Shape: pub.Shape,
 		PublishedHead: head, Inputs: map[string]string{}, Mapping: []mapping{}, Session: published(r)}
@@ -268,7 +268,7 @@ func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, 
 		m.Inputs[pre+"inputs/saved/"+c] = c
 	}
 	for _, res := range r.Results {
-		m.Mapping = append(m.Mapping, mapping{Original: res.Carry.SHA, Replayed: res.ReplayedSHA, Outcome: res.Outcome})
+		m.Mapping = append(m.Mapping, mapping{Original: res.Carry.SHA, Replayed: pushedSHA(pushed, res.ReplayedSHA), Outcome: res.Outcome})
 	}
 	return m, contentHash(r, pub, repo), nil
 }
@@ -327,9 +327,11 @@ func contentOf(g git.Repo, sha string) string {
 }
 
 // linear rewrites the replayed carries straight onto upstream, without
-// the synthetic merge. The trees are the same.
-func linear(g git.Repo, r *report.Report) (string, error) {
+// the synthetic merge. The trees are the same. It returns the new head
+// and each replayed commit's linear counterpart.
+func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 	prev := r.Inputs.Onto
+	pushed := map[string]string{}
 	c := r.Inputs.Committer
 	for _, res := range r.Results {
 		if res.ReplayedSHA == "" {
@@ -337,7 +339,7 @@ func linear(g git.Repo, r *report.Report) (string, error) {
 		}
 		raw, err := g.Run(nil, []string{"cat-file", "commit", res.ReplayedSHA})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		head, msg, _ := strings.Cut(string(raw), "\n\n")
 		var env []string
@@ -351,18 +353,29 @@ func linear(g git.Repo, r *report.Report) (string, error) {
 		env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
 		out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", res.FinalTree, "-p", prev})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		prev = strings.TrimSpace(string(out))
+		pushed[res.ReplayedSHA] = prev
 	}
-	return prev, nil
+	return prev, pushed, nil
+}
+
+// pushedSHA is the commit the branch carries for a replayed commit: the
+// replayed commit itself, or its linear counterpart.
+func pushedSHA(pushed map[string]string, replayed string) string {
+	if sha, ok := pushed[replayed]; ok {
+		return sha
+	}
+	return replayed
 }
 
 // writeNotes adds a review note to each replayed commit, and to the
 // original of each dropped carry, on top of the remote's notes. It
 // returns the new notes commit.
-func writeNotes(g git.Repo, r *report.Report, from string, rev int) (string, error) {
+func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from string, rev int) (string, error) {
 	tmp := "refs/notes/rebasebot-publish/" + r.Session.ID
+	defer g.Run(nil, []string{"update-ref", "-d", tmp})
 	var s bytes.Buffer
 	c := r.Inputs.Committer
 	msg := fmt.Sprintf("rebasebot review notes for session %s revision %d\n", r.Session.ID, rev)
@@ -372,7 +385,7 @@ func writeNotes(g git.Repo, r *report.Report, from string, rev int) (string, err
 	}
 	n := 0
 	for _, res := range r.Results {
-		obj := res.ReplayedSHA
+		obj := pushedSHA(pushed, res.ReplayedSHA)
 		if res.Outcome == report.Dropped || obj == "" {
 			obj = res.Carry.SHA
 		}
@@ -387,12 +400,7 @@ func writeNotes(g git.Repo, r *report.Report, from string, rev int) (string, err
 	if _, err := g.Run(s.Bytes(), []string{"fast-import", "--quiet", "--done", "--force"}); err != nil {
 		return "", err
 	}
-	sha, err := g.Commit(tmp)
-	if err != nil {
-		return "", err
-	}
-	g.Run(nil, []string{"update-ref", "-d", tmp})
-	return sha, nil
+	return g.Commit(tmp)
 }
 
 // noteText is the review note for one carry: its outcome, conflicts,
@@ -587,13 +595,14 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 
 	head := r.Head
+	var pushed map[string]string
 	if pub.Shape == report.ShapeLinear {
-		if head, err = linear(g, r); err != nil {
+		if head, pushed, err = linear(g, r); err != nil {
 			return err
 		}
 	}
 	res.Head = head
-	m, content, err := buildManifest(g, r, pub, repo, head)
+	m, content, err := buildManifest(g, r, pub, repo, head, pushed)
 	if err != nil {
 		return err
 	}
@@ -668,7 +677,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 				return err
 			}
 		}
-		notes, err := writeNotes(g, r, observedNotes, rev)
+		notes, err := writeNotes(g, r, pushed, observedNotes, rev)
 		if err != nil {
 			return err
 		}

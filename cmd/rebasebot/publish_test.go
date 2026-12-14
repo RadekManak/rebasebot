@@ -389,6 +389,11 @@ func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
 	if merges := f.bare("rev-list", "--merges", onto+".."+head); merges != "" {
 		t.Fatalf("linear push has merges: %s", merges)
 	}
+	for _, c := range strings.Fields(f.bare("rev-list", onto+".."+head)) {
+		if note := f.bare("notes", "--ref", "rebasebot/main", "show", c); !strings.Contains(note, "rebasebot: ") {
+			t.Fatalf("linear commit %s has no review note:\n%s", c, note)
+		}
+	}
 	if n := f.bare("rev-list", "--count", onto+".."+head); n != "3" || f.bare("rev-parse", head+"^{tree}") != f.git("rev-parse", s.Head+"^{tree}") {
 		t.Fatalf("linear push has %s commits or another tree", n)
 	}
