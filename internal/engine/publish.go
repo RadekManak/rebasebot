@@ -1332,9 +1332,6 @@ func checkRun(r *report.Report, head string) forge.CheckRun {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s.", r.Outcome, capital(r.Reason))
-	if len(us) > 0 {
-		fmt.Fprintf(&b, " %s on the branch not part of any carry.", plural(len(us), "commit", "commits"))
-	}
 	byActor := map[string]int{}
 	add := func(res *report.Result, ck report.Check) {
 		level := ""
@@ -1374,6 +1371,20 @@ func checkRun(r *report.Report, head string) forge.CheckRun {
 	}
 	for _, name := range report.SortedKeys(byActor) {
 		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), name)
+	}
+	if len(us) > 0 {
+		b.WriteString("\n\nCommits on the branch that no carry accounts for:")
+		for _, u := range us {
+			fmt.Fprintf(&b, "\n- %s %s", short(u.SHA), u.Subject)
+			if len(u.Candidates) > 0 {
+				fmt.Fprintf(&b, " (carries touching the same paths: %s)", shorts(u.Candidates))
+			}
+		}
+		resume := "rebasebot resume <PR URL>"
+		if r.Publication != nil && r.Publication.PR != "" {
+			resume = "rebasebot resume " + quote(r.Publication.PR)
+		}
+		fmt.Fprintf(&b, "\n\nTo fold each into its carry, run %s, then rebasebot edit <carry> --fold-in <commit>, rebasebot continue and rebasebot publish.", resume)
 	}
 	c.Summary = b.String()
 	return c

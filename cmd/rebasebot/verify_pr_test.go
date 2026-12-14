@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/github/githubtest"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -113,5 +116,169 @@ func TestPublishRecordsDecisionsInTheSyncMerge(t *testing.T) {
 		if !strings.Contains(msg, w) {
 			t.Errorf("sync merge message lacks %q:\n%s", w, msg)
 		}
+	}
+}
+
+// localState is every rebasebot ref of a checkout and its saved
+// sessions. The session lock file is not state.
+func localState(r *repo) string {
+	r.t.Helper()
+	var b strings.Builder
+	b.WriteString(r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/", "refs/notes/"))
+	filepath.WalkDir(filepath.Join(r.dir, ".git", "rebasebot"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != ".lock" {
+			data, _ := os.ReadFile(p)
+			b.WriteString("\n" + p + " " + string(data))
+		}
+		return nil
+	})
+	return b.String()
+}
+
+// pushFix pushes a reviewer's commit to the PR branch and returns it.
+func pushFix(f *publishFork, configure ...string) string {
+	f.t.Helper()
+	c := f.clone()
+	if len(configure) > 0 {
+		c.git(configure...)
+	}
+	c.git("checkout", "-q", "-b", "fix", "origin/rebase-main")
+	fix := c.commit("Turn on debugging", map[string]string{settings: strings.Replace(settingsCorrect, "port=80", "port=8080", 1) + "debug=on\n"})
+	c.git("push", "-q", "origin", "fix:rebase-main")
+	return fix
+}
+
+// verify --pr reruns the published session's checks in a fresh clone
+// and in the checkout that holds the session, and repeats what publish
+// posted, so it posts nothing new. Neither checkout's sessions or refs
+// change.
+func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
+	f := newPublishFork(t)
+	b, pub := resolved(t, f)
+	head := f.bare("rev-parse", "refs/heads/rebase-main")
+	before := f.remoteState()
+
+	d := f.clone()
+	clean := localState(d)
+	rep, code := d.json("verify", "--pr", f.url)
+	if code != 0 || rep.Outcome != report.Ready || rep.Publish == nil || rep.Publish.Check == nil || rep.Publish.Check.HeadSHA != head ||
+		rep.Publish.Check.Conclusion != "pass" || rep.Publish.Check.Posted || rep.Publish.Revision != pub.Publish.Revision {
+		t.Fatalf("verify --pr: exit %d (%s) publish %+v", code, rep.Reason, rep.Publish)
+	}
+	if !slices.ContainsFunc(rep.FinalChecks, func(c report.Check) bool { return c.Name == "upstream-preserved" && c.Result == report.Pass }) {
+		t.Fatalf("verify --pr did not rerun the final checks: %+v", rep.FinalChecks)
+	}
+	if f.remoteState() != before || localState(d) != clean {
+		t.Fatal("verify --pr changed the remote or the fresh clone")
+	}
+
+	held := localState(b)
+	if rep, code := b.json("verify", "--pr", f.url); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("verify --pr beside the local session: exit %d (%s)", code, rep.Reason)
+	}
+	if localState(b) != held || f.remoteState() != before {
+		t.Fatal("verify --pr changed the local session")
+	}
+	if text := d.cli("verify", "--pr", f.url); text.code != 0 || !strings.Contains(text.stdout, "Verified PR #1 ("+f.url+"), revision 2") ||
+		!strings.Contains(text.stdout, "already says this") {
+		t.Fatalf("verify --pr text: exit %d\n%s%s", text.code, text.stdout, text.stderr)
+	}
+}
+
+// A commit pushed by hand makes verify --pr fail the check on the new
+// head as needs-resolver. The check names the commit and the commands
+// that fold it in; --dry-run posts nothing.
+func TestVerifyPRFailsAHandPushedCommit(t *testing.T) {
+	f := newPublishFork(t)
+	resolved(t, f)
+	fix := pushFix(f)
+	before := f.remoteState()
+
+	d := f.clone()
+	dry, code := d.json("verify", "--pr", f.url, "--dry-run")
+	if code != 2 || dry.Outcome != report.NeedsResolver || !dry.Publish.DryRun || !dry.Publish.Check.Posted || dry.Publish.Check.HeadSHA != fix ||
+		dry.Publish.Check.Conclusion != "fail" || f.remoteState() != before || f.check(fix) != nil {
+		t.Fatalf("verify --pr --dry-run: exit %d (%s) publish %+v", code, dry.Reason, dry.Publish)
+	}
+
+	rep, code := d.json("verify", "--pr", f.url)
+	if code != 2 || rep.Outcome != report.NeedsResolver || !strings.Contains(rep.Reason, "1 commit on the PR branch is not part of any carry") ||
+		len(rep.Publication.Unmapped) != 1 || rep.Publication.Unmapped[0].SHA != fix {
+		t.Fatalf("verify --pr: exit %d (%s) publication %+v", code, rep.Reason, rep.Publication)
+	}
+	fold := "rebasebot edit " + f.second[:12] + " --fold-in " + fix[:12]
+	if !hasAction(rep.NextActions, "rebasebot resume "+f.url) || !hasAction(rep.NextActions, fold) {
+		t.Fatalf("verify --pr actions: %v", rep.NextActions)
+	}
+	c := f.check(fix)
+	if c == nil || c.Conclusion != forge.Fail {
+		t.Fatalf("check on the hand-pushed head: %+v", c)
+	}
+	for _, w := range []string{fix[:12] + " Turn on debugging", "rebasebot resume " + f.url, "--fold-in"} {
+		if !strings.Contains(c.Summary, w) {
+			t.Errorf("check summary lacks %q:\n%s", w, c.Summary)
+		}
+	}
+	if refs := d.git("for-each-ref", "refs/rebasebot/"); refs != "" {
+		t.Fatalf("verify --pr left refs behind:\n%s", refs)
+	}
+	again := f.remoteState()
+	if rep, code := d.json("verify", "--pr", f.url); code != 2 || rep.Publish.Check.Posted || f.remoteState() != again {
+		t.Fatalf("verify --pr again: exit %d publish %+v", code, rep.Publish)
+	}
+}
+
+// verify --pr fails closed, with exit 1, on a missing pinned input, and
+// refuses --state-dir and the --pr flags without --pr.
+func TestVerifyPRFailsClosed(t *testing.T) {
+	f := newPublishFork(t)
+	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 {
+		t.Fatalf("sync exit %d (%s)", code, a.Reason)
+	}
+	for _, args := range [][]string{
+		{"verify", "--pr", f.url, "--state-dir", a.Session.Dir, "--json"},
+		{"verify", "--dry-run", "--json"},
+		{"verify", "--forge-dir", f.remote, "--json"},
+	} {
+		if res := f.cli(args...); res.code != 1 {
+			t.Fatalf("%v: exit %d\n%s%s", args, res.code, res.stdout, res.stderr)
+		}
+	}
+	ref := "refs/rebasebot/sync/" + a.Session.ID + "/inputs/onto"
+	f.bare("update-ref", "-d", ref)
+	before := f.remoteState()
+	d := f.clone()
+	reason, actions := failure(t, d.cli("verify", "--pr", f.url, "--json"))
+	if !strings.Contains(reason, ref) || !strings.Contains(reason, "nothing verified") || !hasAction(actions, "rebasebot publish") {
+		t.Fatalf("verify --pr with a missing input: %s %v", reason, actions)
+	}
+	if f.remoteState() != before {
+		t.Fatal("the failed verify --pr changed the remote")
+	}
+}
+
+// On GitHub, verify --pr reads the PR by its URL with no remote for it,
+// repeats the stage 1 check without a write, and posts a failing check
+// on a hand-pushed head.
+func TestVerifyPROnGitHub(t *testing.T) {
+	f := newGitHubFork(t)
+	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Outcome != report.NeedsResolver {
+		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)
+	}
+	d := f.clone()
+	d.git("config", "url."+f.remote+".insteadOf", ghRemote)
+	writes := f.gh.Writes()
+	rep, code := d.json("verify", "--pr", ghPR)
+	if code != 2 || rep.Outcome != report.NeedsResolver || rep.Publish.Check.Posted || f.gh.Writes() != writes {
+		t.Fatalf("verify --pr: exit %d (%s) publish %+v, %d writes", code, rep.Reason, rep.Publish, f.gh.Writes()-writes)
+	}
+	fix := pushFix(f.publishFork, "config", "url."+f.remote+".insteadOf", ghRemote)
+	if rep, code = d.json("verify", "--pr", ghPR); code != 2 || !rep.Publish.Check.Posted {
+		t.Fatalf("verify --pr after a push: exit %d (%s) publish %+v", code, rep.Reason, rep.Publish)
+	}
+	i := slices.IndexFunc(f.gh.Checks(), func(c githubtest.CheckRun) bool { return c.HeadSHA == fix })
+	if i < 0 || f.gh.Checks()[i].Conclusion != "failure" || !strings.Contains(f.gh.Checks()[i].Summary, fix[:12]+" Turn on debugging") {
+		t.Fatalf("checks after verify --pr: %+v", f.gh.Checks())
 	}
 }

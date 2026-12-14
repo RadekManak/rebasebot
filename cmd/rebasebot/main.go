@@ -53,7 +53,8 @@ Inspect
             --sync <merge> replays a past sync and compares)
   audit     check the carries that landed after a past sync for lost upstream lines
   verify    rerun every check against the saved local session
-            (--regenerate reruns regenerate and diffs its output)
+            (--regenerate reruns regenerate and diffs its output;
+            --pr <url> checks a PR's head against its published session and posts its check)
   report    show the saved local session
   push      push the branch, session refs and review notes without the PR
             (--shape linear omits the synthetic merge)
@@ -79,7 +80,8 @@ Exit codes
   and previews exit 0 once they show a session. continue, drop, accept
   and arrange return the session's outcome code. replay --stop-at returns 2
   while the replay is stopped at a carry. publish, push and resume exit
-  0 once they did their work; a stale lease exits 1.
+  0 once they did their work; a stale lease exits 1. verify --pr returns
+  the PR's outcome code.
 
 Examples
   rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main
@@ -94,6 +96,7 @@ Examples
   rebasebot drop --reason "Upstream now handles this case"
   rebasebot arrange
   rebasebot publish --dry-run
+  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run
   rebasebot edit <carry> --fold-in <commit> --dry-run
   rebasebot plan --onto upstream/main --explain
   rebasebot replay --onto upstream/main --stop-at conflicts
@@ -108,7 +111,7 @@ var examples = map[string]string{
 	"plan":     "  rebasebot plan --onto upstream/main --explain",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
-	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
+	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json\n  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run\n  rebasebot verify --pr local:///srv/fork.git/pull/1 --json",
 	"report":   "  rebasebot report\n  rebasebot report --json",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
 	"next":     "  rebasebot next\n  rebasebot next --edit\n  rebasebot next --mergetool\n  rebasebot next --mergetool --tool=vimdiff\n  rebasebot next <carry>\n  rebasebot next --reset",
@@ -147,7 +150,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
-	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey *string
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey, prURL *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo, ignorePause *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
@@ -210,6 +213,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "verify":
 		regenerate = fs.Bool("regenerate", false, "also rerun regenerate from the saved pre-generation commit in a fresh checkout and fail with the diff if the result differs")
+		prURL = fs.String("pr", "", "check this open PR's current head against its published session, in any checkout, and post its rebasebot check; no local session changes")
+		forgeDir = fs.String("forge-dir", "", "with --pr: the local forge's directory (default: rebasebot-forge inside the bare repository)")
+		dryRun = fs.Bool("dry-run", false, "with --pr: rerun the checks and post nothing")
+		appID, appKey = githubAppFlags(fs)
 	case "continue":
 		allowUnchanged = fs.Bool("allow-unchanged", false, "keep the files as next left them on purpose; markers, conflicts and intent are still checked")
 	case "drop":
@@ -348,7 +355,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			r, err = engine.Audit(dir, *syncRev, *landed)
 		}
 	case "verify":
-		r, err = engine.Verify(dir, *stateDir, *regenerate)
+		switch {
+		case *prURL != "" && *stateDir != "":
+			err = errors.New("--pr verifies a PR from its published session; --state-dir names a local session; use one, not both")
+		case *prURL != "":
+			r, err = engine.VerifyPR(dir, *prURL, engine.VerifyPROptions{ForgeDir: *forgeDir, DryRun: *dryRun, Regenerate: *regenerate,
+				GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}})
+		case *forgeDir != "" || *dryRun || *appID != "" || *appKey != "":
+			err = errors.New("--forge-dir, --dry-run, --github-app-id and --github-app-key apply only with --pr <url>")
+		default:
+			r, err = engine.Verify(dir, *stateDir, *regenerate)
+		}
 	case "report":
 		codes = false
 		r, err = engine.LoadReport(dir, *stateDir)
