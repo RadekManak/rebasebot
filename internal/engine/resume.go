@@ -392,7 +392,13 @@ func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten boo
 		return
 	}
 	if k := firstWork(r); k >= 0 {
-		r.Summary = append(r.Summary, "Run rebasebot next to open the first carry that needs work.")
+		n := 0
+		for _, res := range r.Results {
+			if needsWork(res) {
+				n++
+			}
+		}
+		r.Summary = append(r.Summary, fmt.Sprintf("%s still %s work before the PR is ready.", capital(plural(n, "carry", "carries")), needVerb(n)))
 		r.NextActions = []report.Action{
 			{Command: "rebasebot next", Description: "open " + short(r.Results[k].Carry.SHA) + " · " + r.Results[k].Carry.Subject + " in a repair worktree"},
 			{Command: "rebasebot status", Description: "see saved progress"},

@@ -42,47 +42,43 @@ type SessionEntry struct {
 }
 
 // WriteListing renders status --all for a terminal.
-func WriteListing(w io.Writer, l *Listing) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
-	p("%s. Nothing changed.", capitalize(l.Reason))
+func WriteListing(w io.Writer, l *Listing, o TextOptions) {
+	p := newPrinter(w, nil, o)
+	p.line("%s. Nothing changed.", capitalize(l.Reason))
 	for _, s := range l.Sessions {
-		p("")
+		p.gap()
 		if s.Error != "" {
-			p("Session %s cannot be read: %s", s.ID, s.Error)
-			p("  State dir %s", s.Dir)
+			p.line("Session %s cannot be read: %s", s.ID, s.Error)
+			p.line("  State dir %s", p.path(s.Dir))
 			continue
 		}
-		p("Session %s · %s onto %s · %s: %s.", s.ID, short(s.DestTip), short(s.Onto), s.Outcome, s.Reason)
-		p("  Last saved by rebasebot %s.", s.LastCommand)
-		p("  State dir %s", s.Dir)
+		p.write(p.paint("Session "+s.ID, bold) + p.prose(fmt.Sprintf(" · %s onto %s · %s: %s.", abbrev(s.DestTip), abbrev(s.Onto), s.Outcome, s.Reason)))
+		p.line("  Last saved by rebasebot %s.", s.LastCommand)
+		p.line("  State dir %s", p.path(s.Dir))
 		if s.Head != "" {
-			p("  %s, head %s at %s.", capitalize(plural(s.Carries, "carry", "carries")), short(s.Head), s.Ref)
+			p.line("  %s, head %s at %s.", capitalize(plural(s.Carries, "carry", "carries")), abbrev(s.Head), s.Ref)
 		} else {
-			p("  Nothing replayed; the plan does not reproduce the destination.")
+			p.line("  Nothing replayed; the plan does not reproduce the destination.")
 		}
 		if s.Decisions > 0 {
-			p("  %s recorded locally.", capitalize(plural(s.Decisions, "decision", "decisions")))
+			p.line("  %s recorded locally.", capitalize(plural(s.Decisions, "decision", "decisions")))
 		}
 		if s.Stop != nil && s.Stop.At != "" {
-			p("  Replay stopped at %s (--stop-at %s).", short(s.Stop.At), s.Stop.Arg())
+			p.line("  Replay stopped at %s (--stop-at %s).", abbrev(s.Stop.At), s.Stop.Arg())
 		}
 		if rep := s.Repair; rep != nil {
-			where := "in " + rep.Worktree
+			where := "in " + p.path(rep.Worktree)
 			if !s.RepairPresent {
-				where = "; its worktree " + rep.Worktree + " is gone"
+				where = "; its worktree " + p.path(rep.Worktree) + " is gone"
 			}
-			p("  Open repair · %s · %s %s", short(rep.Carry), rep.Subject, where)
+			p.line("  Open repair · %s · %s %s", abbrev(rep.Carry), rep.Subject, where)
 		}
 		for _, a := range s.NextActions {
-			p("  To %s, run %s", a.Description, a.Command)
+			p.line("  %s", capitalize(a.Description))
+			p.command("    ", a.Command)
 		}
 	}
-	if len(l.NextActions) > 0 {
-		p("")
-		for _, a := range l.NextActions {
-			p("To %s, run %s", a.Description, a.Command)
-		}
-	}
+	p.actions("Next", l.NextActions)
 }
 
 // InitResult is the result of init: the skeleton policy and where it was
@@ -100,21 +96,16 @@ type InitResult struct {
 }
 
 // WriteInit renders init for a terminal. A preview shows the skeleton.
-func WriteInit(w io.Writer, r *InitResult) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+func WriteInit(w io.Writer, r *InitResult, o TextOptions) {
+	p := newPrinter(w, nil, o)
 	for _, l := range r.Summary {
-		p("%s", l)
+		p.line("%s", l)
 	}
 	if r.DryRun {
-		p("")
+		p.gap()
 		for _, l := range strings.Split(strings.TrimRight(r.Content, "\n"), "\n") {
-			p("    %s", l)
+			p.raw("    " + l)
 		}
 	}
-	if len(r.NextActions) > 0 {
-		p("")
-		for _, a := range r.NextActions {
-			p("To %s, run %s", a.Description, a.Command)
-		}
-	}
+	p.actions("Next", r.NextActions)
 }

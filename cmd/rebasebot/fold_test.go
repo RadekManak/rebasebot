@@ -101,7 +101,7 @@ func TestFoldInAppliesAFixToAnEarlierCarry(t *testing.T) {
 		t.Fatalf("continue: exit %d (%s) decision %+v", code, rep.Reason, d)
 	}
 	text := f.cli("status").stdout
-	if !strings.Contains(text, "folds in "+f.fix[:12]) {
+	if !strings.Contains(text, "folds in "+f.fix[:7]) {
 		t.Fatalf("status does not show the fold:\n%s", text)
 	}
 	accept := ""
@@ -132,7 +132,7 @@ func TestFoldInConflictKeepsMarkersAndRecovers(t *testing.T) {
 		t.Fatalf("dry run: exit %d summary %q", code, preview.Summary)
 	}
 	text := f.cli("edit", f.one[:8], "--fold-in", f.fix[:8])
-	if text.code != 0 || !strings.Contains(text.stdout, "first side is the carry and the last side is "+f.fix[:12]) {
+	if text.code != 0 || !strings.Contains(text.stdout, "first side is the carry and the last side is "+f.fix[:7]) {
 		t.Fatalf("fold: exit %d\n%s%s", text.code, text.stdout, text.stderr)
 	}
 	rep, _ := f.json("status")

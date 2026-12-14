@@ -238,7 +238,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stdout, stderr, cmd, *asJSON, err)
 		}
-		return emit(stdout, stderr, cmd, *asJSON, res, func(w io.Writer) { report.WriteInit(w, res) })
+		return emit(stdout, stderr, cmd, *asJSON, res, func(w io.Writer) { report.WriteInit(w, res, textOptions(dir, nil)) })
 	}
 	if all != nil && *all {
 		if *stateDir != "" {
@@ -248,7 +248,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stdout, stderr, cmd, *asJSON, err)
 		}
-		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l) })
+		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l, textOptions(dir, nil)) })
 	}
 
 	var r *report.Report
@@ -338,7 +338,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if cmd == "report" {
 			r.Command = cmd
 		}
-		report.WriteText(stdout, r, explain != nil && *explain)
+		o := textOptions(dir, r)
+		o.Explain = explain != nil && *explain
+		report.WriteTextWith(stdout, r, o)
 	}
 	if !codes {
 		return 0
@@ -374,10 +376,17 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 	fmt.Fprintf(stderr, "rebasebot %s: %v\n", cmd, err)
 	if amb != nil {
 		for _, a := range amb.Choices {
-			fmt.Fprintf(stderr, "  %s\n      %s\n", a.Command, a.Description)
+			fmt.Fprintf(stderr, "  %s\n    %s\n", capitalize(a.Description), a.Command)
 		}
 	}
 	return 1
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // emit prints a result that is not a session report: one JSON object

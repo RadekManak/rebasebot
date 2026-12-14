@@ -128,7 +128,7 @@ func TestRegenerateRebuildsAGeneratedConflict(t *testing.T) {
 		t.Fatalf("verify --regenerate exit %d checks %+v runs %d", code, repro, runCount(t, runs))
 	}
 	text := r.cli("verify")
-	if !strings.Contains(text.stdout, "Regenerate committed "+rep.Head[:12]+" · rebasebot: regenerate.") {
+	if !strings.Contains(text.stdout, "Regenerate committed "+rep.Head[:7]+" · rebasebot: regenerate.") {
 		t.Fatalf("text output:\n%s", text.stdout)
 	}
 	assertEmptyDir(t, tmp)

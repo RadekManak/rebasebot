@@ -76,9 +76,16 @@ func TestSyncFirstRunReplaysCleanCarries(t *testing.T) {
 			t.Errorf("text output lacks %q:\n%s", want, text.stdout)
 		}
 	}
-	for _, unbuilt := range []string{"publish --", "rebasebot next", "rebasebot continue", "rebasebot resume"} {
-		if strings.Contains(text.stdout, unbuilt) {
-			t.Errorf("text output suggests unbuilt %q:\n%s", unbuilt, text.stdout)
+	for _, done := range []string{"rebasebot next", "rebasebot continue", "rebasebot resume"} {
+		if strings.Contains(text.stdout, done) {
+			t.Errorf("a finished sync suggests %q:\n%s", done, text.stdout)
+		}
+	}
+	// A finished local sync says how to publish it and how to apply it,
+	// each command alone on its line.
+	for _, want := range []string{"\n    rebasebot publish --to <remote>/rebase-main\n", "\n    git merge --ff-only " + rep.Session.Ref + "\n"} {
+		if !strings.Contains(text.stdout, want) {
+			t.Errorf("text output lacks %q:\n%s", want, text.stdout)
 		}
 	}
 }
@@ -172,7 +179,7 @@ func TestSyncReplaysPastConflictsAndRecordsDependencies(t *testing.T) {
 		t.Fatalf("replay gave %d, want 2", code)
 	}
 	text := r.cli("sync", "--onto", "upstream", "--no-publish")
-	for _, want := range []string{"Pending " + c[0][:12], "conflict in f.txt", "Outcome: needs-resolver", "git show " + a.ReplayedSHA[:12] + ":f.txt"} {
+	for _, want := range []string{"Pending " + c[0][:7], "conflict in f.txt", "Outcome: needs-resolver", "git show " + a.ReplayedSHA[:12] + ":f.txt"} {
 		if !strings.Contains(text.stdout, want) {
 			t.Errorf("text lacks %q:\n%s", want, text.stdout)
 		}

@@ -146,7 +146,7 @@ func TestStatusAllListsEverySession(t *testing.T) {
 	}
 
 	text := f.cli("status", "--all")
-	for _, want := range []string{"4 saved sessions", "Session 0123456789ab cannot be read", "Open repair · " + opened.Repair.Carry[:12], "State dir " + first.Session.Dir, "rebasebot continue --state-dir"} {
+	for _, want := range []string{"4 saved sessions", "Session 0123456789ab cannot be read", "Open repair · " + opened.Repair.Carry[:7], "State dir .git/rebasebot/" + first.Session.ID + "\n", "rebasebot continue --state-dir"} {
 		if !strings.Contains(text.stdout, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text.stdout)
 		}

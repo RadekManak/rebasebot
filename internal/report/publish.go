@@ -2,7 +2,6 @@ package report
 
 import (
 	"fmt"
-	"io"
 	"strings"
 )
 
@@ -101,32 +100,24 @@ type PublishResult struct {
 	Check    *CheckState `json:"check,omitempty"`
 }
 
-// writePublish renders publish, push and resume. It says what happened,
-// then the commands that work next.
-func writePublish(w io.Writer, r *Report) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+// publish renders publish, push and resume. It says what happened, then
+// the commands that work next.
+func (p *printer) publish() {
+	r := p.r
 	for _, l := range r.Summary {
-		p("%s", l)
+		p.line("%s", l)
 	}
-	writePublishDetail(w, r)
+	p.publishDetail()
 	if r.Outcome != "" {
-		p("")
-		p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
+		p.gap()
+		p.outcome()
 	}
-	if len(r.NextActions) > 0 {
-		a := r.NextActions[0]
-		p("")
-		p("Next, to %s, run", a.Description)
-		p("  %s", a.Command)
-		for _, a := range r.NextActions[1:] {
-			p("To %s, run %s", a.Description, a.Command)
-		}
-	}
+	p.next()
 }
 
-// writePublishDetail lists the refs and PR fields a publication changes.
-func writePublishDetail(w io.Writer, r *Report) {
-	pr := r.Publish
+// publishDetail lists the refs and PR fields a publication changes.
+func (p *printer) publishDetail() {
+	pr := p.r.Publish
 	if pr == nil {
 		return
 	}
@@ -134,12 +125,22 @@ func writePublishDetail(w io.Writer, r *Report) {
 	if pr.DryRun {
 		verb = "Would push"
 	}
+	// Branches matter to people; the session, revision and note refs
+	// that keep a publication resumable are counted, and --json lists them.
+	book := 0
 	for _, u := range pr.Pushed {
+		if !strings.HasPrefix(u.Ref, "refs/heads/") {
+			book++
+			continue
+		}
 		old := "new"
 		if u.Old != "" {
-			old = short(u.Old)
+			old = abbrev(u.Old)
 		}
-		fmt.Fprintf(w, "  %s %s %s -> %s\n", verb, u.Ref, old, short(u.New))
+		p.line("  %s %s %s -> %s", verb, strings.TrimPrefix(u.Ref, "refs/heads/"), old, abbrev(u.New))
+	}
+	if book > 0 {
+		p.line("  %s %s that keep the PR resumable (--json lists them)", verb, plural(book, "rebasebot ref", "rebasebot refs"))
 	}
 	if s := pr.PR; s != nil {
 		line := fmt.Sprintf("  PR %s: %s", prName(s), s.Action)
@@ -149,7 +150,7 @@ func writePublishDetail(w io.Writer, r *Report) {
 		if len(s.Kept) > 0 {
 			line += "; kept a person's " + strings.Join(s.Kept, ", ")
 		}
-		fmt.Fprintln(w, line)
+		p.line("%s", line)
 	}
 	if c := pr.Check; c != nil {
 		state := "unchanged"
@@ -159,7 +160,7 @@ func writePublishDetail(w io.Writer, r *Report) {
 		case c.Posted:
 			state = "posted"
 		}
-		fmt.Fprintf(w, "  Check %s on %s: %s (%s)\n", c.Name, short(c.HeadSHA), c.Conclusion, state)
+		p.line("  Check %s on %s: %s (%s)", c.Name, abbrev(c.HeadSHA), c.Conclusion, state)
 	}
 }
 

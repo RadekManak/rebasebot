@@ -79,7 +79,7 @@ func TestPlanReplaysPreviousSyncInventoryInMergeOrder(t *testing.T) {
 		t.Fatalf("recovered carry %+v", last)
 	}
 	text := f.cli("plan", "--onto", "upstream", "--explain")
-	for _, w := range []string{"Previous sync " + f.prevSync[:12], "Landing merge " + f.landing[:12], "[recovered]", "Reproduction: pass"} {
+	for _, w := range []string{"Previous sync " + f.prevSync[:7], "Landing merge " + f.landing[:7], "[recovered]", "Reproduction: pass"} {
 		if !strings.Contains(text.stdout, w) {
 			t.Errorf("explain lacks %q:\n%s", w, text.stdout)
 		}

@@ -121,7 +121,7 @@ func TestGuidedRepairFromADirtyCheckout(t *testing.T) {
 	}
 
 	out := f.cli("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if out.code != 2 || !strings.Contains(out.stdout, "Run rebasebot next") {
+	if out.code != 2 || !strings.Contains(out.stdout, "Next\n  Open "+f.first[:7]) || !strings.Contains(out.stdout, "\n    rebasebot next\n") {
 		t.Fatalf("sync exit %d, want 2 and a pointer to next:\n%s", out.code, out.stdout)
 	}
 	same("sync")

@@ -1245,7 +1245,7 @@ func (s *session) progress() {
 		if r.Publication != nil {
 			r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed yet.")
 		} else {
-			r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.")
+			r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed.")
 		}
 	default:
 		r.Summary = append(r.Summary, fmt.Sprintf("Every commit is resolved, but the result is %s: %s.", r.Outcome, r.Reason))
@@ -1645,7 +1645,7 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	case r.Publication != nil:
 		r.Summary = append(r.Summary, publicationLine(r))
 	case n > 0:
-		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. This build publishes nothing; every decision is local.", capital(plural(n, "decision", "decisions"))))
+		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. Nothing is published until you publish.", capital(plural(n, "decision", "decisions"))))
 	}
 	if k := stopIndex(r); k >= 0 {
 		r.Summary = append(r.Summary, stopLine(r, k))

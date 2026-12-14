@@ -9,28 +9,38 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
-// WriteText renders the report for a terminal. It leads with what happened
-// and ends with the commands that work next.
+// WriteText renders the report for a terminal with no working directory,
+// so every path prints whole, and no color.
 func WriteText(w io.Writer, r *Report, explain bool) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	WriteTextWith(w, r, TextOptions{Explain: explain})
+}
+
+// WriteTextWith renders the report for a terminal. It leads with what
+// happened and ends with the commands that work next.
+func WriteTextWith(w io.Writer, r *Report, o TextOptions) {
+	p := newPrinter(w, r, o)
 	switch r.Command {
 	case "status", "next", "edit", "show", "continue", "drop", "accept":
-		writeRepair(w, r)
-		return
+		p.repair()
 	case "publish", "push", "resume":
-		writePublish(w, r)
-		return
+		p.publish()
+	default:
+		p.sync()
 	}
+}
+
+func (p *printer) sync() {
+	r := p.r
 	switch {
 	case r.Outcome == UpToDate:
-		p("Up to date. Upstream %s is already part of %s.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
-		writePreparation(w, r)
+		p.line("Up to date. Upstream %s is already part of %s.", abbrev(r.Inputs.Onto), abbrev(r.Inputs.DestTip))
+		p.preparation()
 	case r.SyncMerge == "" && len(r.Results) == 0 && r.Command != "plan" && r.Command != "audit" && len(r.Preparation) > 0 && r.Plan.SourceOld == "":
-		p("Upstream %s is already part of %s, so nothing was replayed.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
-		writePreparation(w, r)
-		writeFindings(w, r)
+		p.line("Upstream %s is already part of %s, so nothing was replayed.", abbrev(r.Inputs.Onto), abbrev(r.Inputs.DestTip))
+		p.preparation()
+		p.findings()
 	case r.Command == "plan":
-		writePlan(w, r, explain)
+		p.plan()
 	case r.Command == "audit":
 		landed, missing := 0, 0
 		for _, res := range r.Results {
@@ -40,175 +50,248 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 				missing++
 			}
 		}
-		p("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), short(r.SyncMerge))
+		p.line("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), abbrev(r.SyncMerge))
 		if missing > 0 {
-			p("%s did not land.", capitalize(plural(missing, "original carry", "original carries")))
+			p.line("%s did not land.", capitalize(plural(missing, "original carry", "original carries")))
 		}
-		writeFindings(w, r)
+		p.findings()
 	default:
-		writePlanLine(w, r)
+		p.planLine()
 		if r.Plan.Reproduction.Result == Fail {
-			p("The plan does not reproduce the destination branch, so nothing was replayed.")
-			p("  %s", r.Plan.Reproduction.Evidence)
+			p.line("The plan does not reproduce the destination branch, so nothing was replayed.")
+			p.line("  %s", r.Plan.Reproduction.Evidence)
 			for _, l := range limit(r.Plan.Reproduction.Lines, 10) {
-				p("  %s", l)
+				p.raw("  " + l)
 			}
 			break
 		}
-		c := r.Counts()
-		p("Replayed %d carries onto %s: %s.", len(r.Results), short(r.Inputs.Onto), counts(c))
+		p.line("Replayed %d carries onto %s: %s.", len(r.Results), abbrev(r.Inputs.Onto), counts(r.Counts()))
 		if r.Command == "replay" {
 			// replay --stop-at says where it stopped and what it opened.
 			for _, l := range r.Summary {
-				p("%s", l)
+				p.line("%s", l)
 			}
 		} else if r.Stop != nil && r.Stop.At != "" {
-			p("The replay is stopped at %s for review (--stop-at %s).", short(r.Stop.At), r.Stop.Arg())
+			p.line("The replay is stopped at %s for review (--stop-at %s).", abbrev(r.Stop.At), r.Stop.Arg())
 		}
-		if len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot next") {
-			p("Run %s to %s.", r.NextActions[0].Command, r.NextActions[0].Description)
-		}
-		writePreparation(w, r)
-		writeFindings(w, r)
+		p.preparation()
+		p.findings()
 		if r.Comparison != nil {
 			cmp := r.Comparison
-			p("Compared with what landed after %s: %d of %d carries paired, %d with the same tree.", short(cmp.SyncMerge), cmp.Matched, len(r.Results), cmp.SameTree)
+			p.line("Compared with what landed after %s: %d of %d carries paired, %d with the same tree.", abbrev(cmp.SyncMerge), cmp.Matched, len(r.Results), cmp.SameTree)
 			if n := len(cmp.UnmatchedOriginal); n > 0 {
-				p("  %d originals have no landed commit: %s", n, shorts(cmp.UnmatchedOriginal, 8))
+				p.line("  %d originals have no landed commit: %s", n, shorts(cmp.UnmatchedOriginal, 8))
 			}
 			if n := len(cmp.UnmatchedLanded); n > 0 {
 				var ss []string
 				for _, u := range cmp.UnmatchedLanded {
 					ss = append(ss, u.Carry.SHA)
 				}
-				p("  %d landed commits have no original: %s", n, shorts(ss, 8))
+				p.line("  %d landed commits have no original: %s", n, shorts(ss, 8))
 			}
 		}
 	}
-	p("")
-	p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
+	p.gap()
+	p.outcome()
 	switch {
 	case r.Command == "plan" || r.Command == "audit":
 	case r.Publish != nil:
-		p("%s", repositoryLine(r))
+		p.line("%s", repositoryLine(r))
 	default:
-		p("%s Nothing pushed.", repositoryLine(r))
+		p.line("%s Nothing pushed.", repositoryLine(r))
 	}
-	if r.Session != nil && r.Head != "" {
-		p("Saved locally in %s. Head %s is at %s.", r.Session.Dir, short(r.Head), r.Session.Ref)
+	if r.Session != nil && r.Head != "" && !p.pending() {
+		p.line("Saved head %s at %s.", abbrev(r.Head), r.Session.Ref)
 	}
 	if r.Publish != nil {
 		for _, l := range r.Summary {
-			p("%s", l)
+			p.line("%s", l)
 		}
-		writePublishDetail(w, r)
+		p.publishDetail()
 	}
-	if len(r.NextActions) > 0 {
-		p("")
-		for _, a := range r.NextActions {
-			p("To %s, run %s", a.Description, a.Command)
-		}
-	}
+	p.next()
 }
 
-// writePreparation says what regenerate and refresh did, or why they did
+// outcome writes the verdict line.
+func (p *printer) outcome() {
+	r := p.r
+	st := []style{bold, yellow}
+	switch r.Outcome {
+	case Ready, UpToDate:
+		st = []style{bold, green}
+	case VerificationFailed, Error:
+		st = []style{bold, red}
+	}
+	p.write(p.paint("Outcome: "+string(r.Outcome)+".", st...) + " " + p.prose(capitalize(r.Reason)+"."))
+}
+
+// next writes the recommended command and then the others. A finished
+// local session leads with how to publish or apply it instead.
+func (p *printer) next() {
+	as := p.r.NextActions
+	if p.finish() {
+		p.actions("Other actions", as)
+		return
+	}
+	if len(as) == 0 {
+		return
+	}
+	p.actions("Next", as[:1])
+	p.actions("Other actions", as[1:])
+}
+
+// finish writes how to publish or apply a ready session that has no
+// publish target, and reports whether it did.
+func (p *printer) finish() bool {
+	r := p.r
+	if r.Outcome != Ready || r.Publication != nil || r.Session == nil || r.Head == "" || r.Session.Ref == "" {
+		return false
+	}
+	switch r.Command {
+	case "sync", "report", "verify", "status", "continue", "drop", "accept":
+	default:
+		return false
+	}
+	remote := p.o.Remote
+	if remote == "" {
+		remote = "<remote>"
+	}
+	branch := "rebase-" + abbrev(r.Inputs.Onto)
+	if p.o.DestRef != "" {
+		branch = "rebase-" + p.o.DestRef
+	}
+	dest, where := short(r.Inputs.DestTip), "the destination "+abbrev(r.Inputs.DestTip)
+	if p.o.DestRef != "" {
+		dest, where = p.o.DestRef, "your branch "+p.o.DestRef
+	}
+	p.heading("Next")
+	p.line("  Publish it for review as a PR; %s is unchanged", where)
+	p.command("    ", "rebasebot publish --to "+remote+"/"+branch)
+	p.line("  Or review the commits and apply them locally")
+	p.command("    ", "git log --oneline "+dest+".."+r.Session.Ref)
+	if p.o.DestRef != "" {
+		p.command("    ", "git merge --ff-only "+r.Session.Ref)
+	} else {
+		p.command("    ", "git switch -c "+branch+" "+r.Session.Ref)
+	}
+	return true
+}
+
+// pending reports whether a carry still has unresolved conflicts, which
+// makes the final tree's findings and the saved head interim.
+func (p *printer) pending() bool {
+	for _, res := range p.r.Results {
+		if res.Outcome == Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// preparation says what regenerate and refresh did, or why they did
 // not run.
-func writePreparation(w io.Writer, r *Report) {
-	for _, pr := range r.Preparation {
+func (p *printer) preparation() {
+	for _, pr := range p.r.Preparation {
 		name := capitalize(pr.Name)
 		switch pr.Status {
 		case PrepCommitted:
-			fmt.Fprintf(w, "%s committed %s · %s.\n", name, short(pr.Commit), pr.Subject)
+			p.line("%s committed %s · %s.", name, abbrev(pr.Commit), pr.Subject)
 		case PrepEmpty:
-			fmt.Fprintf(w, "%s changed nothing, so it wrote no commit.\n", name)
+			p.line("%s changed nothing, so it wrote no commit.", name)
 		case PrepNotRun:
-			fmt.Fprintf(w, "%s did not run: %s.\n", name, pr.Evidence)
+			p.line("%s did not run: %s.", name, pr.Evidence)
 		default:
-			fmt.Fprintf(w, "%s %s: %s.\n", name, pr.Status, pr.Evidence)
+			p.line("%s %s: %s.", name, pr.Status, pr.Evidence)
 			for _, l := range limit(pr.Output, 10) {
-				fmt.Fprintf(w, "  %s\n", l)
+				p.raw("  " + l)
 			}
 		}
 	}
 }
 
-func writePlanLine(w io.Writer, r *Report) {
-	from := "the merge base " + short(r.Plan.SourceOld)
+func (p *printer) planLine() {
+	r := p.r
+	from := "the merge base " + abbrev(r.Plan.SourceOld)
 	if r.Plan.PreviousSync != "" {
-		from = "previous sync " + short(r.Plan.PreviousSync)
+		from = "previous sync " + abbrev(r.Plan.PreviousSync)
 	}
-	fmt.Fprintf(w, "Planned %d carries from %s since %s, onto %s.\n", len(r.Plan.Carries), short(r.Plan.DestTip), from, short(r.Plan.SourceNew))
+	p.line("Planned %d carries from %s since %s, onto %s.", len(r.Plan.Carries), abbrev(r.Plan.DestTip), from, abbrev(r.Plan.SourceNew))
 }
 
-func writePlan(w io.Writer, r *Report, explain bool) {
-	writePlanLine(w, r)
-	if explain {
+func (p *printer) plan() {
+	r := p.r
+	p.planLine()
+	if p.o.Explain {
 		for _, e := range r.Plan.Explain {
-			fmt.Fprintf(w, "  %s\n", e)
+			p.line("  %s", e)
 		}
 	}
 	for i, c := range r.Plan.Carries {
-		fmt.Fprintf(w, "%3d. %s %s", i+1, short(c.SHA), c.Subject)
+		s := fmt.Sprintf("%3d. %s %s", i+1, abbrev(c.SHA), c.Subject)
 		if c.Kind == KindRecovered {
-			fmt.Fprintf(w, " [recovered]")
+			s += " [recovered]"
 		}
 		switch c.Tag {
 		case policy.TagDrop:
-			fmt.Fprintf(w, " [drop: omitted after reproduction]")
+			s += " [drop: omitted after reproduction]"
 		case policy.TagUpstreamPR:
-			fmt.Fprintf(w, " [%s]", c.Label())
+			s += " [" + c.Label() + "]"
 		}
-		fmt.Fprintln(w)
-		if explain {
-			fmt.Fprintf(w, "     phase %d, first-parent %d, topo %d: %s\n", c.Phase, c.FirstParentIndex+1, c.TopoIndex+1, c.Reason)
+		p.line("%s", s)
+		if p.o.Explain {
+			p.line("     phase %d, first-parent %d, topo %d: %s", c.Phase, c.FirstParentIndex+1, c.TopoIndex+1, c.Reason)
 			if len(r.Inputs.Policy.Classify) > 0 {
-				fmt.Fprintf(w, "     tagged %s: %s\n", c.Label(), c.Classified)
+				p.line("     tagged %s: %s", c.Label(), c.Classified)
 			}
 		}
 	}
-	fmt.Fprintf(w, "Reproduction: %s. %s\n", r.Plan.Reproduction.Result, r.Plan.Reproduction.Evidence)
+	p.line("Reproduction: %s. %s", r.Plan.Reproduction.Result, r.Plan.Reproduction.Evidence)
 	for _, l := range limit(r.Plan.Reproduction.Lines, 10) {
-		fmt.Fprintf(w, "  %s\n", l)
+		p.raw("  " + l)
 	}
 }
 
-func writeFindings(w io.Writer, r *Report) {
+func (p *printer) findings() {
+	r := p.r
 	for _, res := range r.Results {
 		bad := res.Outcome == Pending || res.Outcome == Dropped || res.Outcome == Rule || len(res.BlockedBy) > 0 || Worst(res.Checks) == Flag || Worst(res.Checks) == Fail
 		if !bad {
 			continue
 		}
-		fmt.Fprintf(w, "%s %s · %s\n", res.Outcome, short(res.Carry.SHA), res.Carry.Subject)
+		p.line("%s %s · %s", res.Outcome, abbrev(res.Carry.SHA), res.Carry.Subject)
 		if res.Landed != nil && r.Command == "audit" {
-			fmt.Fprintf(w, "  landed as %s\n", short(res.Landed.SHA))
+			p.line("  landed as %s", abbrev(res.Landed.SHA))
 		}
 		for _, c := range res.Conflicts {
-			fmt.Fprintf(w, "  conflict in %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
+			p.line("  conflict in %s (%s)", c.Path, strings.Join(c.Types, ", "))
 		}
 		if res.Evidence != "" {
-			fmt.Fprintf(w, "  %s\n", res.Evidence)
+			p.line("  %s", res.Evidence)
 		}
 		for _, pr := range res.Rules {
-			fmt.Fprintf(w, "  rule %s (line %d) on %s: %s\n", pr.Rule, pr.Line, pr.Path, pr.Evidence)
+			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
-		writeChecks(w, res.Checks)
+		p.checks(res.Checks)
 	}
-	if Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail {
-		fmt.Fprintln(w, finalHeader(r))
-		writeChecks(w, r.FinalChecks)
-	}
+	p.finalChecks()
 }
 
-// finalHeader heads the final checks with the tree they checked, when
-// there is one.
-func finalHeader(r *Report) string {
+// finalChecks writes the final tree's open findings once no carry is
+// pending; while one is, they only repeat its conflict markers.
+func (p *printer) finalChecks() {
+	r := p.r
+	if p.pending() || Worst(r.FinalChecks) != Flag && Worst(r.FinalChecks) != Fail {
+		return
+	}
 	if r.FinalTree == "" {
-		return "Final checks"
+		p.line("Final checks")
+	} else {
+		p.line("Final tree %s", abbrev(r.FinalTree))
 	}
-	return "Final tree " + short(r.FinalTree)
+	p.checks(r.FinalChecks)
 }
 
-func writeChecks(w io.Writer, cs []Check) {
+func (p *printer) checks(cs []Check) {
 	n, total := 0, 0
 	for _, c := range cs {
 		if c.Result == Flag || c.Result == Fail {
@@ -220,7 +303,7 @@ func writeChecks(w io.Writer, cs []Check) {
 			continue
 		}
 		if n++; n > 8 {
-			fmt.Fprintf(w, "  ... and %d more; --json lists every finding\n", total-8)
+			p.line("  ... and %d more; --json lists every finding", total-8)
 			return
 		}
 		loc := c.Path
@@ -238,30 +321,34 @@ func writeChecks(w io.Writer, cs []Check) {
 			loc = " " + loc
 		}
 		label := string(c.Result)
-		if c.Result == Flag && c.ID != "" {
-			label += " " + c.ID
+		st := red
+		if c.Result == Flag {
+			st = yellow
+			if c.ID != "" {
+				label += " " + c.ID
+			}
 		}
 		if c.Accepted != nil {
-			label = "accepted " + c.ID
+			label, st = "accepted "+c.ID, dim
 		}
-		fmt.Fprintf(w, "  %s %s%s: %s\n", label, kind, loc, c.Evidence)
+		p.write("  " + p.paint(label, st) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
 		if a := c.Accepted; a != nil {
-			fmt.Fprintf(w, "    accepted by %s <%s> (%s, decision %s): %s\n", a.Actor.Name, a.Actor.Email, a.Actor.Kind, a.Decision, a.Reason)
+			p.line("    accepted by %s <%s> (%s, decision %s): %s", a.Actor.Name, a.Actor.Email, a.Actor.Kind, a.Decision, a.Reason)
 		}
 		if c.Command != "" {
 			if len(c.Lines) > 5 {
-				fmt.Fprintf(w, "    | ... %d earlier lines\n", len(c.Lines)-5)
+				p.raw(fmt.Sprintf("    | ... %d earlier lines", len(c.Lines)-5))
 			}
 			for _, l := range c.Lines[max(0, len(c.Lines)-5):] {
-				fmt.Fprintf(w, "    | %s\n", l)
+				p.raw("    | " + l)
 			}
 			continue
 		}
 		for _, l := range limit(c.Lines, 3) {
-			fmt.Fprintf(w, "    | %s\n", strings.TrimSpace(l))
+			p.raw("    | " + strings.TrimSpace(l))
 		}
 		if len(c.Lines) > 3 {
-			fmt.Fprintf(w, "    | ... %d more\n", len(c.Lines)-3)
+			p.raw(fmt.Sprintf("    | ... %d more", len(c.Lines)-3))
 		}
 	}
 }
@@ -312,6 +399,8 @@ func counts(c map[CarryOutcome]int) string {
 	return strings.Join(parts, ", ")
 }
 
+// short is the twelve-character commit name that saved reasons and
+// --stop-at values use.
 func short(s string) string {
 	if len(s) > 12 {
 		return s[:12]
@@ -322,7 +411,7 @@ func short(s string) string {
 func shorts(xs []string, n int) string {
 	var out []string
 	for _, x := range limit(xs, n) {
-		out = append(out, short(x))
+		out = append(out, abbrev(x))
 	}
 	if len(xs) > n {
 		out = append(out, "...")
@@ -344,118 +433,119 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// writeRepair renders the repair commands. It says what happened, then
-// the recommended command, then the evidence, then the alternatives.
-func writeRepair(w io.Writer, r *Report) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+// repair renders the repair commands. It says what happened, then the
+// recommended command, then the evidence, then the alternatives.
+func (p *printer) repair() {
+	r := p.r
 	for _, l := range r.Summary {
-		p("%s", l)
+		p.line("%s", l)
 	}
 	if (r.Command == "next" || r.Command == "edit") && r.Focus != nil && r.Focus.Outcome == Pending {
 		for _, c := range r.Focus.Checks {
 			if c.Name == "no-new-markers" && c.Result == Fail {
-				p("In each conflict, the first side is upstream plus earlier carries. The last side is this carry.")
-				p("Keep the changes you need and remove the markers.")
+				p.line("In each conflict, the first side is upstream plus earlier carries. The last side is this carry.")
+				p.line("Keep the changes you need and remove the markers.")
 				break
 			}
 		}
 	}
-	if len(r.NextActions) > 0 {
-		a := r.NextActions[0]
-		p("")
-		p("Next, to %s, run", a.Description)
-		p("  %s", a.Command)
+	// next, edit and show lead with the command, before the evidence;
+	// the others end with it, after the outcome.
+	leads := r.Command == "next" || r.Command == "edit" || r.Command == "show"
+	if leads && len(r.NextActions) > 0 {
+		p.actions("Next", r.NextActions[:1])
 	}
 	if f := r.Focus; f != nil {
-		p("")
-		writeFocus(w, r, f)
+		p.gap()
+		p.focus(f)
 	}
 	if r.Command == "status" {
-		writeDecisions(w, r.Decisions)
+		p.decisions(r.Decisions)
 	}
 	switch r.Command {
 	case "continue", "drop", "accept", "status":
 		if r.Outcome != "" {
-			p("")
-			p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
+			p.gap()
+			p.outcome()
 			if len(r.Inputs.Policy.Verify) > 0 {
-				p("%s", repositoryLine(r))
+				p.line("%s", repositoryLine(r))
 			}
-			if Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail {
-				p("%s", finalHeader(r))
-				writeChecks(w, r.FinalChecks)
-			}
+			p.finalChecks()
 		}
 	}
-	if len(r.NextActions) > 1 {
-		p("")
-		for _, a := range r.NextActions[1:] {
-			p("To %s, run %s", a.Description, a.Command)
+	if leads {
+		if len(r.NextActions) > 1 {
+			p.actions("Other actions", r.NextActions[1:])
 		}
+		return
 	}
+	p.next()
 }
 
-func writeFocus(w io.Writer, r *Report, f *Focus) {
-	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+func (p *printer) focus(f *Focus) {
+	r := p.r
 	if f.Worktree != "" {
-		p("Repair worktree %s", f.Worktree)
+		p.line("Repair worktree %s", p.path(f.Worktree))
+		if (r.Command == "next" || r.Command == "edit" || r.Command == "status") && len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot continue") {
+			p.line("  Edit the files there directly: no cd, git add or git commit needed (git add only brand-new files). Then run rebasebot continue.")
+		}
 		for _, u := range limit(f.Unsaved, 10) {
-			p("  unsaved %s", u)
+			p.line("  unsaved %s", u)
 		}
 		for _, u := range limit(f.Untracked, 10) {
-			p("  untracked %s (continue leaves it out until you git add it)", u)
+			p.line("  untracked %s (continue leaves it out until you git add it)", u)
 		}
 	}
 	if len(f.Checks) > 0 && (Worst(f.Checks) == Flag || Worst(f.Checks) == Fail) {
-		p("Findings on %s:", short(f.Carry))
-		writeChecks(w, f.Checks)
+		p.line("Findings on %s:", abbrev(f.Carry))
+		p.checks(f.Checks)
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return
 	}
 	if len(f.Decisions) > 0 {
-		writeDecisions(w, f.Decisions)
+		p.decisions(f.Decisions)
 	}
 	if f.Body != "" {
-		p("")
+		p.gap()
 		for _, l := range strings.Split(f.Body, "\n") {
-			p("    %s", l)
+			p.raw("    " + l)
 		}
 	}
 	if f.OriginalDiff != "" {
-		p("")
-		p("Original change %s:", short(f.Carry))
+		p.gap()
+		p.line("Original change %s:", abbrev(f.Carry))
 		ls := strings.Split(strings.TrimRight(f.OriginalDiff, "\n"), "\n")
 		for _, l := range limit(ls, 60) {
-			p("%s", l)
+			p.raw(l)
 		}
 		if len(ls) > 60 {
-			p("... %d more lines; run git show %s", len(ls)-60, short(f.Carry))
+			p.line("... %d more lines; run git show %s", len(ls)-60, short(f.Carry))
 		}
 	}
 }
 
-func writeDecisions(w io.Writer, ds []Decision) {
+func (p *printer) decisions(ds []Decision) {
 	if len(ds) == 0 {
 		return
 	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Decisions, all local:")
+	p.gap()
+	p.line("Decisions, all local:")
 	for _, d := range ds {
 		what := d.Kind
 		if d.Flag != nil {
 			what += " " + d.Flag.Name + " " + d.Flag.ID
 		}
-		line := fmt.Sprintf("  %s %s %s · %s · %s by %s", d.ID, what, short(d.Carry), d.Subject, d.Status, d.Actor.Name)
+		line := fmt.Sprintf("  %s %s %s · %s · %s by %s", d.ID, what, abbrev(d.Carry), d.Subject, d.Status, d.Actor.Name)
 		if d.Reason != "" {
 			line += ": " + d.Reason
 		}
 		if len(d.FoldedIn) > 0 {
 			line += " · folds in " + shorts(d.FoldedIn, 5)
 		}
-		fmt.Fprintln(w, line)
+		p.line("%s", line)
 		if d.Note != "" {
-			fmt.Fprintf(w, "    %s\n", d.Note)
+			p.line("    %s", d.Note)
 		}
 	}
 }

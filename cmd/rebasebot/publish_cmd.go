@@ -90,6 +90,6 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	report.WriteText(stdout, r, false)
+	report.WriteTextWith(stdout, r, textOptions(dir, r))
 	return 0
 }
