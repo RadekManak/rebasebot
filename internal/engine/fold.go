@@ -37,6 +37,10 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 		return nil, err
 	}
 	again := "rebasebot edit " + sha + " --fold-in " + short(fix)
+	if classifiedDrop(r, i) {
+		msg, a := classifyOmitted(r, i)
+		return nil, &AmbiguousError{Msg: msg + "; nothing can be folded into it; nothing changed", Choices: []report.Action{a}}
+	}
 	switch res.Outcome {
 	case report.Dropped:
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session, so nothing can be folded into it; nothing changed", sha),

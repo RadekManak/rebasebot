@@ -42,8 +42,10 @@ func TestInitWritesAParsableSkeleton(t *testing.T) {
 		t.Fatal("init --dry-run wrote the file")
 	}
 	text := r.cli("init", "--dry-run")
-	if text.code != 0 || !strings.Contains(text.stdout, "    # verify:") || !strings.Contains(text.stdout, "Nothing changed.") {
-		t.Fatalf("dry run text exit %d:\n%s", text.code, text.stdout)
+	for _, want := range []string{"    # verify:", "    # classify:", "    # rules:", "    # subjects:", "Nothing changed."} {
+		if text.code != 0 || !strings.Contains(text.stdout, want) {
+			t.Fatalf("dry run text exit %d missing %q:\n%s", text.code, want, text.stdout)
+		}
 	}
 
 	cmd := r.in(filepath.Join(r.dir, "sub"), "init", "--json")

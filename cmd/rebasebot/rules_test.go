@@ -329,4 +329,16 @@ func TestClassifyDroppedCarryPointsAtThePolicy(t *testing.T) {
 	if rep, _ := r.json("show", drop[:10]); len(rep.Decisions) != 0 || resultFor(t, rep, drop).Outcome != report.Dropped {
 		t.Fatalf("the session changed: %+v", rep.Decisions)
 	}
+
+	fold, code := r.json("edit", drop[:10], "--fold-in", "HEAD")
+	if code != 1 {
+		t.Fatalf("edit --fold-in exit %d", code)
+	}
+	pointsAtPolicy("edit --fold-in", fold.Reason, fold.NextActions)
+
+	stopped, code := r.json("replay", "--onto", "upstream", "--stop-at", drop[:10])
+	if code != 0 || stopped.Stop != nil || !strings.Contains(strings.Join(stopped.Summary, " "), why+", so the replay ran to the end without stopping.") ||
+		strings.Contains(strings.Join(stopped.Summary, " "), "drop --undo") {
+		t.Fatalf("replay --stop-at drop: exit %d stop %+v summary %q", code, stopped.Stop, stopped.Summary)
+	}
 }

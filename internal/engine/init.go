@@ -188,6 +188,35 @@ func skeleton(upstream, onto string) (string, error) {
 # verify:
 #   - make verify
 #   - go test ./...
+
+# Commit subject classification, first match wins. Unmatched commits stay
+# untagged carries. drop carries still replay in the plan reproduction check,
+# then are omitted with their diff in the report.
+# classify:
+#   - subject: "^UPSTREAM: <carry>:"
+#     as: carry
+#   - subject: "^UPSTREAM: <drop>:"
+#     as: drop
+#   - subject: "^UPSTREAM: ([0-9]+):"
+#     as: upstream-pr
+#     pr: "$1"
+
+# Path rules for conflicted paths, first match wins. Git's unmodified merge
+# is always kept for comparison.
+# rules:
+#   - paths: ["OWNERS", "**/OWNERS"]
+#     as: owned
+#   - paths: ["Makefile"]
+#     as: prefer-fork
+#   - paths: [".gitignore"]
+#     as: union
+#   - paths: ["vendor/**", "**/zz_generated*.go"]
+#     as: generated
+
+# Commit subject templates for commits rebasebot writes. They can use
+# .Merge, .Onto and .Dest with .SHA and .Short.
+# subjects:
+#   recovered: "UPSTREAM: <carry>: changes made in merge {{.Merge.Short}}"
 `, nil
 }
 
