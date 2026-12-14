@@ -16,7 +16,18 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 	case r.Command == "plan":
 		writePlan(w, r, explain)
 	case r.Command == "audit":
-		p("Audited %d landed commits after sync merge %s against their original carries.", len(r.Results), short(r.SyncMerge))
+		landed, missing := 0, 0
+		for _, res := range r.Results {
+			if res.Landed != nil {
+				landed++
+			} else if res.Outcome == Dropped {
+				missing++
+			}
+		}
+		p("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), short(r.SyncMerge))
+		if missing > 0 {
+			p("%s did not land.", capitalize(plural(missing, "original carry", "original carries")))
+		}
 		writeFindings(w, r)
 	default:
 		writePlanLine(w, r)

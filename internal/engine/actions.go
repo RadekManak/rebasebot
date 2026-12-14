@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -35,11 +36,20 @@ func auditActions(r *report.Report) []report.Action {
 	for _, res := range r.Results {
 		for _, c := range res.Checks {
 			if c.Name == "upstream-preserved" && c.Result == report.Flag && c.Path != "" {
-				as = append(as, report.Action{Command: fmt.Sprintf("git diff %s^ %s -- %s", short(res.ReplayedSHA), short(res.ReplayedSHA), quote(c.Path)),
+				as = append(as, report.Action{Command: fmt.Sprintf("git diff %s^ %s -- %s", short(res.ReplayedSHA), short(res.ReplayedSHA), quote(pathspec(c.Path))),
 					Description: fmt.Sprintf("inspect the change in %s that the flag cites", short(res.ReplayedSHA))})
 				return as
 			}
 		}
 	}
 	return as
+}
+
+// pathspec names exactly one path. Git reads *, ?, [ and \ as wildcards
+// and a leading colon as magic, so such names get the literal prefix.
+func pathspec(p string) string {
+	if strings.ContainsAny(p, "*?[\\") || strings.HasPrefix(p, ":") {
+		return ":(literal)" + p
+	}
+	return p
 }

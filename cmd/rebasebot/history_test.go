@@ -431,3 +431,42 @@ func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
 		})
 	}
 }
+
+// An audit counts only commits that landed, says how many originals did
+// not land, and suggests a diff limited to the flagged path even when
+// its name is a wildcard pattern that also matches a sibling.
+func TestAuditCountsLandedCommitsAndQuotesWildcardPaths(t *testing.T) {
+	odd, sibling := "a*[b].txt", "aXb.txt"
+	r := newRepo(t)
+	r.commit("base", map[string]string{odd: numbered(10, nil), sibling: lines("s")})
+	r.git("branch", "upstream")
+	r.commit("carry: fork edits", map[string]string{odd: numbered(10, map[int]string{8: "fork 8"}), sibling: lines("s fork")})
+	r.commit("carry: other", map[string]string{"other.txt": lines("o")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: edit line 2", map[string]string{odd: numbered(10, map[int]string{2: "up 2"})})
+	r.git("checkout", "-q", "main")
+	m := r.syncMerge("main", "upstream")
+	r.git("checkout", "-q", "-b", "sync", m)
+	r.commit("carry: fork edits", map[string]string{odd: numbered(10, map[int]string{8: "fork 8"}), sibling: lines("s fork")})
+	r.git("checkout", "-q", "main")
+	r.mergeNoFF("sync", "land")
+
+	res := r.cli("audit", "--sync", m)
+	if res.code != 3 || !strings.Contains(res.stdout, "Audited 1 landed commit after") || !strings.Contains(res.stdout, "1 original carry did not land.") {
+		t.Fatalf("exit %d\n%s", res.code, res.stdout)
+	}
+	rep, _ := r.json("audit", "--sync", m)
+	var diff string
+	for _, a := range rep.NextActions {
+		if strings.HasPrefix(a.Command, "git diff") {
+			diff = a.Command
+		}
+	}
+	if diff == "" {
+		t.Fatalf("no diff suggested: %v", rep.NextActions)
+	}
+	out := r.sh(diff)
+	if out.code != 0 || !strings.Contains(out.stdout, odd) || strings.Contains(out.stdout, sibling) {
+		t.Fatalf("%q: exit %d\n%s%s", diff, out.code, out.stdout, out.stderr)
+	}
+}
