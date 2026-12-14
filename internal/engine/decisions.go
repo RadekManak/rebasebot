@@ -18,14 +18,14 @@ import (
 // maxDiff bounds the diff a decision keeps. The trees stay exact.
 const maxDiff = 64 << 10
 
-// fixer turns r's decisions into replay fixes. A drop applies wherever
-// its carry replays. A resolution applies only on the parent tree it was
-// made on, the newest first. applied records which resolution each carry
-// used.
-func fixer(r *report.Report) (replay.Fixer, map[string]string) {
+// fixer turns r's decisions into replay fixes for carries, in replay
+// order. A drop applies wherever its carry replays. A resolution applies
+// only on the parent tree it was made on, the newest first. applied
+// records which resolution each carry used.
+func fixer(r *report.Report, carries []report.Carry) (replay.Fixer, map[string]string) {
 	applied := map[string]string{}
 	return func(i int, parent string) replay.Fix {
-		c := r.Plan.Carries[i]
+		c := carries[i]
 		if d := activeDrop(r, c.SHA); d != nil {
 			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("dropped on purpose by %s (decision %s): %s", d.Actor.Name, d.ID, d.Reason)}
 		}
@@ -129,8 +129,8 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		return "", nil, err
 	}
 	var names []string
-	for i, c := range r.Plan.Carries {
-		if activeDrop(r, c.SHA) != nil || classifiedDrop(r, i) {
+	for _, c := range r.Plan.Carries {
+		if activeDrop(r, c.SHA) != nil || classifiedDrop(r, c) {
 			names = append(names, short(c.SHA))
 		}
 	}
@@ -142,7 +142,8 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		return "", nil, err
 	}
 	fix := func(i int, _ string) replay.Fix {
-		return replay.Fix{Drop: activeDrop(r, r.Plan.Carries[i].SHA) != nil || classifiedDrop(r, i)}
+		c := r.Plan.Carries[i]
+		return replay.Fix{Drop: activeDrop(r, c.SHA) != nil || classifiedDrop(r, c)}
 	}
 	results, err := replay.Run(g, old, r.Plan.Carries, fix, policy.Policy{})
 	if err != nil {
@@ -160,18 +161,16 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		Evidence: fmt.Sprintf("the final checks compare with the destination without the dropped %s", strings.Join(names, ", "))}}, nil
 }
 
-// classifiedDrop reports whether carry i is omitted because classify
+// classifiedDrop reports whether carry c is omitted because classify
 // tagged it drop, rather than by a recorded decision.
-func classifiedDrop(r *report.Report, i int) bool {
-	c := r.Plan.Carries[i]
+func classifiedDrop(r *report.Report, c report.Carry) bool {
 	return c.Tag == policy.TagDrop && activeDrop(r, c.SHA) == nil
 }
 
 // classifyOmitted explains a carry classify omitted and the one way to
 // keep it. The policy comes from the destination's tip, so neither drop
 // --undo nor another decision changes it.
-func classifyOmitted(r *report.Report, i int) (string, report.Action) {
-	c := r.Plan.Carries[i]
+func classifyOmitted(r *report.Report, c report.Carry) (string, report.Action) {
 	return fmt.Sprintf("%s · %s is omitted from this sync by .rebasebot.yaml: %s, which tags it drop. To keep it, change classify in .rebasebot.yaml on the destination branch and sync again", short(c.SHA), c.Subject, c.Classified),
 		report.Action{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see how classify tagged each carry"}
 }

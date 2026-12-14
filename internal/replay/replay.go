@@ -313,28 +313,81 @@ type Chain struct {
 	Message   string
 }
 
-// Write writes the synthetic merge and a commit for each Clean, Pending,
-// Rule or Proposed result through one fast-import stream, and points Chain.Ref at the
-// head. It fills ReplayedSHA and returns the synthetic merge and head.
-func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result) (string, string, error) {
+// Shape is how Write writes one carry under an arrangement. Op is pick,
+// reword, squash or fixup, as in report.ArrangePick. Squash and fixup
+// fold the carry into the commit of the group before it; Message is
+// reword's whole new message.
+type Shape struct {
+	Op      string
+	Message string
+}
+
+// Groups splits n carries into the runs Write gives one commit each: a
+// carry starts a group unless its shape is squash or fixup. With no
+// shapes every carry is its own group.
+func Groups(shapes []Shape, n int) [][]int {
+	var gs [][]int
+	for i := range n {
+		fold := i < len(shapes) && (shapes[i].Op == report.ArrangeSquash || shapes[i].Op == report.ArrangeFixup)
+		if fold && len(gs) > 0 {
+			gs[len(gs)-1] = append(gs[len(gs)-1], i)
+			continue
+		}
+		gs = append(gs, []int{i})
+	}
+	return gs
+}
+
+// Writable reports whether Write gives a result a tree in a commit.
+func Writable(o report.CarryOutcome) bool {
+	return o == report.Clean || o == report.Pending || o == report.Proposed || o == report.Rule
+}
+
+// Write writes the synthetic merge and a commit for each group of
+// Groups(shapes) that holds a Clean, Pending, Rule or Proposed result,
+// through one fast-import stream, and points Chain.Ref at the head. A
+// group's commit has the tree of its last such result. Its first such
+// result gets the commit as ReplayedSHA; each carry after the group's
+// first carry that is not dropped names that carry in SquashedInto. With nil shapes
+// every carry is its own commit. It returns the synthetic merge and head.
+func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result, shapes []Shape) (string, string, error) {
 	var s bytes.Buffer
 	committer := fmt.Sprintf("%s <%s> %s", ch.Committer.Name, ch.Committer.Email, ch.Committer.Date)
 	fmt.Fprintf(&s, "commit %s\nmark :1\nauthor %s\ncommitter %s\ndata %d\n%s\nfrom %s\nmerge %s\nM 040000 %s \"\"\n\n",
 		ch.Ref, committer, committer, len(ch.Message), ch.Message, ch.Dest, ch.Onto, ch.OntoTree)
 	written := []int{}
 	mark := 1
-	for i, r := range results {
-		if r.Outcome != report.Clean && r.Outcome != report.Pending && r.Outcome != report.Proposed && r.Outcome != report.Rule {
+	for _, grp := range Groups(shapes, len(results)) {
+		head := ""
+		for _, i := range grp {
+			switch {
+			case results[i].Outcome == report.Dropped:
+			case head == "":
+				head = results[i].Carry.SHA
+			default:
+				results[i].SquashedInto = head
+			}
+		}
+		first, last := -1, -1
+		for _, i := range grp {
+			if Writable(results[i].Outcome) {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		if first < 0 {
 			continue
 		}
-		author, msg, err := metadata(g, carries[i])
+		author, msg, err := groupMessage(g, carries, results, shapes, grp)
 		if err != nil {
 			return "", "", err
 		}
 		mark++
 		fmt.Fprintf(&s, "commit %s\nmark :%d\nauthor %s\ncommitter %s\ndata %d\n%s\nfrom :%d\nM 040000 %s \"\"\n\n",
-			ch.Ref, mark, author, committer, len(msg), msg, mark-1, r.FinalTree)
-		written = append(written, i)
+			ch.Ref, mark, author, committer, len(msg), msg, mark-1, results[last].FinalTree)
+		written = append(written, first)
 	}
 	for k := 1; k <= mark; k++ {
 		fmt.Fprintf(&s, "get-mark :%d\n", k)
@@ -365,6 +418,44 @@ func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result
 		results[i].ReplayedSHA = marks[k+1]
 	}
 	return marks[0], marks[len(marks)-1], nil
+}
+
+// groupMessage is the author and message of a group's commit. A lone
+// pick keeps its carry's message byte for byte. Otherwise the first
+// carry that is not dropped gives the author and the message, reworded
+// when its shape says so, and each squash after it appends its message
+// after a blank line.
+func groupMessage(g git.Repo, carries []report.Carry, results []report.Result, shapes []Shape, grp []int) (string, string, error) {
+	author, msg := "", ""
+	for _, i := range grp {
+		if results[i].Outcome == report.Dropped {
+			continue
+		}
+		var sh Shape
+		if i < len(shapes) {
+			sh = shapes[i]
+		}
+		if author != "" && sh.Op != report.ArrangeSquash {
+			continue
+		}
+		a, m, err := metadata(g, carries[i])
+		if err != nil {
+			return "", "", err
+		}
+		if author == "" {
+			author, msg = a, m
+			if sh.Op == report.ArrangeReword && sh.Message != "" {
+				msg = sh.Message
+			}
+			continue
+		}
+		msg = strings.TrimRight(msg, "\n") + "\n\n" + strings.TrimRight(m, "\n") + "\n"
+	}
+	if author == "" {
+		// Every carry is dropped; Write gives such a group no commit.
+		return metadata(g, carries[grp[0]])
+	}
+	return author, msg, nil
 }
 
 // metadata returns the raw author line and message for a carry's commit.

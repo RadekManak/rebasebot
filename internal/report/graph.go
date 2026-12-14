@@ -66,7 +66,17 @@ func (p *printer) graph() {
 		}
 	}
 	p.gap()
-	p.write(p.paint(p.route(), bold) + p.paint(fmt.Sprintf("  [%s, oldest → newest: %s]", plural(len(rows), "carry", "carries"), strings.Join(parts, ", ")), dim))
+	stack := plural(len(rows), "carry", "carries")
+	if arranged(r) {
+		commits := 0
+		for _, res := range r.Results {
+			if res.ReplayedSHA != "" {
+				commits++
+			}
+		}
+		stack += " as " + plural(commits, "commit", "commits")
+	}
+	p.write(p.paint(p.route(), bold) + p.paint(fmt.Sprintf("  [%s, oldest → newest: %s]", stack, strings.Join(parts, ", ")), dim))
 	width := len(fmt.Sprintf("%d/%d", len(rows), len(rows)))
 	for i := 0; i < len(rows); i++ {
 		j := i
@@ -152,7 +162,30 @@ func (p *printer) row(res Result) graphRow {
 			g.plain = true
 		}
 	}
+	shape := ""
+	switch {
+	case res.SquashedInto != "":
+		g.text = "↳ " + g.text
+		shape = res.ArrangeOp + " into " + abbrev(res.SquashedInto)
+	case res.RewordedSubject != "":
+		g.text = clip(res.RewordedSubject)
+		shape = "reworded from: " + clip(res.Carry.Subject)
+	}
+	if shape != "" {
+		g.plain = false
+		g.tag = strings.TrimPrefix(g.tag+"; "+shape, "; ")
+	}
 	return g
+}
+
+// arranged reports whether an active arrangement shapes the commits.
+func arranged(r *Report) bool {
+	for _, d := range r.Decisions {
+		if d.Kind == DecisionArrange && d.Status == DecisionActive {
+			return true
+		}
+	}
+	return false
 }
 
 func conflictTag(cs []Conflict) string {

@@ -87,8 +87,8 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 		case st.Mode == report.StopConflicts:
 			r.Summary = append(r.Summary, "No carry conflicts, so the replay ran to the end without stopping.")
 		case st.Mode == report.StopCarry:
-			if k := slices.IndexFunc(r.Plan.Carries, func(c report.Carry) bool { return c.SHA == st.Target }); k >= 0 && classifiedDrop(r, k) {
-				msg, _ := classifyOmitted(r, k)
+			if c, ok := planned(r, st.Target); ok && classifiedDrop(r, c) {
+				msg, _ := classifyOmitted(r, c)
 				r.Summary = append(r.Summary, msg+", so the replay ran to the end without stopping.")
 			} else {
 				r.Summary = append(r.Summary, fmt.Sprintf("%s is dropped in this session, so the replay ran to the end without stopping. Restore it with rebasebot drop --undo %s.", short(st.Target), short(st.Target)))

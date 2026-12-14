@@ -237,6 +237,19 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 	return append(checks, up...), err
 }
 
+// Markers checks a commit that folds several replayed carries together
+// for conflict markers beyond its parent. Carry checks each folded carry
+// on its own trees; this checks the commit that ships them.
+func (v *Verifier) Markers(parent, result string) ([]report.Check, error) {
+	rep, err := changes(v.g, parent, result)
+	if err != nil {
+		return nil, err
+	}
+	s := v.scope(Change{Base: parent, Tree: parent}, parent, result, nil, rep)
+	checks, _, err := s.markers(rep, false, "the commit has no conflict markers beyond those in its parent")
+	return checks, err
+}
+
 func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool) ([]report.Check, error) {
 	if len(origCh) == 0 {
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the original change is empty"}}, nil

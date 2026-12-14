@@ -301,7 +301,10 @@ func (s *session) openWorktree(i int, reclaim string) (*report.Repair, error) {
 	if added {
 		s.r.Summary = append(s.r.Summary, "Added /.rebasebot/ to the repository's info/exclude, so repair worktrees stay out of git status.")
 	}
-	start := parentCommit(r, i)
+	start, err := s.base(i)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{"worktree", "add", "--detach", "--no-checkout"}
 	if reg {
 		args = append(args, "--force")
@@ -341,6 +344,33 @@ func (s *session) openWorktree(i int, reclaim string) (*report.Repair, error) {
 		return nil, err
 	}
 	return rep, nil
+}
+
+// base is the commit a repair of carry i starts at: the written commit
+// it replays onto, or, when an arrangement folds earlier carries of the
+// same commit, a commit of its own replayed parent on top of that one,
+// so git diff in the worktree shows only this carry's change. A ref under
+// the session's saved refs keeps it.
+func (s *session) base(i int) (string, error) {
+	r, res := s.r, s.r.Results[i]
+	start := parentCommit(r, i)
+	tree, err := s.g.Tree(start)
+	if err != nil || tree == res.ParentTree {
+		return start, err
+	}
+	c := r.Inputs.Committer
+	env := []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
+		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
+	msg := fmt.Sprintf("rebasebot base of %s\n\nThe tree %s replays onto. An arrangement folds the carries before it into %s.\n", short(res.Carry.SHA), short(res.ParentTree), short(start))
+	out, err := s.g.RunEnv(env, []byte(msg), []string{"commit-tree", res.ParentTree, "-p", start})
+	if err != nil {
+		return "", err
+	}
+	base := strings.TrimSpace(string(out))
+	if _, err := s.g.Run(nil, []string{"update-ref", "refs/rebasebot/saved/" + r.Session.ID + "/base-" + short(res.Carry.SHA), base}); err != nil {
+		return "", err
+	}
+	return base, nil
 }
 
 // wtState is what a repair worktree holds now.
@@ -757,8 +787,8 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		return -1, nil
 	}
 	res := r.Results[i]
-	if classifiedDrop(r, i) {
-		msg, a := classifyOmitted(r, i)
+	if classifiedDrop(r, carryOf(r, i)) {
+		msg, a := classifyOmitted(r, carryOf(r, i))
 		return -1, &AmbiguousError{Msg: msg + "; nothing changed", Choices: []report.Action{a}}
 	}
 	if res.Outcome == report.Dropped {
@@ -895,7 +925,7 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 
 // focus collects the evidence about carry i.
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
-	r, res, c := s.r, s.r.Results[i], s.r.Plan.Carries[i]
+	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
 	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks}
 	if c.Kind == report.KindCommit {
 		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
@@ -928,13 +958,14 @@ func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 		}
 	}
 	if dependents {
-		for j := i + 1; j < len(r.Plan.Carries); j++ {
-			t, err := s.touched(r.Plan.Carries[j])
+		for j := i + 1; j < len(r.Results); j++ {
+			cj := carryOf(r, j)
+			t, err := s.touched(cj)
 			if err != nil {
 				return nil, err
 			}
 			if slices.ContainsFunc(t, func(p string) bool { return slices.Contains(touched, p) }) {
-				f.Dependents = append(f.Dependents, short(r.Plan.Carries[j].SHA)+" "+r.Plan.Carries[j].Subject)
+				f.Dependents = append(f.Dependents, short(cj.SHA)+" "+cj.Subject)
 			}
 		}
 	}
@@ -1155,7 +1186,7 @@ func (s *session) outside(i int, tree string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	orig, err := s.touched(s.r.Plan.Carries[i])
+	orig, err := s.touched(carryOf(s.r, i))
 	if err != nil {
 		return nil, err
 	}
@@ -1321,8 +1352,8 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	}
 	res := r.Results[i]
 	sha := short(res.Carry.SHA)
-	if classifiedDrop(r, i) {
-		msg, a := classifyOmitted(r, i)
+	if classifiedDrop(r, carryOf(r, i)) {
+		msg, a := classifyOmitted(r, carryOf(r, i))
 		if undo {
 			return nil, &AmbiguousError{Msg: msg + "; drop --undo restores only drops recorded in this session, so nothing changed", Choices: []report.Action{a}}
 		}
@@ -1351,6 +1382,19 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		r.Summary = append(r.Summary, fmt.Sprintf("Restored %s · %s to its place in this sync. Replayed and verified the commits after it.", sha, res.Carry.Subject))
 		s.progress()
 		return r, nil
+	}
+	if res.Outcome != report.Dropped {
+		if ks := kept(r, groupAt(r, i)); len(ks) > 1 && ks[0] == i {
+			var names []string
+			for _, k := range ks[1:] {
+				names = append(names, short(r.Results[k].Carry.SHA)+" ("+r.Results[k].ArrangeOp+")")
+			}
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s heads the commit that the arrangement folds %s into, so dropping it would change what that commit says; rearrange first; nothing changed", sha, strings.Join(names, ", ")),
+				Choices: []report.Action{
+					{Command: "rebasebot arrange", Description: "make another carry the head of that commit, or pick the folded carries on their own, then drop " + sha},
+					{Command: "rebasebot arrange --reset", Description: "undo the arrangement, then drop " + sha},
+				}}
+		}
 	}
 	if !write {
 		f, err := s.focus(i, true)
@@ -1411,7 +1455,7 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err != nil {
 		return nil, err
 	}
-	diff, err := changeDiff(s.g, r.Plan.Carries[i])
+	diff, err := changeDiff(s.g, carryOf(r, i))
 	if err != nil {
 		return nil, err
 	}
@@ -1627,8 +1671,8 @@ func Show(dir, stateDir, carry string) (out *report.Report, err error) {
 	switch {
 	case r.Repair != nil && r.Repair.Carry == res.Carry.SHA:
 		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits in " + r.Repair.Worktree}}
-	case classifiedDrop(r, i):
-		msg, a := classifyOmitted(r, i)
+	case classifiedDrop(r, carryOf(r, i)):
+		msg, a := classifyOmitted(r, carryOf(r, i))
 		r.Summary = append(r.Summary, msg+".")
 		r.NextActions = []report.Action{a}
 	case res.Outcome == report.Dropped:
@@ -1658,6 +1702,9 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	r.Summary = append(r.Summary, fmt.Sprintf("Session %s · sync of %s onto %s · %s: %s.", r.Session.ID, short(r.Inputs.DestTip), short(r.Inputs.Onto), r.Outcome, r.Reason))
 	if r.Head != "" {
 		r.Summary = append(r.Summary, fmt.Sprintf("%d commits replayed: %s. Saved at %s, head %s.", len(r.Results), countLine(r), r.Session.Ref, short(r.Head)))
+		if d := activeArrangement(r); d != nil {
+			r.Summary = append(r.Summary, fmt.Sprintf("Arranged as %s (decision %s); rebasebot arrange --print shows the todo.", arrangedLine(r), d.ID))
+		}
 	}
 	switch n := activeDecisions(r); {
 	case r.Publication != nil:

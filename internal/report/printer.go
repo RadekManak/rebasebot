@@ -59,7 +59,7 @@ func commitsOf(r *Report) []string {
 		xs = append(xs, c.SHA)
 	}
 	for _, res := range r.Results {
-		xs = append(xs, res.Carry.SHA, res.ReplayedSHA, res.ParentTree, res.FinalTree)
+		xs = append(xs, res.Carry.SHA, res.ReplayedSHA, res.ParentTree, res.FinalTree, res.SquashedInto)
 		xs = append(xs, res.BlockedBy...)
 		if res.Landed != nil {
 			xs = append(xs, res.Landed.SHA)
@@ -68,6 +68,11 @@ func commitsOf(r *Report) []string {
 	for _, d := range r.Decisions {
 		xs = append(xs, d.Carry, d.Tree, d.ParentTree)
 		xs = append(xs, d.FoldedIn...)
+		if d.Arrangement != nil {
+			for _, e := range d.Arrangement.Entries {
+				xs = append(xs, e.Carry)
+			}
+		}
 	}
 	for _, pr := range r.Preparation {
 		xs = append(xs, pr.Commit, pr.Parent)

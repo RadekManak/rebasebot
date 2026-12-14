@@ -34,7 +34,7 @@ func scopeActionList(r *report.Report, actions []report.Action) {
 		}
 		verb, _, _ := strings.Cut(rest, " ")
 		switch verb {
-		case "status", "next", "edit", "show", "continue", "drop", "accept", "report", "verify", "publish", "push":
+		case "status", "next", "edit", "show", "continue", "drop", "accept", "arrange", "report", "verify", "publish", "push":
 			actions[i].Command += " --state-dir " + quote(r.Session.Dir)
 		}
 	}
@@ -129,8 +129,14 @@ func syncActions(r *report.Report) []report.Action {
 	}
 	for _, res := range r.Results {
 		if res.Outcome == report.Pending && len(res.Conflicts) > 0 {
+			// A carry folded into another's commit has no commit of its
+			// own; its replayed tree holds the markers.
+			at := res.ReplayedSHA
+			if at == "" {
+				at = res.FinalTree
+			}
 			as = append(as, report.Action{
-				Command:     "git show " + quote(short(res.ReplayedSHA)+":"+res.Conflicts[0].Path),
+				Command:     "git show " + quote(short(at)+":"+res.Conflicts[0].Path),
 				Description: fmt.Sprintf("inspect the first conflict of %s with Git's markers", short(res.Carry.SHA)),
 			})
 			break

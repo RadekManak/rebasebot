@@ -238,7 +238,9 @@ func mergeDecisions(pub, mine []report.Decision) ([]report.Decision, int) {
 		if b.Flag != nil {
 			fb = b.Flag.ID
 		}
-		return a.Kind == b.Kind && a.Carry == b.Carry && a.ParentTree == b.ParentTree && a.Tree == b.Tree && fa == fb && a.Reason == b.Reason
+		aa, _ := json.Marshal(a.Arrangement)
+		ab, _ := json.Marshal(b.Arrangement)
+		return a.Kind == b.Kind && a.Carry == b.Carry && a.ParentTree == b.ParentTree && a.Tree == b.Tree && fa == fb && a.Reason == b.Reason && string(aa) == string(ab)
 	}
 	prefix := len(mine) >= len(pub)
 	for i := 0; prefix && i < len(pub); i++ {
@@ -256,6 +258,17 @@ func mergeDecisions(pub, mine []report.Decision) ([]report.Decision, int) {
 		d.ID = fmt.Sprintf("d%d", len(out)+1)
 		out = append(out, d)
 		added++
+	}
+	// One arrangement applies: a local one appended after the published
+	// one replaces it.
+	last := -1
+	for k, d := range out {
+		if d.Kind == report.DecisionArrange && d.Status == report.DecisionActive {
+			if last >= 0 {
+				out[last].Status, out[last].Note = report.DecisionSuperseded, "a newer arrangement replaced it"
+			}
+			last = k
+		}
 	}
 	return out, added
 }
@@ -347,10 +360,11 @@ func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]r
 			diff = append(diff[:maxUnmappedDiff], []byte(fmt.Sprintf("\n... cut; run git show %s\n", short(sha)))...)
 		}
 		u := report.Unmapped{SHA: sha, Subject: subject, Paths: paths, Diff: string(diff), Candidates: []string{}}
-		for i, c := range r.Plan.Carries {
-			if r.Results[i].Outcome == report.Dropped {
+		for i, res := range r.Results {
+			if res.Outcome == report.Dropped {
 				continue
 			}
+			c := carryOf(r, i)
 			touched, err := diffPaths(g, c.BaseTree, c.Tree)
 			if err != nil {
 				return nil, false, err

@@ -20,7 +20,7 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 func WriteTextWith(w io.Writer, r *Report, o TextOptions) {
 	p := newPrinter(w, r, o)
 	switch r.Command {
-	case "status", "next", "edit", "show", "continue", "drop", "accept":
+	case "status", "next", "edit", "show", "continue", "drop", "accept", "arrange":
 		p.repair()
 	case "publish", "push", "resume":
 		p.publish()
@@ -165,7 +165,7 @@ func (p *printer) finish() bool {
 		return false
 	}
 	switch r.Command {
-	case "sync", "report", "verify", "status", "continue", "drop", "accept":
+	case "sync", "report", "verify", "status", "continue", "drop", "accept", "arrange":
 	default:
 		return false
 	}
@@ -462,7 +462,7 @@ func (p *printer) repair() {
 	for _, l := range r.Summary {
 		p.line("%s", l)
 	}
-	if r.Command == "status" || r.Command == "continue" {
+	if r.Command == "status" || r.Command == "continue" || r.Command == "arrange" {
 		p.graph()
 	}
 	if (r.Command == "next" || r.Command == "edit") && r.Focus != nil && r.Focus.Outcome == Pending {
@@ -488,7 +488,7 @@ func (p *printer) repair() {
 		p.decisions(r.Decisions)
 	}
 	switch r.Command {
-	case "continue", "drop", "accept", "status":
+	case "continue", "drop", "accept", "arrange", "status":
 		if r.Outcome != "" {
 			p.gap()
 			p.outcome()
@@ -566,6 +566,9 @@ func (p *printer) decisions(ds []Decision) {
 			what += " " + d.Flag.Name + " " + d.Flag.ID
 		}
 		line := fmt.Sprintf("  %s %s %s · %s · %s by %s", d.ID, what, abbrev(d.Carry), d.Subject, d.Status, d.Actor.Name)
+		if d.Arrangement != nil {
+			line = fmt.Sprintf("  %s %s · %s · %s by %s", d.ID, what, d.Subject, d.Status, d.Actor.Name)
+		}
 		if d.Reason != "" {
 			line += ": " + d.Reason
 		}
@@ -573,6 +576,13 @@ func (p *printer) decisions(ds []Decision) {
 			line += " · folds in " + shorts(d.FoldedIn, 5)
 		}
 		p.line("%s", line)
+		if d.Arrangement != nil {
+			var es []string
+			for _, e := range d.Arrangement.Entries {
+				es = append(es, e.Op+" "+abbrev(e.Carry))
+			}
+			p.line("    %s", strings.Join(es, ", "))
+		}
 		if d.Note != "" {
 			p.line("    %s", d.Note)
 		}

@@ -101,7 +101,33 @@ const (
 	DecisionDrop    = "drop"
 	DecisionResolve = "resolve"
 	DecisionAccept  = "accept"
+	// DecisionArrange reorders, squashes and rewords the carries' commits.
+	DecisionArrange = "arrange"
 )
+
+// Arrangement operations, as a todo line names them.
+const (
+	ArrangePick   = "pick"
+	ArrangeReword = "reword"
+	ArrangeSquash = "squash"
+	ArrangeFixup  = "fixup"
+)
+
+// ArrangeEntry places one carry in an arrangement. Pick keeps it as its
+// own commit and reword gives that commit Message. Squash folds it into
+// the commit before it and appends its message; fixup folds it in and
+// discards its message.
+type ArrangeEntry struct {
+	Op      string `json:"op"`
+	Carry   string `json:"carry"`
+	Message string `json:"message,omitempty"`
+}
+
+// Arrangement is the order and shape of the written commits. Every carry
+// replays, and is verified, on its own; only the commits differ.
+type Arrangement struct {
+	Entries []ArrangeEntry `json:"entries"`
+}
 
 // Decision statuses. Only an active decision affects the result.
 const (
@@ -135,6 +161,8 @@ type Decision struct {
 	Note string `json:"note,omitempty"`
 	// FoldedIn are commits edit --fold-in applied before this resolution.
 	FoldedIn []string `json:"folded_in,omitempty"`
+	// Arrangement is an arrange decision's order, squashes and messages.
+	Arrangement *Arrangement `json:"arrangement,omitempty"`
 }
 
 // Repair is the carry open in a repair worktree.
@@ -303,6 +331,14 @@ type Result struct {
 	// size limit.
 	Diff   string  `json:"diff,omitempty"`
 	Landed *Landed `json:"landed,omitempty"`
+	// SquashedInto is the original carry whose commit this carry folds
+	// into under an arrangement, by squash or fixup.
+	SquashedInto string `json:"squashed_into,omitempty"`
+	// ArrangeOp is reword, squash or fixup when an arrangement shapes
+	// this carry's commit.
+	ArrangeOp string `json:"arrange_op,omitempty"`
+	// RewordedSubject is the first line of a reworded commit's message.
+	RewordedSubject string `json:"reworded_subject,omitempty"`
 }
 
 // PathRule is one policy rule applied, or found inapplicable, on one

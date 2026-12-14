@@ -329,7 +329,8 @@ func contentOf(g git.Repo, sha string) string {
 
 // linear rewrites the replayed carries and trailing preparation commits
 // straight onto upstream, without the synthetic merge. The trees are the
-// same. It returns the new head and each rewritten commit's linear
+// written commits' own, so a commit that folds several carries keeps all
+// of them. It returns the new head and each rewritten commit's linear
 // counterpart. A refresh-only session has no synthetic merge and keeps
 // its head as is.
 func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
@@ -343,8 +344,11 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 		if res.ReplayedSHA == "" {
 			continue
 		}
-		var err error
-		if prev, err = reparentCommit(g, res.ReplayedSHA, res.FinalTree, prev, c); err != nil {
+		tree, err := g.Tree(res.ReplayedSHA)
+		if err != nil {
+			return "", nil, err
+		}
+		if prev, err = reparentCommit(g, res.ReplayedSHA, tree, prev, c); err != nil {
 			return "", nil, err
 		}
 		pushed[res.ReplayedSHA] = prev
@@ -418,6 +422,9 @@ func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from str
 			obj = res.Carry.SHA
 		}
 		note := noteText(r, res)
+		if res.ReplayedSHA != "" {
+			note += foldedText(r, res)
+		}
 		fmt.Fprintf(&s, "N inline %s\ndata %d\n%s\n", obj, len(note), note)
 		n++
 	}
@@ -449,6 +456,12 @@ func noteText(r *report.Report, res report.Result) string {
 	if res.Evidence != "" {
 		fmt.Fprintf(&b, "evidence: %s\n", res.Evidence)
 	}
+	switch {
+	case res.SquashedInto != "" && res.ReplayedSHA == "":
+		fmt.Fprintf(&b, "arranged: %s into the commit of %s\n", res.ArrangeOp, short(res.SquashedInto))
+	case res.ArrangeOp == report.ArrangeReword:
+		fmt.Fprintf(&b, "arranged: reworded as %s\n", res.RewordedSubject)
+	}
 	for _, c := range res.Conflicts {
 		fmt.Fprintf(&b, "conflict: %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
 	}
@@ -477,6 +490,35 @@ func noteText(r *report.Report, res report.Result) string {
 			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
 		case c.Open():
 			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+		}
+	}
+	return b.String()
+}
+
+// foldedText lists the carries an arrangement folds into res's commit,
+// each with its own outcome and open findings, for that commit's note.
+func foldedText(r *report.Report, res report.Result) string {
+	head := res.Carry.SHA
+	if res.SquashedInto != "" {
+		head = res.SquashedInto
+	}
+	var b strings.Builder
+	for _, o := range r.Results {
+		if o.Carry.SHA == res.Carry.SHA || o.Outcome == report.Dropped || o.Carry.SHA != head && o.SquashedInto != head {
+			continue
+		}
+		role := o.ArrangeOp
+		if o.Carry.SHA == head {
+			role = "head"
+		}
+		fmt.Fprintf(&b, "folds in %s %s · %s (%s)\n", o.Outcome, short(o.Carry.SHA), o.Carry.Subject, role)
+		for _, c := range o.Checks {
+			switch {
+			case c.Accepted != nil:
+				fmt.Fprintf(&b, "  accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+			case c.Open():
+				fmt.Fprintf(&b, "  %s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+			}
 		}
 	}
 	return b.String()
@@ -952,10 +994,23 @@ func prText(r *report.Report, url string) string {
 			continue
 		}
 		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), d.Subject, d.Actor.Name, d.Actor.Kind)
+		if d.Kind == report.DecisionArrange {
+			line = fmt.Sprintf("- arrange · %s by %s (%s)", d.Subject, d.Actor.Name, d.Actor.Kind)
+		}
 		if d.Reason != "" {
 			line += ": " + d.Reason
 		}
 		ds = append(ds, line)
+		if d.Arrangement != nil {
+			for _, e := range d.Arrangement.Entries {
+				l := fmt.Sprintf("  - %s %s", e.Op, short(e.Carry))
+				if e.Op == report.ArrangeReword {
+					subject, _, _ := strings.Cut(e.Message, "\n")
+					l += ": " + subject
+				}
+				ds = append(ds, l)
+			}
+		}
 	}
 	if len(ds) > 0 {
 		b.WriteString("Decisions:\n\n" + strings.Join(ds, "\n") + "\n\n")
@@ -974,7 +1029,14 @@ func prText(r *report.Report, url string) string {
 	if len(r.Results) > 0 {
 		b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
 		for _, res := range r.Results {
-			fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), res.Outcome, short(res.ReplayedSHA))
+			outcome := string(res.Outcome)
+			switch {
+			case res.SquashedInto != "":
+				outcome += fmt.Sprintf(" · %s into %s", res.ArrangeOp, short(res.SquashedInto))
+			case res.ArrangeOp == report.ArrangeReword:
+				outcome += " · reworded: " + res.RewordedSubject
+			}
+			fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), short(res.ReplayedSHA))
 		}
 	}
 	return b.String()

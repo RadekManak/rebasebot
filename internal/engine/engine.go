@@ -192,7 +192,7 @@ func compareLanded(g git.Repo, r *report.Report) error {
 		return err
 	}
 	cmp := &report.Comparison{SyncMerge: m, LandedTip: tip, UnmatchedOriginal: []string{}, UnmatchedLanded: []report.Result{}}
-	pairs, rest := pair(r.Plan.Carries, landed)
+	pairs, rest := pair(orderedCarries(r), landed)
 	for i, res := range r.Results {
 		l, ok := pairs[i]
 		if !ok {
@@ -560,8 +560,9 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if err != nil {
 		return err
 	}
-	fix, applied := fixer(r)
-	results, err := replay.Run(g, ontoTree, r.Plan.Carries, fix, r.Inputs.Policy)
+	carries := orderedCarries(r)
+	fix, applied := fixer(r, carries)
+	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy)
 	if err != nil {
 		return err
 	}
@@ -569,7 +570,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		if results[i].Outcome != report.Empty {
 			continue
 		}
-		c := r.Plan.Carries[i]
+		c := carries[i]
 		if src, err := replay.PatchSource(g, c.BaseTree, c.Tree, r.Plan.SourceOld, r.Inputs.Onto); err != nil {
 			return err
 		} else if src != "" {
@@ -577,15 +578,25 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		}
 	}
 	for i := range results {
-		if results[i].Outcome == report.Dropped && classifiedDrop(r, i) {
-			if results[i].Diff, err = changeDiff(g, r.Plan.Carries[i]); err != nil {
+		if results[i].Outcome == report.Dropped && classifiedDrop(r, carries[i]) {
+			if results[i].Diff, err = changeDiff(g, carries[i]); err != nil {
 				return err
 			}
 		}
 	}
 	markResolutions(r, results, applied)
+	shapes := shapesFor(r, carries)
+	for i, sh := range shapes {
+		if sh.Op == report.ArrangePick {
+			continue
+		}
+		results[i].ArrangeOp = sh.Op
+		if sh.Op == report.ArrangeReword {
+			results[i].RewordedSubject, _, _ = strings.Cut(sh.Message, "\n")
+		}
+	}
 	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
-	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
+	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, carries, results, shapes)
 	if err != nil {
 		return err
 	}
@@ -649,13 +660,24 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" {
+			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" ||
+				c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
 			c.ID, c.Accepted = "", nil
 			keep = append(keep, c)
 		}
 		cache[key(res)] = keep
+	}
+	// A carry folded with others into one commit is checked on its own
+	// replayed trees; the commit is checked against the group's ends.
+	folded := map[int][]int{}
+	for _, grp := range groupsOf(r) {
+		if ks := kept(r, grp); len(ks) > 1 {
+			for _, i := range ks {
+				folded[i] = ks
+			}
+		}
 	}
 	for i := range r.Results {
 		res := &r.Results[i]
@@ -665,6 +687,22 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			res.Checks = []report.Check{}
 			switch {
 			case res.Outcome == report.Dropped:
+			case res.Outcome == report.Empty:
+				orig, err := v.Original(res.Carry.SHA)
+				if err != nil {
+					return err
+				}
+				if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
+					return err
+				}
+			case folded[i] != nil:
+				orig, err := v.Original(res.Carry.SHA)
+				if err != nil {
+					return err
+				}
+				if res.Checks, err = v.Carry(orig, res.ParentTree, res.FinalTree); err != nil {
+					return err
+				}
 			case res.ReplayedSHA != "":
 				// Check the written commits, not the record's tree IDs.
 				parent, err := g.Tree(res.ReplayedSHA + "^")
@@ -682,20 +720,19 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
 					return err
 				}
-			case res.Outcome == report.Empty:
-				orig, err := v.Original(res.Carry.SHA)
-				if err != nil {
-					return err
-				}
-				if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
-					return err
-				}
 			}
 		}
-		c := r.Plan.Carries[i]
+		if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
+			cs, err := squashedChecks(g, v, r, ks, res.ReplayedSHA)
+			if err != nil {
+				return err
+			}
+			res.Checks = append(res.Checks, cs...)
+		}
+		c := carryOf(r, i)
 		if res.Outcome == report.Dropped {
 			name := "decision"
-			if classifiedDrop(r, i) {
+			if classifiedDrop(r, c) {
 				name = "classify"
 			}
 			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
@@ -734,6 +771,51 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	}
 	applyAcceptances(r)
 	return nil
+}
+
+// checkSquashed names the check that a commit folding several carries
+// spans exactly their replayed trees, and kinds the marker check on it.
+const checkSquashed = "squashed-commit"
+
+// squashedChecks checks the commit that folds the carries ks: its parent
+// and tree must be the first carry's replayed parent and the last one's
+// result, so each carry's own checks cover all of it, and it may add no
+// conflict markers.
+func squashedChecks(g git.Repo, v *verify.Verifier, r *report.Report, ks []int, commit string) ([]report.Check, error) {
+	first, last := r.Results[ks[0]], r.Results[ks[len(ks)-1]]
+	parent, err := g.Tree(commit + "^")
+	if err != nil {
+		return nil, err
+	}
+	tree, err := g.Tree(commit)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, k := range ks {
+		names = append(names, short(r.Results[k].Carry.SHA))
+	}
+	c := report.Check{Name: checkSquashed, Result: report.Pass,
+		Evidence: fmt.Sprintf("commit %s spans exactly the replays of %s, each checked on its own trees", short(commit), strings.Join(names, ", "))}
+	switch {
+	case parent != first.ParentTree:
+		c.Result, c.Evidence = report.Fail, fmt.Sprintf("commit %s has parent tree %s, but %s replayed onto %s; its carries' checks do not cover it", short(commit), short(parent), short(first.Carry.SHA), short(first.ParentTree))
+	case tree != last.FinalTree:
+		c.Result, c.Evidence = report.Fail, fmt.Sprintf("commit %s has tree %s, but %s replayed to %s; its carries' checks do not cover it", short(commit), short(tree), short(last.Carry.SHA), short(last.FinalTree))
+	}
+	// A pending carry's markers fail its own check; the commit that
+	// holds it would only repeat them.
+	if slices.ContainsFunc(ks, func(k int) bool { return r.Results[k].Outcome == report.Pending }) {
+		return []report.Check{c}, nil
+	}
+	ms, err := v.Markers(parent, tree)
+	if err != nil {
+		return nil, err
+	}
+	for i := range ms {
+		ms[i].Kind = checkSquashed
+	}
+	return append([]report.Check{c}, ms...), nil
 }
 
 // finalChecks checks the final, prepared tree against upstream and the
