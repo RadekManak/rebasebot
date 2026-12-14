@@ -231,3 +231,39 @@ func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
 		t.Fatalf("final checks %+v", rep.FinalChecks)
 	}
 }
+
+// Polling again after a sync landed is up to date and leaves no trace:
+// no refs appear or move, and every saved session file stays the same.
+func TestPollAfterLandingChangesNothing(t *testing.T) {
+	r, _, _ := firstRun(t)
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 {
+		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
+	}
+	r.mergeNoFF(rep.Head, "land sync")
+	state := func() string {
+		refs := r.git("for-each-ref", "--format=%(objectname) %(refname)")
+		var files []string
+		root := filepath.Join(r.dir, ".git", "rebasebot")
+		filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			files = append(files, p+"\n"+string(b))
+			return err
+		})
+		return refs + "\n" + strings.Join(files, "\n")
+	}
+	before := state()
+	for range 2 {
+		r.tick++
+		again, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+		if code != 0 || again.Outcome != report.UpToDate || again.Head != "" || again.Session != nil {
+			t.Fatalf("poll after landing: exit %d outcome %s head %q session %v", code, again.Outcome, again.Head, again.Session)
+		}
+	}
+	if after := state(); after != before {
+		t.Fatalf("poll changed refs or saved state:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}

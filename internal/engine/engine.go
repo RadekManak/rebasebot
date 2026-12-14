@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -34,7 +35,7 @@ func Plan(dir, onto string) (*report.Report, error) {
 	if r.Outcome == report.Ready {
 		r.Reason = "the plan reproduces the destination branch"
 	}
-	r.NextActions = []report.Action{{Command: "rebasebot sync --onto " + r.Inputs.Onto + " --no-publish", Description: "replay these carries locally and verify the result"}}
+	r.NextActions = []report.Action{{Command: "rebasebot sync --onto " + quote(r.Inputs.Onto) + " --no-publish", Description: "replay these carries locally and verify the result"}}
 	return r, nil
 }
 
@@ -319,9 +320,14 @@ func run(g git.Repo, r *report.Report, syncMerge string) error {
 		return err
 	}
 	r.Session = sessionFor(r, syncMerge)
+	root, err := sessionsDir(g)
+	if err != nil {
+		return err
+	}
+	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	if r.Plan.Reproduction.Result == report.Fail {
 		r.Decide()
-		r.NextActions = []report.Action{{Command: "rebasebot plan --onto " + r.Inputs.Onto + " --explain", Description: "show how the carries were chosen and where the plan differs from the destination"}}
+		r.NextActions = []report.Action{{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "show how the carries were chosen and where the plan differs from the destination"}}
 		return nil
 	}
 	ontoTree, err := g.Tree(r.Inputs.Onto)
@@ -434,21 +440,26 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Che
 // Verify reruns the checks for a saved session from its commits.
 func Verify(dir, stateDir string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
-	r, err := Load(g, stateDir)
+	r, err := Load(g, stateDir, "verify")
 	if err != nil {
 		return nil, err
 	}
 	r.Command = "verify"
-	if r.Outcome == report.UpToDate || r.Head == "" {
+	got, refErr := g.Commit(r.Session.Ref)
+	if r.Head == "" {
+		// Only a plan that fails to reproduce the destination stops
+		// before writing commits. Anything else without a head is damaged.
+		if r.Plan.Reproduction.Result != report.Fail || refErr == nil {
+			return nil, fmt.Errorf("session %s has no saved head, and its plan reproduces the destination; the record is damaged", r.Session.ID)
+		}
+		r.Outcome, r.Reason = "", ""
+		r.Decide()
 		return r, nil
 	}
-	g.AttrSource = r.Inputs.DestTip
-	if r.Session != nil {
-		got, err := g.Commit(r.Session.Ref)
-		if err != nil || got != r.Head {
-			return nil, fmt.Errorf("session ref %s no longer points to the saved head %s", r.Session.Ref, r.Head)
-		}
+	if refErr != nil || got != r.Head {
+		return nil, fmt.Errorf("session ref %s no longer points to the saved head %s", r.Session.Ref, r.Head)
 	}
+	g.AttrSource = r.Inputs.DestTip
 	if r.FinalTree, err = g.Tree(r.Head); err != nil {
 		return nil, err
 	}

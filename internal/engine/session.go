@@ -1,15 +1,24 @@
 package engine
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+const (
+	recordFile   = "report.json"
+	checksumFile = "report.json.sha256"
 )
 
 // Sessions live under the common git directory, so every worktree of the
@@ -22,8 +31,9 @@ func sessionsDir(g git.Repo) (string, error) {
 	return filepath.Join(d, "rebasebot"), nil
 }
 
-// save writes the report as the session record and marks it latest. It
-// writes to a temporary file first so a crash never leaves half a record.
+// save writes the report as the session record, then its checksum. Each
+// file is replaced atomically, so a crash or a concurrent save leaves
+// either a whole record or a checksum mismatch that Load refuses.
 func save(g git.Repo, r *report.Report) error {
 	if r.Session == nil {
 		return nil
@@ -40,51 +50,155 @@ func save(g git.Repo, r *report.Report) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(r.Session.Dir, "report.json"), append(b, '\n')); err != nil {
+	b = append(b, '\n')
+	if err := writeAtomic(filepath.Join(r.Session.Dir, recordFile), b); err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(root, "latest"), []byte(r.Session.ID+"\n"))
+	return writeAtomic(filepath.Join(r.Session.Dir, checksumFile), []byte(checksum(b)+"\n"))
 }
 
+func checksum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// writeAtomic writes through a unique temporary file in the same
+// directory and renames it into place, so concurrent writers never share
+// a temporary file.
 func writeAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp, 0o644)
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
-// Load reads a saved session: stateDir when given, otherwise the latest.
-func Load(g git.Repo, stateDir string) (*report.Report, error) {
-	if stateDir == "" {
-		root, err := sessionsDir(g)
-		if err != nil {
-			return nil, err
-		}
-		id, err := os.ReadFile(filepath.Join(root, "latest"))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first")
-		}
-		if err != nil {
-			return nil, err
-		}
-		stateDir = filepath.Join(root, strings.TrimSpace(string(id)))
+// AmbiguousError lists the sessions a command could mean.
+type AmbiguousError struct {
+	Choices []report.Action
+}
+
+func (e *AmbiguousError) Error() string {
+	return fmt.Sprintf("%d saved sessions match; choose one with --state-dir", len(e.Choices))
+}
+
+// Load reads a saved session for cmd. Without stateDir it takes the only
+// session, or the only one whose destination is HEAD, and otherwise
+// refuses with the exact choices.
+func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
+	if stateDir != "" {
+		return read(stateDir)
 	}
-	b, err := os.ReadFile(filepath.Join(stateDir, "report.json"))
+	root, err := sessionsDir(g)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the session in %s: %w", stateDir, err)
+		return nil, err
+	}
+	dirs, err := filepath.Glob(filepath.Join(root, "*", recordFile))
+	if err != nil {
+		return nil, err
+	}
+	for i := range dirs {
+		dirs[i] = filepath.Dir(dirs[i])
+	}
+	slices.Sort(dirs)
+	switch len(dirs) {
+	case 0:
+		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first")
+	case 1:
+		return read(dirs[0])
+	}
+	head, err := g.Commit("HEAD")
+	if err != nil {
+		return nil, err
+	}
+	var here []string
+	for _, d := range dirs {
+		if r, err := read(d); err == nil && r.Inputs.DestTip == head {
+			here = append(here, d)
+		}
+	}
+	if len(here) == 1 {
+		return read(here[0])
+	}
+	if len(here) > 1 {
+		dirs = here
+	}
+	amb := &AmbiguousError{}
+	for _, d := range dirs {
+		amb.Choices = append(amb.Choices, report.Action{
+			Command:     "rebasebot " + cmd + " --state-dir " + quote(d),
+			Description: describe(d),
+		})
+	}
+	return nil, amb
+}
+
+func describe(dir string) string {
+	r, err := read(dir)
+	if err != nil {
+		return "session " + filepath.Base(dir) + ": " + err.Error()
+	}
+	return fmt.Sprintf("session %s: %s onto %s from %s, %s", filepath.Base(dir), r.Command, short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Outcome)
+}
+
+// read loads one session record and checks it against its checksum.
+func read(dir string) (*report.Report, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, recordFile))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the session in %s: %w", dir, err)
+	}
+	want, err := os.ReadFile(filepath.Join(dir, checksumFile))
+	if err != nil {
+		return nil, fmt.Errorf("session record %s has no checksum: %w", dir, err)
+	}
+	if checksum(b) != string(bytes.TrimSpace(want)) {
+		return nil, fmt.Errorf("session record %s does not match its checksum; it was edited or is being saved; rerun the sync", dir)
 	}
 	var r report.Report
 	if err := json.Unmarshal(b, &r); err != nil {
-		return nil, fmt.Errorf("session record %s is damaged: %w", stateDir, err)
+		return nil, fmt.Errorf("session record %s is damaged: %w", dir, err)
 	}
 	if r.Version != report.Version {
-		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", stateDir, r.Version, report.Version)
+		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", dir, r.Version, report.Version)
+	}
+	if r.Session == nil || filepath.Base(dir) != r.Session.ID {
+		return nil, fmt.Errorf("session record %s does not name its own session", dir)
 	}
 	return &r, nil
 }
 
 // LoadReport reads a saved session for the report command.
 func LoadReport(dir, stateDir string) (*report.Report, error) {
-	return Load(git.Repo{Dir: dir}, stateDir)
+	return Load(git.Repo{Dir: dir}, stateDir, "report")
+}
+
+// quote makes s one shell word.
+func quote(s string) string {
+	if s != "" && strings.IndexFunc(s, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_./:@%+=,", c))
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

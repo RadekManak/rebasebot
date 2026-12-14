@@ -91,7 +91,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		syncRev = fs.String("sync", "", "the past synthetic sync merge to audit (required)")
 		landed = fs.String("landed", "", "the head of the PR that landed the sync, when no branch shows it")
 	case "verify", "report":
-		stateDir = fs.String("state-dir", "", "session directory (default: the latest session)")
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, or the only one whose destination is HEAD)")
 	}
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -162,10 +162,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 // fail reports an operational error. With --json, stdout still carries one
 // report object with outcome error.
 func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
+	out := map[string]any{"version": report.Version, "command": cmd, "outcome": report.Error, "reason": err.Error()}
+	var amb *engine.AmbiguousError
+	if errors.As(err, &amb) {
+		out["next_actions"] = amb.Choices
+	}
 	if asJSON {
-		b, _ := json.MarshalIndent(map[string]any{"version": report.Version, "command": cmd, "outcome": report.Error, "reason": err.Error()}, "", "  ")
+		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Fprintln(stdout, string(b))
 	}
 	fmt.Fprintf(stderr, "rebasebot %s: %v\n", cmd, err)
+	if amb != nil {
+		for _, a := range amb.Choices {
+			fmt.Fprintf(stderr, "  %s\n      %s\n", a.Command, a.Description)
+		}
+	}
 	return 1
 }
