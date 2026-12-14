@@ -46,6 +46,48 @@ type Publication struct {
 	// Unmapped are commits on the PR branch that no carry accounts for.
 	// Publication waits until each is folded into a carry.
 	Unmapped []Unmapped `json:"unmapped,omitempty"`
+	// PRChecks are the CI results resume read on the PR head
+	// PRChecksHead, other than the rebasebot check. They describe that
+	// head only, so a later push makes them stale.
+	PRChecks     []PRCheck `json:"pr_checks,omitempty"`
+	PRChecksHead string    `json:"pr_checks_head,omitempty"`
+	// PRChecksError says why resume could not read the PR's checks.
+	PRChecksError string `json:"pr_checks_error,omitempty"`
+}
+
+// PRCheck is one CI result on the PR head.
+type PRCheck struct {
+	Name string `json:"name"`
+	// Status is completed once the check finished, else queued,
+	// in_progress or pending.
+	Status string `json:"status"`
+	// Conclusion is the finished check's result, such as success,
+	// failure, error, cancelled, timed_out, neutral or skipped.
+	Conclusion string `json:"conclusion,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	URL        string `json:"url,omitempty"`
+}
+
+// Pending reports whether the check has not finished.
+func (c PRCheck) Pending() bool { return c.Status != "completed" }
+
+// Failed reports whether the check finished without passing: any result
+// but success, neutral and skipped.
+func (c PRCheck) Failed() bool {
+	switch c.Conclusion {
+	case "success", "neutral", "skipped":
+		return false
+	}
+	return !c.Pending()
+}
+
+// CurrentPRChecks returns the PR checks while they describe the head the
+// next publish leases against, and nil once that head moved.
+func (p *Publication) CurrentPRChecks() []PRCheck {
+	if p == nil || p.PRChecksHead == "" || p.PRChecksHead != p.ExpectedHead {
+		return nil
+	}
+	return p.PRChecks
 }
 
 // Unmapped is a commit someone pushed to the PR branch by hand.

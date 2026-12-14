@@ -189,6 +189,12 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	r.Publication.Unmapped = us
+	r.Publication.PRChecks, r.Publication.PRChecksHead, r.Publication.PRChecksError = nil, observed, ""
+	if cs, err := prChecks(url, o, observed); err != nil {
+		r.Publication.PRChecksError = err.Error()
+	} else {
+		r.Publication.PRChecks = cs
+	}
 	if err := save(g, r); err != nil {
 		return nil, err
 	}
@@ -197,6 +203,86 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 }
 
 func prRef(n int) string { return fmt.Sprintf("refs/rebasebot/pr/%d/head", n) }
+
+// prChecks reads the CI results on the PR head from the forge, other
+// than the rebasebot check. Stage 2 shows them; failing to read them
+// never stops a resume.
+func prChecks(url string, o ResumeOptions, head string) ([]report.PRCheck, error) {
+	var f forge.Forge
+	var err error
+	if base, _, ok := github.ParsePR(url); ok {
+		f, err = github.Open(base, o.GitHub)
+	} else if repo, _, perr := local.ParseURL(url); perr != nil {
+		return nil, perr
+	} else {
+		f, err = local.Open(repo, o.ForgeDir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	cr, ok := f.(forge.ChecksReader)
+	if !ok {
+		return nil, nil
+	}
+	cs, err := cr.Checks(head)
+	if err != nil {
+		return nil, err
+	}
+	var out []report.PRCheck
+	for _, c := range cs {
+		out = append(out, report.PRCheck{Name: c.Name, Status: c.Status, Conclusion: c.Conclusion, Summary: c.Summary, URL: c.URL})
+	}
+	return out, nil
+}
+
+// checksLines describes the CI results resume read on the PR head while
+// they still describe it: failing checks one per line, then pending ones.
+// all adds a line when every check passed or none ran.
+func checksLines(pub *report.Publication, all bool) []string {
+	if pub == nil || pub.PRChecksHead == "" || pub.PRChecksHead != pub.ExpectedHead {
+		return nil
+	}
+	if pub.PRChecksError != "" {
+		return []string{fmt.Sprintf("Could not read the CI checks on the PR head %s: %s. Resume again to retry.", short(pub.PRChecksHead), pub.PRChecksError)}
+	}
+	var failed, pending []report.PRCheck
+	for _, c := range pub.CurrentPRChecks() {
+		switch {
+		case c.Pending():
+			pending = append(pending, c)
+		case c.Failed():
+			failed = append(failed, c)
+		}
+	}
+	var out []string
+	for _, c := range failed {
+		line := fmt.Sprintf("CI check %s failed (%s) on the PR head %s", c.Name, c.Conclusion, short(pub.PRChecksHead))
+		if c.Summary != "" {
+			line += ": " + strings.TrimSuffix(c.Summary, ".")
+		}
+		line += "."
+		if c.URL != "" {
+			line += " " + c.URL
+		}
+		out = append(out, line)
+	}
+	if len(pending) > 0 {
+		names := make([]string, 0, len(pending))
+		for _, c := range pending {
+			names = append(names, c.Name)
+		}
+		out = append(out, fmt.Sprintf("%s still running on the PR head %s: %s. Resume again for their results.",
+			capital(plural(len(pending), "CI check", "CI checks")), short(pub.PRChecksHead), strings.Join(limit(names, 8), ", ")))
+	}
+	if all && len(out) == 0 {
+		if n := len(pub.PRChecks); n > 0 {
+			out = append(out, fmt.Sprintf("%s on the PR head %s passed.", capital(plural(n, "CI check", "CI checks")), short(pub.PRChecksHead)))
+		} else {
+			out = append(out, fmt.Sprintf("No CI checks reported on the PR head %s.", short(pub.PRChecksHead)))
+		}
+	}
+	return out
+}
 
 // remoteFor names the remote whose URL is repo, or repo itself.
 func remoteFor(g git.Repo, repo string) (string, error) {
@@ -390,6 +476,7 @@ func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten boo
 	if rewritten {
 		r.Summary = append(r.Summary, fmt.Sprintf("The PR branch was rewritten: the published head %s is no longer on it.", short(pub.PublishedHead)))
 	}
+	r.Summary = append(r.Summary, checksLines(pub, true)...)
 	us := openUnmapped(r)
 	for _, u := range us {
 		line := fmt.Sprintf("Someone pushed %s · %s to the PR branch. No carry accounts for it. It changes %s.", short(u.SHA), u.Subject, strings.Join(limit(u.Paths, 5), ", "))

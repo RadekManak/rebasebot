@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openshift-eng/rebasebot/internal/forge/github/githubtest"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -232,4 +234,81 @@ func TestNotifyDryRunSendsNone(t *testing.T) {
 	if _, err := os.Stat(marker); res.code != 0 || err == nil || !strings.Contains(res.stderr, "--dry-run sends no notifications; skipping 1 notify command") {
 		t.Fatalf("exit %d, marker %v\n%s", res.code, err, res.stderr)
 	}
+}
+
+// resume reads the CI results on the PR head, other than rebasebot's
+// own check. status and next name the failing and pending ones until a
+// publish moves the head; a token that cannot read check runs still
+// gets the commit statuses.
+func TestPRChecksOnResume(t *testing.T) {
+	f := newGitHubFork(t)
+	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || a.Outcome != report.NeedsResolver || a.Publish == nil || a.Publish.PR == nil {
+		t.Fatalf("sync: exit %d (%s)", code, a.Reason)
+	}
+	f.gh.AddCheckRun(githubtest.CheckRun{Repo: "acme/fork", Name: "ci/unit", HeadSHA: a.Head, Conclusion: "failure", Title: "2 tests failed", DetailsURL: "https://ci.example/unit/1"})
+	f.gh.AddCheckRun(githubtest.CheckRun{Repo: "acme/fork", Name: "ci/e2e", HeadSHA: a.Head, Status: "in_progress"})
+	f.gh.AddCheckRun(githubtest.CheckRun{Repo: "acme/fork", Name: "ci/old", HeadSHA: "0123456789012345678901234567890123456789", Conclusion: "failure"})
+	f.gh.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: a.Head, Context: "lint", State: "success"})
+	f.gh.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: a.Head, Context: "tide", State: "pending", Description: "Not mergeable."})
+
+	b := f.clone()
+	b.git("config", "url."+f.remote+".insteadOf", ghRemote)
+	f.gh.Set(func(s *githubtest.Server) { s.ChecksReadForbidden = true })
+	res, code := b.json("resume", ghPR)
+	if code != 0 || res.Publication == nil || res.Publication.PRChecksHead != a.Head || res.Publication.PRChecksError != "" ||
+		strings.Join(checkNames(res.Publication.PRChecks), ",") != "lint,tide" {
+		t.Fatalf("resume without checks:read: exit %d (%s) publication %+v", code, res.Reason, res.Publication)
+	}
+
+	f.gh.Set(func(s *githubtest.Server) { s.ChecksReadForbidden = false })
+	res, code = b.json("resume", ghPR)
+	if code != 0 || res.Publication == nil || strings.Join(checkNames(res.Publication.PRChecks), ",") != "ci/e2e,ci/unit,lint,tide" {
+		t.Fatalf("resume: exit %d (%s) publication %+v", code, res.Reason, res.Publication)
+	}
+	for _, c := range res.Publication.PRChecks {
+		if c.Name == "ci/unit" && (!c.Failed() || c.Summary != "2 tests failed" || c.URL != "https://ci.example/unit/1") ||
+			c.Name == "ci/e2e" && !c.Pending() || c.Name == "lint" && (c.Failed() || c.Pending()) {
+			t.Fatalf("check %+v", c)
+		}
+	}
+	failingAt := func(n int) string {
+		return "CI check ci/unit failed (failure) on the PR head " + a.Head[:n] + ": 2 tests failed. https://ci.example/unit/1"
+	}
+	failing := failingAt(7)
+	running := "2 CI checks still running on the PR head " + a.Head[:7] + ": ci/e2e, tide."
+	text := b.cli("resume", ghPR).stdout
+	if !strings.Contains(text, failing) || !strings.Contains(text, running) {
+		t.Fatalf("resume text does not name the checks:\n%s", text)
+	}
+	if st := b.cli("status").stdout; !strings.Contains(st, failing) || !strings.Contains(st, running) || strings.Contains(st, "lint") {
+		t.Fatalf("status text does not name the checks:\n%s", st)
+	}
+	opened, code := b.json("next")
+	if code != 0 || opened.Publication == nil || len(opened.Publication.CurrentPRChecks()) != 4 || !slices.Contains(opened.Summary, failingAt(12)) {
+		t.Fatalf("next --json: exit %d summary %q publication %+v", code, opened.Summary, opened.Publication)
+	}
+	if nt := b.cli("next").stdout; !strings.Contains(nt, failing) {
+		t.Fatalf("next text does not name the failing check:\n%s", nt)
+	}
+
+	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	if pub, code := b.json("publish"); code != 0 || pub.Publish.Action != "pushed" {
+		t.Fatalf("publish: exit %d (%s)", code, pub.Reason)
+	}
+	if st := b.cli("status").stdout; strings.Contains(st, "ci/unit") || strings.Contains(st, "CI check") {
+		t.Fatalf("status shows checks from the replaced head:\n%s", st)
+	}
+}
+
+func checkNames(cs []report.PRCheck) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, c.Name)
+	}
+	slices.Sort(out)
+	return out
 }

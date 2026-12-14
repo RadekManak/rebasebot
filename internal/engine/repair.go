@@ -754,11 +754,13 @@ func (s *session) next(carry string, reset bool) (*report.Report, error) {
 		return nil, err
 	}
 	if i < 0 {
+		s.r.Summary = append(s.r.Summary, checksLines(s.r.Publication, false)...)
 		return s.r, nil
 	}
 	out, err := s.focusRepair(i)
 	if err == nil {
 		s.extra(out)
+		out.Summary = append(out.Summary, checksLines(out.Publication, false)...)
 	}
 	return out, err
 }
@@ -1706,6 +1708,7 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	switch n := activeDecisions(r); {
 	case r.Publication != nil:
 		r.Summary = append(r.Summary, publicationLine(r))
+		r.Summary = append(r.Summary, checksLines(r.Publication, true)...)
 	case n > 0:
 		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. Nothing is published until you publish.", capital(plural(n, "decision", "decisions"))))
 	}
