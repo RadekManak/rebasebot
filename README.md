@@ -32,6 +32,8 @@ rebasebot sync --onto upstream/main --no-publish
 
 The plan checks that replaying the original carries onto the previous upstream tree reproduces the destination. A mismatch stops the sync. Otherwise, rebasebot tries every carry and records which later changes depend on unresolved files.
 
+If the destination already contains the upstream commit, a routine sync stops without writing a session. Add `--force-rebase` to `sync` to rebuild the carries anyway.
+
 Run `rebasebot report` to see the saved result and `rebasebot verify` to check the candidate commits again. If several sessions match, use one of the printed `--state-dir` commands.
 
 For automation, add `--json --exit-code` to `sync`. Exit 0 means ready or already up to date. Exit 1 means the command could not run, 2 means a resolver is needed, and 3 means a check needs attention. Without `--exit-code`, a completed sync returns 0 even when it needs attention.
