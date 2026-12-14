@@ -212,6 +212,12 @@ func skeleton(upstream, onto string) (string, error) {
 #     as: union
 #   - paths: ["vendor/**", "**/zz_generated*.go"]
 #     as: generated
+#   # A merge driver uses Git's protocol: %O, %A and %B are the base,
+#   # upstream and carry versions, and it writes the result to %A. It runs
+#   # from the destination without credentials; exit 1 leaves the conflict.
+#   - paths: ["i18n/*.json"]
+#     as: driver
+#     driver: ./hack/merge-json %O %A %B %P
 
 # Preparation commands, run in this order on the complete replayed result,
 # each in a temporary checkout with your permissions and without
