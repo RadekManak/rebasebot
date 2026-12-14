@@ -115,6 +115,14 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		need = append(need, c.SHA)
 	}
 	need = append(need, r.Head, r.Inputs.DestTip, r.Inputs.Onto)
+	for _, pr := range r.Preparation {
+		if pr.Parent != "" {
+			need = append(need, pr.Parent)
+		}
+		if pr.Commit != "" {
+			need = append(need, pr.Commit)
+		}
+	}
 	for _, c := range m.Saved {
 		need = append(need, c)
 	}
@@ -360,7 +368,11 @@ func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]r
 func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten bool) {
 	pub := r.Publication
 	r.Summary = append(r.Summary, fmt.Sprintf("Resumed PR #%d (%s), revision %d. The publish target is %s/%s into %s.", pr.Number, pr.URL, pub.Revision, pub.Remote, pub.Branch, pub.Base))
-	r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), countLine(r)))
+	if len(r.Results) > 0 {
+		r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), countLine(r)))
+	} else if r.RefreshCommit != "" {
+		r.Summary = append(r.Summary, fmt.Sprintf("Refresh commit %s on %s.", short(r.RefreshCommit), short(r.Inputs.DestTip)))
+	}
 	r.Summary = append(r.Summary, extra...)
 	if rewritten {
 		r.Summary = append(r.Summary, fmt.Sprintf("The PR branch was rewritten: the published head %s is no longer on it.", short(pub.PublishedHead)))

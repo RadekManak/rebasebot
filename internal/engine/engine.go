@@ -77,15 +77,6 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		return nil, err
 	}
 	r.Inputs.ForceRebase = o.Force
-	if done, err := upToDate(g, r, o.Force); err != nil || done {
-		// Only refresh can find work on a destination that already
-		// contains onto, and only a sync runs it.
-		if err != nil || command != "sync" || r.Inputs.Policy.Refresh == nil {
-			return r, err
-		}
-		return refreshOnly(g, r)
-	}
-	r.Stop = parseStop(o.StopAt)
 	if o.Publish != nil && o.Publish.DryRun {
 		restore, err := keepRefs(g, "refs/rebasebot/sessions/")
 		if err != nil {
@@ -93,11 +84,26 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		}
 		defer restore()
 	}
-	if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
-		return nil, err
-	}
-	if r.Stop != nil {
-		return stopReplay(g, dir, r)
+	if done, err := upToDate(g, r, o.Force); err != nil || done {
+		// Only refresh can find work on a destination that already
+		// contains onto, and only a sync runs it.
+		if err != nil || command != "sync" || r.Inputs.Policy.Refresh == nil {
+			return r, err
+		}
+		if err := refreshOnly(g, r); err != nil {
+			return nil, err
+		}
+		if r.Head == "" {
+			return r, nil
+		}
+	} else {
+		r.Stop = parseStop(o.StopAt)
+		if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
+			return nil, err
+		}
+		if r.Stop != nil {
+			return stopReplay(g, dir, r)
+		}
 	}
 	if o.Publish == nil {
 		return r, save(g, r)

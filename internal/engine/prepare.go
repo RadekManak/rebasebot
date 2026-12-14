@@ -221,18 +221,19 @@ func preparationChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode ch
 
 // refreshOnly runs refresh on a destination that already contains onto.
 // An empty refresh leaves the sync up to date. A nonempty one is work: a
-// refresh commit on the destination, verified and saved as a session.
-func refreshOnly(g git.Repo, r *report.Report) (*report.Report, error) {
+// refresh commit on the destination, verified and ready for the caller to
+// save or publish.
+func refreshOnly(g git.Repo, r *report.Report) error {
 	r.Session = sessionFor(r, "")
 	root, err := sessionsDir(g)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	// A retry keeps the decisions saved for the same inputs.
 	old, err := savedSession(r.Session.Dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if old != nil {
 		r.Decisions = old.Decisions
@@ -241,30 +242,30 @@ func refreshOnly(g git.Repo, r *report.Report) (*report.Report, error) {
 	cmds := []policy.NamedCommand{{Name: policy.Refresh, Command: *r.Inputs.Policy.Refresh}}
 	if err := runPreparation(g, r, cmds, r.Head); err != nil {
 		dropStaging(g, r)
-		return nil, err
+		return err
 	}
 	switch pr := r.Preparation[0]; {
 	case pr.Status == report.PrepEmpty:
 		r.Head, r.FinalTree, r.Session = "", "", nil
 		r.Reason = "the destination already contains onto, and refresh changed nothing"
-		return r, nil
+		return nil
 	case !pr.Ran():
 		r.Head, r.FinalTree, r.Session = "", "", nil
 		r.FinalChecks, err = preparationChecks(g, nil, r, execute)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		r.Outcome, r.Reason, r.NextActions = "", "", []report.Action{}
 		r.Decide()
-		return r, nil
+		return nil
 	}
 	r.Outcome, r.Reason = "", ""
 	if err := verifyAll(g, r, nil); err != nil {
-		return nil, err
+		return err
 	}
 	r.Decide()
 	r.NextActions = syncActions(r)
-	return r, save(g, r)
+	return nil
 }
 
 // destFork is the fork's delta for a candidate that replays nothing: the

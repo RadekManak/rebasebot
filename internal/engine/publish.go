@@ -327,10 +327,15 @@ func contentOf(g git.Repo, sha string) string {
 	return ""
 }
 
-// linear rewrites the replayed carries straight onto upstream, without
-// the synthetic merge. The trees are the same. It returns the new head
-// and each replayed commit's linear counterpart.
+// linear rewrites the replayed carries and trailing preparation commits
+// straight onto upstream, without the synthetic merge. The trees are the
+// same. It returns the new head and each rewritten commit's linear
+// counterpart. A refresh-only session has no synthetic merge and keeps
+// its head as is.
 func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
+	if r.SyncMerge == "" {
+		return r.Head, map[string]string{}, nil
+	}
 	prev := r.Inputs.Onto
 	pushed := map[string]string{}
 	c := r.Inputs.Committer
@@ -338,28 +343,50 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 		if res.ReplayedSHA == "" {
 			continue
 		}
-		raw, err := g.Run(nil, []string{"cat-file", "commit", res.ReplayedSHA})
-		if err != nil {
+		var err error
+		if prev, err = reparentCommit(g, res.ReplayedSHA, res.FinalTree, prev, c); err != nil {
 			return "", nil, err
 		}
-		head, msg, _ := strings.Cut(string(raw), "\n\n")
-		var env []string
-		for _, l := range strings.Split(head, "\n") {
-			if a, ok := strings.CutPrefix(l, "author "); ok {
-				name, rest, _ := strings.Cut(a, " <")
-				email, date, _ := strings.Cut(rest, "> ")
-				env = append(env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date)
-			}
-		}
-		env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
-		out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", res.FinalTree, "-p", prev})
-		if err != nil {
-			return "", nil, err
-		}
-		prev = strings.TrimSpace(string(out))
 		pushed[res.ReplayedSHA] = prev
 	}
+	for _, pr := range r.Preparation {
+		if pr.Status != report.PrepCommitted || pr.Commit == "" {
+			continue
+		}
+		tree, err := g.Tree(pr.Commit)
+		if err != nil {
+			return "", nil, err
+		}
+		if prev, err = reparentCommit(g, pr.Commit, tree, prev, c); err != nil {
+			return "", nil, err
+		}
+		pushed[pr.Commit] = prev
+	}
 	return prev, pushed, nil
+}
+
+// reparentCommit writes a commit with tree and parent, keeping sha's
+// author and message and using c as committer.
+func reparentCommit(g git.Repo, sha, tree, parent string, c report.Committer) (string, error) {
+	raw, err := g.Run(nil, []string{"cat-file", "commit", sha})
+	if err != nil {
+		return "", err
+	}
+	head, msg, _ := strings.Cut(string(raw), "\n\n")
+	var env []string
+	for _, l := range strings.Split(head, "\n") {
+		if a, ok := strings.CutPrefix(l, "author "); ok {
+			name, rest, _ := strings.Cut(a, " <")
+			email, date, _ := strings.Cut(rest, "> ")
+			env = append(env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date)
+		}
+	}
+	env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
+	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", tree, "-p", parent})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // pushedSHA is the commit the branch carries for a replayed commit: the
@@ -391,6 +418,15 @@ func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from str
 			obj = res.Carry.SHA
 		}
 		note := noteText(r, res)
+		fmt.Fprintf(&s, "N inline %s\ndata %d\n%s\n", obj, len(note), note)
+		n++
+	}
+	for _, pr := range r.Preparation {
+		if pr.Status != report.PrepCommitted || pr.Commit == "" {
+			continue
+		}
+		obj := pushedSHA(pushed, pr.Commit)
+		note := prepNoteText(r, pr)
 		fmt.Fprintf(&s, "N inline %s\ndata %d\n%s\n", obj, len(note), note)
 		n++
 	}
@@ -436,6 +472,31 @@ func noteText(r *report.Report, res report.Result) string {
 		b.WriteString(line + "\n")
 	}
 	for _, c := range res.Checks {
+		switch {
+		case c.Accepted != nil:
+			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+		case c.Open():
+			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+		}
+	}
+	return b.String()
+}
+
+// prepNoteText is the review note for a trailing regenerate or refresh
+// commit: its command, evidence and any open or accepted findings on it.
+func prepNoteText(r *report.Report, pr report.Prep) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "rebasebot: %s · %s\n", pr.Name, pr.Subject)
+	fmt.Fprintf(&b, "session %s onto %s\n", r.Session.ID, short(r.Inputs.Onto))
+	fmt.Fprintf(&b, "command: %s\n", pr.Command)
+	if pr.Evidence != "" {
+		fmt.Fprintf(&b, "evidence: %s\n", pr.Evidence)
+	}
+	tag := "(" + pr.Name + " commit " + short(pr.Commit) + ")"
+	for _, c := range r.FinalChecks {
+		if !strings.Contains(c.Evidence, tag) && c.Command != pr.Command {
+			continue
+		}
 		switch {
 		case c.Accepted != nil:
 			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
@@ -849,6 +910,9 @@ func prName(s *report.PRState) string {
 // desiredPR is what the PR should show for this publication.
 func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int) forge.Desired {
 	title := fmt.Sprintf("Sync upstream %s into %s", short(r.Inputs.Onto), pub.Base)
+	if r.SyncMerge == "" && r.RefreshCommit != "" {
+		title = fmt.Sprintf("Refresh %s", pub.Base)
+	}
 	return forge.Desired{HeadRepo: repo, HeadBranch: pub.Branch, BaseBranch: pub.Base, Title: title,
 		Text: func(url string) string { return prText(r, url) }, Draft: r.Outcome != report.Ready || len(openUnmapped(r)) > 0,
 		Record: forge.Record{SyncID: r.Session.ID, Revision: rev, PublishedHead: head, DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto,
@@ -856,11 +920,16 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 }
 
 // prText is the managed section of the PR body: what needs attention,
-// the exact resume command, decisions, then per-carry outcomes.
+// the exact resume command, decisions, preparation commits, then
+// per-carry outcomes.
 func prText(r *report.Report, url string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, capital(r.Reason))
-	fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
+	if r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "" {
+		fmt.Fprintf(&b, "Refreshes %s (already contains upstream %s).\n\n", short(r.Inputs.DestTip), short(r.Inputs.Onto))
+	} else {
+		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
+	}
 	if url != "" {
 		fmt.Fprintf(&b, "To work on it in any checkout, run\n\n    rebasebot resume %s\n\n", url)
 	}
@@ -891,9 +960,22 @@ func prText(r *report.Report, url string) string {
 	if len(ds) > 0 {
 		b.WriteString("Decisions:\n\n" + strings.Join(ds, "\n") + "\n\n")
 	}
-	b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
-	for _, res := range r.Results {
-		fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), res.Outcome, short(res.ReplayedSHA))
+	if len(r.Preparation) > 0 {
+		var ps []string
+		for _, pr := range r.Preparation {
+			line := fmt.Sprintf("- %s (%s)", pr.Name, pr.Status)
+			if pr.Commit != "" {
+				line += fmt.Sprintf(": %s · %s", short(pr.Commit), pr.Subject)
+			}
+			ps = append(ps, line)
+		}
+		b.WriteString("Preparation:\n\n" + strings.Join(ps, "\n") + "\n\n")
+	}
+	if len(r.Results) > 0 {
+		b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
+		for _, res := range r.Results {
+			fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), res.Outcome, short(res.ReplayedSHA))
+		}
 	}
 	return b.String()
 }
