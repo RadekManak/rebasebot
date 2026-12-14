@@ -309,6 +309,9 @@ func subjectEntries(v *yaml.Node) (*Subjects, map[string]int, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(f) == 0 {
+		return nil, nil, &Error{Line: v.Line, Msg: "subjects must set at least one of regenerate, refresh, recovered"}
+	}
 	s := &Subjects{}
 	lines := map[string]int{}
 	for name, val := range f {
