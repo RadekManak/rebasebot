@@ -4,7 +4,7 @@ The [design](design/design.md) describes the target. The [work log](work-log.tsv
 
 ## Next decision
 
-Run a focused CLI human-UX pass from the first maintainer trial of [the disposable fork](../hack/try-repair.sh) (`next --edit`, compact carry progress graph, short relative paths, explicit no-`git add`/no-`git commit` guidance, TTY color honoring `NO_COLOR`, copy-safe command lines, reduced SHA noise), then run the next human trial exercising repair plus offline `publish`/`resume` against a local bare-repository forge.
+Have a maintainer run the updated [local repair trial](../hack/try-repair.sh) and the new [local publish/resume trial](../hack/try-publish.sh) to exercise the revised terminal UX (`next --edit`, carry progress graph, relative paths, copy-safe actions, `--color`, ready-state guidance) plus offline PR publication, fresh-checkout `resume`, stale lease refusal and `edit --fold-in`. Use any remaining friction points to polish before Step 4 (remaining policy features, unpaired landings audit, edge-case hardening, advisory findings and GitHub forge).
 
 ## Local replay and verification
 
