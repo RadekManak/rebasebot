@@ -365,7 +365,10 @@ func (p Policy) checkSubjects(lines map[string]int) error {
 		subject, _ := render(s.text, sample)
 		t := p.Tag(subject)
 		where := "no classify entry matches it"
-		if t.Entry > 0 {
+		switch {
+		case t.Entry > 0 && p.Classify[t.Entry-1].Default:
+			where = fmt.Sprintf("rebasebot's default classify entry /%s/, for the commits it writes, tags it %s", p.Classify[t.Entry-1].Subject, t.Tag)
+		case t.Entry > 0:
 			where = fmt.Sprintf("the classify entry on line %d tags it %s", t.Line, t.Tag)
 		}
 		switch {

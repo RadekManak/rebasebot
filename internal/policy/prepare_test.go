@@ -100,6 +100,10 @@ func TestParsePreparationFailsClosed(t *testing.T) {
 		{"classify:\n  - {subject: '^rebasebot:', as: carry}\nregenerate:\n  run: x\n  outputs: [a]\n", "line 3: regenerate commits get the default subject \"rebasebot: regenerate\", and the classify entry on line 2 tags it carry"},
 		{"classify:\n  - {subject: 'refresh$', as: carry}\nrefresh:\n  run: x\n  outputs: [a]\n", "refresh commits get the default subject \"rebasebot: refresh\""},
 		{"refresh:\n  run: x\n  outputs: [a]\nsubjects:\n  refresh: 'mine: refresh'\n", "line 5: subjects.refresh renders as \"mine: refresh\", and no classify entry matches it"},
+		// recovered commits must stay carries, so a subject that only
+		// rebasebot's own default entry drops is refused, and the error
+		// names that entry rather than a line.
+		{"regenerate:\n  run: x\n  outputs: [a]\nsubjects:\n  recovered: 'rebasebot: regenerate'\n", "line 5: subjects.recovered renders as \"rebasebot: regenerate\", and rebasebot's default classify entry /^rebasebot: regenerate$/, for the commits it writes, tags it drop; recovered merge changes must stay carries"},
 		{"extends: x\n", "extends is not supported"},
 		{"rules:\n  - {paths: [a], as: driver}\n", "rule kind driver is not supported"},
 		{"include-prs: []\n", "include-prs is not supported"},
