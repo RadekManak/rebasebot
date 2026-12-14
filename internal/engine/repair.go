@@ -365,6 +365,10 @@ func copyIndex(wg git.Repo) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read the index of %s: %w", wg.Dir, err)
 	}
+	info, err := os.Stat(idx)
+	if err != nil {
+		return "", err
+	}
 	tmp, err := os.CreateTemp("", "rebasebot-index-")
 	if err != nil {
 		return "", err
@@ -372,6 +376,12 @@ func copyIndex(wg git.Repo) (string, error) {
 	_, err = tmp.Write(b)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
+	}
+	// Git rereads a file whose mtime is not older than the index's, so
+	// the copy keeps the index's mtime: a same-size edit made in the
+	// second the worktree was written must not pass as unchanged.
+	if err == nil {
+		err = os.Chtimes(tmp.Name(), info.ModTime(), info.ModTime())
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
