@@ -147,7 +147,11 @@ func Parse(data []byte) (Policy, error) {
 		case "upstream":
 			p.Upstream, err = text(k.Value, v)
 		case "onto":
-			p.Onto, err = text(k.Value, v)
+			if p.Onto, err = text(k.Value, v); err == nil {
+				if _, perr := ParseOnto(p.Onto); perr != nil {
+					err = &Error{Line: v.Line, Msg: perr.Error()}
+				}
+			}
 		case "classify":
 			p.Classify, err = classifyEntries(v)
 		case "rules":
