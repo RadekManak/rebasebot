@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -603,8 +604,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			results[i].RewordedSubject, _, _ = strings.Cut(sh.Message, "\n")
 		}
 	}
-	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
-	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, carries, results, shapes)
+	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: syncMergeMessage(r)}, carries, results, shapes)
 	if err != nil {
 		return err
 	}
@@ -643,6 +643,59 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	r.Decide()
 	r.NextActions = syncActions(r)
 	return nil
+}
+
+// syncMergeMessage is the synthetic merge's message. It names the
+// upstream range, links GitHub's compare view, and lists the active manual
+// drops and carry acceptances with their actors and reasons, so those
+// decisions reach the destination's history even when a dropped carry has
+// no commit. It reads only pinned inputs and recorded decisions, so the
+// merge stays deterministic. Final-tree acceptances are left out because
+// their flag IDs name this merge: listing one would change the merge and
+// make the acceptance stale.
+func syncMergeMessage(r *report.Report) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
+	if u := compareURL(r.Inputs.Policy.Upstream, r.Plan.SourceOld, r.Inputs.Onto); u != "" {
+		fmt.Fprintf(&b, "Compare: %s\n", u)
+	}
+	oneLine := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	var drops, accepts []string
+	for _, d := range r.Decisions {
+		if d.Status != report.DecisionActive {
+			continue
+		}
+		who := fmt.Sprintf("%s (%s)", oneLine(d.Actor.Name), d.Actor.Kind)
+		switch {
+		case d.Kind == report.DecisionDrop:
+			drops = append(drops, fmt.Sprintf("- %s %s, dropped by %s: %s", d.Carry, oneLine(d.Subject), who, oneLine(d.Reason)))
+		case d.Kind == report.DecisionAccept && d.Flag != nil && d.Carry != "final":
+			what := d.Flag.Name + " " + d.Flag.ID
+			if d.Flag.Path != "" {
+				what += " on " + d.Flag.Path
+			}
+			accepts = append(accepts, fmt.Sprintf("- %s in %s %s, accepted by %s: %s", what, d.Carry, oneLine(d.Subject), who, oneLine(d.Reason)))
+		}
+	}
+	if len(accepts) > 0 {
+		b.WriteString("\nAccepted flags:\n" + strings.Join(accepts, "\n") + "\n")
+	}
+	if len(drops) > 0 {
+		b.WriteString("\nDropped carries:\n" + strings.Join(drops, "\n") + "\n")
+	}
+	return b.String()
+}
+
+// compareURL is GitHub's compare view of the upstream range, or empty
+// when upstream is not on github.com or a *.ghe.com host. Hosts that only
+// GH_HOST or GITHUB_SERVER_URL make GitHub are left out, so the merge
+// message does not depend on the environment.
+func compareURL(upstream, from, to string) string {
+	gh, ok := github.ParseRemote(upstream)
+	if !ok || from == "" || gh.Host != "github.com" && !strings.HasSuffix(gh.Host, ".ghe.com") {
+		return ""
+	}
+	return fmt.Sprintf("https://%s/%s/compare/%s...%s", gh.Host, gh.FullName(), from, to)
 }
 
 // verifyAll runs checkAll and moves the session ref to the verified head.

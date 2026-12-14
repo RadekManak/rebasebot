@@ -94,3 +94,24 @@ func TestReviewRefsFollowEachPublish(t *testing.T) {
 		t.Fatalf("review refs after the push: %q", got)
 	}
 }
+
+// The synthetic merge names the upstream range and records a manual drop
+// with its actor and reason, so dest's history keeps the decision.
+func TestPublishRecordsDecisionsInTheSyncMerge(t *testing.T) {
+	f := newPublishFork(t)
+	b, _ := resolved(t, f)
+	if rep, code := b.json("drop", f.third[:10], "--reason", "Ship it separately"); code != 0 {
+		t.Fatalf("drop: exit %d (%s)", code, rep.Reason)
+	}
+	pub, code := b.json("publish")
+	if code != 0 || pub.Publish.Action != "pushed" {
+		t.Fatalf("publish: exit %d (%s)", code, pub.Reason)
+	}
+	msg := f.bare("log", "-1", "--format=%B", pub.SyncMerge)
+	for _, w := range []string{"Upstream range: " + pub.Plan.SourceOld + ".." + pub.Inputs.Onto, "Dropped carries:\n- " + f.third + " Keep the independent file, dropped by ",
+		"(person): Ship it separately"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("sync merge message lacks %q:\n%s", w, msg)
+		}
+	}
+}

@@ -166,3 +166,32 @@ func TestPRTextNeutralizesComments(t *testing.T) {
 	}
 	fitsWithRecord(t, text)
 }
+
+// The synthetic merge names the upstream range, links GitHub's compare
+// view, and lists active drops and carry acceptances with their actors
+// and reasons. A final-tree acceptance names the merge, so it stays out.
+func TestSyncMergeMessage(t *testing.T) {
+	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
+	r := &report.Report{Inputs: report.Inputs{Onto: sha('a'), DestTip: sha('b')}, Plan: report.Plan{SourceOld: sha('c')}}
+	r.Inputs.Policy.Upstream = "https://github.com/kubernetes/cloud-provider-aws"
+	r.Decisions = []report.Decision{
+		{ID: "d1", Kind: report.DecisionDrop, Carry: sha('1'), Subject: "Work around the old API", Reason: "Upstream now\nhandles it", Status: report.DecisionActive, Actor: report.Actor{Name: "Dana", Kind: "person"}},
+		{ID: "d2", Kind: report.DecisionDrop, Carry: sha('2'), Subject: "Undone drop", Reason: "no", Status: report.DecisionUndone, Actor: report.Actor{Name: "Dana", Kind: "person"}},
+		{ID: "d3", Kind: report.DecisionAccept, Carry: sha('3'), Subject: "Retry slow requests", Reason: "Downstream API", Status: report.DecisionActive,
+			Actor: report.Actor{Name: "agent-7", Kind: "agent"}, Flag: &report.Check{Name: "upstream-preserved", ID: "f12", Path: "settings.conf"}},
+		{ID: "d4", Kind: report.DecisionAccept, Carry: "final", Subject: "final tree", Reason: "fine", Status: report.DecisionActive,
+			Actor: report.Actor{Name: "Dana", Kind: "person"}, Flag: &report.Check{Name: "upstream-preserved", ID: "f99"}},
+	}
+	want := "Merge upstream aaaaaaaaaaaa into bbbbbbbbbbbb\n\n" +
+		"Upstream range: " + sha('c') + ".." + sha('a') + "\n" +
+		"Compare: https://github.com/kubernetes/cloud-provider-aws/compare/" + sha('c') + "..." + sha('a') + "\n" +
+		"\nAccepted flags:\n- upstream-preserved f12 on settings.conf in " + sha('3') + " Retry slow requests, accepted by agent-7 (agent): Downstream API\n" +
+		"\nDropped carries:\n- " + sha('1') + " Work around the old API, dropped by Dana (person): Upstream now handles it\n"
+	if got := syncMergeMessage(r); got != want {
+		t.Fatalf("message:\n%s\nwant:\n%s", got, want)
+	}
+	r.Decisions, r.Inputs.Policy.Upstream = nil, "https://git.example.com/org/repo"
+	if got := syncMergeMessage(r); got != "Merge upstream aaaaaaaaaaaa into bbbbbbbbbbbb\n\nUpstream range: "+sha('c')+".."+sha('a')+"\n" {
+		t.Fatalf("message without GitHub or decisions:\n%s", got)
+	}
+}
