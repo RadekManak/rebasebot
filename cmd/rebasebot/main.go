@@ -29,6 +29,7 @@ Run a sync
 Repair it, one carry at a time
   status    show saved progress, local edits and the next safe command (--all lists sessions)
   next      open the next carry that needs work in a repair worktree
+            (--edit also opens its conflicted files in your editor)
   show      inspect a carry, its original diff, checks and decisions
   continue  save the repair worktree as the resolution and recheck what follows
   edit      open any carry, even a clean one, in a repair worktree
@@ -75,6 +76,7 @@ Examples
   rebasebot resume local:///srv/fork.git/pull/1
   rebasebot status --all
   rebasebot next
+  rebasebot next --edit
   rebasebot continue
   rebasebot drop --reason "Upstream now handles this case"
   rebasebot publish --dry-run
@@ -95,8 +97,8 @@ var examples = map[string]string{
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
 	"report":   "  rebasebot report\n  rebasebot report --json",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
-	"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
-	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
+	"next":     "  rebasebot next\n  rebasebot next --edit\n  rebasebot next <carry>\n  rebasebot next --reset",
+	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --edit\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
 	"show":     "  rebasebot show\n  rebasebot show <carry> --json",
 	"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
 	"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
@@ -131,7 +133,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate *bool
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
 	if !ok {
@@ -182,6 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		all = fs.Bool("all", false, "list every saved session with the --state-dir commands that continue it")
 	case "next", "edit":
 		reset = fs.Bool("reset", false, "save the open repair worktree to a backup ref, then reopen the carry from the session")
+		edit = fs.Bool("edit", false, "then open the conflicted or flagged files in $VISUAL, $EDITOR or Git's editor, and show the status once it exits")
 		if cmd == "edit" {
 			foldIn = fs.String("fold-in", "", "apply this commit's change to the carry in its repair worktree, uncommitted; continue saves and verifies it")
 			dryRun = fs.Bool("dry-run", false, "with --fold-in: say whether the change applies cleanly, and change nothing")
@@ -228,6 +231,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	carry := ""
 	if len(pos) == 1 {
 		carry = pos[0]
+	}
+	switch {
+	case edit != nil && *edit && *asJSON:
+		return fail(stdout, stderr, cmd, true, errors.New("--edit opens an interactive editor and cannot be combined with --json"))
+	case edit != nil && *edit && dryRun != nil && *dryRun:
+		return fail(stdout, stderr, cmd, false, errors.New("--edit opens the repair worktree; --dry-run changes nothing, so there is nothing to edit"))
 	}
 	if cmd == "edit" && carry == "" {
 		fmt.Fprintln(stderr, "edit needs the carry to open, as in rebasebot edit <sha>")
@@ -331,6 +340,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
 	engine.ScopeActions(r)
+	if edit != nil && *edit {
+		return editRepair(dir, cmd, r, textOptions(dir, r, color), stdout, stderr)
+	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
