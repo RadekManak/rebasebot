@@ -213,3 +213,51 @@ func (r *repo) snapshot2() string {
 		r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"),
 	}, "\x00")
 }
+
+// Editing a folded file on disk without staging it is an ordinary edit.
+// Once the carry is verified, its worktree is removed rather than kept
+// for staged versions nobody made. A version the maintainer stages that
+// differs from both the fold and the disk still keeps the worktree.
+func TestFoldInThenUnstagedEditClosesCleanly(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		f := newFoldFork(t, "", lines("1", "TWO", "3"))
+		rep, code := f.json("edit", f.one[:8], "--fold-in", f.fix[:8])
+		if code != 0 || rep.Repair == nil {
+			t.Fatalf("fold: exit %d (%s)", code, rep.Reason)
+		}
+		wt := rep.Repair.Worktree
+		if staged {
+			f.write(filepath.Join(wt, "one"), lines("1", "STAGED", "3"))
+			f.git("-C", wt, "add", "one")
+		}
+		f.write(filepath.Join(wt, "one"), lines("1", "TWO", "3", "4"))
+		if st, _ := f.json("status"); st.Focus == nil || len(st.Focus.Unsaved) != 1 {
+			t.Fatalf("staged=%v: status focus %+v", staged, st.Focus)
+		}
+		rep, code = f.json("continue")
+		closed := rep.Summary
+		if code == 3 {
+			accept := ""
+			for _, a := range rep.NextActions {
+				if strings.HasPrefix(a.Command, "rebasebot accept") {
+					accept = strings.Replace(a.Command, `"explain why"`, `"Reviewer fix belongs in this carry"`, 1)
+				}
+			}
+			out := f.sh(accept + " --json")
+			if accept == "" || out.code != 0 {
+				t.Fatalf("staged=%v: %q exit %d\n%s", staged, accept, out.code, out.stderr)
+			}
+			closed = []string{out.stdout}
+		} else if code != 0 {
+			t.Fatalf("staged=%v: continue exit %d (%s)", staged, code, rep.Reason)
+		}
+		done, _ := f.json("report")
+		if done.Repair != nil || done.Outcome != report.Ready || f.git("show", done.Head+"~1:one") != "1\nTWO\n3\n4" {
+			t.Fatalf("staged=%v: outcome %s (%s) repair %+v", staged, done.Outcome, done.Reason, done.Repair)
+		}
+		kept := strings.Contains(strings.Join(closed, "\n"), "staged versions of one")
+		if kept != staged || exists(wt) != staged {
+			t.Fatalf("staged=%v: kept for staged versions %v, worktree left %v:\n%s", staged, kept, exists(wt), strings.Join(closed, "\n"))
+		}
+	}
+}

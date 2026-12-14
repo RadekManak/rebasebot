@@ -443,7 +443,13 @@ func state(rep *report.Repair) (wtState, error) {
 		}
 	}
 	if st.index != st.tree {
-		st.staged, err = stagedOnly(wg, st, rep.InitialTree)
+		// Compare with what rebasebot wrote into the index: the fold when
+		// edit --fold-in applied one, else the saved files.
+		wrote := rep.InitialTree
+		if rep.FoldTree != "" {
+			wrote = rep.FoldTree
+		}
+		st.staged, err = stagedOnly(wg, st, wrote)
 		if err != nil {
 			return st, err
 		}
@@ -452,7 +458,7 @@ func state(rep *report.Repair) (wtState, error) {
 }
 
 // stagedOnly lists paths whose staged content is neither on disk nor in
-// the initial tree, so saving the files on disk would lose it.
+// the tree rebasebot wrote, so saving the files on disk would lose it.
 func stagedOnly(wg git.Repo, st wtState, initial string) ([]string, error) {
 	out, err := wg.Run(nil, []string{"diff-tree", "-r", "-z", "--no-renames", "--name-status", st.index, st.tree})
 	if err != nil {
