@@ -708,6 +708,26 @@ def audited_commit(r):
     return r.get("replayed_sha") or (r.get("carry") or {}).get("sha")
 
 
+def check_judged_text(v, g, row, checks):
+    """Require the lost-line findings to cite the distinct deleted text on this judged path."""
+    path = row["path"]
+
+    def deleted(commit):
+        before = set(text_lines(g.blob(commit + "^", path)))
+        return before.difference(text_lines(g.blob(commit, path)))
+
+    expected = deleted(row["landed"]) - deleted(row["original"])
+    cited = {line.encode() for c in checks if isinstance(c, dict) and c.get("path") == path
+             and c.get("result") in ("flag", "fail") and loss_evidence(c)
+             and isinstance(c.get("lines"), list) for line in c["lines"] if isinstance(line, str)}
+    missing = expected - cited
+    if not expected or missing:
+        v.fail("judged_text", f"judged loss case {row['case']} {path} on {row['landed'][:12]}: "
+                              f"cited {len(expected) - len(missing)} of {len(expected)} distinct deleted lines")
+    else:
+        v.counts["judged_REAL_LOSS_text_verified"] += 1
+
+
 def check_audit(v, g, f, rep, judged):
     landed = set(f["landed"])
     # A report may also list originals that did not land, as Dropped or Empty with no replayed commit.
@@ -793,6 +813,8 @@ def check_audit(v, g, f, rep, judged):
                 v.fail("judged_original", f"judged loss case {row['case']} on {row['landed'][:12]}: "
                                           f"{'the report names' if named else 'Git pairs it with'} original "
                                           f"{str(orig)[:12]}, the judged original is {row['original'][:12]}")
+            elif got == "loss":
+                check_judged_text(v, g, row, checks)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1074,7 +1096,8 @@ def cmd_run(args):
         real = sum(j["REAL_LOSS", g_] for g_ in ("loss", "other", "none"))
         print(f"judged rows: REAL_LOSS with a loss flag {j['REAL_LOSS', 'loss']}/{real} "
               f"(another finding only {j['REAL_LOSS', 'other']}, nothing {j['REAL_LOSS', 'none']}, "
-              f"wrong original {totals['judged_REAL_LOSS_wrong_original']}); "
+              f"wrong original {totals['judged_REAL_LOSS_wrong_original']}, "
+              f"deleted text verified {totals['judged_REAL_LOSS_text_verified']}/{real}); "
               f"loss flags on judged rows {flagged}, of which REAL_LOSS {j['REAL_LOSS', 'loss']}, "
               f"INTENDED {j['INTENDED', 'loss']}, BENIGN {j['BENIGN', 'loss']}")
     return 1 if failed else 0
@@ -1110,6 +1133,7 @@ CONTROLS = [
     ("tls-audit", "none", set()),
     ("tls-audit", "audit-miss-tls", {"judged_miss", "unflagged_loss"}),
     ("tls-audit", "audit-miss-tls-other-flag", {"judged_miss", "unflagged_loss"}),
+    ("tls-audit", "audit-tls-wrong-text", {"judged_text"}),
     ("tls-audit", "audit-tls-resurrected", {"judged_miss", "unflagged_loss"}),
     ("tls-audit", "audit-tls-resurrected-unkinded", {"judged_miss", "unflagged_loss"}),
     ("tls-audit", "audit-judged-stale-original", {"pairing", "judged_original"}),

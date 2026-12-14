@@ -162,7 +162,10 @@ def audit(sync):
             tls = p == "pkg/providers/v1/aws.go"
             if lost and not (MUTATION in ("audit-miss-tls", "audit-miss-tls-other-flag") and tls):
                 checks.append({"name": "upstream-preserved", "result": "flag", "kind": "lost", "path": p,
+                               "lines": [line.decode(errors="replace") for line in sorted(lost)],
                                "evidence": f"{len(lost)} upstream lines missing"})
+                if MUTATION == "audit-tls-wrong-text" and tls:
+                    checks[-1]["lines"] = ["unrelated line in the same file"]
                 # The CLI saw only resurrected lines on aws.go, never the TLS loss itself.
                 if MUTATION == "audit-tls-resurrected" and tls:
                     checks[-1].update(kind="resurrected", evidence=f"{len(lost)} deleted upstream lines back in the result")
