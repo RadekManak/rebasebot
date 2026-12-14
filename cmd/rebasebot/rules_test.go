@@ -155,8 +155,9 @@ func TestGeneratedWithoutRegenerateNeedsAResolver(t *testing.T) {
 	}
 }
 
-// One unsettled path keeps Git's merge whole, so the repair worktree and
-// the pending tree agree.
+// Rules apply per path: a carry with an owned conflict and an uncovered
+// code conflict settles the owned path while staying Pending on the
+// uncovered path, and only the uncovered path goes to the repair worktree.
 func TestPartlySettledCarryStaysPending(t *testing.T) {
 	r := newRepo(t)
 	r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}"), "OWNERS": lines("a"), "main.go": lines("x")})
@@ -167,12 +168,37 @@ func TestPartlySettledCarryStaysPending(t *testing.T) {
 	r.git("checkout", "-q", "main")
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
-	if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 1 || res.Rules[0].Applied ||
-		!strings.Contains(res.Rules[0].Evidence, "other conflicted paths in this carry need a resolver") {
+	if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 1 || !res.Rules[0].Applied ||
+		!strings.Contains(res.Rules[0].UpstreamDelta, "+up") {
 		t.Fatalf("exit %d result %s rules %+v", code, res.Outcome, res.Rules)
 	}
-	if got := r.blob(res.ReplayedSHA, "OWNERS"); !strings.Contains(got, "<<<<<<<") {
-		t.Fatalf("pending tree is not Git's merge: %q", got)
+	if len(res.Conflicts) != 1 || res.Conflicts[0].Path != "main.go" {
+		t.Fatalf("conflicts %+v, want only main.go", res.Conflicts)
+	}
+	if got := r.blob(res.ReplayedSHA, "OWNERS"); got != lines("fork") {
+		t.Fatalf("OWNERS was not settled in pending commit: %q", got)
+	}
+	if got := r.blob(res.ReplayedSHA, "main.go"); !strings.Contains(got, "<<<<<<<") {
+		t.Fatalf("main.go should still hold conflict markers: %q", got)
+	}
+	if res.GitTree == "" || !strings.Contains(r.blob(res.GitTree, "OWNERS"), "<<<<<<<") {
+		t.Fatalf("git_tree %q did not preserve Git's unmodified merge of OWNERS", res.GitTree)
+	}
+
+	opened, code := r.json("next")
+	if code != 0 || opened.Repair == nil || !slices.Equal(opened.Repair.Conflicted, []string{"main.go"}) {
+		t.Fatalf("next: exit %d repair %+v", code, opened.Repair)
+	}
+	if got := r.read(filepath.Join(opened.Repair.Worktree, "OWNERS")); got != lines("fork") {
+		t.Fatalf("repair worktree OWNERS %q, want settled fork version", got)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "main.go"), lines("up", "fork"))
+	done, code := r.json("continue")
+	if code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d outcome %s (%s) checks %+v", code, done.Outcome, done.Reason, failing(done))
+	}
+	if got := r.blob(done.Head, "OWNERS"); got != lines("fork") {
+		t.Fatalf("final OWNERS %q, want fork", got)
 	}
 }
 

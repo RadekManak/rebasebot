@@ -23,78 +23,66 @@ var (
 	ownedTypes = append(slices.Clone(textTypes), "CONFLICT (modify/delete)", "CONFLICT (binary)")
 )
 
-// settle applies the policy's first matching rule to each conflicted path.
-// It returns the settled tree and true only when every conflicted path is
-// settled; otherwise Git's tree stays, so the carry's changes are kept for
-// repair. Either way it records each rule it matched. Merge drivers run
-// last, and only once every other conflicted path is settled, since their
-// result is otherwise discarded. drv is nil where no driver may run.
-func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, bool, error) {
+// settle applies the policy's first matching rule per conflicted path.
+// Each path whose rule succeeds is written into the returned tree, even
+// when other conflicted paths in the same carry still need a resolver.
+// Unsettled paths keep Git's merge and are returned in unsettled. Every
+// matched rule is recorded in records. drv is nil where no driver may
+// run.
+func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
 	var records []report.PathRule
 	entries := make([]string, len(conflicts))
-	var drivers []int
-	settled := true
+	settled := make([]bool, len(conflicts))
 	for i, c := range conflicts {
 		rule, ok := pol.RuleFor(c.Path)
 		if !ok {
-			settled = false
 			continue
 		}
 		rec := report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}
 		entry, why, err := apply(g, pol, rule.As, c, &rec)
 		if err != nil {
-			return "", nil, false, err
+			return "", nil, nil, err
 		}
 		switch {
 		case why != "":
 			rec.Evidence = why
-			settled = false
 		case rule.As == policy.RuleDriver:
-			drivers = append(drivers, len(records))
+			if drv == nil {
+				rec.Evidence = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
+			} else {
+				entry, why, err = runDriver(g, pol, drv, c, &rec)
+				if err != nil {
+					return "", nil, nil, err
+				}
+				if why != "" {
+					rec.Evidence = why
+				} else {
+					rec.Applied = true
+					entries[i] = entry
+					settled[i] = true
+				}
+			}
 		default:
 			rec.Applied = true
 			entries[i] = entry
+			settled[i] = true
 		}
 		records = append(records, rec)
 	}
-	byPath := map[string]int{}
+	var unsettled []report.Conflict
+	var applied strings.Builder
 	for i, c := range conflicts {
-		byPath[c.Path] = i
-	}
-	for _, k := range drivers {
-		rec := &records[k]
-		switch {
-		case drv == nil:
-			rec.Evidence = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
-			settled = false
-		case !settled:
-			rec.Evidence = "not run: other conflicted paths in this carry need a resolver, so Git's merge is kept whole"
-		default:
-			i := byPath[rec.Path]
-			entry, why, err := runDriver(g, pol, drv, conflicts[i], rec)
-			if err != nil {
-				return "", nil, false, err
-			}
-			if why != "" {
-				rec.Evidence = why
-				settled = false
-				continue
-			}
-			rec.Applied = true
-			entries[i] = entry
+		if settled[i] {
+			applied.WriteString(entries[i])
+		} else {
+			unsettled = append(unsettled, c)
 		}
 	}
-	if !settled {
-		for i := range records {
-			if records[i].Applied {
-				records[i].Applied = false
-				records[i].Evidence = "not applied: other conflicted paths in this carry need a resolver, so Git's merge is kept whole; " + records[i].Evidence
-			}
-		}
-		return gitTree, records, false, nil
+	if applied.Len() == 0 {
+		return gitTree, records, unsettled, nil
 	}
-	tree, err := writeEntries(g, gitTree, []byte(strings.Join(entries, "")))
-	return tree, records, true, err
+	tree, err := writeEntries(g, gitTree, []byte(applied.String()))
+	return tree, records, unsettled, err
 }
 
 // apply works out one rule's index entry for one conflicted path, or why

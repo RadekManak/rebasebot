@@ -883,6 +883,20 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 	switch {
 	case res.Outcome == report.Pending:
 		r.Summary = append(r.Summary, fmt.Sprintf("%s in %s.", capital(plural(len(res.Conflicts), "conflict", "conflicts")), strings.Join(f.Paths, ", ")))
+		var settled []string
+		for _, pr := range res.Rules {
+			if pr.Applied {
+				settled = append(settled, pr.Path+" ("+pr.Rule+")")
+			}
+		}
+		if len(settled) > 0 {
+			list := strings.Join(limit(settled, 5), ", ")
+			if len(settled) > 5 {
+				list += fmt.Sprintf(", and %d more", len(settled)-5)
+			}
+			r.Summary = append(r.Summary, fmt.Sprintf("Policy rules already settled %s in this worktree: %s.",
+				plural(len(settled), "other conflicted path", "other conflicted paths"), list))
+		}
 	case needsWork(res):
 		r.Summary = append(r.Summary, "It replayed, and its findings need a fix or a decision.")
 	case rep.FoldTree == "":
@@ -925,7 +939,7 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 // focus collects the evidence about carry i.
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
-	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks}
+	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}
 	if c.Kind == report.KindCommit {
 		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
 		if err != nil {

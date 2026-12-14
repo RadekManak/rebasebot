@@ -537,6 +537,13 @@ func (p *printer) focus(f *Focus) {
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return
 	}
+	if len(f.Rules) > 0 {
+		p.gap()
+		p.line("Policy rules on %s:", abbrev(f.Carry))
+		for _, pr := range f.Rules {
+			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
+		}
+	}
 	if len(f.Decisions) > 0 {
 		p.decisions(f.Decisions)
 	}

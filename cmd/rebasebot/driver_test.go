@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -355,5 +356,189 @@ func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 	}
 	if _, code := r.json("audit", "--sync", next); code == 1 || exists(marker) {
 		t.Fatalf("audit exit %d marker %v", code, exists(marker))
+	}
+}
+
+// A carry with both an uncovered code conflict and a driver-mergeable
+// catalog conflict settles the catalog per path, leaves only the code
+// path conflicted for repair, and does not block a later catalog-only
+// carry.
+func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testing.T) {
+	isolate(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	r := newRepo(t)
+	r.commit("base", map[string]string{
+		".rebasebot.yaml":       catalogPolicy,
+		"hack/catalog-merge.py": catalogMerge,
+		"hack/catalog_lib.py":   catalogLib,
+		"app.go":                lines("package app", "const mode = \"base\""),
+		"i18n/en.json":          catalogBase,
+	})
+	r.git("branch", "upstream")
+	c1 := r.commit("carry 1: code and catalog", map[string]string{
+		"app.go":       lines("package app", "const mode = \"fork\""),
+		"i18n/en.json": catalogFork,
+	})
+	c2 := r.commit("carry 2: catalog only", map[string]string{
+		"i18n/en.json": catalog("a", "A", "c", "C", "d", "D", "m", "M", "z", "Z"),
+	})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: code and catalog", map[string]string{
+		"app.go":       lines("package app", "const mode = \"upstream\""),
+		"i18n/en.json": catalogUp,
+	})
+	r.git("checkout", "-q", "main")
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 2 || rep.Outcome != report.NeedsResolver {
+		t.Fatalf("sync: exit %d outcome %s (%s)", code, rep.Outcome, rep.Reason)
+	}
+
+	res1 := resultFor(t, rep, c1)
+	if res1.Outcome != report.Pending {
+		t.Fatalf("carry 1 outcome %s, want pending", res1.Outcome)
+	}
+	if len(res1.Conflicts) != 1 || res1.Conflicts[0].Path != "app.go" {
+		t.Fatalf("carry 1 conflicts %+v, want only app.go", res1.Conflicts)
+	}
+	if len(res1.Rules) != 1 || !res1.Rules[0].Applied || res1.Rules[0].Path != "i18n/en.json" || res1.Rules[0].Rule != "driver" {
+		t.Fatalf("carry 1 rules %+v", res1.Rules)
+	}
+	want1 := catalog("a", "A", "b", "B", "c", "C", "m", "M", "z", "Z")
+	if got := r.blob(res1.ReplayedSHA, "i18n/en.json"); got != want1 {
+		t.Fatalf("carry 1 catalog %q, want %q", got, want1)
+	}
+	if got := r.blob(res1.ReplayedSHA, "app.go"); !strings.Contains(got, "<<<<<<<") {
+		t.Fatalf("carry 1 app.go should keep conflict markers: %q", got)
+	}
+	if res1.GitTree == "" || !strings.Contains(r.blob(res1.GitTree, "i18n/en.json"), "<<<<<<<") {
+		t.Fatalf("carry 1 git_tree %q did not preserve Git's merge of i18n/en.json", res1.GitTree)
+	}
+
+	res2 := resultFor(t, rep, c2)
+	if res2.Outcome != report.Clean && res2.Outcome != report.Rule {
+		t.Fatalf("carry 2 outcome %s (%s) conflicts %+v rules %+v checks %+v", res2.Outcome, res2.Evidence, res2.Conflicts, res2.Rules, res2.Checks)
+	}
+	if len(res2.BlockedBy) != 0 {
+		t.Fatalf("carry 2 unexpectedly blocked by %v", res2.BlockedBy)
+	}
+	want2 := catalog("a", "A", "b", "B", "c", "C", "d", "D", "m", "M", "z", "Z")
+	if got := r.blob(res2.ReplayedSHA, "i18n/en.json"); got != want2 {
+		t.Fatalf("carry 2 catalog %q, want %q", got, want2)
+	}
+	if cs := checksNamed(res2.Checks, "no-new-markers"); len(cs) == 0 || cs[0].Result != report.Pass {
+		t.Fatalf("carry 2 no-new-markers: %+v", res2.Checks)
+	}
+
+	show := r.cli("show", c1[:10])
+	if show.code != 0 || !strings.Contains(show.stdout, "rule driver (line 2) on i18n/en.json") {
+		t.Fatalf("show did not report the settled rule:\n%s%s", show.stdout, show.stderr)
+	}
+
+	opened, code := r.json("next")
+	if code != 0 || opened.Repair == nil || !slices.Equal(opened.Repair.Conflicted, []string{"app.go"}) {
+		t.Fatalf("next: exit %d repair %+v", code, opened.Repair)
+	}
+	if opened.Focus == nil || len(opened.Focus.Rules) != 1 || !opened.Focus.Rules[0].Applied {
+		t.Fatalf("next focus rules: %+v", opened.Focus)
+	}
+	if got := r.read(filepath.Join(opened.Repair.Worktree, "i18n/en.json")); got != want1 {
+		t.Fatalf("repair worktree i18n/en.json %q, want %q", got, want1)
+	}
+	if !slices.ContainsFunc(opened.Summary, func(s string) bool {
+		return strings.Contains(s, "Policy rules already settled 1 other conflicted path") && strings.Contains(s, "i18n/en.json (driver)")
+	}) {
+		t.Fatalf("next summary does not note the settled catalog: %q", opened.Summary)
+	}
+
+	r.write(filepath.Join(opened.Repair.Worktree, "app.go"), lines("package app", "const mode = \"upstream\"", "const mode = \"fork\""))
+	done, code := r.json("continue")
+	if code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d outcome %s (%s) failing %+v", code, done.Outcome, done.Reason, failing(done))
+	}
+	if got := r.blob(done.Head, "i18n/en.json"); got != want2 {
+		t.Fatalf("final catalog %q, want %q", got, want2)
+	}
+}
+
+// Per-path driver application keeps paths the driver settled when
+// another path declines (exit 1), and still runs verifier checks on the
+// driver's output even when the carry stays pending on another path.
+func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
+	isolate(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	r := newRepo(t)
+	r.commit("base", map[string]string{
+		".rebasebot.yaml":       catalogPolicy,
+		"hack/catalog-merge.py": catalogMerge,
+		"hack/catalog_lib.py":   catalogLib,
+		"i18n/en.json":          catalogBase,
+		"i18n/de.json":          catalogBase,
+	})
+	r.git("branch", "upstream")
+	carry := r.commit("carry: two catalogs", map[string]string{
+		"i18n/en.json": catalogFork,
+		"i18n/de.json": catalog("a", "A", "m", "M-fork", "z", "Z"),
+	})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: two catalogs", map[string]string{
+		"i18n/en.json": catalogUp,
+		"i18n/de.json": catalog("a", "A", "m", "M-upstream", "z", "Z"),
+	})
+	r.git("checkout", "-q", "main")
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	res := resultFor(t, rep, carry)
+	if code != 2 || res.Outcome != report.Pending {
+		t.Fatalf("partial decline: exit %d outcome %s", code, res.Outcome)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0].Path != "i18n/de.json" {
+		t.Fatalf("partial decline conflicts %+v, want only i18n/de.json", res.Conflicts)
+	}
+	if got := r.blob(res.ReplayedSHA, "i18n/en.json"); got != catalog("a", "A", "b", "B", "c", "C", "m", "M", "z", "Z") {
+		t.Fatalf("settled i18n/en.json %q", got)
+	}
+	if got := r.blob(res.ReplayedSHA, "i18n/de.json"); !strings.Contains(got, "<<<<<<<") {
+		t.Fatalf("declined i18n/de.json should keep markers: %q", got)
+	}
+
+	// A buggy driver that drops upstream's lines on i18n/en.json while
+	// app.go is still pending must still be flagged by upstream-preserved.
+	r2 := newRepo(t)
+	r2.commit("base", map[string]string{
+		".rebasebot.yaml":    lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/take-carry.sh %O %A %B'}"),
+		"hack/take-carry.sh": `cat "$3" > "$2"` + "\n",
+		"app.go":             lines("package app", "const mode = \"base\""),
+		"i18n/en.json":       catalogBase,
+	})
+	r2.git("branch", "upstream")
+	cBug := r2.commit("carry: code and catalog", map[string]string{
+		"app.go":       lines("package app", "const mode = \"fork\""),
+		"i18n/en.json": catalogFork,
+	})
+	r2.git("checkout", "-q", "upstream")
+	r2.commit("upstream: code and catalog", map[string]string{
+		"app.go":       lines("package app", "const mode = \"upstream\""),
+		"i18n/en.json": catalogUp,
+	})
+	r2.git("checkout", "-q", "main")
+
+	rep2, code2 := r2.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	res2 := resultFor(t, rep2, cBug)
+	if code2 != 2 || res2.Outcome != report.Pending {
+		t.Fatalf("buggy partial: exit %d outcome %s", code2, res2.Outcome)
+	}
+	var lostCatalog bool
+	for _, c := range checksNamed(res2.Checks, "upstream-preserved") {
+		if c.Path == "i18n/en.json" && c.Result == report.Flag && c.Kind == "lost" {
+			lostCatalog = true
+		}
+	}
+	if !lostCatalog {
+		t.Fatalf("buggy driver output on i18n/en.json was not flagged while app.go was pending: %+v", res2.Checks)
 	}
 }

@@ -228,6 +228,7 @@ type Focus struct {
 	Upstream     []string     `json:"upstream_commits,omitempty"`
 	Dependents   []string     `json:"dependents,omitempty"`
 	Checks       []Check      `json:"checks"`
+	Rules        []PathRule   `json:"rules,omitempty"`
 	Decisions    []Decision   `json:"decisions,omitempty"`
 	// Unsaved lists worktree changes since next, as git status shows them.
 	Unsaved []string `json:"unsaved,omitempty"`

@@ -32,9 +32,12 @@ type Fixer func(i int, parent string) Fix
 // A later carry that touches a path some pending carry left unresolved
 // records that carry, directly or through another blocked carry, in
 // BlockedBy. fix, when not nil, drops carries or applies resolutions.
-// pol's path rules settle conflicted paths; a carry they settle whole is
-// a Rule result that keeps Git's own tree in GitTree for comparison. drv
-// runs driver rules, and is nil where no merge driver may run.
+// pol's path rules settle conflicted paths per path: each path whose
+// rule succeeds is written into the carry's tree, keeping Git's own
+// merge in GitTree for comparison. A carry whose conflicted paths are
+// all settled gets Outcome Rule; one with unsettled paths stays Pending
+// with only those unsettled paths in Conflicts and unresolved tracking.
+// drv runs driver rules, and is nil where no merge driver may run.
 func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers) ([]report.Result, error) {
 	m, err := startMerger(g)
 	if err != nil {
@@ -87,17 +90,34 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		ruled := false
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
-			tree, recs, ok, err := settle(g, pol, drv, res.Tree, res.Conflicts)
+			tree, recs, unsettled, err := settle(g, pol, drv, res.Tree, res.Conflicts)
 			if err != nil {
 				m.close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			r.Rules = recs
-			if ok {
+			applied := 0
+			for _, pr := range recs {
+				if pr.Applied {
+					applied++
+				}
+			}
+			switch {
+			case len(unsettled) == 0:
 				ruled = true
 				r.GitTree, r.FinalTree = res.Tree, tree
 				r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
 					policy.File, ruleList(recs), short(res.Tree))
+				if handed := handedToRegenerate(recs); len(handed) > 0 {
+					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
+				}
+				res.Tree = tree
+			case applied > 0:
+				r.GitTree, r.FinalTree = res.Tree, tree
+				r.Conflicts = unsettled
+				r.Evidence = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
+					policy.File, countPaths(applied), ruleList(recs), countPaths(len(unsettled)),
+					map[bool]string{true: "needs", false: "need"}[len(unsettled) == 1], short(res.Tree))
 				if handed := handedToRegenerate(recs); len(handed) > 0 {
 					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
 				}
@@ -118,21 +138,23 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		case !res.Clean:
 			r.Outcome = report.Pending
 			if why := regeneration(pol, r.Rules); why != "" {
-				r.Evidence = why
+				r.Evidence = join(r.Evidence, why)
 			}
-			tree, paths, err := keepFork(g, res.Tree, res.Conflicts)
+			tree, paths, err := keepFork(g, res.Tree, r.Conflicts)
 			if err != nil {
 				m.close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			if tree != res.Tree {
-				r.GitTree = res.Tree
+				if r.GitTree == "" {
+					r.GitTree = res.Tree
+				}
 				r.FinalTree = tree
 				res.Tree = tree
 				r.Evidence = join(r.Evidence, fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
 					strings.Join(paths, ", "), short(r.GitTree)))
 			}
-			for _, cf := range res.Conflicts {
+			for _, cf := range r.Conflicts {
 				unresolved[cf.Path] = appendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
 			}
 		case res.Tree == cur:
@@ -203,9 +225,18 @@ func short(s string) string {
 func ruleList(recs []report.PathRule) string {
 	var out []string
 	for _, r := range recs {
-		out = append(out, fmt.Sprintf("%s %s, line %d", r.Rule, r.Path, r.Line))
+		if r.Applied {
+			out = append(out, fmt.Sprintf("%s %s, line %d", r.Rule, r.Path, r.Line))
+		}
 	}
 	return strings.Join(out, "; ")
+}
+
+func countPaths(n int) string {
+	if n == 1 {
+		return "1 conflicted path"
+	}
+	return fmt.Sprintf("%d conflicted paths", n)
 }
 
 // regeneration says which generated paths need regeneration that no
