@@ -52,7 +52,7 @@ const (
 	Broken Status = "error"
 )
 
-// Result is one verify command's run.
+// Result is one command's run.
 type Result struct {
 	Command  string
 	Status   Status
@@ -80,8 +80,8 @@ const (
 	lineBytes   = 400
 )
 
-// Step is one verify command and the scripts it runs directly, as the
-// destination pins them.
+// Step is one verify, regenerate or refresh command and the scripts it
+// runs directly, as the destination pins them.
 type Step struct {
 	Command string
 	Scripts []Script
@@ -94,33 +94,117 @@ type Step struct {
 // to run a script an earlier command replaced. The checkout and
 // everything the commands leave in it are removed before Run returns.
 func Run(g git.Repo, commit string, steps []Step, timeout time.Duration) ([]Result, error) {
-	root, err := os.MkdirTemp("", "rebasebot-verify-")
-	if err != nil {
-		return broken(steps, "cannot create a temporary directory: "+err.Error()), nil
-	}
-	defer removeAll(root)
-	src, tmp := filepath.Join(root, "src"), filepath.Join(root, "tmp")
-	if err := os.Mkdir(tmp, 0o700); err != nil {
-		return broken(steps, err.Error()), nil
-	}
-	if err := checkout(g, commit, src); err != nil {
-		return broken(steps, "cannot check out "+commit+" in isolation: "+err.Error()), nil
+	box, why := isolate(g, commit)
+	defer box.remove()
+	if why != "" {
+		return broken(steps, why), nil
 	}
 	var out []Result
 	for _, st := range steps {
-		if why, err := onDisk(g, src, st.Scripts); err != nil {
-			return nil, err
-		} else if why != "" {
-			out = append(out, Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why})
-			continue
-		}
-		res, err := run(st.Command, src, filepath.Join(root, "output"), tmp, timeout)
+		res, err := box.run(g, st, timeout)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// Prepare checks out commit fresh into a temporary directory outside the
+// repository, runs one preparation step there as Run does, and records
+// every file the command leaves as a tree in g's object store. It returns
+// the tree only when the command passed. The checkout is removed before
+// Prepare returns.
+func Prepare(g git.Repo, commit string, st Step, timeout time.Duration) (Result, string, error) {
+	box, why := isolate(g, commit)
+	defer box.remove()
+	if why != "" {
+		return broken([]Step{st}, why)[0], "", nil
+	}
+	res, err := box.run(g, st, timeout)
+	if err != nil || res.Status != Passed {
+		return res, "", err
+	}
+	tree, err := box.snapshot(g, commit)
+	if err != nil {
+		res.Status, res.ExitCode = Broken, -1
+		res.Detail = "exited 0, but its files could not be recorded: " + err.Error()
+		return res, "", nil
+	}
+	return res, tree, nil
+}
+
+// sandbox is one isolated checkout: src holds the files and tmp is the
+// commands' TMPDIR.
+type sandbox struct {
+	root, src, tmp string
+}
+
+// isolate makes a sandbox with a fresh checkout of commit, or explains
+// why it cannot.
+func isolate(g git.Repo, commit string) (sandbox, string) {
+	root, err := os.MkdirTemp("", "rebasebot-verify-")
+	if err != nil {
+		return sandbox{}, "cannot create a temporary directory: " + err.Error()
+	}
+	box := sandbox{root: root, src: filepath.Join(root, "src"), tmp: filepath.Join(root, "tmp")}
+	if err := os.Mkdir(box.tmp, 0o700); err != nil {
+		return box, err.Error()
+	}
+	if err := checkout(g, commit, box.src); err != nil {
+		return box, "cannot check out " + commit + " in isolation: " + err.Error()
+	}
+	return box, ""
+}
+
+func (b sandbox) remove() {
+	if b.root != "" {
+		removeAll(b.root)
+	}
+}
+
+// run runs one step in the sandbox, unless a script it names no longer
+// matches its pinned chain on disk.
+func (b sandbox) run(g git.Repo, st Step, timeout time.Duration) (Result, error) {
+	if why, err := onDisk(g, b.src, st.Scripts); err != nil {
+		return Result{}, err
+	} else if why != "" {
+		return Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why}, nil
+	}
+	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, timeout)
+}
+
+// snapshot writes the checkout's files as a tree into g's own object
+// store. It starts from commit's index, so a command that changed the
+// checkout's index or HEAD cannot hide a file, and reads no global
+// configuration, excludes or attributes, so the tree holds the bytes the
+// command left. Files the checkout's committed .gitignore ignores stay
+// out, unless commit tracks them.
+func (b sandbox) snapshot(g git.Repo, commit string) (string, error) {
+	objects, err := g.Out("rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return "", err
+	}
+	empty, err := g.EmptyTree()
+	if err != nil {
+		return "", err
+	}
+	env := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_OBJECT_DIRECTORY=" + objects,
+		"GIT_DIR=" + filepath.Join(b.src, ".git"), "GIT_WORK_TREE=" + b.src, "GIT_INDEX_FILE=" + filepath.Join(b.root, "index")}
+	co := git.Repo{Dir: b.src, AttrSource: empty}
+	for _, args := range [][]string{
+		{"read-tree", commit},
+		{"-c", "core.excludesFile=" + os.DevNull, "add", "-A", "--", "."},
+	} {
+		if _, err := co.RunEnv(env, nil, args); err != nil {
+			return "", err
+		}
+	}
+	out, err := co.RunEnv(env, nil, []string{"write-tree"})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func broken(steps []Step, detail string) []Result {
