@@ -110,13 +110,18 @@ func publicationLine(r *report.Report) string {
 	return line
 }
 
-// syncActions lists commands that work now for a local session. Only a
-// session with a publish target offers to publish.
+// syncActions lists commands that work now for a local session, the
+// recommended one first. Only a session with a publish target offers to
+// publish, and publishing leads once nothing needs repair. ScopeActions
+// adds --state-dir when another session exists.
 func syncActions(r *report.Report) []report.Action {
 	var as []report.Action
-	if k := nextTarget(r); k >= 0 {
+	k := nextTarget(r)
+	if k >= 0 {
 		as = append(as, report.Action{Command: "rebasebot next",
 			Description: fmt.Sprintf("open %s · %s in a repair worktree", short(r.Results[k].Carry.SHA), r.Results[k].Carry.Subject)})
+	} else {
+		as = append(as, publishActions(r)...)
 	}
 	for _, res := range r.Results {
 		if res.Outcome == report.Pending && len(res.Conflicts) > 0 {
@@ -128,10 +133,12 @@ func syncActions(r *report.Report) []report.Action {
 		}
 	}
 	as = append(as,
-		report.Action{Command: "rebasebot report --state-dir " + quote(r.Session.Dir), Description: "show the saved result again"},
-		report.Action{Command: "rebasebot verify --state-dir " + quote(r.Session.Dir), Description: "rerun every check against the saved commits"},
+		report.Action{Command: "rebasebot report", Description: "show the saved result again"},
+		report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"},
 	)
-	as = append(as, publishActions(r)...)
+	if k >= 0 {
+		as = append(as, publishActions(r)...)
+	}
 	if r.Head != "" {
 		as = append(as, report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)),
 			Description: "list the local commits"})

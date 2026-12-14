@@ -58,6 +58,22 @@ func TestAmbiguousSessionsAreRefused(t *testing.T) {
 	if first.Session.ID == second.Session.ID {
 		t.Fatal("different upstreams share a session")
 	}
+	// A lone session needs no --state-dir; once another exists, every
+	// follow-up names its own session.
+	for _, c := range []struct {
+		rep  report.Report
+		want string
+	}{{first, ""}, {second, " --state-dir " + second.Session.Dir}} {
+		got := map[string]bool{}
+		for _, a := range c.rep.NextActions {
+			got[a.Command] = true
+		}
+		for _, cmd := range []string{"rebasebot report", "rebasebot verify"} {
+			if !got[cmd+c.want] {
+				t.Fatalf("session %s: actions %v lack %q", c.rep.Session.ID, c.rep.NextActions, cmd+c.want)
+			}
+		}
+	}
 	for _, cmd := range []string{"report", "verify"} {
 		got, code := r.json(cmd)
 		if code != 1 || got.Outcome != report.Error || len(got.NextActions) != 2 {
