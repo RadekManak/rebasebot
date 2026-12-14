@@ -216,6 +216,9 @@ func read(dir string) (*report.Report, error) {
 	if r.Session == nil || filepath.Base(dir) != r.Session.ID {
 		return nil, fmt.Errorf("session record %s does not name its own session", dir)
 	}
+	if _, err := hex.DecodeString(r.Session.ID); err != nil || len(r.Session.ID) != 12 || r.Session.Ref != "refs/rebasebot/sessions/"+r.Session.ID {
+		return nil, fmt.Errorf("session record %s has an invalid session ID or ref", dir)
+	}
 	return &r, nil
 }
 

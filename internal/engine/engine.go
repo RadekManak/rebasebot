@@ -448,9 +448,9 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	return replayAll(g, r, prev)
 }
 
-// replayAll replays the plan onto onto with r's decisions, writes the
-// chain to the session ref and verifies it. Checks of a result whose
-// carry, outcome, parent and tree match one in prev are reused.
+// replayAll applies the saved decisions and moves the session ref only
+// after verification returns a verdict. A failed check is a verdict.
+// An interrupted check leaves the previous session usable.
 func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
@@ -474,10 +474,17 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	}
 	markResolutions(r, results, applied)
 	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
-	merge, head, err := replay.Write(g, replay.Chain{Ref: r.Session.Ref, Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
+	staging := "refs/rebasebot/in-progress/" + r.Session.ID
+	merge, head, err := replay.Write(g, replay.Chain{Ref: staging, Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
 	if err != nil {
 		return err
 	}
+	promoted := false
+	defer func() {
+		if !promoted {
+			g.Run(nil, []string{"update-ref", "--no-deref", "-d", staging, head})
+		}
+	}()
 	r.Results, r.SyncMerge, r.Head = results, merge, head
 	if r.FinalTree, err = g.Tree(head); err != nil {
 		return err
@@ -493,6 +500,11 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
+	updates := fmt.Sprintf("update %s %s\ndelete %s %s\n", r.Session.Ref, head, staging, head)
+	if _, err := g.Run([]byte(updates), []string{"update-ref", "--no-deref", "--stdin"}); err != nil {
+		return err
+	}
+	promoted = true
 	return nil
 }
 

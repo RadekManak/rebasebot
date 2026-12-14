@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -67,5 +70,51 @@ func TestRequiredChecksFollowRepairsAndDrops(t *testing.T) {
 	}
 	if got := r.read(runs); got != lines(saved.Head, verified.Head, dropped.Head, restored.Head) {
 		t.Fatalf("wrong sequence of tested commits: %q", got)
+	}
+}
+
+func TestInterruptDuringRepairKeepsTheLastSavedHead(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	command := fmt.Sprintf("if test ! -f %q; then touch %q; sleep 60; fi", marker, marker)
+	r, _ := conflictingFork(t, map[string]string{".rebasebot.yaml": policyYAML(command)})
+	before, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 2 {
+		t.Fatalf("sync exit %d: %s", code, before.Reason)
+	}
+	next, code := r.json("next")
+	if code != 0 || next.Repair == nil {
+		t.Fatalf("next exit %d: %s", code, next.Reason)
+	}
+	edit := filepath.Join(next.Repair.Worktree, "x")
+	r.write(edit, lines("fork", "upstream"))
+	cmd := exec.Command(binary, "continue")
+	cmd.Dir, cmd.Env = r.dir, r.env()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); !exists(marker); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatal("repair never reached the check")
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("interrupted continue: %v", err)
+	}
+	if head := r.git("rev-parse", before.Session.Ref); head != before.Head {
+		t.Fatalf("an interrupted check moved the saved head from %s to %s", before.Head, head)
+	}
+	if v, code := r.json("verify"); code != 2 || v.Head != before.Head || v.Repair == nil || r.read(edit) != lines("fork", "upstream") {
+		t.Fatalf("cannot resume after the interrupt: exit %d, %s", code, v.Reason)
+	}
+	if retry, code := r.json("continue"); code == 1 || code == 2 || retry.Head == before.Head || repoChecks(retry)[0].Result != report.Pass {
+		t.Fatalf("retry exit %d: %s", code, retry.Reason)
+	}
+	if refs := r.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/in-progress/"); refs != "" {
+		t.Fatalf("temporary refs remain: %s", refs)
 	}
 }
