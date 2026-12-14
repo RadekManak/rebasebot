@@ -15,7 +15,7 @@ The local trial covers a conflict, a dependent commit, a drop and undo, an inter
 - Test renames, file mode changes, symlinks, submodules, repeated lines, split edits and mixed marker sizes. Check the memory cost of auditing large regenerated trees. Define how to handle octopus merges and unfamiliar release-branch histories.
 - Exercise recovery from a crash between Git ref updates and session file writes. Cover concurrent writers on platforms without Unix locks, cleanup of old sessions and interrupted temporary refs, and recovery when the saved report or its checksum is missing. Decide which development session formats to support before wider trials.
 - Check the guidance for conflicting edits on a changed parent.
-- Implement remaining repository policy in small trials against the [invariants](design/design.md#invariants-come-before-code). Cover classification, path rules, merge drivers, preparation commits, merge strategy and config defaults. Check toolchain requirements and isolate untrusted builds from credentials.
+- Finish remaining repository policy in small trials against the [invariants](design/design.md#invariants-come-before-code). Cover merge drivers, preparation commits (`regenerate`, `refresh`), `extends`, `include-prs`, `strategy: merge` and config defaults. Check toolchain requirements and isolate untrusted builds from credentials. (`verify`, `classify`, `subjects` and path rules `owned`, `prefer-fork`, `union` and `generated` are implemented.)
 - Evaluate advisory findings, provenance and targeted triage on clean picks. Use independently planted breakages to measure misses and reviewer workload. Keep required repository tests as the readiness gate.
 
 ## Publication and migration
