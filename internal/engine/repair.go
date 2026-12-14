@@ -693,14 +693,32 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (out *report.Repo
 
 // next opens carry, or without one the open repair, the stop or the
 // first carry that needs work, under the lock the caller holds.
-func (s *session) next(carry string, reset bool) (out *report.Report, err error) {
+func (s *session) next(carry string, reset bool) (*report.Report, error) {
+	i, err := s.openCarry(carry, reset)
+	if err != nil {
+		return nil, err
+	}
+	if i < 0 {
+		return s.r, nil
+	}
+	out, err := s.focusRepair(i)
+	if err == nil {
+		s.extra(out)
+	}
+	return out, err
+}
+
+// openCarry is next without the description: it opens or returns to the
+// carry's repair worktree and returns its result index, or -1 with a
+// summary when nothing needs repair.
+func (s *session) openCarry(carry string, reset bool) (int, error) {
 	r := s.r
 	if err := s.replayed(); err != nil {
-		return nil, err
+		return -1, err
 	}
 	i, err := s.target(carry)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
 	if i < 0 {
 		i = nextTarget(r)
@@ -708,23 +726,23 @@ func (s *session) next(carry string, reset bool) (out *report.Report, err error)
 	if i < 0 {
 		r.Summary = append(r.Summary, "Nothing needs repair. "+capital(r.Reason)+".")
 		r.NextActions = doneActions(r)
-		return r, nil
+		return -1, nil
 	}
 	res := r.Results[i]
 	if res.Outcome == report.Dropped {
-		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
+		return -1, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
 	}
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA && exists(rep.Worktree) && s.inside(rep.Worktree) && (reset || rep.ParentTree != res.ParentTree) {
 		main, err := mainWorktree(s.g)
 		if err != nil {
-			return nil, err
+			return -1, err
 		}
 		again := "rebasebot next"
 		if reset {
 			again += " --reset"
 		}
-		return nil, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
+		return -1, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
 			Choices: []report.Action{{Command: "cd " + quote(main) + " && " + again, Description: "run it from the main worktree"}}}
 	}
 	reclaim := ""
@@ -733,10 +751,10 @@ func (s *session) next(carry string, reset bool) (out *report.Report, err error)
 			if !reset && exists(rep.Worktree) {
 				st, err := state(rep)
 				if err != nil {
-					return nil, err
+					return -1, err
 				}
 				if st.dirty(rep) {
-					return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
+					return -1, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
 						Choices: []report.Action{
 							{Command: "rebasebot continue", Description: "save and verify those edits first"},
 							{Command: "rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "set them aside in a backup ref and open " + short(res.Carry.SHA)},
@@ -745,14 +763,14 @@ func (s *session) next(carry string, reset bool) (out *report.Report, err error)
 			}
 			dst, err := s.worktreePath(res.Carry.SHA)
 			if err != nil {
-				return nil, err
+				return -1, err
 			}
 			if _, err := s.checkWorktreeSlot(dst, ""); err != nil {
-				return nil, err
+				return -1, err
 			}
 		}
 		if err := s.setAside(rep); err != nil {
-			return nil, err
+			return -1, err
 		}
 		r.Repair = nil
 	}
@@ -765,34 +783,30 @@ func (s *session) next(carry string, reset bool) (out *report.Report, err error)
 		case rep.ParentTree != res.ParentTree:
 			st, err := state(rep)
 			if err != nil {
-				return nil, err
+				return -1, err
 			}
 			if st.dirty(rep) {
-				return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened, and %s has edits on the old parent", short(rep.Carry), rep.Worktree),
+				return -1, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened, and %s has edits on the old parent", short(rep.Carry), rep.Worktree),
 					Choices: []report.Action{{Command: "rebasebot next --reset", Description: "save the edits to a backup ref and reopen it on the new parent"}}}
 			}
 			if err := s.setAside(rep); err != nil {
-				return nil, err
+				return -1, err
 			}
 			r.Repair = nil
 		default:
 			r.Summary = append(r.Summary, "Returning to the open repair. Your edits are where you left them.")
-			return s.focusRepair(i)
+			return i, nil
 		}
 	}
 	rep, err := s.openWorktree(i, reclaim)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
 	r.Repair = rep
 	if err := save(s.g, r); err != nil {
-		return nil, err
+		return -1, err
 	}
-	out, err = s.focusRepair(i)
-	if err == nil {
-		s.extra(out)
-	}
-	return out, err
+	return i, nil
 }
 
 // focusRepair describes the open repair of carry i.
@@ -810,14 +824,16 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 		r.Summary = append(r.Summary, fmt.Sprintf("%s in %s.", capital(plural(len(res.Conflicts), "conflict", "conflicts")), strings.Join(f.Paths, ", ")))
 	case needsWork(res):
 		r.Summary = append(r.Summary, "It replayed, and its findings need a fix or a decision.")
-	default:
+	case rep.FoldTree == "":
 		r.Summary = append(r.Summary, "It replayed cleanly. Edit it if it needs a change.")
 	}
 	if len(f.Upstream) > 0 {
 		r.Summary = append(r.Summary, "Upstream commits in this sync touched these files: "+strings.Join(limit(f.Upstream, 3), "; ")+".")
 	}
-	for _, p := range limit(f.Paths, 5) {
-		r.Summary = append(r.Summary, "Edit "+quote(filepath.Join(rep.Worktree, p)))
+	if rep.FoldTree == "" {
+		for _, p := range limit(f.Paths, 5) {
+			r.Summary = append(r.Summary, "Edit "+quote(filepath.Join(rep.Worktree, p)))
+		}
 	}
 	r.Summary = append(r.Summary, "Your main checkout is unchanged. Progress is saved locally in "+r.Session.Dir+". Nothing is published.")
 	first := report.Action{Command: "rebasebot continue", Description: "save and verify your edits once the files are right"}
@@ -968,11 +984,17 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		return nil, err
 	}
 	var unresolved []string
+	// A path is unresolved while it is unmerged and still as next or
+	// edit --fold-in wrote it.
+	wrote := rep.InitialTree
+	if rep.FoldTree != "" {
+		wrote = rep.FoldTree
+	}
 	for _, p := range rep.Conflicted {
 		if !slices.Contains(st.unmerged, p) {
 			continue
 		}
-		a, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", rep.InitialTree + ":" + p}, 1)
+		a, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", wrote + ":" + p}, 1)
 		b, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", st.tree + ":" + p}, 1)
 		if string(a) == string(b) {
 			unresolved = append(unresolved, p)
@@ -1036,7 +1058,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 			return nil, err
 		}
 		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,
-			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive})
+			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive, FoldedIn: rep.FoldedIn})
 	}
 	before := slices.Clone(r.Results)
 	if err := replayAll(s.g, r, before); err != nil {

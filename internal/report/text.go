@@ -387,6 +387,9 @@ func writeDecisions(w io.Writer, ds []Decision) {
 		if d.Reason != "" {
 			line += ": " + d.Reason
 		}
+		if len(d.FoldedIn) > 0 {
+			line += " · folds in " + shorts(d.FoldedIn, 5)
+		}
 		fmt.Fprintln(w, line)
 		if d.Note != "" {
 			fmt.Fprintf(w, "    %s\n", d.Note)

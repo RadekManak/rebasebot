@@ -133,6 +133,8 @@ type Decision struct {
 	Status string `json:"status"`
 	// Note says why a decision is stale or superseded.
 	Note string `json:"note,omitempty"`
+	// FoldedIn are commits edit --fold-in applied before this resolution.
+	FoldedIn []string `json:"folded_in,omitempty"`
 }
 
 // Repair is the carry open in a repair worktree.
@@ -146,8 +148,13 @@ type Repair struct {
 	ParentTree string `json:"parent_tree"`
 	// InitialTree is what next wrote there, conflict markers included.
 	InitialTree string `json:"initial_tree"`
-	// Conflicted are the paths next left as unmerged index entries.
+	// Conflicted are the paths next or edit --fold-in left as unmerged
+	// index entries.
 	Conflicted []string `json:"conflicted,omitempty"`
+	// FoldedIn are commits edit --fold-in applied to the worktree, and
+	// FoldTree is the tree it wrote there.
+	FoldedIn []string `json:"folded_in,omitempty"`
+	FoldTree string   `json:"fold_tree,omitempty"`
 }
 
 // Stop modes for replay --stop-at.

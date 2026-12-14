@@ -30,6 +30,7 @@ Repair it, one carry at a time
   show      inspect a carry, its original diff, checks and decisions
   continue  save the repair worktree as the resolution and recheck what follows
   edit      open any carry, even a clean one, in a repair worktree
+            (--fold-in <commit> applies a reviewer's fix to it, uncommitted)
   drop      preview, omit or restore (--undo) a carry in this sync only
   accept    record a reason for accepting specific flags
 
@@ -81,7 +82,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
-	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt *string
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
 	var exclude, flagIDs listFlag
 	examples := map[string]string{
@@ -93,7 +94,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"report":   "  rebasebot report\n  rebasebot report --json",
 		"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
 		"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
-		"edit":     "  rebasebot edit <carry>",
+		"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
 		"show":     "  rebasebot show\n  rebasebot show <carry> --json",
 		"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
 		"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
@@ -145,6 +146,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		all = fs.Bool("all", false, "list every saved session with the --state-dir commands that continue it")
 	case "next", "edit":
 		reset = fs.Bool("reset", false, "save the open repair worktree to a backup ref, then reopen the carry from the session")
+		if cmd == "edit" {
+			foldIn = fs.String("fold-in", "", "apply this commit's change to the carry in its repair worktree, uncommitted; continue saves and verifies it")
+			dryRun = fs.Bool("dry-run", false, "with --fold-in: say whether the change applies cleanly, and change nothing")
+		}
 	case "continue":
 		allowUnchanged = fs.Bool("allow-unchanged", false, "keep the files as next left them on purpose; markers, conflicts and intent are still checked")
 	case "drop":
@@ -248,7 +253,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "show":
 		codes = false
 		r, err = engine.Show(dir, *stateDir, carry)
-	case "next", "edit":
+	case "edit":
+		codes = false
+		switch {
+		case *foldIn != "":
+			r, err = engine.FoldIn(dir, *stateDir, carry, *foldIn, *reset, *dryRun)
+		case *dryRun:
+			err = errors.New("--dry-run previews --fold-in; edit without it only opens the carry, which you can undo with rebasebot next --reset")
+		default:
+			r, err = engine.Next(dir, *stateDir, carry, *reset, cmd)
+		}
+	case "next":
 		codes = false
 		r, err = engine.Next(dir, *stateDir, carry, *reset, cmd)
 	case "continue":
