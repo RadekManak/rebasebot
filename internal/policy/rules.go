@@ -27,6 +27,7 @@ const (
 	RulePreferFork = "prefer-fork"
 	RuleUnion      = "union"
 	RuleGenerated  = "generated"
+	RuleDriver     = "driver"
 )
 
 // Classify is one classify entry. The first entry whose Subject matches
@@ -47,7 +48,10 @@ type Classify struct {
 type Rule struct {
 	Paths []string `json:"paths"`
 	As    string   `json:"as"`
-	Line  int      `json:"line"`
+	// Driver is the shell command a driver rule runs, with Git's
+	// merge-driver placeholders.
+	Driver string `json:"driver,omitempty"`
+	Line   int    `json:"line"`
 }
 
 // Subjects are the templates for subjects of commits the tool writes.
@@ -265,10 +269,9 @@ func ruleEntries(v *yaml.Node) ([]Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	unsupported := map[string]string{"driver": "driver is not supported by this build, so the policy cannot be applied; remove the rule or use a build that runs merge drivers"}
 	var out []Rule
 	for _, it := range items {
-		f, err := entries(it, "rule", []string{"paths", "as"}, unsupported)
+		f, err := entries(it, "rule", []string{"paths", "as", "driver"}, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -291,17 +294,29 @@ func ruleEntries(v *yaml.Node) ([]Rule, error) {
 		}
 		av, ok := f["as"]
 		if !ok {
-			return nil, &Error{Line: it.Line, Msg: "a rule needs as: owned, prefer-fork, union or generated"}
+			return nil, &Error{Line: it.Line, Msg: "a rule needs as: owned, prefer-fork, union, generated or driver"}
 		}
 		if r.As, err = text("as", av); err != nil {
 			return nil, err
 		}
+		dv, hasDriver := f["driver"]
 		switch r.As {
 		case RuleOwned, RulePreferFork, RuleUnion, RuleGenerated:
-		case "driver":
-			return nil, &Error{Line: av.Line, Msg: "rule kind driver is not supported by this build, so the policy cannot be applied; remove the rule or use a build that runs merge drivers"}
+			if hasDriver {
+				return nil, &Error{Line: dv.Line, Msg: "driver applies only to as: driver"}
+			}
+		case RuleDriver:
+			if !hasDriver {
+				return nil, &Error{Line: it.Line, Msg: "a driver rule needs driver: <shell command>, such as driver: ./hack/merge-json %O %A %B"}
+			}
+			if r.Driver, err = text("driver", dv); err != nil {
+				return nil, err
+			}
+			if err := checkDriver(r.Driver); err != nil {
+				return nil, &Error{Line: dv.Line, Msg: err.Error()}
+			}
 		default:
-			return nil, &Error{Line: av.Line, Msg: fmt.Sprintf("rule as %q is not one of owned, prefer-fork, union, generated", r.As)}
+			return nil, &Error{Line: av.Line, Msg: fmt.Sprintf("rule as %q is not one of owned, prefer-fork, union, generated, driver", r.As)}
 		}
 		out = append(out, r)
 	}

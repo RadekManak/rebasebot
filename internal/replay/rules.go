@@ -1,7 +1,6 @@
 package replay
 
 import (
-	"bytes"
 	"cmp"
 	"fmt"
 	"os"
@@ -27,12 +26,15 @@ var (
 // settle applies the policy's first matching rule to each conflicted path.
 // It returns the settled tree and true only when every conflicted path is
 // settled; otherwise Git's tree stays, so the carry's changes are kept for
-// repair. Either way it records each rule it matched.
-func settle(g git.Repo, pol policy.Policy, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, bool, error) {
+// repair. Either way it records each rule it matched. Merge drivers run
+// last, and only once every other conflicted path is settled, since their
+// result is otherwise discarded. drv is nil where no driver may run.
+func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, bool, error) {
 	var records []report.PathRule
-	var info bytes.Buffer
+	entries := make([]string, len(conflicts))
+	var drivers []int
 	settled := true
-	for _, c := range conflicts {
+	for i, c := range conflicts {
 		rule, ok := pol.RuleFor(c.Path)
 		if !ok {
 			settled = false
@@ -43,14 +45,44 @@ func settle(g git.Repo, pol policy.Policy, gitTree string, conflicts []report.Co
 		if err != nil {
 			return "", nil, false, err
 		}
-		if why != "" {
+		switch {
+		case why != "":
 			rec.Evidence = why
 			settled = false
-		} else {
+		case rule.As == policy.RuleDriver:
+			drivers = append(drivers, len(records))
+		default:
 			rec.Applied = true
-			info.WriteString(entry)
+			entries[i] = entry
 		}
 		records = append(records, rec)
+	}
+	byPath := map[string]int{}
+	for i, c := range conflicts {
+		byPath[c.Path] = i
+	}
+	for _, k := range drivers {
+		rec := &records[k]
+		switch {
+		case drv == nil:
+			rec.Evidence = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
+			settled = false
+		case !settled:
+			rec.Evidence = "not run: other conflicted paths in this carry need a resolver, so Git's merge is kept whole"
+		default:
+			i := byPath[rec.Path]
+			entry, why, err := runDriver(g, pol, drv, conflicts[i], rec)
+			if err != nil {
+				return "", nil, false, err
+			}
+			if why != "" {
+				rec.Evidence = why
+				settled = false
+				continue
+			}
+			rec.Applied = true
+			entries[i] = entry
+		}
 	}
 	if !settled {
 		for i := range records {
@@ -61,17 +93,15 @@ func settle(g git.Repo, pol policy.Policy, gitTree string, conflicts []report.Co
 		}
 		return gitTree, records, false, nil
 	}
-	tree, err := writeEntries(g, gitTree, info.Bytes())
+	tree, err := writeEntries(g, gitTree, []byte(strings.Join(entries, "")))
 	return tree, records, true, err
 }
 
 // apply works out one rule's index entry for one conflicted path, or why
-// the rule cannot settle it.
+// the rule cannot settle it. For a driver rule it only checks the
+// conflict's shape; runDriver merges.
 func apply(g git.Repo, pol policy.Policy, kind string, c report.Conflict, rec *report.PathRule) (string, string, error) {
-	st := map[int]report.Stage{}
-	for _, s := range c.Stages {
-		st[s.Stage] = s
-	}
+	st := stages(c)
 	if kind == policy.RuleGenerated {
 		return generated(pol, c, st, rec)
 	}
@@ -99,29 +129,14 @@ func apply(g git.Repo, pol policy.Policy, kind string, c report.Conflict, rec *r
 		rec.Evidence = "took the carry's version whole; upstream_delta shows what upstream changed here for review"
 		return fmt.Sprintf("%s %s\t%s\x00", fork.Mode, fork.OID, c.Path), "", nil
 	}
-	ours, okOurs := st[2]
-	fork, okFork := st[3]
-	base := st[1]
-	if !okOurs || !okFork || !regular(ours.Mode) || !regular(fork.Mode) || base.OID != "" && !regular(base.Mode) {
-		return "", fmt.Sprintf("a %s rule merges two regular files, and this conflict has another shape", kind), nil
+	mode, why := textMode(kind, st)
+	if why != "" || kind == policy.RuleDriver {
+		return "", why, nil
 	}
-	mode := ours.Mode
-	switch {
-	case ours.Mode == fork.Mode, fork.Mode == base.Mode:
-	case ours.Mode == base.Mode:
-		mode = fork.Mode
-	case kind == policy.RulePreferFork:
-		mode = fork.Mode
-	default:
-		return "", "both sides changed the file mode differently", nil
-	}
-	baseOID := base.OID
-	if baseOID == "" {
-		empty, err := g.Run([]byte{}, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
-		if err != nil {
-			return "", "", err
-		}
-		baseOID = strings.TrimSpace(string(empty))
+	ours, fork := st[2], st[3]
+	baseOID, err := baseBlob(g, st[1])
+	if err != nil {
+		return "", "", err
 	}
 	flag, what := "--theirs", "resolved colliding hunks toward the carry with git merge-file --theirs"
 	if kind == policy.RuleUnion {
@@ -135,6 +150,81 @@ func apply(g git.Repo, pol policy.Policy, kind string, c report.Conflict, rec *r
 		return "", "", err
 	}
 	rec.Evidence = what + "; the result is checked like any other resolution"
+	return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(string(out)), c.Path), "", nil
+}
+
+func stages(c report.Conflict) map[int]report.Stage {
+	st := map[int]report.Stage{}
+	for _, s := range c.Stages {
+		st[s.Stage] = s
+	}
+	return st
+}
+
+// textMode is the mode a line merge of two regular files gets, or why
+// the conflict has another shape.
+func textMode(kind string, st map[int]report.Stage) (string, string) {
+	ours, okOurs := st[2]
+	fork, okFork := st[3]
+	base := st[1]
+	if !okOurs || !okFork || !regular(ours.Mode) || !regular(fork.Mode) || base.OID != "" && !regular(base.Mode) {
+		return "", fmt.Sprintf("a %s rule merges two regular files, and this conflict has another shape", kind)
+	}
+	switch {
+	case ours.Mode == fork.Mode, fork.Mode == base.Mode:
+		return ours.Mode, ""
+	case ours.Mode == base.Mode, kind == policy.RulePreferFork:
+		return fork.Mode, ""
+	}
+	return "", "both sides changed the file mode differently"
+}
+
+// baseBlob is the merge base's blob, or the empty blob when both sides
+// added the path.
+func baseBlob(g git.Repo, base report.Stage) (string, error) {
+	if base.OID != "" {
+		return base.OID, nil
+	}
+	empty, err := g.Run([]byte{}, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
+	return strings.TrimSpace(string(empty)), err
+}
+
+// runDriver runs a driver rule's command on one conflicted text file. A
+// driver that exits 0 settles the path with what it wrote to %A. One that
+// exits 1 to 125 leaves the conflict for a resolver. One that cannot run
+// or finish is an error.
+func runDriver(g git.Repo, pol policy.Policy, drv *policy.Drivers, c report.Conflict, rec *report.PathRule) (string, string, error) {
+	rule, _ := pol.RuleFor(c.Path)
+	st := stages(c)
+	mode, _ := textMode(rule.As, st)
+	blobs := make([][]byte, 3)
+	for i, s := range []report.Stage{st[1], st[2], st[3]} {
+		if s.OID == "" {
+			blobs[i] = []byte{}
+			continue
+		}
+		b, err := g.Run(nil, []string{"cat-file", "blob", s.OID})
+		if err != nil {
+			return "", "", err
+		}
+		blobs[i] = b
+	}
+	m, err := drv.Merge(rule, c.Path, blobs[0], blobs[1], blobs[2])
+	if err != nil {
+		return "", "", err
+	}
+	said := ""
+	if len(m.Output) > 0 {
+		said = "; it printed: " + strings.Join(m.Output, " / ")
+	}
+	if !m.Clean {
+		return "", fmt.Sprintf("the driver exited %d, so the conflict stays for a resolver and Git's merge is kept%s", m.ExitCode, said), nil
+	}
+	out, err := g.Run(m.Content, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
+	if err != nil {
+		return "", "", err
+	}
+	rec.Evidence = fmt.Sprintf("merged by the driver %s from the destination, which exited 0; the result is checked like any other resolution", rule.Driver)
 	return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(string(out)), c.Path), "", nil
 }
 

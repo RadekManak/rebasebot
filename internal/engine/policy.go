@@ -69,6 +69,11 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Pass, Path: policy.File,
 			Evidence: "the candidate keeps the destination's " + policy.File})
 	}
+	drv, err := driverChecks(g, r)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, drv...)
 	if len(p.Verify) == 0 {
 		return append(checks, report.Check{Name: "repository-checks", Result: report.Note, Evidence: "no repository checks are configured"}), nil
 	}
@@ -239,4 +244,50 @@ func resultCheck(res policy.Result, head string) report.Check {
 		c.Evidence = "could not run: " + res.Detail
 	}
 	return c
+}
+
+// drivers runs the policy's merge drivers from the destination, or is nil
+// when it has none or the replay is historical: those never run repository
+// code.
+func drivers(g git.Repo, r *report.Report) (*policy.Drivers, error) {
+	if r.Comparison != nil || !r.Inputs.Policy.HasDrivers() {
+		return nil, nil
+	}
+	timeout, err := policy.Timeout()
+	if err != nil {
+		return nil, err
+	}
+	return policy.NewDrivers(g, r.Inputs.DestTip, r.Inputs.Policy, timeout), nil
+}
+
+// driverChecks flags each script a driver rule runs that the candidate
+// adds, changes or removes. Replay ran the destination's version.
+func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
+	p := r.Inputs.Policy
+	pinned := pinnedScripts(p)
+	var checks []report.Check
+	seen := map[string]bool{}
+	for _, rule := range p.Rules {
+		if rule.As != policy.RuleDriver {
+			continue
+		}
+		paths, err := policy.DriverScripts(rule.Driver)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			want, ok := pinned[path]
+			if !ok || seen[path] {
+				continue
+			}
+			seen[path] = true
+			got, err := policy.Resolve(g, r.FinalTree, path)
+			if err != nil || !slices.Equal(got, want.Chain) {
+				checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Flag, Path: path,
+					Evidence: fmt.Sprintf("the candidate %s %s, which the merge driver on %s line %d runs; this sync ran the destination's version, and the change takes effect only after it lands",
+						changeChain(want.Chain, got), path, policy.File, rule.Line)})
+			}
+		}
+	}
+	return checks, nil
 }

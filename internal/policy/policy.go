@@ -1,6 +1,6 @@
 // Package policy reads the repository policy, .rebasebot.yaml, from a
 // pinned destination commit and runs its verify, regenerate and refresh
-// commands on a candidate.
+// commands on a candidate, and its merge drivers during replay.
 //
 // Trust boundary. The policy and every local script a command names
 // directly come from the destination before the sync, never from the
@@ -58,7 +58,7 @@ type Policy struct {
 	Refresh    *Command `json:"refresh,omitempty"`
 }
 
-// Script is a local file a verify, regenerate or refresh command runs directly, with every tree
+// Script is a local file a verify, regenerate, refresh or driver command runs directly, with every tree
 // entry Git or the kernel passes through to reach it: each directory,
 // each symlink and its target, and the file. A script that is changed
 // directly, through a symlink or through a symlinked directory has a
@@ -199,7 +199,7 @@ func commands(v *yaml.Node) ([]string, error) {
 }
 
 // Load reads and parses the policy at commit, and records the entry of
-// every script its verify, regenerate and refresh commands name. A commit
+// every script its verify, regenerate, refresh and driver commands name. A commit
 // without the file has an empty policy.
 func Load(g git.Repo, commit string) (Policy, error) {
 	entry, err := Entry(g, commit, File)
@@ -227,9 +227,19 @@ func Load(g git.Repo, commit string) (Policy, error) {
 		return p, err
 	}
 	p.Entry = entry
-	seen := map[string]bool{}
+	var named [][]string
 	for _, c := range p.Commands() {
 		paths, _ := References(c)
+		named = append(named, paths)
+	}
+	for _, r := range p.Rules {
+		if r.As == RuleDriver {
+			paths, _ := DriverScripts(r.Driver)
+			named = append(named, paths)
+		}
+	}
+	seen := map[string]bool{}
+	for _, paths := range named {
 		for _, path := range paths {
 			if seen[path] {
 				continue

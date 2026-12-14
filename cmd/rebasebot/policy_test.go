@@ -413,7 +413,7 @@ func TestInvalidPolicyFailsClosed(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	for _, c := range []struct{ yaml, want string }{
 		{lines("verify:", "  - touch "+marker, "verify:", "  - true"), ".rebasebot.yaml line 3: verify is set twice"},
-		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: [x.json], as: driver, driver: ./merge}"), ".rebasebot.yaml line 4: driver is not supported by this build"},
+		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: [x.json], as: driver, driver: ./merge %X}"), ".rebasebot.yaml line 4: driver uses %X, which is not a merge-driver placeholder"},
 		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: ['vendor/'], as: generated}"), `.rebasebot.yaml line 4: path pattern "vendor/" ends in /`},
 		{lines("verify:", "  - touch "+marker, "extends: git:x@main:y.yaml"), ".rebasebot.yaml line 3: extends is not supported by this build"},
 		{lines("verfy:", "  - touch "+marker), ".rebasebot.yaml line 1: unknown setting verfy"},

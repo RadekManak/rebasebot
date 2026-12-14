@@ -77,8 +77,8 @@ func TestParseClassifyRulesAndSubjects(t *testing.T) {
 // A policy the build cannot apply exactly is refused with its line.
 func TestParseRulesFailClosed(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
-		{"rules:\n  - {paths: [a], as: driver, driver: ./x}\n", "line 2: driver is not supported"},
-		{"rules:\n  - paths: [a]\n    as: driver\n", "line 3: rule kind driver is not supported"},
+		{"rules:\n  - paths: [a]\n    as: driver\n", "line 2: a driver rule needs driver: <shell command>"},
+		{"rules:\n  - {paths: [a], as: union, driver: ./x %A}\n", "line 2: driver applies only to as: driver"},
 		{"rules:\n  - {paths: [a], as: theirs}\n", `line 2: rule as "theirs" is not one of`},
 		{"rules:\n  - {paths: [/a], as: owned}\n", "line 2: path pattern \"/a\" must be relative"},
 		{"rules:\n  - paths:\n      - ok\n      - 'a**'\n    as: owned\n", "line 4: path pattern \"a**\" uses **"},

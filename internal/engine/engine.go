@@ -455,7 +455,7 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 	}
 	// Plain Git, with no rules: the carries applied on the old upstream
 	// once, so a conflict here means the inventory is wrong.
-	results, err := replay.Run(g, oldTree, p.Carries, nil, policy.Policy{})
+	results, err := replay.Run(g, oldTree, p.Carries, nil, policy.Policy{}, nil)
 	if err != nil {
 		return ck, err
 	}
@@ -564,10 +564,16 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	}
 	carries := orderedCarries(r)
 	fix, applied := fixer(r, carries)
-	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy)
+	drv, err := drivers(g, r)
 	if err != nil {
 		return err
 	}
+	defer drv.Close()
+	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy, drv)
+	if err != nil {
+		return err
+	}
+	drv.Close()
 	for i := range results {
 		if results[i].Outcome != report.Empty {
 			continue

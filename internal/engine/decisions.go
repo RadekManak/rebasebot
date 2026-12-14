@@ -145,7 +145,7 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		c := r.Plan.Carries[i]
 		return replay.Fix{Drop: activeDrop(r, c.SHA) != nil || classifiedDrop(r, c)}
 	}
-	results, err := replay.Run(g, old, r.Plan.Carries, fix, policy.Policy{})
+	results, err := replay.Run(g, old, r.Plan.Carries, fix, policy.Policy{}, nil)
 	if err != nil {
 		return "", nil, err
 	}

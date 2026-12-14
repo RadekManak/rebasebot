@@ -68,7 +68,11 @@ func Classify(p *report.Plan, pol policy.Policy) error {
 	if len(pol.Rules) > 0 {
 		var rs []string
 		for i, r := range pol.Rules {
-			rs = append(rs, fmt.Sprintf("%d. line %d: %s as %s", i+1, r.Line, strings.Join(r.Paths, ", "), r.As))
+			s := fmt.Sprintf("%d. line %d: %s as %s", i+1, r.Line, strings.Join(r.Paths, ", "), r.As)
+			if r.Driver != "" {
+				s += " (" + r.Driver + ")"
+			}
+			rs = append(rs, s)
 		}
 		p.Explain = append(p.Explain, "Path rules, first match wins, settle only conflicted paths, and Git's own merge is kept for comparison: "+strings.Join(rs, "; ")+".")
 	}

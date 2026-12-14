@@ -33,8 +33,9 @@ type Fixer func(i int, parent string) Fix
 // records that carry, directly or through another blocked carry, in
 // BlockedBy. fix, when not nil, drops carries or applies resolutions.
 // pol's path rules settle conflicted paths; a carry they settle whole is
-// a Rule result that keeps Git's own tree in GitTree for comparison.
-func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy) ([]report.Result, error) {
+// a Rule result that keeps Git's own tree in GitTree for comparison. drv
+// runs driver rules, and is nil where no merge driver may run.
+func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers) ([]report.Result, error) {
 	m, err := startMerger(g)
 	if err != nil {
 		return nil, err
@@ -86,7 +87,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		ruled := false
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
-			tree, recs, ok, err := settle(g, pol, res.Tree, res.Conflicts)
+			tree, recs, ok, err := settle(g, pol, drv, res.Tree, res.Conflicts)
 			if err != nil {
 				m.close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
