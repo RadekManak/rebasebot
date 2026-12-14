@@ -2,7 +2,7 @@
 
 Rebasebot replays a fork's commits onto a new upstream commit. It checks which upstream changes survived and whether each fork change still applies. A fork commit that needs to survive the sync is called a *carry*.
 
-This Go build works locally. It writes candidate commits and a session under Git's shared directory. It leaves the checked-out branch, index and working files alone. It never pushes or opens a pull request.
+This Go build works locally. It saves candidate commits and decisions in Git's shared directory. Repairs use a separate worktree. The original branch, index and working files stay in place. Rebasebot never pushes or opens a pull request.
 
 ## Try a conflict
 
@@ -25,6 +25,8 @@ export PATH="$PWD/.scratch/bin:$PATH"
 
 In the fork, check out the destination branch. Choose an upstream ref or commit already present in the repository. These commands use `upstream/main`.
 
+**Use trusted repositories.** A sync can run the destination's [required checks](#required-checks) on code from both branches with your local permissions. Use an isolated environment without credentials for unfamiliar code.
+
 ```sh
 rebasebot plan --onto upstream/main --explain
 rebasebot sync --onto upstream/main --no-publish
@@ -34,11 +36,32 @@ The plan checks that replaying the original carries onto the previous upstream t
 
 If the destination already contains the upstream commit, a routine sync stops without writing a session. Add `--force-rebase` to `sync` to rebuild the carries anyway.
 
-Run `rebasebot report` to see the saved result and `rebasebot verify` to check the candidate commits again. If several sessions match, use one of the printed `--state-dir` commands.
+Run `rebasebot status` for the next step, `rebasebot report` for the saved result and `rebasebot verify` to check the candidate again. If several sessions match, use one of the printed `--state-dir` commands.
 
 For automation, add `--json --exit-code` to `sync`. Exit 0 means ready or already up to date. Exit 1 means the command could not run, 2 means a resolver is needed, and 3 means a check needs attention. Without `--exit-code`, a completed sync returns 0 even when it needs attention.
 
-A clean Git merge can still break behavior. This build cannot run repository checks yet. It blocks readiness if the destination contains `.rebasebot.yaml`.
+## Repair a sync
+
+`rebasebot next` opens the first carry that needs work. Edit the files it names under `.rebasebot/wt/`. Run `rebasebot show` for the original change and its checks. Returning to `next` keeps your edits. Git ignores the repair directory through a local entry in `info/exclude`.
+
+`rebasebot continue` saves edits to tracked files. Stage new files in the repair worktree to include them. Rebasebot replays dependent carries and checks the result. A saved resolution applies only to the parent tree it was made against. To revisit any carry, use `rebasebot edit <commit>`.
+
+If upstream made a carry unnecessary, `rebasebot drop` previews the omission. Supply `--reason` to record it for this sync. Restore the carry with `rebasebot drop --undo <commit>`. A drop needs no repository configuration. To keep a flagged change intentionally, preview the decision with `rebasebot accept --flag <id>`. Recording it requires a reason. Failures and pending conflicts must be resolved.
+
+## Required checks
+
+A clean Git merge can still break behavior. Commit a `.rebasebot.yaml` on the destination branch to run the fork's own tests. For example, a Go project can use
+
+```yaml
+verify:
+  - go test ./...
+```
+
+Rebasebot reads this file from the destination commit at the start of the sync. Changes in the candidate are flagged. The current build accepts `verify`, `strategy: replay`, `upstream` and `onto`. Pass `--onto` explicitly even when the file records the upstream. Unsupported settings stop the run.
+
+A complete sync, a repair that rebuilds the candidate and `verify` run the commands in a temporary checkout. A failed, blocked or timed-out command prevents readiness. Each command has a 30-minute limit. Set `REBASEBOT_VERIFY_TIMEOUT` to a duration such as `45m` to change it. `replay --onto` defers these commands to `verify`. Historical sessions never run them.
+
+The checkout isolates file changes, but a check can still read your home directory and use the network. The candidate supplies build files, imports and test code. Treat the whole candidate as executable code.
 
 ## Investigate a past sync
 
@@ -55,6 +78,6 @@ rebasebot audit --sync f69bf03ad
 
 ## Development
 
-Run `go test ./...` for the local Git fixtures. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression.
+Run `go test ./...` for the local Git fixtures. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression. The [historical replay runner](hack/replay-corpus/README.md) checks 36 cases against local Git history.
 
 The [design](docs/design/design.md) describes the target workflow. See [remaining work](docs/remaining-work.md) for missing features and the [work log](docs/work-log.tsv) for test results.
