@@ -29,6 +29,7 @@ Run a sync
             publish with --to <remote>/<branch> or keep it local with --no-publish
             (upstream is --onto, else what .rebasebot.yaml's onto: selects:
             latest-branch:<glob>, latest-tag:<glob> or a ref)
+            (--notify <command> gets the JSON report on stdin, even after an error)
             (an open PR with a pr.pause-labels label stays as it is; --ignore-pause)
 
 Repair it, one carry at a time
@@ -111,7 +112,7 @@ rebasebot help --all shows them for every command.
 `
 
 var examples = map[string]string{
-	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --to rebase/main --json > report.json\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
+	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --to rebase/main --json > report.json\n  rebasebot sync --to rebase/main --json --notify 'rebasebot-notify-slack --webhook-file /secrets/slack' > report.json\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
 	"plan":     "  rebasebot plan --onto upstream/main --explain\n  rebasebot plan",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
@@ -158,6 +159,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey, prURL *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo, ignorePause *bool
 	var exclude, flagIDs listFlag
+	var notifyCmds notifyFlag
 	ex, ok := examples[cmd]
 	if !ok {
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
@@ -182,6 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		force = fs.Bool("force-rebase", false, "replay even when the destination already contains --onto")
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this sync, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
+		fs.Var(&notifyCmds, "notify", "after the sync, even one that fails, run this shell command with the JSON report on stdin (repeat for more; REBASEBOT_NOTIFY_TIMEOUT bounds each, default 30s; a failure is a warning; --dry-run sends none)")
 	case "plan":
 		onto = fs.String("onto", "", "upstream commit or ref to plan onto (default: what the destination's onto: selects)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
@@ -323,23 +326,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "sync":
 		o := engine.SyncOptions{Force: *force, Exclude: exclude, Reason: *reason}
+		if *dryRun && len(notifyCmds) > 0 {
+			fmt.Fprintf(stderr, "rebasebot sync: --dry-run sends no notifications; skipping %s\n", plural(len(notifyCmds), "notify command", "notify commands"))
+			notifyCmds = nil
+		}
 		switch {
 		case *noPublish && *to != "":
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("use either --to to publish or --no-publish to keep the result local, not both"))
+			err = errors.New("use either --to to publish or --no-publish to keep the result local, not both")
 		case *noPublish && *dryRun:
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("--dry-run previews publication with --to; --no-publish already publishes nothing"))
+			err = errors.New("--dry-run previews publication with --to; --no-publish already publishes nothing")
 		case *noPublish && *ignorePause:
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("--ignore-pause lets --to update a paused PR; --no-publish already publishes nothing"))
+			err = errors.New("--ignore-pause lets --to update a paused PR; --no-publish already publishes nothing")
 		case *to == "" && (*base != "" || *forgeDir != "" || *dryRun || *ignorePause || *appID != "" || *appKey != ""):
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("--base, --forge-dir, --dry-run, --ignore-pause, --github-app-id and --github-app-key apply only with --to <remote>/<branch>"))
+			err = errors.New("--base, --forge-dir, --dry-run, --ignore-pause, --github-app-id and --github-app-key apply only with --to <remote>/<branch>")
 		case *to != "":
 			o.Publish = &engine.PublishOptions{To: *to, Base: *base, ForgeDir: *forgeDir, DryRun: *dryRun, IgnorePause: *ignorePause,
 				GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}}
 		case !*noPublish:
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("say where to publish with --to <remote>/<branch>, or keep the result local with --no-publish"))
+			err = errors.New("say where to publish with --to <remote>/<branch>, or keep the result local with --no-publish")
 		}
 		codes = *exitCode
-		r, err = engine.Sync(dir, *onto, "sync", o)
+		if err == nil {
+			r, err = engine.Sync(dir, *onto, "sync", o)
+		}
 	case "plan":
 		r, err = engine.Plan(dir, *onto)
 	case "replay":
@@ -402,6 +411,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		codes = *reason != "" && !*dryRun
 		r, err = engine.Accept(dir, *stateDir, carry, *check, flagIDs, *reason, *dryRun)
 	}
+	if len(notifyCmds) > 0 {
+		// After the report is out, whatever the outcome.
+		defer func() { notify(notifyCmds, cmd, r, err, stderr) }()
+	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
@@ -450,11 +463,9 @@ func (l *listFlag) Set(v string) error {
 // fail reports an operational error. With --json, stdout still carries one
 // report object with outcome error.
 func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
-	out := map[string]any{"version": report.Version, "command": cmd, "outcome": report.Error, "reason": err.Error()}
+	out := errorReport(cmd, err)
 	var amb *engine.AmbiguousError
-	if errors.As(err, &amb) {
-		out["next_actions"] = amb.Choices
-	}
+	errors.As(err, &amb)
 	if asJSON {
 		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Fprintln(stdout, string(b))
@@ -466,6 +477,23 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 		}
 	}
 	return 1
+}
+
+// errorReport is the report object of a command that could not run.
+func errorReport(cmd string, err error) map[string]any {
+	out := map[string]any{"version": report.Version, "command": cmd, "outcome": report.Error, "reason": err.Error()}
+	var amb *engine.AmbiguousError
+	if errors.As(err, &amb) {
+		out["next_actions"] = amb.Choices
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprint(n) + " " + many
 }
 
 func capitalize(s string) string {

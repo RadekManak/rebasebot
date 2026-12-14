@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -135,5 +137,95 @@ func TestOntoInvalidPolicy(t *testing.T) {
 	r, _ := ontoFork(t, "onto: latest-tags:v*\n")
 	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, ".rebasebot.yaml line 1") || !strings.Contains(res.stderr, "no selector") {
 		t.Fatalf("exit %d\n%s", res.code, res.stderr)
+	}
+}
+
+// withBare adds a bare origin holding main, for sync --to.
+func withBare(t *testing.T, r *repo) {
+	bare := filepath.Join(t.TempDir(), "fork.git")
+	r.git("init", "-q", "--bare", "-b", "main", bare)
+	r.git("remote", "add", "origin", bare)
+	r.git("push", "-q", "origin", "main")
+}
+
+func readReport(t *testing.T, path string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("notify command wrote nothing: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("notify stdin is not one JSON report: %v\n%s", err, b)
+	}
+	return m
+}
+
+// Each --notify command gets the JSON report on stdin after the sync, in
+// text mode too. A failing one is a warning that names it by position
+// and leaves the exit code and stdout alone.
+func TestNotifyRunsAfterSync(t *testing.T) {
+	r, _, _ := firstRun(t)
+	out := t.TempDir()
+	first, second := filepath.Join(out, "first.json"), filepath.Join(out, "second.json")
+	res := r.cli("sync", "--onto", "upstream", "--no-publish",
+		"--notify", "cat > "+first, "--notify", "echo from-notify; exit 7", "--notify", "cat > "+second)
+	if res.code != 0 || strings.Contains(res.stdout, "from-notify") || !strings.Contains(res.stderr, "from-notify") {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "warning: notify command 2 of 3 failed: exit status 7; the exit code is unchanged") {
+		t.Fatalf("no warning for the failing command:\n%s", res.stderr)
+	}
+	for _, p := range []string{first, second} {
+		if m := readReport(t, p); m["outcome"] != "ready" || m["command"] != "sync" {
+			t.Fatalf("%s: outcome %v command %v", p, m["outcome"], m["command"])
+		}
+	}
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code", "--notify", "cat > "+first)
+	if m := readReport(t, first); code != 0 || m["outcome"] != string(rep.Outcome) || m["head"] != rep.Head {
+		t.Fatalf("--json: exit %d notify got %v %v, stdout has %s %s", code, m["outcome"], m["head"], rep.Outcome, rep.Head)
+	}
+}
+
+// A sync that cannot run still notifies, with the error report.
+func TestNotifyOnError(t *testing.T) {
+	r, _, _ := firstRun(t)
+	got := filepath.Join(t.TempDir(), "report.json")
+	res := r.cli("sync", "--no-publish", "--notify", "cat > "+got)
+	m := readReport(t, got)
+	if res.code != 1 || m["outcome"] != "error" || !strings.Contains(m["reason"].(string), "no upstream to replay onto") {
+		t.Fatalf("exit %d notify got %v\n%s", res.code, m, res.stderr)
+	}
+	usage := filepath.Join(t.TempDir(), "usage.json")
+	if res := r.cli("sync", "--onto", "upstream", "--notify", "cat > "+usage); res.code != 1 || readReport(t, usage)["outcome"] != "error" {
+		t.Fatalf("usage error: exit %d\n%s", res.code, res.stderr)
+	}
+}
+
+// A notify command that outlives REBASEBOT_NOTIFY_TIMEOUT is killed with
+// its children, and the sync keeps its exit code.
+func TestNotifyTimeout(t *testing.T) {
+	r, _, _ := firstRun(t)
+	t.Setenv("REBASEBOT_NOTIFY_TIMEOUT", "500ms")
+	start := time.Now()
+	res := r.cli("sync", "--onto", "upstream", "--no-publish", "--notify", "sleep 30 & sleep 30")
+	if res.code != 0 || !strings.Contains(res.stderr, "notify command 1 of 1 timed out after 500ms") || time.Since(start) > 15*time.Second {
+		t.Fatalf("exit %d after %s\n%s", res.code, time.Since(start), res.stderr)
+	}
+	t.Setenv("REBASEBOT_NOTIFY_TIMEOUT", "soon")
+	if res := r.cli("sync", "--onto", "upstream", "--no-publish", "--notify", "true"); res.code != 0 || !strings.Contains(res.stderr, `REBASEBOT_NOTIFY_TIMEOUT="soon" is not a positive duration`) {
+		t.Fatalf("bad timeout: exit %d\n%s", res.code, res.stderr)
+	}
+}
+
+// A dry run sends no notifications.
+func TestNotifyDryRunSendsNone(t *testing.T) {
+	r, _, _ := firstRun(t)
+	withBare(t, r)
+	marker := filepath.Join(t.TempDir(), "sent")
+	res := r.cli("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--dry-run", "--notify", "touch "+marker)
+	if _, err := os.Stat(marker); res.code != 0 || err == nil || !strings.Contains(res.stderr, "--dry-run sends no notifications; skipping 1 notify command") {
+		t.Fatalf("exit %d, marker %v\n%s", res.code, err, res.stderr)
 	}
 }
