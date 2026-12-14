@@ -315,6 +315,14 @@ func (s *session) openWorktree(i int, reclaim string) (*report.Repair, error) {
 	}
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: start,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
+	for _, d := range r.Decisions {
+		// The worktree starts from this resolution, so it still holds
+		// what that resolution folded in.
+		if d.Kind == report.DecisionResolve && d.Status == report.DecisionActive && d.Carry == res.Carry.SHA &&
+			d.ParentTree == res.ParentTree && d.Tree == res.FinalTree {
+			rep.FoldedIn = slices.Clone(d.FoldedIn)
+		}
+	}
 	if res.Outcome != report.Pending {
 		return rep, nil
 	}

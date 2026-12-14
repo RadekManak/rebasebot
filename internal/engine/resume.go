@@ -290,6 +290,8 @@ func moveOnto(g git.Repo, old *report.Report, onto string) (*report.Report, erro
 		if prev.Repair != nil && exists(prev.Repair.Worktree) {
 			r.Repair = prev.Repair
 		}
+	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
+		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To resume again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
 	}
 	pub := *old.Publication
 	r.Publication, r.Published = &pub, true

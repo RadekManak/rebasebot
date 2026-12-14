@@ -123,6 +123,21 @@ func failure(t *testing.T, res result) (string, []report.Action) {
 	return out.Reason, out.NextActions
 }
 
+// settle runs continue and accepts every flag it leaves open.
+func settle(r *repo, reason string) (report.Report, int) {
+	r.t.Helper()
+	rep, code := r.json("continue")
+	if code == 3 {
+		for _, a := range rep.NextActions {
+			if strings.HasPrefix(a.Command, "rebasebot accept") {
+				args := strings.Fields(strings.TrimSuffix(a.Command, ` --reason "explain why"`))[1:]
+				rep, code = r.json(append(args, "--reason", reason)...)
+			}
+		}
+	}
+	return rep, code
+}
+
 func savedFile(r *repo, rep report.Report) string {
 	r.t.Helper()
 	return r.read(filepath.Join(rep.Session.Dir, "report.json"))
@@ -281,17 +296,19 @@ func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
 	}
 
 	b.json(strings.Fields(foldCmd)[1:]...)
-	folded, code := b.json("continue")
-	if code == 3 {
-		for _, a := range folded.NextActions {
-			if strings.HasPrefix(a.Command, "rebasebot accept") {
-				args := strings.Fields(strings.TrimSuffix(a.Command, ` --reason "explain why"`))[1:]
-				folded, code = b.json(append(args, "--reason", "The reviewer asked for debugging")...)
-			}
-		}
-	}
+	folded, code := settle(b, "The reviewer asked for debugging")
 	if code != 0 || folded.Outcome != report.Ready {
 		t.Fatalf("fold-in: exit %d (%s)", code, folded.Reason)
+	}
+	// Editing the carry again starts from the folded resolution, so the
+	// fold still counts.
+	tweak, _ := b.json("edit", f.second[:12])
+	b.stage(tweak.Repair.Worktree, "extra", lines("tweak"))
+	if folded, code = settle(b, "A follow-up tweak"); code != 0 || folded.Outcome != report.Ready {
+		t.Fatalf("second edit: exit %d (%s)", code, folded.Reason)
+	}
+	if d := decisionFor(folded, report.DecisionResolve, f.second); d == nil || !slices.Contains(d.FoldedIn, fix) {
+		t.Fatalf("the second resolution lost the fold: %+v", d)
 	}
 	final, code := b.json("publish")
 	if code != 0 || final.Publish.Action != "pushed" || final.Publish.Revision != 3 || final.Publish.PR.Draft {
@@ -485,5 +502,18 @@ func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
 	reason, _ = failure(t, f.cli("push", "--json"))
 	if !strings.Contains(reason, "changed since this session last read it") || f.bare("rev-parse", "refs/heads/pushed") != hand {
 		t.Fatalf("push over a hand push: %s", reason)
+	}
+}
+
+// A refused publish in a repository with several sessions names the
+// session in every command it offers.
+func TestPublishRefusalNamesItsSession(t *testing.T) {
+	f := newPublishFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	f.advanceUpstream()
+	s2, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	reason, actions := failure(t, f.cli("publish", "--state-dir", s2.Session.Dir, "--json"))
+	if !strings.Contains(reason, "no publish target") || len(actions) != 1 || !strings.HasSuffix(actions[0].Command, "--state-dir "+s2.Session.Dir) {
+		t.Fatalf("publish without a target: %s %v", reason, actions)
 	}
 }

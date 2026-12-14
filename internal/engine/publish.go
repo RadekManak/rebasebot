@@ -67,7 +67,7 @@ type mapping struct {
 
 // Publish pushes the saved session and updates its PR. With PushOnly it
 // is the push plumbing and leaves the PR alone.
-func Publish(dir, stateDir string, o PublishOptions) (*report.Report, error) {
+func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err error) {
 	cmd := "publish"
 	if o.PushOnly {
 		cmd = "push"
@@ -77,6 +77,7 @@ func Publish(dir, stateDir string, o PublishOptions) (*report.Report, error) {
 		return nil, err
 	}
 	defer s.unlock()
+	defer func() { err = s.scopeErr(err) }()
 	if err := publish(s.g, s.r, o, false); err != nil {
 		return nil, err
 	}
