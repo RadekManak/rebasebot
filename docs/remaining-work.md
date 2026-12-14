@@ -4,7 +4,7 @@ The [design](design/design.md) describes the target. The [work log](work-log.tsv
 
 ## Next decision
 
-Have a maintainer run the updated [local repair trial](../hack/try-repair.sh) and the new [local publish/resume trial](../hack/try-publish.sh) to exercise the revised terminal UX (`next --edit`, carry progress graph, relative paths, copy-safe actions, `--color`, ready-state guidance) plus offline PR publication, fresh-checkout `resume`, stale lease refusal and `edit --fold-in`. Use any remaining friction points to polish before Step 4 (remaining policy features, unpaired landings audit, edge-case hardening, advisory findings and GitHub forge).
+Choose the next Step 4 track now that the offline repair UX polish (`next --mergetool` / `edit --mergetool`, numbered carry graph, stale-finding suppression, inside-worktree polish) and declarative stack tidying (`rebasebot arrange` with reorder, `squash`, `fixup`, `reword`, `--reset`, `--dry-run`, intermediate step pinning, and publish/resume support) are complete and verified on `go-rewrite`. Candidates: GitHub forge implementation behind `internal/forge`, remaining `.rebasebot.yaml` policy features (`driver`, `extends`, `include-prs`, `strategy: merge`), unpaired-landings audit / vendor-noise reduction, or crash/edge-case hardening.
 
 ## Local replay and verification
 
