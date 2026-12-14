@@ -47,6 +47,14 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 		}
 		c := r.Counts()
 		p("Replayed %d carries onto %s: %s.", len(r.Results), short(r.Inputs.Onto), counts(c))
+		if r.Command == "replay" {
+			// replay --stop-at says where it stopped and what it opened.
+			for _, l := range r.Summary {
+				p("%s", l)
+			}
+		} else if r.Stop != nil && r.Stop.At != "" {
+			p("The replay is stopped at %s for review (--stop-at %s).", short(r.Stop.At), r.Stop.Arg())
+		}
 		if len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot next") {
 			p("Run %s to %s.", r.NextActions[0].Command, r.NextActions[0].Description)
 		}

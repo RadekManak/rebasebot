@@ -688,6 +688,12 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (out *report.Repo
 	}
 	defer s.unlock()
 	defer func() { err = s.scopeErr(err) }()
+	return s.next(carry, reset)
+}
+
+// next opens carry, or without one the open repair, the stop or the
+// first carry that needs work, under the lock the caller holds.
+func (s *session) next(carry string, reset bool) (out *report.Report, err error) {
 	r := s.r
 	if err := s.replayed(); err != nil {
 		return nil, err
@@ -697,7 +703,7 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (out *report.Repo
 		return nil, err
 	}
 	if i < 0 {
-		i = firstWork(r)
+		i = nextTarget(r)
 	}
 	if i < 0 {
 		r.Summary = append(r.Summary, "Nothing needs repair. "+capital(r.Reason)+".")
@@ -814,8 +820,24 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 		r.Summary = append(r.Summary, "Edit "+quote(filepath.Join(rep.Worktree, p)))
 	}
 	r.Summary = append(r.Summary, "Your main checkout is unchanged. Progress is saved locally in "+r.Session.Dir+". Nothing is published.")
+	first := report.Action{Command: "rebasebot continue", Description: "save and verify your edits once the files are right"}
+	if r.Stop != nil && r.Stop.At == res.Carry.SHA {
+		line := fmt.Sprintf("The replay stopped here (--stop-at %s).", r.Stop.Arg())
+		switch n := len(r.Results) - i - 1; n {
+		case 0:
+			line += " It is the last commit."
+		case 1:
+			line += " The commit after it is replayed provisionally and replayed again when you continue."
+		default:
+			line += fmt.Sprintf(" The %d commits after it are replayed provisionally and replayed again when you continue.", n)
+		}
+		r.Summary = append(r.Summary, line)
+		if !needsWork(res) {
+			first.Description = "keep it as replayed, or save your edits, and go on to the next stop"
+		}
+	}
 	r.NextActions = []report.Action{
-		{Command: "rebasebot continue", Description: "save and verify your edits once the files are right"},
+		first,
 		{Command: "rebasebot show", Description: "inspect the original change and its checks"},
 		{Command: "rebasebot drop --dry-run", Description: "preview removing this commit from this sync"},
 		{Command: "rebasebot status", Description: "return to this later"},
@@ -956,6 +978,22 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 			unresolved = append(unresolved, p)
 		}
 	}
+	if st.tree == rep.InitialTree && len(st.staged) == 0 && r.Stop != nil && r.Stop.At == rep.Carry && !needsWork(r.Results[i]) {
+		// Stepping past a carry kept as replayed records nothing.
+		res := r.Results[i]
+		if err := s.close(); err != nil {
+			return nil, err
+		}
+		s.step(i)
+		r.NextActions = syncActions(r)
+		if err := save(s.g, r); err != nil {
+			return nil, err
+		}
+		r.Summary = append([]string{fmt.Sprintf("Kept %s · %s as replayed.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
+		s.progress()
+		s.extra(r)
+		return r, nil
+	}
 	if st.tree == rep.InitialTree && !allowUnchanged {
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("nothing changed in %s since next opened it", rep.Worktree),
 			Choices: []report.Action{
@@ -1039,6 +1077,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if err := s.close(); err != nil {
 		return nil, err
 	}
+	s.step(i)
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
@@ -1132,6 +1171,15 @@ func unblocked(before, after []report.Result) []string {
 // progress adds what is left and the next command after a change.
 func (s *session) progress() {
 	r := s.r
+	if k := stopIndex(r); k >= 0 {
+		r.Summary = append(r.Summary, stopLine(r, k)+" Nothing pushed.")
+		r.NextActions = []report.Action{{Command: "rebasebot next", Description: "open it and keep stepping"}}
+		if a, ok := s.finishAction(); ok {
+			r.NextActions = append(r.NextActions, a)
+		}
+		r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot status", Description: "see saved progress"})
+		return
+	}
 	if k := firstWork(r); k >= 0 {
 		n := 0
 		for _, res := range r.Results {
@@ -1292,6 +1340,7 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err := replayAll(s.g, r, slices.Clone(r.Results)); err != nil {
 		return nil, err
 	}
+	s.step(i)
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
@@ -1436,6 +1485,7 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			if err := s.close(); err != nil {
 				return nil, err
 			}
+			s.step(k)
 		}
 	}
 	if err := save(s.g, r); err != nil {
@@ -1512,6 +1562,9 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	}
 	if n := activeDecisions(r); n > 0 {
 		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. This build publishes nothing; every decision is local.", capital(plural(n, "decision", "decisions"))))
+	}
+	if k := stopIndex(r); k >= 0 {
+		r.Summary = append(r.Summary, stopLine(r, k))
 	}
 	rep := r.Repair
 	if rep == nil {

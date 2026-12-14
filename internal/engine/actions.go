@@ -44,7 +44,7 @@ func scopeActionList(r *report.Report, actions []report.Action) {
 // here publishes, because this build has no publishing.
 func syncActions(r *report.Report) []report.Action {
 	var as []report.Action
-	if k := firstWork(r); k >= 0 {
+	if k := nextTarget(r); k >= 0 {
 		as = append(as, report.Action{Command: "rebasebot next",
 			Description: fmt.Sprintf("open %s · %s in a repair worktree", short(r.Results[k].Carry.SHA), r.Results[k].Carry.Subject)})
 	}

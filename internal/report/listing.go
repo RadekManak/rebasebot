@@ -36,6 +36,7 @@ type SessionEntry struct {
 	Repair      *Repair `json:"repair,omitempty"`
 	// RepairPresent says whether the open repair's worktree still exists.
 	RepairPresent bool     `json:"repair_present,omitempty"`
+	Stop          *Stop    `json:"stop,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	NextActions   []Action `json:"next_actions"`
 }
@@ -61,6 +62,9 @@ func WriteListing(w io.Writer, l *Listing) {
 		}
 		if s.Decisions > 0 {
 			p("  %s recorded locally.", capitalize(plural(s.Decisions, "decision", "decisions")))
+		}
+		if s.Stop != nil && s.Stop.At != "" {
+			p("  Replay stopped at %s (--stop-at %s).", short(s.Stop.At), s.Stop.Arg())
 		}
 		if rep := s.Repair; rep != nil {
 			where := "in " + rep.Worktree

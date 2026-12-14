@@ -150,6 +150,32 @@ type Repair struct {
 	Conflicted []string `json:"conflicted,omitempty"`
 }
 
+// Stop modes for replay --stop-at.
+const (
+	StopConflicts = "conflicts"
+	StopAll       = "all"
+	StopCarry     = "carry"
+)
+
+// Stop is where replay --stop-at paused so a maintainer can step through
+// carries. Mode is conflicts, all or carry. Target is the carry that
+// carry mode stops at. At is the carry the replay is stopped at; the
+// carries after it are replayed provisionally and are replayed again
+// after each step.
+type Stop struct {
+	Mode   string `json:"mode"`
+	Target string `json:"target,omitempty"`
+	At     string `json:"at,omitempty"`
+}
+
+// Arg is the --stop-at value that asked for this stop.
+func (s *Stop) Arg() string {
+	if s.Mode == StopCarry {
+		return short(s.Target)
+	}
+	return s.Mode
+}
+
 // Focus is the evidence about one carry that next, show, drop and
 // status print. It is not saved.
 type Focus struct {
@@ -310,6 +336,7 @@ type Report struct {
 	Published   bool        `json:"published"`
 	Decisions   []Decision  `json:"decisions,omitempty"`
 	Repair      *Repair     `json:"repair,omitempty"`
+	Stop        *Stop       `json:"stop,omitempty"`
 	// Summary and Focus describe what this command did. They are not saved.
 	Summary     []string `json:"summary,omitempty"`
 	Focus       *Focus   `json:"focus,omitempty"`
@@ -379,6 +406,9 @@ func (r *Report) Decide() {
 	case len(pending) > 0:
 		r.Outcome = NeedsResolver
 		r.Reason = plural(len(pending), "carry has", "carries have") + " unresolved conflicts"
+	case r.Stop != nil && r.Stop.At != "":
+		r.Outcome = NeedsResolver
+		r.Reason = "the replay stopped at " + short(r.Stop.At) + " for review (--stop-at " + r.Stop.Arg() + ")"
 	case flagged > 0:
 		r.Outcome = VerificationFailed
 		r.Reason = "review " + plural(flagged, "finding", "findings")

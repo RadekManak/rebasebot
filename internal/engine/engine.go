@@ -49,6 +49,9 @@ type SyncOptions struct {
 	// and Reason says why.
 	Exclude []string
 	Reason  string
+	// StopAt is replay's --stop-at: conflicts, all, or a carry SHA or
+	// prefix. The replay stops there and opens that carry.
+	StopAt string
 }
 
 // Sync replays HEAD's carries onto onto, verifies the result and saves a
@@ -72,8 +75,12 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
 		return r, err
 	}
+	r.Stop = parseStop(o.StopAt)
 	if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
 		return nil, err
+	}
+	if r.Stop != nil {
+		return stopReplay(g, dir, r)
 	}
 	return r, save(g, r)
 }
@@ -411,6 +418,9 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 		r.Inputs.ExcludeCommits = appendNew(r.Inputs.ExcludeCommits, c.SHA)
 	}
 	slices.Sort(r.Inputs.ExcludeCommits)
+	if err := resolveStop(r); err != nil {
+		return err
+	}
 	r.Session = sessionFor(r, syncMerge)
 	root, err := sessionsDir(g)
 	if err != nil {

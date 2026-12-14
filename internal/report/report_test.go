@@ -16,3 +16,25 @@ func TestDecideNeverKeepsUpToDateOverAPlan(t *testing.T) {
 		t.Fatalf("nothing planned: outcome %s, want up-to-date", r.Outcome)
 	}
 }
+
+// A replay stopped for review is never ready, but a conflict still
+// names itself first, and a stop with no carry yet decides nothing.
+func TestDecideKeepsAStoppedReplayOpen(t *testing.T) {
+	clean := []Result{{Carry: CarryRef{SHA: "aaaaaaaaaaaaaaaa"}, Outcome: Clean}}
+	r := &Report{Command: "replay", Results: clean, Stop: &Stop{Mode: StopAll, At: "aaaaaaaaaaaaaaaa"}}
+	r.Decide()
+	if r.Outcome != NeedsResolver || r.Reason != "the replay stopped at aaaaaaaaaaaa for review (--stop-at all)" {
+		t.Fatalf("stopped: %s (%s)", r.Outcome, r.Reason)
+	}
+	r = &Report{Command: "replay", Results: clean, Stop: &Stop{Mode: StopCarry, Target: "aaaaaaaaaaaaaaaa"}}
+	r.Decide()
+	if r.Outcome != Ready {
+		t.Fatalf("stop not placed yet: %s (%s)", r.Outcome, r.Reason)
+	}
+	pending := []Result{{Carry: CarryRef{SHA: "bbbb"}, Outcome: Pending}}
+	r = &Report{Command: "replay", Results: pending, Stop: &Stop{Mode: StopConflicts, At: "bbbb"}}
+	r.Decide()
+	if r.Reason != "1 carry has unresolved conflicts" {
+		t.Fatalf("pending stop: %s (%s)", r.Outcome, r.Reason)
+	}
+}

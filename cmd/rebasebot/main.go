@@ -38,7 +38,8 @@ Onboard
 
 Inspect
   plan      show which commits replay and in which order (--explain for why)
-  replay    replay without stopping (--sync <merge> replays a past sync and compares)
+  replay    replay every carry (--stop-at conflicts|all|<carry> opens one to step through;
+            --sync <merge> replays a past sync and compares)
   audit     check the carries that landed after a past sync for lost upstream lines
   verify    rerun every check against the saved local session
   report    show the saved local session
@@ -55,7 +56,8 @@ Exit codes
   3  a check needs review
   sync returns 2 and 3 only with --exit-code. status, show, next, edit
   and previews exit 0 once they show a session. continue, drop and
-  accept return the session's outcome code.
+  accept return the session's outcome code. replay --stop-at returns 2
+  while the replay is stopped at a carry.
 
 Examples
   rebasebot sync --onto refs/remotes/upstream/main --no-publish
@@ -79,13 +81,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
-	var onto, syncRev, landed, stateDir, reason, check, upstream *string
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
 	var exclude, flagIDs listFlag
 	examples := map[string]string{
 		"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
 		"plan":     "  rebasebot plan --onto upstream/main --explain",
-		"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --sync <synthetic-merge> --json",
+		"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 		"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
 		"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
 		"report":   "  rebasebot report\n  rebasebot report --json",
@@ -123,6 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		onto = fs.String("onto", "", "upstream commit or ref to replay onto")
 		syncRev = fs.String("sync", "", "replay a past synthetic sync merge and compare with what landed")
 		landed = fs.String("landed", "", "with --sync: the head of the PR that landed the sync, when no branch shows it")
+		stopAt = fs.String("stop-at", "", "stop at the first conflict (conflicts), at every carry in turn (all), or at one carry by SHA or prefix, and open it in a repair worktree; continue goes on to the next stop")
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this replay, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "audit":
@@ -221,10 +224,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case *syncRev != "" && *onto != "":
 			err = errors.New("use either --onto or --sync, not both")
+		case *syncRev != "" && *stopAt != "":
+			err = errors.New("--stop-at steps through a replay --onto; replay --sync compares a past sync and does not stop")
 		case *syncRev != "":
 			r, err = engine.ReplaySync(dir, *syncRev, *landed)
 		default:
-			r, err = engine.Sync(dir, *onto, "replay", engine.SyncOptions{Exclude: exclude, Reason: *reason})
+			r, err = engine.Sync(dir, *onto, "replay", engine.SyncOptions{Exclude: exclude, Reason: *reason, StopAt: strings.TrimSpace(*stopAt)})
 		}
 	case "audit":
 		if *syncRev == "" {

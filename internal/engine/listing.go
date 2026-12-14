@@ -61,6 +61,7 @@ func listEntry(d string) report.SessionEntry {
 	}
 	s.LastCommand, s.DestTip, s.Onto, s.Head, s.Ref = r.Command, r.Inputs.DestTip, r.Inputs.Onto, r.Head, r.Session.Ref
 	s.Outcome, s.Reason, s.Carries, s.Decisions = r.Outcome, r.Reason, len(r.Plan.Carries), activeDecisions(r)
+	s.Stop = r.Stop
 	state := " --state-dir " + quote(d)
 	s.NextActions = append(s.NextActions, report.Action{Command: "rebasebot status" + state, Description: "show its progress, local edits and next step"})
 	switch rep := r.Repair; {
@@ -74,7 +75,7 @@ func listEntry(d string) report.SessionEntry {
 	case r.Head == "":
 		s.NextActions = append(s.NextActions, report.Action{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see why the plan does not reproduce the destination"})
 	default:
-		if k := firstWork(r); k >= 0 {
+		if k := nextTarget(r); k >= 0 {
 			s.NextActions = append(s.NextActions, report.Action{Command: "rebasebot next" + state,
 				Description: fmt.Sprintf("open %s · %s in a repair worktree", short(r.Results[k].Carry.SHA), r.Results[k].Carry.Subject)})
 		}
