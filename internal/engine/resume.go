@@ -154,7 +154,8 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	var summary []string
 	if old, err := read(r.Session.Dir); err == nil {
-		merged, kept := mergeDecisions(r.Decisions, old.Decisions)
+		sameBase := old.Publication != nil && old.Publication.Manifest == r.Publication.Manifest
+		merged, kept := mergeDecisions(r.Decisions, old.Decisions, sameBase)
 		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
 			r.Repair = old.Repair
 		}
@@ -228,11 +229,13 @@ func remoteFor(g git.Repo, repo string) (string, error) {
 }
 
 // mergeDecisions combines the published decisions with a local
-// session's. When the local list continues the published one, the local
-// list wins, statuses included. Otherwise each local decision the PR
-// lacks is appended with a new ID. It returns how many local decisions
-// it added beyond the published ones.
-func mergeDecisions(pub, mine []report.Decision) ([]report.Decision, int) {
+// session's. When the local session started from the same published
+// manifest and continues its list, the local list wins, statuses
+// included. When the PR has moved to a newer revision, published
+// statuses win and each local decision the PR lacks is appended with a
+// new ID. It returns how many local decisions it added beyond the
+// published ones.
+func mergeDecisions(pub, mine []report.Decision, sameBase bool) ([]report.Decision, int) {
 	same := func(a, b report.Decision) bool {
 		fa, fb := "", ""
 		if a.Flag != nil {
@@ -245,7 +248,7 @@ func mergeDecisions(pub, mine []report.Decision) ([]report.Decision, int) {
 		ab, _ := json.Marshal(b.Arrangement)
 		return a.Kind == b.Kind && a.Carry == b.Carry && a.ParentTree == b.ParentTree && a.Tree == b.Tree && fa == fb && a.Reason == b.Reason && string(aa) == string(ab)
 	}
-	prefix := len(mine) >= len(pub)
+	prefix := sameBase && len(mine) >= len(pub)
 	for i := 0; prefix && i < len(pub); i++ {
 		prefix = mine[i].ID == pub[i].ID && same(mine[i], pub[i])
 	}
@@ -310,7 +313,8 @@ func moveOnto(g git.Repo, old *report.Report, onto string) (*report.Report, erro
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	r.Decisions = slices.Clone(old.Decisions)
 	if prev, err := read(r.Session.Dir); err == nil {
-		r.Decisions, _ = mergeDecisions(r.Decisions, prev.Decisions)
+		sameBase := prev.Publication != nil && old.Publication != nil && prev.Publication.Manifest == old.Publication.Manifest
+		r.Decisions, _ = mergeDecisions(r.Decisions, prev.Decisions, sameBase)
 		if prev.Repair != nil && exists(prev.Repair.Worktree) {
 			r.Repair = prev.Repair
 		}

@@ -162,3 +162,29 @@ func TestFoldGap(t *testing.T) {
 		t.Fatalf("gap %q", gap)
 	}
 }
+
+// Re-resuming a newer published revision keeps the PR's undone status
+// instead of resurrecting an old local active decision, while keeping
+// local decisions the PR does not have. On the same manifest, a local
+// undo still wins.
+func TestMergeDecisionsRespectsNewerPublishedReset(t *testing.T) {
+	arr := &report.Arrangement{Entries: []report.ArrangeEntry{
+		{Op: report.ArrangePick, Carry: "aaaa111111111111"},
+		{Op: report.ArrangeFixup, Carry: "bbbb222222222222"},
+	}}
+	pubReset := []report.Decision{{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionUndone, Arrangement: arr}}
+	mine := []report.Decision{
+		{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: arr},
+		{ID: "d2", Kind: report.DecisionResolve, Status: report.DecisionActive, Carry: "bbbb222222222222", ParentTree: "t1", Tree: "t2"},
+	}
+	got, added := mergeDecisions(pubReset, mine, false)
+	if added != 1 || len(got) != 2 || got[0].Status != report.DecisionUndone || got[1].Kind != report.DecisionResolve {
+		t.Fatalf("newer revision: added=%d got=%+v", added, got)
+	}
+	// On the same published manifest, a local undo of d1 stays undone.
+	pubActive := []report.Decision{{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: arr}}
+	gotSame, addedSame := mergeDecisions(pubActive, pubReset, true)
+	if addedSame != 0 || len(gotSame) != 1 || gotSame[0].Status != report.DecisionUndone {
+		t.Fatalf("same manifest: added=%d got=%+v", addedSame, gotSame)
+	}
+}
