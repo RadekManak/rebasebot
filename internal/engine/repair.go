@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -1136,7 +1137,8 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 			return nil, err
 		}
 		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,
-			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive, FoldedIn: rep.FoldedIn})
+			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive, FoldedIn: rep.FoldedIn,
+			Rules: preservedRules(s.g, r.Results[i], st.tree)})
 	}
 	before := slices.Clone(r.Results)
 	if err := replayAll(s.g, r, before); err != nil {
@@ -1190,6 +1192,25 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	s.progress()
 	s.extra(r)
 	return r, nil
+}
+
+// preservedRules returns the applied path rules from res whose path has
+// the same tree entry in tree as in res.FinalTree, so resolving another
+// conflict in the same carry keeps credit and verification scope for
+// paths a rule already settled.
+func preservedRules(g git.Repo, res report.Result, tree string) []report.PathRule {
+	var kept []report.PathRule
+	for _, pr := range res.Rules {
+		if !pr.Applied {
+			continue
+		}
+		a, errA := policy.Entry(g, res.FinalTree, pr.Path)
+		b, errB := policy.Entry(g, tree, pr.Path)
+		if errA == nil && errB == nil && a == b {
+			kept = append(kept, pr)
+		}
+	}
+	return kept
 }
 
 // outside lists paths tree changes against the carry's parent that the

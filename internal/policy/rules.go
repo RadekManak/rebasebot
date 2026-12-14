@@ -112,6 +112,12 @@ func (p Policy) Owned(path string) (Rule, bool) {
 	return r, ok && r.As == RuleOwned
 }
 
+// Driver reports whether path's first matching rule is driver.
+func (p Policy) Driver(path string) (Rule, bool) {
+	r, ok := p.RuleFor(path)
+	return r, ok && r.As == RuleDriver
+}
+
 // Ref names a commit in a subject template.
 type Ref struct {
 	SHA   string

@@ -44,13 +44,19 @@ type Verifier struct {
 	// Rules are the destination policy's path rules. Upstream's changes
 	// lost or restored on a path whose first matching rule is owned are
 	// notes, not flags, so they stay visible without needing a decision.
-	// Every other rule's output is checked like any resolution.
+	// prefer-fork and union output is checked like any resolution.
 	Rules []policy.Rule
 	// Regenerate is the destination policy's regenerate command, or nil.
 	// A path whose first matching rule is generated and that its outputs
 	// cover is rebuilt after replay, so its upstream and intent findings
 	// are notes. A path only listed in its outputs is checked as usual.
 	Regenerate *policy.Command
+	// DriverSettled names paths that a driver rule settled for the check
+	// being run. When a path is in DriverSettled and its first matching
+	// rule in Rules is driver, per-path upstream-preserved and
+	// intent-preserved findings become advisory notes instead of flags.
+	// no-new-markers still fails, and empty-after-conflict stays a flag.
+	DriverSettled map[string]bool
 }
 
 func (v *Verifier) policy() policy.Policy {
@@ -70,6 +76,27 @@ func (v *Verifier) regenerated(cs []report.Check) []report.Check {
 			cs[i].Result = report.Note
 			cs[i].Evidence = fmt.Sprintf("%s declares this path generated (line %d) and regenerate's outputs (line %d) cover it, so regeneration rebuilds it; review: %s",
 				policy.File, rule.Line, v.Regenerate.Line, c.Evidence)
+		}
+	}
+	return cs
+}
+
+// driverSettled turns each flag on a path settled by a driver rule into
+// an advisory note that names the rule, so line-level findings stay
+// visible without needing accept. Markers remain failures.
+func (v *Verifier) driverSettled(cs []report.Check) []report.Check {
+	if len(v.DriverSettled) == 0 {
+		return cs
+	}
+	p := v.policy()
+	for i, c := range cs {
+		if c.Result != report.Flag || c.Path == "" || !v.DriverSettled[c.Path] {
+			continue
+		}
+		if rule, ok := p.Driver(c.Path); ok {
+			cs[i].Result = report.Note
+			cs[i].Evidence = fmt.Sprintf("%s declares a driver rule (line %d) that settled this path; review: %s",
+				policy.File, rule.Line, c.Evidence)
 		}
 	}
 	return cs
@@ -551,7 +578,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 				fs[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, fs[i].Evidence)
 			}
 		}
-		found = append(found, s.v.regenerated(fs)...)
+		found = append(found, s.v.driverSettled(s.v.regenerated(fs))...)
 	}
 	return orPass(found, CheckUpstream, skipped(passEvidence, marked)), nil
 }
@@ -563,7 +590,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	var found []report.Check
 	for _, c := range cs {
 		if !marked[c.Path] {
-			found = append(found, s.v.regenerated(editsPresent(c.Path, s.files[c.Path]))...)
+			found = append(found, s.v.driverSettled(s.v.regenerated(editsPresent(c.Path, s.files[c.Path])))...)
 		}
 	}
 	return orPass(found, CheckIntent, skipped(passEvidence, marked)), nil

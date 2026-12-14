@@ -393,6 +393,54 @@ func (p *printer) checks(cs []Check) {
 	}
 }
 
+func hasNotes(cs []Check) bool {
+	for _, c := range cs {
+		if c.Result == Note {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *printer) notes(cs []Check) {
+	n, total := 0, 0
+	for _, c := range cs {
+		if c.Result == Note {
+			total++
+		}
+	}
+	for _, c := range cs {
+		if c.Result != Note {
+			continue
+		}
+		if n++; n > 8 {
+			p.line("  ... and %d more; --json lists every note", total-8)
+			return
+		}
+		loc := c.Path
+		if c.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", c.Path, c.Line)
+		}
+		kind := c.Name
+		if c.Kind != "" {
+			kind += " (" + c.Kind + ")"
+		}
+		if c.Command != "" {
+			loc = strconv.Quote(c.Command)
+		}
+		if loc != "" {
+			loc = " " + loc
+		}
+		p.write("  " + p.paint("note", dim) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
+		for _, l := range limit(c.Lines, 3) {
+			p.raw("    | " + strings.TrimSpace(l))
+		}
+		if len(c.Lines) > 3 {
+			p.raw(fmt.Sprintf("    | ... %d more", len(c.Lines)-3))
+		}
+	}
+}
+
 // repositoryLine summarizes the policy's verify commands.
 func repositoryLine(r *Report) string {
 	want := len(r.Inputs.Policy.Verify)
@@ -533,6 +581,10 @@ func (p *printer) focus(f *Focus) {
 			p.line("Findings on %s:", abbrev(f.Carry))
 			p.checks(f.Checks)
 		}
+	}
+	if r.Command != "status" && hasNotes(f.Checks) {
+		p.line("Advisory notes on %s:", abbrev(f.Carry))
+		p.notes(f.Checks)
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return

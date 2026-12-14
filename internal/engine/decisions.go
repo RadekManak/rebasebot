@@ -36,7 +36,7 @@ func fixer(r *report.Report, carries []report.Carry) (replay.Fixer, map[string]s
 			d := r.Decisions[k]
 			if d.Kind == report.DecisionResolve && d.Status != report.DecisionUndone && d.Carry == c.SHA && d.ParentTree == parent {
 				applied[c.SHA] = d.ID
-				return replay.Fix{Tree: d.Tree, Evidence: fmt.Sprintf("resolved by %s in a repair worktree (decision %s)", d.Actor.Name, d.ID)}
+				return replay.Fix{Tree: d.Tree, Evidence: fmt.Sprintf("resolved by %s in a repair worktree (decision %s)", d.Actor.Name, d.ID), Rules: slices.Clone(d.Rules)}
 			}
 		}
 		return replay.Fix{}

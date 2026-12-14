@@ -212,7 +212,7 @@ func runDriver(g git.Repo, pol policy.Policy, drv *policy.Drivers, c report.Conf
 	if err != nil {
 		return "", "", err
 	}
-	rec.Evidence = fmt.Sprintf("merged by the driver %s from the destination, which exited 0; the result is checked like any other resolution", rule.Driver)
+	rec.Evidence = fmt.Sprintf("merged by the driver %s from the destination, which exited 0; markers still fail and line-level preservation findings are advisory notes", rule.Driver)
 	return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(string(out)), c.Path), "", nil
 }
 

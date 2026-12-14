@@ -320,6 +320,76 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 	}
 }
 
+// On paths a driver rule settled, upstream-preserved and intent-preserved
+// findings become advisory notes, while no-new-markers stays a failure.
+// Paths matching the same rule that the driver did not settle, and paths
+// matching other rules (such as prefer-fork), still flag.
+func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
+	b := map[string]string{"i18n/en.json": "a\n", "i18n/de.json": "a\n", "Makefile": "all: a\n"}
+	c := map[string]string{"i18n/en.json": "fork-en\n", "i18n/de.json": "fork-de\n", "Makefile": "all: fork\n"}
+	p := map[string]string{"i18n/en.json": "up-en\n", "i18n/de.json": "up-de\n", "Makefile": "all: up\n"}
+	r := map[string]string{"i18n/en.json": "other-en\n", "i18n/de.json": "other-de\n", "Makefile": "all: fork\n"}
+	marked := map[string]string{"i18n/en.json": "<<<<<<< ours\nup-en\n=======\nfork-en\n>>>>>>> theirs\n", "i18n/de.json": "up-de\nfork-de\n", "Makefile": "all: up\nall: fork\n"}
+	g, ts := trees(t, b, c, p, r, marked)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.Rules = []policy.Rule{
+		{Paths: []string{"i18n/*.json"}, As: policy.RuleDriver, Driver: "cat %B > %A", Line: 2},
+		{Paths: []string{"Makefile"}, As: policy.RulePreferFork, Line: 3},
+	}
+	v.DriverSettled = map[string]bool{"i18n/en.json": true, "Makefile": true}
+
+	for _, name := range []string{"carry", "final"} {
+		var checks []report.Check
+		if name == "carry" {
+			checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+		} else {
+			checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var enUp, enIn, deUp, mkUp []report.Check
+		for _, ck := range checks {
+			switch {
+			case ck.Path == "i18n/en.json" && ck.Name == CheckUpstream:
+				enUp = append(enUp, ck)
+			case ck.Path == "i18n/en.json" && ck.Name == CheckIntent:
+				enIn = append(enIn, ck)
+			case ck.Path == "i18n/de.json" && ck.Name == CheckUpstream:
+				deUp = append(deUp, ck)
+			case ck.Path == "Makefile" && ck.Name == CheckUpstream:
+				mkUp = append(mkUp, ck)
+			}
+		}
+		if len(enUp) != 1 || enUp[0].Result != report.Note || !strings.Contains(enUp[0].Evidence, "driver rule (line 2)") {
+			t.Errorf("%s i18n/en.json upstream-preserved = %+v, want Note", name, enUp)
+		}
+		if len(enIn) == 0 || enIn[0].Result != report.Note || !strings.Contains(enIn[0].Evidence, "driver rule (line 2)") {
+			t.Errorf("%s i18n/en.json intent-preserved = %+v, want Note", name, enIn)
+		}
+		if len(deUp) != 1 || deUp[0].Result != report.Flag {
+			t.Errorf("%s unsettled i18n/de.json upstream-preserved = %+v, want Flag", name, deUp)
+		}
+		if len(mkUp) != 1 || mkUp[0].Result != report.Flag {
+			t.Errorf("%s prefer-fork Makefile upstream-preserved = %+v, want Flag", name, mkUp)
+		}
+	}
+
+	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(checks, func(ck report.Check) bool {
+		return ck.Name == CheckMarkers && ck.Path == "i18n/en.json" && ck.Result == report.Fail
+	}) {
+		t.Fatalf("markers on driver-settled path did not fail: %+v", checks)
+	}
+}
+
 // Prepared flags every path a preparation command changes outside its
 // outputs, and markers it leaves anywhere.
 func TestPreparedChecksOutputsAndMarkers(t *testing.T) {

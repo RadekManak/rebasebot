@@ -749,7 +749,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	defer v.Close()
 	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
 	key := func(res report.Result) string {
-		return strings.Join([]string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}, " ")
+		parts := []string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}
+		if ds := driverSettledPaths(res); len(ds) > 0 {
+			parts = append(parts, "driver:"+strings.Join(report.SortedKeys(ds), "\x00"))
+		}
+		return strings.Join(parts, " ")
 	}
 	cache := map[string][]report.Check{}
 	for _, res := range prev {
@@ -795,9 +799,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				if err != nil {
 					return err
 				}
+				v.DriverSettled = driverSettledPaths(*res)
 				if res.Checks, err = v.Carry(orig, res.ParentTree, res.FinalTree); err != nil {
 					return err
 				}
+				v.DriverSettled = nil
 			case res.ReplayedSHA != "":
 				// Check the written commits, not the record's tree IDs.
 				parent, err := g.Tree(res.ReplayedSHA + "^")
@@ -812,9 +818,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				if err != nil {
 					return err
 				}
+				v.DriverSettled = driverSettledPaths(*res)
 				if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
 					return err
 				}
+				v.DriverSettled = nil
 			}
 		}
 		if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
@@ -952,7 +960,9 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 			return nil, err
 		}
 	}
+	v.DriverSettled = allDriverSettledPaths(r.Results)
 	checks, err := v.Final(fork, ontoTree, r.FinalTree)
+	v.DriverSettled = nil
 	if err != nil {
 		return nil, err
 	}
@@ -964,6 +974,40 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	checks = append(checks, prep...)
 	repo, err := repositoryChecks(g, r, mode)
 	return append(checks, repo...), err
+}
+
+// driverSettledPaths returns the paths settled by a driver rule in res.
+func driverSettledPaths(res report.Result) map[string]bool {
+	var m map[string]bool
+	for _, pr := range res.Rules {
+		if pr.Rule == policy.RuleDriver && pr.Applied {
+			if m == nil {
+				m = map[string]bool{}
+			}
+			m[pr.Path] = true
+		}
+	}
+	return m
+}
+
+// allDriverSettledPaths returns every path settled by a driver rule in
+// any surviving carry of results.
+func allDriverSettledPaths(results []report.Result) map[string]bool {
+	var m map[string]bool
+	for _, res := range results {
+		if res.Outcome == report.Dropped {
+			continue
+		}
+		for _, pr := range res.Rules {
+			if pr.Rule == policy.RuleDriver && pr.Applied {
+				if m == nil {
+					m = map[string]bool{}
+				}
+				m[pr.Path] = true
+			}
+		}
+	}
+	return m
 }
 
 // Verify reruns the checks for a saved session from its commits. It

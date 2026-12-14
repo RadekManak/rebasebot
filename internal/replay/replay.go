@@ -17,11 +17,14 @@ import (
 )
 
 // Fix is a recorded decision for one carry on one parent tree. Drop
-// omits the carry. Tree replaces Git's result with a saved resolution.
+// omits the carry. Tree replaces Git's result with a saved resolution,
+// and Rules keeps the applied path rules whose settled paths Tree left
+// unchanged.
 type Fix struct {
 	Drop     bool
 	Tree     string
 	Evidence string
+	Rules    []report.PathRule
 }
 
 // Fixer returns the decision for carry i replayed onto parent, if any.
@@ -130,6 +133,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			r.GitTree = res.Tree
 			r.FinalTree = f.Tree
 			r.Evidence = f.Evidence
+			r.Rules = f.Rules
 			res.Tree = f.Tree
 		case ruled:
 			// Never Empty, even when the rules leave the parent

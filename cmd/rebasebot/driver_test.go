@@ -154,9 +154,10 @@ func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
 	}
 }
 
-// A driver that exits 0 with a bad result is checked like any other
-// resolution, and never makes a carry Empty.
-func TestDriverBuggyResultsAreFlagged(t *testing.T) {
+// On paths a driver rule settles, upstream-preserved and intent-preserved
+// findings are advisory notes that keep the outcome ready, while markers
+// still fail no-new-markers and emptying a carry still flags.
+func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	isolate(t)
 	policy := func(script string) string {
 		return lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/"+script+" %O %A %B'}")
@@ -172,9 +173,18 @@ func TestDriverBuggyResultsAreFlagged(t *testing.T) {
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
 		lost := checksNamed(res.Checks, "upstream-preserved")
-		if code != 3 || rep.Outcome != report.VerificationFailed || res.Outcome != report.Rule || len(lost) != 1 || lost[0].Result != report.Flag ||
-			lost[0].Kind != "lost" || len(lost[0].Lines) != 1 || lost[0].Lines[0] != `  "b": "B",` {
+		if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Rule || len(lost) != 1 || lost[0].Result != report.Note ||
+			lost[0].Kind != "lost" || len(lost[0].Lines) != 1 || lost[0].Lines[0] != `  "b": "B",` ||
+			!strings.Contains(lost[0].Evidence, "driver rule (line 2)") {
 			t.Fatalf("exit %d %s result %s checks %+v", code, rep.Outcome, res.Outcome, res.Checks)
+		}
+		finalLost := checksNamed(rep.FinalChecks, "upstream-preserved")
+		if len(finalLost) != 1 || finalLost[0].Result != report.Note || finalLost[0].Path != "i18n/en.json" {
+			t.Fatalf("final checks %+v", rep.FinalChecks)
+		}
+		show := r.cli("show", carry[:10])
+		if show.code != 0 || !strings.Contains(show.stdout, "Advisory notes on ") || !strings.Contains(show.stdout, "note upstream-preserved (lost) i18n/en.json") {
+			t.Fatalf("show did not display advisory note:\n%s%s", show.stdout, show.stderr)
 		}
 	})
 
@@ -183,8 +193,12 @@ func TestDriverBuggyResultsAreFlagged(t *testing.T) {
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
 		intent := checksNamed(res.Checks, "intent-preserved")
-		if code != 3 || res.Outcome != report.Rule || len(intent) == 0 || intent[0].Result != report.Flag || intent[0].Path != "i18n/en.json" {
+		if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Rule || len(intent) == 0 || intent[0].Result != report.Note || intent[0].Path != "i18n/en.json" {
 			t.Fatalf("exit %d %s result %s checks %+v", code, rep.Outcome, res.Outcome, res.Checks)
+		}
+		finalIntent := checksNamed(rep.FinalChecks, "intent-preserved")
+		if len(finalIntent) == 0 || finalIntent[0].Result != report.Note || finalIntent[0].Path != "i18n/en.json" {
+			t.Fatalf("final checks %+v", rep.FinalChecks)
 		}
 	})
 
@@ -193,7 +207,7 @@ func TestDriverBuggyResultsAreFlagged(t *testing.T) {
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
 		markers := checksNamed(res.Checks, "no-new-markers")
-		if code != 3 || res.Outcome != report.Rule || len(markers) == 0 || markers[0].Result != report.Fail {
+		if code != 3 || rep.Outcome != report.VerificationFailed || res.Outcome != report.Rule || len(markers) == 0 || markers[0].Result != report.Fail {
 			t.Fatalf("exit %d %s result %s checks %+v", code, rep.Outcome, res.Outcome, res.Checks)
 		}
 	})
@@ -505,9 +519,27 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if got := r.blob(res.ReplayedSHA, "i18n/de.json"); !strings.Contains(got, "<<<<<<<") {
 		t.Fatalf("declined i18n/de.json should keep markers: %q", got)
 	}
+	// Resolving the declined catalog by dropping upstream's line must still
+	// flag, because the driver did not settle i18n/de.json.
+	openedDe, code := r.json("next")
+	if code != 0 || openedDe.Repair == nil || !slices.Equal(openedDe.Repair.Conflicted, []string{"i18n/de.json"}) {
+		t.Fatalf("next on declined catalog: exit %d repair %+v", code, openedDe.Repair)
+	}
+	r.write(filepath.Join(openedDe.Repair.Worktree, "i18n/de.json"), catalog("a", "A", "m", "M-fork", "z", "Z"))
+	resDe, code := r.json("continue")
+	if code != 3 || resDe.Outcome != report.VerificationFailed {
+		t.Fatalf("declined catalog drop should flag: exit %d outcome %s checks %+v", code, resDe.Outcome, resultFor(t, resDe, carry).Checks)
+	}
+	if !slices.ContainsFunc(checksNamed(resultFor(t, resDe, carry).Checks, "upstream-preserved"), func(c report.Check) bool {
+		return c.Path == "i18n/de.json" && c.Result == report.Flag && c.Kind == "lost"
+	}) {
+		t.Fatalf("declined catalog drop was not flagged: %+v", resultFor(t, resDe, carry).Checks)
+	}
 
 	// A buggy driver that drops upstream's lines on i18n/en.json while
-	// app.go is still pending must still be flagged by upstream-preserved.
+	// app.go is still pending produces an advisory note (not a flag), keeps
+	// that note after app.go is resolved without editing i18n/en.json, and
+	// flips back to a flag if a resolver manually edits i18n/en.json.
 	r2 := newRepo(t)
 	r2.commit("base", map[string]string{
 		".rebasebot.yaml":    lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/take-carry.sh %O %A %B'}"),
@@ -532,13 +564,46 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if code2 != 2 || res2.Outcome != report.Pending {
 		t.Fatalf("buggy partial: exit %d outcome %s", code2, res2.Outcome)
 	}
-	var lostCatalog bool
+	var notedCatalog bool
 	for _, c := range checksNamed(res2.Checks, "upstream-preserved") {
-		if c.Path == "i18n/en.json" && c.Result == report.Flag && c.Kind == "lost" {
-			lostCatalog = true
+		if c.Path == "i18n/en.json" && c.Result == report.Note && c.Kind == "lost" {
+			notedCatalog = true
 		}
 	}
-	if !lostCatalog {
-		t.Fatalf("buggy driver output on i18n/en.json was not flagged while app.go was pending: %+v", res2.Checks)
+	if !notedCatalog {
+		t.Fatalf("buggy driver output on i18n/en.json was not reported as a note while app.go was pending: %+v", res2.Checks)
+	}
+	nextText := r2.cli("next")
+	if nextText.code != 0 || !strings.Contains(nextText.stdout, "Advisory notes on ") || !strings.Contains(nextText.stdout, "note upstream-preserved (lost) i18n/en.json") {
+		t.Fatalf("next text did not show advisory note:\n%s%s", nextText.stdout, nextText.stderr)
+	}
+	opened2, code2 := r2.json("next")
+	if code2 != 0 || opened2.Repair == nil || !slices.Equal(opened2.Repair.Conflicted, []string{"app.go"}) {
+		t.Fatalf("next2: exit %d repair %+v", code2, opened2.Repair)
+	}
+	r2.write(filepath.Join(opened2.Repair.Worktree, "app.go"), lines("package app", "const mode = \"upstream\"", "const mode = \"fork\""))
+	done2, code2 := r2.json("continue")
+	if code2 != 0 || done2.Outcome != report.Ready {
+		t.Fatalf("continue after resolving app.go: exit %d outcome %s (%s) failing %+v", code2, done2.Outcome, done2.Reason, failing(done2))
+	}
+	if !slices.ContainsFunc(checksNamed(resultFor(t, done2, cBug).Checks, "upstream-preserved"), func(c report.Check) bool {
+		return c.Path == "i18n/en.json" && c.Result == report.Note
+	}) {
+		t.Fatalf("driver note lost after resolving app.go: %+v", resultFor(t, done2, cBug).Checks)
+	}
+	// Manually editing i18n/en.json drops driver credit, so the lost key flags.
+	edited2, code2 := r2.json("edit", cBug[:10])
+	if code2 != 0 || edited2.Repair == nil {
+		t.Fatalf("edit: exit %d repair %+v", code2, edited2.Repair)
+	}
+	r2.write(filepath.Join(edited2.Repair.Worktree, "i18n/en.json"), catalog("a", "A", "c", "C", "m", "M", "x", "X", "z", "Z"))
+	flagged2, code2 := r2.json("continue")
+	if code2 != 3 || flagged2.Outcome != report.VerificationFailed {
+		t.Fatalf("manual edit to catalog should flag: exit %d outcome %s", code2, flagged2.Outcome)
+	}
+	if !slices.ContainsFunc(checksNamed(resultFor(t, flagged2, cBug).Checks, "upstream-preserved"), func(c report.Check) bool {
+		return c.Path == "i18n/en.json" && c.Result == report.Flag && c.Kind == "lost"
+	}) {
+		t.Fatalf("manual catalog edit was not flagged: %+v", resultFor(t, flagged2, cBug).Checks)
 	}
 }

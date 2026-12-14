@@ -164,6 +164,9 @@ type Decision struct {
 	Note string `json:"note,omitempty"`
 	// FoldedIn are commits edit --fold-in applied before this resolution.
 	FoldedIn []string `json:"folded_in,omitempty"`
+	// Rules are the applied path rules from the carry whose settled paths
+	// this resolution kept unchanged.
+	Rules []PathRule `json:"rules,omitempty"`
 	// Arrangement is an arrange decision's order, squashes and messages.
 	Arrangement *Arrangement `json:"arrangement,omitempty"`
 }

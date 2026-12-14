@@ -205,3 +205,22 @@ func TestStatusHidesStaleFindingsAndVerifyReportHeadersDiffer(t *testing.T) {
 		t.Fatalf("report header wrong:\n%s", rOut)
 	}
 }
+
+func TestShowAndNextPrintAdvisoryNotes(t *testing.T) {
+	r := repairReport("/w")
+	r.Focus.Checks = []Check{
+		{Name: "no-new-markers", Result: Fail, Path: "app.go", Line: 3, Evidence: "3 conflict marker lines"},
+		{Name: "upstream-preserved", Result: Note, Kind: "lost", Path: "i18n/en.json", Line: 4, Lines: []string{`  "b": "B"`}, Evidence: ".rebasebot.yaml declares a driver rule (line 2) that settled this path"},
+	}
+	for _, cmd := range []string{"show", "next"} {
+		r.Command = cmd
+		out := render(r, TextOptions{Cwd: "/w"})
+		if !strings.Contains(out, "Advisory notes on 2a01486:") || !strings.Contains(out, "note upstream-preserved (lost) i18n/en.json:4:") {
+			t.Errorf("%s omitted advisory note:\n%s", cmd, out)
+		}
+	}
+	r.Command = "status"
+	if out := render(r, TextOptions{Cwd: "/w"}); strings.Contains(out, "Advisory notes on") {
+		t.Errorf("status should stay concise and omit advisory notes:\n%s", out)
+	}
+}

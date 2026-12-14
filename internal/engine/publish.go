@@ -1276,8 +1276,10 @@ func settledPaths(r *report.Report) []string {
 	for _, res := range r.Results {
 		lead := fmt.Sprintf("- %s · %s: ", short(res.Carry.SHA), mdText(res.Carry.Subject))
 		var ps []string
+		byRule := map[string]bool{}
 		for _, pr := range res.Rules {
 			if pr.Applied {
+				byRule[pr.Path] = true
 				ps = append(ps, fmt.Sprintf("`%s` by rule `%s` (%s line %d)", mdText(pr.Path), pr.Rule, policy.File, pr.Line))
 			}
 		}
@@ -1288,7 +1290,9 @@ func settledPaths(r *report.Report) []string {
 			}
 			var cs []string
 			for _, c := range res.Conflicts {
-				cs = append(cs, "`"+mdText(c.Path)+"`")
+				if !byRule[c.Path] {
+					cs = append(cs, "`"+mdText(c.Path)+"`")
+				}
 			}
 			if len(cs) == 0 {
 				ps = append(ps, "edited by "+by)
