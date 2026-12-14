@@ -667,7 +667,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 // finalChecks checks the final, prepared tree against upstream and the
 // fork's delta, then each preparation commit, then runs the repository's
 // checks. When nothing was replayed, the fork's delta is the destination
-// against onto.
+// against onto, less the commits classify drops.
 func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
@@ -676,7 +676,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	fork := verify.Change{Base: ontoTree}
 	var dropped []report.Check
 	if r.Plan.SourceOld == "" {
-		if fork.Tree, err = g.Tree(r.Inputs.DestTip); err != nil {
+		if fork.Tree, dropped, err = destFork(g, r); err != nil {
 			return nil, err
 		}
 	} else {

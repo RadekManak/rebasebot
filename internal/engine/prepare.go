@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/plan"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 	"github.com/openshift-eng/rebasebot/internal/verify"
@@ -264,6 +265,36 @@ func refreshOnly(g git.Repo, r *report.Report) (*report.Report, error) {
 	r.Decide()
 	r.NextActions = syncActions(r)
 	return r, save(g, r)
+}
+
+// destFork is the fork's delta for a candidate that replays nothing: the
+// destination's tree without the commits classify drops, such as earlier
+// regenerate and refresh commits, whose changes a new refresh may replace.
+// It leaves them out only when the plan from onto reproduces the
+// destination; otherwise it compares with the whole destination.
+func destFork(g git.Repo, r *report.Report) (string, []report.Check, error) {
+	dest, err := g.Tree(r.Inputs.DestTip)
+	if err != nil {
+		return "", nil, err
+	}
+	// The refresh does not need a plan, so one that cannot be built
+	// leaves the whole destination as the fork's delta.
+	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
+	if err != nil || p.SourceOld != r.Inputs.Onto {
+		return dest, nil, nil
+	}
+	if p.Reproduction, err = reproduce(g, p); err != nil {
+		return "", nil, err
+	}
+	if p.Reproduction.Result == report.Fail {
+		return dest, nil, nil
+	}
+	if err := plan.Classify(&p, r.Inputs.Policy); err != nil {
+		return "", nil, err
+	}
+	planned := *r
+	planned.Plan = p
+	return intendedDest(g, &planned)
 }
 
 // reproduceRegen reruns regenerate from the saved pre-generation commit in

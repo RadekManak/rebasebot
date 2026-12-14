@@ -319,6 +319,36 @@ func refreshPolicy(run string) string {
 	return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
 }
 
+// A refresh commit that already landed on the destination is one
+// classify drops, so the next refresh may replace its change without
+// losing the fork's intent. A change of the fork's own to the same file
+// is still checked.
+func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
+	isolate(t)
+	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt"))
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || rep.RefreshCommit == "" {
+		t.Fatalf("first refresh: exit %d refresh %q: %+v", code, rep.RefreshCommit, failing(rep))
+	}
+	// Land the refresh commit, as publishing it would.
+	r.git("merge", "-q", "--ff-only", rep.Head)
+	r.commit("carry: refresh to v3", map[string]string{".rebasebot.yaml": refreshPolicy("echo v3 > deps.txt")})
+
+	rep, code = r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || rep.Outcome != report.Ready || rep.RefreshCommit == "" || r.blob(rep.Head, "deps.txt") != lines("v3") {
+		t.Fatalf("second refresh: exit %d outcome %s (%s): %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	}
+	if ds := checksNamed(rep.FinalChecks, "drops-accounted"); len(ds) != 1 || ds[0].Result != report.Note {
+		t.Fatalf("drops-accounted %+v", ds)
+	}
+
+	r.commit("carry: pin deps", map[string]string{"deps.txt": lines("fork pin")})
+	rep, code = r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code == 0 || !slices.ContainsFunc(failing(rep), func(c report.Check) bool { return c.Name == "intent-preserved" && c.Path == "deps.txt" }) {
+		t.Fatalf("a refresh that overwrites the fork's change: exit %d findings %+v", code, failing(rep))
+	}
+}
+
 // A retried refresh keeps the decisions saved for the same inputs, and
 // refuses to overwrite a session it cannot read.
 func TestRefreshRetryKeepsItsSession(t *testing.T) {
