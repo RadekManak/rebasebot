@@ -4,6 +4,7 @@ package plan
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -23,7 +24,7 @@ func (c commit) merge() bool { return len(c.parents) > 1 }
 // Build plans a replay of dest's carries onto onto. Both are full commit IDs.
 func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
-	prev, err := PreviousSync(g, dest, onto)
+	prev, why, err := PreviousSync(g, dest, onto)
 	if err != nil {
 		return p, err
 	}
@@ -36,7 +37,7 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 		p.PreviousSync = prev
 		p.SourceOld = ps[0].parents[1]
 		exclude = []string{prev, ps[0].parents[0], ps[0].parents[1]}
-		p.Explain = append(p.Explain, fmt.Sprintf("Previous sync %s: a two-parent merge whose tree equals its second parent %s, which is an ancestor of onto.", short(prev), short(p.SourceOld)))
+		p.Explain = append(p.Explain, fmt.Sprintf("Previous sync %s: a merge whose tree equals its second parent %s, which does not contain its first parent; %s.", short(prev), short(p.SourceOld), why))
 	} else {
 		mb, err := g.Out("merge-base", dest, onto)
 		if err != nil {
@@ -203,50 +204,71 @@ func recovered(g git.Repo, c commit, fp, topo int) (*report.Carry, error) {
 		Reason: "the merge's tree " + how + " Git's merge of its parents"}, nil
 }
 
-// PreviousSync finds the newest synthetic sync merge in dest's history: a
-// downstream two-parent merge whose tree equals its second parent's tree,
-// where the second parent is an ancestor of onto. Merges reachable from
-// onto are upstream's own and never count.
-func PreviousSync(g git.Repo, dest, onto string) (string, error) {
-	out, err := g.Run(nil, []string{"log", "--merges", "--topo-order", "-z", "--format=%H %T %P", dest, "^" + onto})
+// syncSubject matches the subjects sync merges get: this tool's own
+// "Merge upstream <onto> into <dest>" and the older "merge upstream/<ref>".
+var syncSubject = regexp.MustCompile(`^(?i:merge upstream/\S)|^Merge upstream [0-9a-f]{7,64} into [0-9a-f]{7,64}$`)
+
+// PreviousSync finds the newest previous sync merge in dest's history and
+// says why it counts. A candidate is a two-parent merge, not reachable
+// from onto, whose tree equals its second parent's and whose first parent
+// is not an ancestor of its second: it replaced dest's content with the
+// second parent's rather than landing a branch built on dest. The second
+// parent must also be upstream, shown either by being an ancestor of onto
+// or, when upstream moved to another release line, by the merge's subject
+// being a sync subject. A PR that lands a sync fails both: its second
+// parent holds downstream commits, and its subject is the PR's.
+func PreviousSync(g git.Repo, dest, onto string) (string, string, error) {
+	out, err := g.Run(nil, []string{"log", "--merges", "--topo-order", "-z", "--format=%H %T %P%x1f%s", dest, "^" + onto})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	type cand struct{ sha, tree, p2 string }
+	type cand struct{ sha, tree, p1, p2, subject string }
 	var cands []cand
 	var req strings.Builder
 	for _, rec := range strings.Split(string(out), "\x00") {
-		f := strings.Fields(rec)
+		head, subject, _ := strings.Cut(rec, "\x1f")
+		f := strings.Fields(head)
 		if len(f) != 4 {
 			continue
 		}
-		cands = append(cands, cand{f[0], f[1], f[3]})
+		cands = append(cands, cand{f[0], f[1], f[2], f[3], subject})
 		req.WriteString(f[3] + "^{tree}\n")
 	}
 	if len(cands) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	trees, err := g.Run([]byte(req.String()), []string{"cat-file", "--batch-check=%(objectname)"})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	tl := strings.Split(strings.TrimSpace(string(trees)), "\n")
 	if len(tl) != len(cands) {
-		return "", fmt.Errorf("git cat-file returned %d trees for %d merges", len(tl), len(cands))
+		return "", "", fmt.Errorf("git cat-file returned %d trees for %d merges", len(tl), len(cands))
 	}
 	for i, c := range cands {
 		if tl[i] != c.tree {
 			continue
 		}
-		ok, err := g.IsAncestor(c.p2, onto)
-		if err != nil {
-			return "", err
+		why := "its subject is a sync subject"
+		if !syncSubject.MatchString(c.subject) {
+			up, err := g.IsAncestor(c.p2, onto)
+			if err != nil {
+				return "", "", err
+			}
+			if !up {
+				continue
+			}
+			why = "its second parent is an ancestor of onto"
 		}
-		if ok {
-			return c.sha, nil
+		landed, err := g.IsAncestor(c.p1, c.p2)
+		if err != nil {
+			return "", "", err
+		}
+		if !landed {
+			return c.sha, why, nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 func commits(g git.Repo, args []string) ([]commit, error) {
