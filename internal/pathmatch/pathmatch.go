@@ -88,17 +88,22 @@ func component(c string) error {
 }
 
 // backwards reports whether a class body has a range such as z-a, which
-// path.Match accepts and never matches.
+// path.Match accepts and never matches. It reads the body as path.Match
+// does: an item is a character, escaped or not, optionally followed by -
+// and the range's upper bound. The caller has already checked the body
+// with path.Match, so every item is well formed.
 func backwards(body string) bool {
-	for i := 0; i < len(body); i++ {
+	char := func(i int) (byte, int) {
 		if body[i] == '\\' && i+1 < len(body) {
 			i++
 		}
-		if i+2 < len(body) && body[i+1] == '-' {
-			lo, hi := body[i], body[i+2]
-			if hi == '\\' && i+3 < len(body) {
-				hi = body[i+3]
-			}
+		return body[i], i + 1
+	}
+	for i := 0; i < len(body); {
+		var lo, hi byte
+		lo, i = char(i)
+		if i+1 < len(body) && body[i] == '-' {
+			hi, i = char(i + 1)
 			if lo > hi {
 				return true
 			}
