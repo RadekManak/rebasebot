@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -162,5 +165,50 @@ func TestInitRefusesBadInput(t *testing.T) {
 	}
 	if res := r.in(t.TempDir(), "init"); res.code != 1 {
 		t.Fatalf("outside a worktree: exit %d", res.code)
+	}
+}
+
+// init refuses to write into a temporary repair worktree and points to the
+// main worktree. Without --onto, the follow-up keeps the placeholder bare.
+func TestInitRefusesARepairWorktree(t *testing.T) {
+	f := newFoldFork(t, "", lines("1", "TWO", "3"))
+	rep, code := f.json("edit", f.one[:8])
+	if code != 0 || rep.Repair == nil {
+		t.Fatalf("edit exit %d (%s)", code, rep.Reason)
+	}
+	wt := rep.Repair.Worktree
+	before := f.git("-C", wt, "status", "--porcelain", "--untracked-files=all")
+	for _, args := range [][]string{{"init"}, {"init", "--onto", "upstream", "--force"}, {"init", "--dry-run"}} {
+		cmd := exec.Command(binary, args...)
+		cmd.Dir, cmd.Env = wt, f.env()
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("%v: %v", args, err)
+		}
+		res := result{out.String(), errb.String(), ee.ExitCode()}
+		want := "cd " + f.dir + " && rebasebot " + strings.Join(args, " ")
+		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "repair worktree") || !strings.Contains(res.stderr, want) {
+			t.Fatalf("%v in the repair worktree: exit %d\n%s%s", args, res.code, res.stdout, res.stderr)
+		}
+	}
+	if exists(filepath.Join(wt, ".rebasebot.yaml")) || exists(filepath.Join(f.dir, ".rebasebot.yaml")) ||
+		f.git("-C", wt, "status", "--porcelain", "--untracked-files=all") != before {
+		t.Fatal("a refused init changed files")
+	}
+
+	got, res := f.initJSON("--dry-run")
+	if res.code != 0 || got.Written {
+		t.Fatalf("init from the main worktree: exit %d\n%s", res.code, res.stderr)
+	}
+	written, res := f.initJSON()
+	if res.code != 0 || written.NextActions[1].Command != "rebasebot plan --onto <upstream> --explain" {
+		t.Fatalf("exit %d actions %v", res.code, written.NextActions)
+	}
+	forced, res := f.initJSON("--force", "--onto", "refs/remotes/upstream/main")
+	if res.code != 0 || forced.NextActions[1].Command != "rebasebot plan --onto refs/remotes/upstream/main --explain" {
+		t.Fatalf("exit %d actions %v", res.code, forced.NextActions)
 	}
 }

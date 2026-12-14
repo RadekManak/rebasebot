@@ -31,6 +31,22 @@ func Init(dir string, o InitOptions) (*report.InitResult, error) {
 	if err != nil || root == "" {
 		return nil, fmt.Errorf("init writes %s to the root of a working tree, and %s is not in one", policy.File, dir)
 	}
+	// A repair worktree is temporary; a policy written there would be lost
+	// or stranded when the repair closes.
+	if main, err := mainWorktree(g); err == nil {
+		wt := resolve(filepath.Join(main, ".rebasebot", "wt"))
+		if r := resolve(root); strings.HasPrefix(r, wt+string(filepath.Separator)) {
+			again := initCommand(o)
+			if o.Force {
+				again += " --force"
+			}
+			if o.DryRun {
+				again += " --dry-run"
+			}
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is a rebasebot repair worktree, and init writes only to the main worktree; nothing changed", root),
+				Choices: []report.Action{{Command: "cd " + quote(main) + " && " + again, Description: "run it from the main worktree"}}}
+		}
+	}
 	for _, v := range []struct{ name, val string }{{"--upstream", o.Upstream}, {"--onto", o.Onto}} {
 		if strings.IndexFunc(v.val, unicode.IsControl) >= 0 {
 			return nil, fmt.Errorf("%s must be one line without control characters", v.name)
@@ -108,13 +124,13 @@ func Init(dir string, o InitOptions) (*report.InitResult, error) {
 		res.NextActions = append(res.NextActions, report.Action{Command: a, Description: "write it"})
 		return res, nil
 	}
-	onto := o.Onto
-	if onto == "" {
-		onto = "<upstream>"
+	onto := "<upstream>"
+	if o.Onto != "" {
+		onto = quote(o.Onto)
 	}
 	res.NextActions = append(res.NextActions,
 		report.Action{Command: "git -C " + quote(root) + " add -- " + policy.File + " && git -C " + quote(root) + " commit -m 'Add rebasebot policy' -- " + policy.File, Description: "commit it after editing"},
-		report.Action{Command: "rebasebot plan --onto " + quote(onto) + " --explain", Description: "preview a sync"},
+		report.Action{Command: "rebasebot plan --onto " + onto + " --explain", Description: "preview a sync"},
 	)
 	return res, nil
 }
