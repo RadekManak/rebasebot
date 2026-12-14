@@ -120,16 +120,16 @@ func TestGraphFoldsLongCleanRuns(t *testing.T) {
 	r.Repair = &Repair{Carry: sha(5)}
 	out := render(r, TextOptions{DestRef: "main"})
 	for _, want := range []string{
-		"main (a4d9218) → onto upstream/main (3e0c04f)  [20 carries: 16 clean, 1 open, 1 flagged, 1 blocked, 1 dropped]\n",
-		"  ✓ " + sha(0)[:7] + " carry 0\n",
-		"    … 4 clean carries …\n",
-		"  ▶ " + sha(5)[:7] + " carry 5  [open in a repair worktree; conflict: a.go, b.go +1 more]\n",
-		"  · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n",
-		"  · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n    … 2 clean carries …\n  − ",
-		"  − " + sha(9)[:7] + " carry 9  [dropped]\n",
-		"  ! " + sha(12)[:7] + " carry 12  [1 finding]\n",
-		"  ✓ " + sha(14)[:7] + " carry 14  [settled by a rule]\n",
-		"    … 4 clean carries …\n  ✓ " + sha(19)[:7] + " carry 19\n",
+		"main (a4d9218) → onto upstream/main (3e0c04f)  [20 carries, oldest → newest: 16 clean, 1 open, 1 flagged, 1 blocked, 1 dropped]\n",
+		"   1/20 ✓ " + sha(0)[:7] + " carry 0\n",
+		"    … 4 clean carries (2/20–5/20) …\n",
+		"   6/20 ▶ " + sha(5)[:7] + " carry 5  [open in a repair worktree; conflict: a.go, b.go +1 more]\n",
+		"   7/20 · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n",
+		"   7/20 · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n    … 2 clean carries (8/20–9/20) …\n  10/20 − ",
+		"  10/20 − " + sha(9)[:7] + " carry 9  [dropped]\n",
+		"  13/20 ! " + sha(12)[:7] + " carry 12  [1 finding]\n",
+		"  15/20 ✓ " + sha(14)[:7] + " carry 14  [settled by a rule]\n",
+		"    … 4 clean carries (16/20–19/20) …\n  20/20 ✓ " + sha(19)[:7] + " carry 19\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("graph lacks %q:\n%s", want, out)
@@ -166,7 +166,42 @@ func TestFinishScopesPublishAndNextHintsEdit(t *testing.T) {
 		NextActions: []Action{{Command: "rebasebot next", Description: "open 2a014867706d in a repair worktree"}},
 	}
 	out2 := render(r2, TextOptions{})
-	if !strings.Contains(out2, "(or add --edit to open in your editor)") || !strings.Contains(out2, "\n    rebasebot next\n") {
-		t.Fatalf("next action missing --edit hint or pure command:\n%s", out2)
+	if !strings.Contains(out2, "(or add --edit / --mergetool)") || !strings.Contains(out2, "\n    rebasebot next\n") {
+		t.Fatalf("next action missing --edit/--mergetool hint or pure command:\n%s", out2)
+	}
+}
+
+// Status with unsaved worktree edits suppresses stale pre-edit findings,
+// and verify/report print distinct headers.
+func TestStatusHidesStaleFindingsAndVerifyReportHeadersDiffer(t *testing.T) {
+	r := repairReport("/w")
+	r.Command = "status"
+	r.Focus.Unsaved = []string{"M settings.ini"}
+	r.Focus.Checks = []Check{{Name: "no-new-markers", Result: Fail, Path: "settings.ini", Evidence: "4 conflict marker lines"}}
+	out := render(r, TextOptions{Cwd: "/w"})
+	if strings.Contains(out, "4 conflict marker lines") {
+		t.Fatalf("stale pre-edit finding still printed:\n%s", out)
+	}
+	if !strings.Contains(out, "Pre-edit findings on 2a01486 are omitted while unsaved edits are in the worktree") {
+		t.Fatalf("missing stale-findings note:\n%s", out)
+	}
+
+	base := &Report{
+		Inputs:  Inputs{DestTip: destSHA, Onto: ontoSHA},
+		Plan:    Plan{DestTip: destSHA, SourceOld: ontoSHA, SourceNew: ontoSHA},
+		Session: &Session{ID: "5c6457d75a4d", Ref: "refs/rebasebot/sessions/5c6457d75a4d"},
+		Outcome: Ready,
+		Reason:  "all checks passed",
+	}
+	v := *base
+	v.Command = "verify"
+	rep := *base
+	rep.Command = "report"
+	vOut, rOut := render(&v, TextOptions{}), render(&rep, TextOptions{})
+	if !strings.Contains(vOut, "Verified saved session 5c6457d75a4d (built-in checks only") {
+		t.Fatalf("verify header missing:\n%s", vOut)
+	}
+	if !strings.Contains(rOut, "Saved session 5c6457d75a4d.") || strings.Contains(rOut, "Verified saved session") {
+		t.Fatalf("report header wrong:\n%s", rOut)
 	}
 }

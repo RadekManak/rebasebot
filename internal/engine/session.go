@@ -225,7 +225,15 @@ func read(dir string) (*report.Report, error) {
 
 // LoadReport reads a saved session for the report command.
 func LoadReport(dir, stateDir string) (*report.Report, error) {
-	return Load(git.Repo{Dir: dir}, stateDir, "report")
+	r, err := Load(git.Repo{Dir: dir}, stateDir, "report")
+	if err != nil {
+		return nil, err
+	}
+	r.Command = "report"
+	if r.Head != "" {
+		r.NextActions = syncActions(r)
+	}
+	return r, nil
 }
 
 // quote makes s one shell word.

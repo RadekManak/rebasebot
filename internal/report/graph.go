@@ -66,20 +66,22 @@ func (p *printer) graph() {
 		}
 	}
 	p.gap()
-	p.write(p.paint(p.route(), bold) + p.paint(fmt.Sprintf("  [%s: %s]", plural(len(rows), "carry", "carries"), strings.Join(parts, ", ")), dim))
+	p.write(p.paint(p.route(), bold) + p.paint(fmt.Sprintf("  [%s, oldest → newest: %s]", plural(len(rows), "carry", "carries"), strings.Join(parts, ", ")), dim))
+	width := len(fmt.Sprintf("%d/%d", len(rows), len(rows)))
 	for i := 0; i < len(rows); i++ {
 		j := i
 		for len(rows) > collapseOver && j < len(rows)-1 && i > 0 && rows[j].plain {
 			j++
 		}
 		if j-i >= 2 {
-			p.write(p.paint(fmt.Sprintf("    … %d clean carries …", j-i), dim))
+			p.write(p.paint(fmt.Sprintf("    … %d clean carries (%d/%d–%d/%d) …", j-i, i+1, len(rows), j, len(rows)), dim))
 			i = j - 1
 			continue
 		}
 		row := rows[i]
 		st := rowStates[row.state]
-		line := "  " + p.paint(st.glyph, st.style) + " " + p.paint(row.sha, dim) + " " + row.text
+		num := fmt.Sprintf("%*s", width, fmt.Sprintf("%d/%d", i+1, len(rows)))
+		line := "  " + p.paint(num, dim) + " " + p.paint(st.glyph, st.style) + " " + p.paint(row.sha, dim) + " " + row.text
 		if row.tag != "" {
 			line += "  " + p.paint("["+row.tag+"]", st.style)
 		}

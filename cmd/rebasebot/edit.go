@@ -51,6 +51,82 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 	return 0
 }
 
+// mergetoolRepair launches git mergetool in the repair worktree opened
+// by next or edit, then shows the session's status. Backups (.orig) are
+// disabled so continue does not see untracked backup files, and a failed
+// mergetool leaves the worktree and session intact.
+func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptions, stdout, stderr io.Writer) int {
+	if r.Repair == nil {
+		report.WriteTextWith(stdout, r, o)
+		return 0
+	}
+	wt := displayPath(dir, r.Repair.Worktree)
+	unmerged := unmergedPaths(r.Repair.Worktree)
+	if len(unmerged) == 0 {
+		report.WriteTextWith(stdout, r, o)
+		fmt.Fprintf(stderr, "rebasebot %s: --mergetool found no unmerged conflicts in %s; use --edit to open files in your editor, or run rebasebot continue.\n", cmd, wt)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Launching git mergetool on %s in %s.\n", strings.Join(unmerged, ", "), wt)
+	if err := runMergetool(r.Repair.Worktree, tool, stdout, stderr); err != nil {
+		reopen := "rebasebot " + cmd + " --mergetool"
+		if cmd == "edit" && len(r.Repair.Carry) >= 12 {
+			reopen = "rebasebot edit " + r.Repair.Carry[:12] + " --mergetool"
+		}
+		if tool != "" {
+			reopen += " --tool=" + tool
+		}
+		fmt.Fprintf(stderr, "rebasebot %s: git mergetool %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
+		return 1
+	}
+	st, err := engine.Status(dir, r.Session.Dir)
+	if err != nil {
+		return fail(stdout, stderr, cmd, false, err)
+	}
+	engine.ScopeActions(st)
+	report.WriteTextWith(stdout, st, o)
+	return 0
+}
+
+// unmergedPaths lists paths with unmerged index entries in a repair worktree.
+func unmergedPaths(wt string) []string {
+	cmd := exec.Command("git", "ls-files", "-z", "-u")
+	cmd.Dir = wt
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, rec := range strings.Split(string(out), "\x00") {
+		if _, p, ok := strings.Cut(rec, "\t"); ok && p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+// runMergetool runs git mergetool in wt with backups disabled so no .orig
+// files are left behind as untracked files for continue.
+func runMergetool(wt, tool string, stdout, stderr io.Writer) error {
+	args := []string{"-c", "mergetool.keepBackup=false", "mergetool", "--no-prompt"}
+	if tool != "" {
+		args = append(args, "--tool="+tool)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = wt
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return fmt.Errorf("exited with status %d", ee.ExitCode())
+		}
+		return fmt.Errorf("did not start: %v", err)
+	}
+	return nil
+}
+
 // editorCommand resolves the editor the way Git does for people: VISUAL,
 // then EDITOR, then git var GIT_EDITOR, which reads GIT_EDITOR and
 // core.editor. False or a no-op is no editor.

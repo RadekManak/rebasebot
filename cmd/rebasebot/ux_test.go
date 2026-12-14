@@ -144,3 +144,113 @@ func TestColorFlag(t *testing.T) {
 		}
 	}
 }
+
+// next --mergetool runs git mergetool on the unmerged conflicts in the
+// repair worktree with backups disabled, hides stale pre-edit findings
+// once the file is edited, and lets continue finish cleanly.
+func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
+	f := newRepairFork(t)
+	f.cli("sync", "--onto", "upstream", "--no-publish")
+
+	// Configure a deterministic local mergetool that writes the resolved
+	// content to $MERGED and exits 0.
+	toolScript := filepath.Join(t.TempDir(), "resolve-tool.sh")
+	body := "#!/bin/sh\nprintf '%s' '" + settingsCorrect + "' > \"$1\"\n"
+	if err := os.WriteFile(toolScript, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.git("config", "mergetool.fake.cmd", toolScript+` "$MERGED"`)
+	f.git("config", "mergetool.fake.trustExitCode", "true")
+
+	res := f.cliEnv(nil, "next", "--mergetool", "--tool=fake")
+	if res.code != 0 {
+		t.Fatalf("next --mergetool exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "Launching git mergetool on "+settings) {
+		t.Fatalf("missing mergetool launch line:\n%s", res.stdout)
+	}
+	// Stale pre-edit conflict marker finding must not appear after the
+	// mergetool edited the file.
+	if strings.Contains(res.stdout, "conflict marker") {
+		t.Fatalf("stale pre-edit marker finding shown after --mergetool:\n%s", res.stdout)
+	}
+	if !strings.Contains(res.stdout, "Pre-edit findings on ") {
+		t.Fatalf("missing stale-findings note:\n%s", res.stdout)
+	}
+	// No .orig backup file left behind.
+	st, _ := f.json("status")
+	if _, err := os.Stat(filepath.Join(st.Repair.Worktree, settings+".orig")); !os.IsNotExist(err) {
+		t.Fatalf("mergetool left a .orig backup file behind")
+	}
+	done, code := f.json("continue")
+	if code != 0 || done.Outcome != "ready" {
+		t.Fatalf("continue after mergetool exit %d outcome %s (%s)", code, done.Outcome, done.Reason)
+	}
+
+	// Clean carry has no unmerged entries -> --mergetool refuses cleanly
+	// and keeps the worktree open.
+	res = f.cliEnv(nil, "edit", f.third[:8], "--mergetool", "--tool=fake")
+	if res.code != 1 || !strings.Contains(res.stderr, "no unmerged conflicts") {
+		t.Fatalf("clean carry --mergetool: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
+	}
+
+	// Flag validation.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"next", "--edit", "--mergetool"}, "either --edit or --mergetool"},
+		{[]string{"next", "--tool=fake"}, "--tool applies only with --mergetool"},
+		{[]string{"next", "--mergetool", "--json"}, "cannot be combined with --json"},
+	} {
+		r := f.cliEnv(nil, tc.args...)
+		if r.code != 1 || !strings.Contains(r.stderr, tc.want) {
+			t.Errorf("%v: exit %d stderr=%q want %q", tc.args, r.code, r.stderr, tc.want)
+		}
+	}
+}
+
+// Running continue from inside a repair worktree shortens the worktree
+// path in the summary and still detects the main branch for merge guidance.
+func TestContinueInsideWorktreeShortensPathAndFindsDestBranch(t *testing.T) {
+	f := newRepairFork(t)
+	f.cli("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+
+	res := f.in(wt, "continue")
+	if res.code != 0 {
+		t.Fatalf("continue inside worktree exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "Left this repair worktree (.) in place") {
+		t.Fatalf("expected shortened worktree message:\n%s", res.stdout)
+	}
+	if !strings.Contains(res.stdout, "git merge --ff-only refs/rebasebot/sessions/") {
+		t.Fatalf("expected DestRef ff-only guidance from main worktree:\n%s", res.stdout)
+	}
+	if !strings.Contains(res.stdout, "oldest → newest") || !strings.Contains(res.stdout, "1/3") {
+		t.Fatalf("expected numbered oldest->newest graph:\n%s", res.stdout)
+	}
+}
+
+// report and verify show distinct headers, report never recommends
+// itself as Next, and an already-published PR does not loop back to report.
+func TestReportAndVerifyHeadersAndPublishedActions(t *testing.T) {
+	f := newRepairFork(t)
+	f.cli("sync", "--onto", "upstream", "--no-publish")
+	repOut := f.cli("report").stdout
+	verOut := f.cli("verify").stdout
+	if !strings.Contains(repOut, "Saved session ") || strings.Contains(repOut, "Verified saved session ") {
+		t.Fatalf("report header:\n%s", repOut)
+	}
+	if !strings.Contains(verOut, "Verified saved session ") {
+		t.Fatalf("verify header:\n%s", verOut)
+	}
+	if strings.Contains(repOut, "\n    rebasebot report\n") {
+		t.Fatalf("report recommended itself:\n%s", repOut)
+	}
+	if strings.Contains(verOut, "\n    rebasebot verify\n") {
+		t.Fatalf("verify recommended itself:\n%s", verOut)
+	}
+}

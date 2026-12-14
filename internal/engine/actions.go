@@ -122,6 +122,10 @@ func syncActions(r *report.Report) []report.Action {
 			Description: fmt.Sprintf("open %s · %s in a repair worktree", short(r.Results[k].Carry.SHA), r.Results[k].Carry.Subject)})
 	} else {
 		as = append(as, publishActions(r)...)
+		if len(as) == 0 && r.Outcome == report.Ready && r.Publication != nil && r.Publication.PR != "" && unpublished(r) == "" {
+			as = append(as, report.Action{Command: "rebasebot resume " + quote(r.Publication.PR),
+				Description: fmt.Sprintf("PR #%d is up to date and ready for review; resume it in another checkout", r.Publication.Number)})
+		}
 	}
 	for _, res := range r.Results {
 		if res.Outcome == report.Pending && len(res.Conflicts) > 0 {
@@ -132,16 +136,18 @@ func syncActions(r *report.Report) []report.Action {
 			break
 		}
 	}
-	as = append(as,
-		report.Action{Command: "rebasebot report", Description: "show the saved result again"},
-		report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"},
-	)
-	if k >= 0 {
-		as = append(as, publishActions(r)...)
-	}
 	if r.Head != "" {
 		as = append(as, report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)),
 			Description: "list the local commits"})
+	}
+	if r.Command != "verify" {
+		as = append(as, report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"})
+	}
+	if r.Command != "report" {
+		as = append(as, report.Action{Command: "rebasebot report", Description: "show the saved result again"})
+	}
+	if k >= 0 {
+		as = append(as, publishActions(r)...)
 	}
 	return as
 }

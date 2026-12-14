@@ -18,9 +18,15 @@ func textOptions(dir string, r *report.Report, color bool) report.TextOptions {
 		return o
 	}
 	// The branch name stands for the destination only while it still
-	// points at the destination tip the session replayed.
-	if r.Inputs.DestTip != "" && gitOut(dir, "rev-parse", "-q", "--verify", "HEAD") == r.Inputs.DestTip {
-		o.DestRef = gitOut(dir, "symbolic-ref", "-q", "--short", "HEAD")
+	// points at the destination tip the session replayed. When invoked
+	// inside a detached repair worktree, check the main worktree too.
+	if r.Inputs.DestTip != "" {
+		o.DestRef = branchAt(dir, r.Inputs.DestTip)
+		if o.DestRef == "" {
+			if main := mainWorktreeDir(dir); main != "" && main != dir {
+				o.DestRef = branchAt(main, r.Inputs.DestTip)
+			}
+		}
 	}
 	if r.Outcome == report.Ready && r.Publication == nil {
 		o.Remote = publishRemote(gitOut(dir, "remote"))
@@ -64,6 +70,28 @@ func publishRemote(remotes string) string {
 	}
 	if len(rs) == 1 {
 		return rs[0]
+	}
+	return ""
+}
+
+func branchAt(dir, tip string) string {
+	if gitOut(dir, "rev-parse", "-q", "--verify", "HEAD") != tip {
+		return ""
+	}
+	return gitOut(dir, "symbolic-ref", "-q", "--short", "HEAD")
+}
+
+func mainWorktreeDir(dir string) string {
+	cmd := exec.Command("git", "worktree", "list", "--porcelain", "-z")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if p, ok := strings.CutPrefix(f, "worktree "); ok {
+			return p
+		}
 	}
 	return ""
 }

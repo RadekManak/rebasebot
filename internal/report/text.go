@@ -56,6 +56,20 @@ func (p *printer) sync() {
 		}
 		p.findings()
 	default:
+		switch r.Command {
+		case "verify":
+			if r.Session != nil {
+				if len(r.Inputs.Policy.Verify) == 0 {
+					p.line("Verified saved session %s (built-in checks only; no repository verify commands configured).", r.Session.ID)
+				} else {
+					p.line("Verified saved session %s.", r.Session.ID)
+				}
+			}
+		case "report":
+			if r.Session != nil {
+				p.line("Saved session %s.", r.Session.ID)
+			}
+		}
 		p.planLine()
 		if r.Plan.Reproduction.Result == Fail {
 			p.line("The plan does not reproduce the destination branch, so nothing was replayed.")
@@ -109,6 +123,8 @@ func (p *printer) sync() {
 			p.line("%s", l)
 		}
 		p.publishDetail()
+	} else if r.Publication != nil && r.Publication.PR != "" && (r.Command == "report" || r.Command == "verify") {
+		p.line("Published PR #%d (%s), revision %d at %s.", r.Publication.Number, r.Publication.PR, r.Publication.Revision, abbrev(r.Publication.PublishedHead))
 	}
 	p.next()
 }
@@ -506,8 +522,12 @@ func (p *printer) focus(f *Focus) {
 		}
 	}
 	if len(f.Checks) > 0 && (Worst(f.Checks) == Flag || Worst(f.Checks) == Fail) {
-		p.line("Findings on %s:", abbrev(f.Carry))
-		p.checks(f.Checks)
+		if r.Command == "status" && len(f.Unsaved) > 0 {
+			p.line("Pre-edit findings on %s are omitted while unsaved edits are in the worktree; run rebasebot continue to verify your changes.", abbrev(f.Carry))
+		} else {
+			p.line("Findings on %s:", abbrev(f.Carry))
+			p.checks(f.Checks)
+		}
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return

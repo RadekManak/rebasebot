@@ -29,11 +29,11 @@ Run a sync
 Repair it, one carry at a time
   status    show saved progress, local edits and the next safe command (--all lists sessions)
   next      open the next carry that needs work in a repair worktree
-            (--edit also opens its conflicted files in your editor)
+            (--edit opens conflicted files in your editor; --mergetool runs git mergetool)
   show      inspect a carry, its original diff, checks and decisions
   continue  save the repair worktree as the resolution and recheck what follows
   edit      open any carry, even a clean one, in a repair worktree
-            (--fold-in <commit> applies a reviewer's fix to it, uncommitted)
+            (--edit or --mergetool opens it directly; --fold-in <commit> applies a reviewer's fix)
   drop      preview, omit or restore (--undo) a carry in this sync only
   accept    record a reason for accepting specific flags
   publish   push the session with a lease and update its PR and rebasebot check
@@ -77,6 +77,7 @@ Examples
   rebasebot status --all
   rebasebot next
   rebasebot next --edit
+  rebasebot next --mergetool
   rebasebot continue
   rebasebot drop --reason "Upstream now handles this case"
   rebasebot publish --dry-run
@@ -97,8 +98,8 @@ var examples = map[string]string{
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
 	"report":   "  rebasebot report\n  rebasebot report --json",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
-	"next":     "  rebasebot next\n  rebasebot next --edit\n  rebasebot next <carry>\n  rebasebot next --reset",
-	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --edit\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
+	"next":     "  rebasebot next\n  rebasebot next --edit\n  rebasebot next --mergetool\n  rebasebot next --mergetool --tool=vimdiff\n  rebasebot next <carry>\n  rebasebot next --reset",
+	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --edit\n  rebasebot edit <carry> --mergetool\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
 	"show":     "  rebasebot show\n  rebasebot show <carry> --json",
 	"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
 	"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
@@ -132,8 +133,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
-	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit *bool
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool *string
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
 	if !ok {
@@ -185,6 +186,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "next", "edit":
 		reset = fs.Bool("reset", false, "save the open repair worktree to a backup ref, then reopen the carry from the session")
 		edit = fs.Bool("edit", false, "then open the conflicted or flagged files in $VISUAL, $EDITOR or Git's editor, and show the status once it exits")
+		mergetool = fs.Bool("mergetool", false, "then launch git mergetool on the unmerged conflicts in the repair worktree, and show the status once it exits")
+		tool = fs.String("tool", "", "with --mergetool: use this merge tool (passed as git mergetool --tool=<name>)")
 		if cmd == "edit" {
 			foldIn = fs.String("fold-in", "", "apply this commit's change to the carry in its repair worktree, uncommitted; continue saves and verifies it")
 			dryRun = fs.Bool("dry-run", false, "with --fold-in: say whether the change applies cleanly, and change nothing")
@@ -233,10 +236,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		carry = pos[0]
 	}
 	switch {
+	case edit != nil && *edit && mergetool != nil && *mergetool:
+		return fail(stdout, stderr, cmd, *asJSON, errors.New("use either --edit or --mergetool, not both"))
+	case tool != nil && *tool != "" && (mergetool == nil || !*mergetool):
+		return fail(stdout, stderr, cmd, *asJSON, errors.New("--tool applies only with --mergetool"))
 	case edit != nil && *edit && *asJSON:
 		return fail(stdout, stderr, cmd, true, errors.New("--edit opens an interactive editor and cannot be combined with --json"))
+	case mergetool != nil && *mergetool && *asJSON:
+		return fail(stdout, stderr, cmd, true, errors.New("--mergetool opens an interactive merge tool and cannot be combined with --json"))
 	case edit != nil && *edit && dryRun != nil && *dryRun:
 		return fail(stdout, stderr, cmd, false, errors.New("--edit opens the repair worktree; --dry-run changes nothing, so there is nothing to edit"))
+	case mergetool != nil && *mergetool && dryRun != nil && *dryRun:
+		return fail(stdout, stderr, cmd, false, errors.New("--mergetool opens the repair worktree; --dry-run changes nothing, so there is nothing to merge"))
 	}
 	if cmd == "edit" && carry == "" {
 		fmt.Fprintln(stderr, "edit needs the carry to open, as in rebasebot edit <sha>")
@@ -342,6 +353,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	engine.ScopeActions(r)
 	if edit != nil && *edit {
 		return editRepair(dir, cmd, r, textOptions(dir, r, color), stdout, stderr)
+	}
+	if mergetool != nil && *mergetool {
+		return mergetoolRepair(dir, cmd, *tool, r, textOptions(dir, r, color), stdout, stderr)
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)

@@ -611,7 +611,11 @@ func (s *session) remove(rep *report.Repair) error {
 		if err != nil {
 			return err
 		}
-		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left %s in place because this command runs inside it. The session no longer needs it.", rep.Worktree))
+		where := rep.Worktree
+		if s.here == resolve(rep.Worktree) {
+			where = "this repair worktree (.)"
+		}
+		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left %s in place because this command runs inside it. The session no longer needs it.", where))
 		s.leave = append(s.leave, report.Action{Command: "cd " + quote(main) + " && git worktree remove --force " + quote(rep.Worktree),
 			Description: "leave the finished repair worktree and remove it"})
 		return nil
@@ -1258,6 +1262,10 @@ func doneActions(r *report.Report) []report.Action {
 	as := []report.Action{}
 	if r.Outcome == report.Ready {
 		as = append(as, publishActions(r)...)
+		if len(as) == 0 && r.Publication != nil && r.Publication.PR != "" && unpublished(r) == "" {
+			as = append(as, report.Action{Command: "rebasebot resume " + quote(r.Publication.PR),
+				Description: fmt.Sprintf("PR #%d is up to date and ready for review; resume it in another checkout", r.Publication.Number)})
+		}
 	}
 	if r.Outcome != report.Ready {
 		if a, ok := acceptAll(r, -1); ok {
