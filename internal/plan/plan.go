@@ -53,28 +53,9 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 		neg[i] = "^" + e
 	}
 
-	all, err := commits(g, append([]string{dest}, neg...))
+	fp, err := firstParent(g, dest, neg)
 	if err != nil {
 		return p, err
-	}
-	inRange := map[string]commit{}
-	for _, c := range all {
-		inRange[c.sha] = c
-	}
-	var fp []commit
-	for sha := dest; ; {
-		c, ok := inRange[sha]
-		if !ok {
-			break
-		}
-		fp = append(fp, c)
-		if len(c.parents) == 0 {
-			break
-		}
-		sha = c.parents[0]
-	}
-	for i, j := 0, len(fp)-1; i < j; i, j = i+1, j-1 {
-		fp[i], fp[j] = fp[j], fp[i]
 	}
 
 	landing := ""
@@ -123,6 +104,35 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 	}
 	p.Explain = append(p.Explain, "Order: first-parent order of dest, then topological order within each merge.")
 	return p, nil
+}
+
+// firstParent lists dest's first-parent chain within dest and neg, oldest
+// first.
+func firstParent(g git.Repo, dest string, neg []string) ([]commit, error) {
+	all, err := commits(g, append([]string{dest}, neg...))
+	if err != nil {
+		return nil, err
+	}
+	inRange := map[string]commit{}
+	for _, c := range all {
+		inRange[c.sha] = c
+	}
+	var fp []commit
+	for sha := dest; ; {
+		c, ok := inRange[sha]
+		if !ok {
+			break
+		}
+		fp = append(fp, c)
+		if len(c.parents) == 0 {
+			break
+		}
+		sha = c.parents[0]
+	}
+	for i, j := 0, len(fp)-1; i < j; i, j = i+1, j-1 {
+		fp[i], fp[j] = fp[j], fp[i]
+	}
+	return fp, nil
 }
 
 // expand turns one first-parent commit into carries. A merge contributes

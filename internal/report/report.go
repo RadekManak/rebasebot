@@ -99,6 +99,7 @@ type Plan struct {
 	DestTip      string   `json:"dest_tip"`
 	PreviousSync string   `json:"previous_sync,omitempty"`
 	LandingMerge string   `json:"landing_merge,omitempty"`
+	Bridge       string   `json:"bridge,omitempty"`
 	Carries      []Carry  `json:"carries"`
 	Reproduction Check    `json:"reproduction"`
 	Explain      []string `json:"explain,omitempty"`

@@ -292,11 +292,32 @@ func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
 }
 
 // buildPlan plans the carries and checks that replaying them onto the old
-// upstream reproduces the destination tree.
+// upstream reproduces the destination tree. When that plan does not, the
+// older bridge shape is tried, and used only if it reproduces exactly.
 func buildPlan(g git.Repo, r *report.Report) error {
 	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
 	if err != nil {
 		return err
+	}
+	if p.Reproduction, err = reproduce(g, p); err != nil {
+		return err
+	}
+	if p.Reproduction.Result == report.Fail {
+		bp, berr := plan.Bridge(g, r.Inputs.DestTip, r.Inputs.Onto)
+		if berr == nil {
+			if bp.Reproduction, err = reproduce(g, bp); err != nil {
+				return err
+			}
+		}
+		switch {
+		case berr != nil:
+			p.Explain = append(p.Explain, "No bridge plan either: "+berr.Error()+".")
+		case bp.Reproduction.Result == report.Fail:
+			p.Explain = append(p.Explain, fmt.Sprintf("A bridge plan through %s did not reproduce the destination either: %s.", short(bp.Bridge), bp.Reproduction.Evidence))
+		default:
+			bp.Explain = append([]string{"The usual plan did not reproduce the destination: " + p.Reproduction.Evidence + "."}, bp.Explain...)
+			p = bp
+		}
 	}
 	r.Plan = p
 	if r.Inputs.ForceRebase {
@@ -306,39 +327,45 @@ func buildPlan(g git.Repo, r *report.Report) error {
 			r.Plan.Explain = append(r.Plan.Explain, "The destination already contains onto; --force-rebase replays the carries anyway.")
 		}
 	}
+	return nil
+}
+
+// reproduce replays p's carries onto its old upstream and compares the
+// result with the destination tree.
+func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
+	ck := report.Check{Name: "plan-reproduces-dest", Result: report.Fail}
 	oldTree, err := g.Tree(p.SourceOld)
 	if err != nil {
-		return err
+		return ck, err
 	}
 	destTree, err := g.Tree(p.DestTip)
 	if err != nil {
-		return err
+		return ck, err
 	}
 	results, err := replay.Run(g, oldTree, p.Carries)
 	if err != nil {
-		return err
+		return ck, err
 	}
 	final := oldTree
 	for _, res := range results {
 		if res.Outcome == report.Pending {
-			r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Fail,
-				Evidence: fmt.Sprintf("carry %s conflicts when replayed onto the previous upstream in plan order", short(res.Carry.SHA))}
-			return nil
+			ck.Evidence = fmt.Sprintf("carry %s conflicts when replayed onto the previous upstream in plan order", short(res.Carry.SHA))
+			return ck, nil
 		}
 		final = res.FinalTree
 	}
 	paths, err := diffPaths(g, final, destTree)
 	if err != nil {
-		return err
+		return ck, err
 	}
 	if len(paths) > 0 {
-		r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Fail, Lines: limit(paths, 50),
-			Evidence: fmt.Sprintf("replaying the planned carries onto the previous upstream differs from the destination tree in %d paths", len(paths))}
-		return nil
+		ck.Lines = limit(paths, 50)
+		ck.Evidence = fmt.Sprintf("replaying the planned carries onto the previous upstream differs from the destination tree in %d paths", len(paths))
+		return ck, nil
 	}
-	r.Plan.Reproduction = report.Check{Name: "plan-reproduces-dest", Result: report.Pass,
-		Evidence: fmt.Sprintf("replaying the %d planned carries onto %s reproduces the destination tree", len(p.Carries), short(p.SourceOld))}
-	return nil
+	ck.Result = report.Pass
+	ck.Evidence = fmt.Sprintf("replaying the %d planned carries onto %s reproduces the destination tree", len(p.Carries), short(p.SourceOld))
+	return ck, nil
 }
 
 // run plans, replays, writes and verifies. syncMerge is set for replay --sync.
