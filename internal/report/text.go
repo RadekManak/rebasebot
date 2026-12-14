@@ -280,6 +280,15 @@ func writeRepair(w io.Writer, r *Report) {
 	for _, l := range r.Summary {
 		p("%s", l)
 	}
+	if (r.Command == "next" || r.Command == "edit") && r.Focus != nil && r.Focus.Outcome == Pending {
+		for _, c := range r.Focus.Checks {
+			if c.Name == "no-new-markers" && c.Result == Fail {
+				p("In each conflict, the first side is upstream plus earlier carries. The last side is this carry.")
+				p("Keep the changes you need and remove the markers.")
+				break
+			}
+		}
+	}
 	if len(r.NextActions) > 0 {
 		a := r.NextActions[0]
 		p("")

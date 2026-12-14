@@ -132,6 +132,11 @@ func TestGuidedRepairFromADirtyCheckout(t *testing.T) {
 	}
 	open, _ := f.json("status")
 	wt := open.Repair.Worktree
+	if !strings.Contains(text.stdout, "first side is upstream") || !strings.Contains(text.stdout, "last side is this carry") ||
+		f.git("-C", wt, "show", ":2:"+settings) != strings.TrimSpace(settingsUpstream) ||
+		f.git("-C", wt, "show", ":3:"+settings) != strings.TrimSpace(settingsCarry) {
+		t.Fatalf("the prompt must identify both sides of the actual conflict:\n%s", text.stdout)
+	}
 	if !strings.Contains(f.read(filepath.Join(wt, settings)), "<<<<<<<") || f.git("-C", wt, "ls-files", "-u") == "" {
 		t.Fatalf("worktree %s has no markers or unmerged entries", wt)
 	}
