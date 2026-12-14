@@ -220,14 +220,17 @@ func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {
 	}
 }
 
+// Every verify command in the policy is a check in the report, and one
+// that fails blocks readiness.
 func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
+	isolate(t)
 	r, _, _ := firstRun(t)
 	r.commit("add policy", map[string]string{".rebasebot.yaml": lines("verify:", "  - make test")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 3 || rep.Outcome != report.VerificationFailed {
 		t.Fatalf("exit %d outcome %s", code, rep.Outcome)
 	}
-	if p := checksNamed(rep.FinalChecks, "repository-policy"); len(p) != 1 || p[0].Result != report.Fail {
+	if cs := repoChecks(rep); len(cs) != 1 || cs[0].Command != "make test" || cs[0].Result != report.Fail || cs[0].Kind != "failed" {
 		t.Fatalf("final checks %+v", rep.FinalChecks)
 	}
 }

@@ -39,6 +39,12 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 		return nil, err
 	}
 	g.AttrSource = r.Inputs.DestTip
+	if write {
+		if err := checkSavedPolicy(g, r); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
 	r.Command = cmd
 	r.Summary, r.Focus = nil, nil
 	return &session{g: g, r: r, unlock: unlock}, nil

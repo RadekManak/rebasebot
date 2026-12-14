@@ -20,9 +20,6 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/verify"
 )
 
-// PolicyFile is the repository policy this build cannot apply yet.
-const PolicyFile = ".rebasebot.yaml"
-
 // Plan plans a replay of HEAD's carries onto onto.
 func Plan(dir, onto string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
@@ -102,12 +99,20 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.Comparison = &report.Comparison{SyncMerge: m, LandedTip: tip}
 	if err := run(g, r, m, nil, ""); err != nil {
 		return nil, err
 	}
+	return r, save(g, r)
+}
+
+// compareLanded updates the historical comparison after each replay,
+// including replays caused by a local repair or drop.
+func compareLanded(g git.Repo, r *report.Report) error {
+	m, tip := r.Comparison.SyncMerge, r.Comparison.LandedTip
 	landed, err := landedCommits(g, m, tip)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cmp := &report.Comparison{SyncMerge: m, LandedTip: tip, UnmatchedOriginal: []string{}, UnmatchedLanded: []report.Result{}}
 	pairs, rest := pair(r.Plan.Carries, landed)
@@ -123,7 +128,7 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 		}
 		paths, err := diffPaths(g, mine, l.tree)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		r.Results[i].Landed = &report.Landed{SHA: l.sha, TreeEqual: len(paths) == 0, DifferingPaths: limit(paths, 20)}
 		cmp.Matched++
@@ -137,8 +142,7 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 	}
 	r.Comparison = cmp
-	r.Decide()
-	return r, save(g, r)
+	return nil
 }
 
 // Audit checks the carries that landed after a historical sync merge
@@ -234,7 +238,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	if r.FinalTree, err = g.Tree(tip); err != nil {
 		return nil, err
 	}
-	if r.FinalChecks, err = finalChecks(g, v, r); err != nil {
+	if r.FinalChecks, err = finalChecks(g, v, r, historical); err != nil {
 		return nil, err
 	}
 	r.Decide()
@@ -290,7 +294,7 @@ func upToDate(g git.Repo, r *report.Report, force bool) (bool, error) {
 }
 
 func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
-	in := report.Inputs{DestTip: dest, Onto: onto, MergeOptions: replay.MergeOptions, Policy: "none"}
+	in := report.Inputs{DestTip: dest, Onto: onto, MergeOptions: replay.MergeOptions}
 	ident, err := g.Out("var", "GIT_COMMITTER_IDENT")
 	if err != nil {
 		return in, fmt.Errorf("no committer identity; set user.name and user.email: %w", err)
@@ -310,10 +314,8 @@ func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
 	if in.GitVersion, err = g.Out("version"); err != nil {
 		return in, err
 	}
-	if _, err := g.Run(nil, []string{"cat-file", "-e", dest + ":" + PolicyFile}, 128, 1); err == nil {
-		in.Policy = "unapplied: " + PolicyFile + " at the destination tip"
-	}
-	return in, nil
+	in.Policy, err = loadPolicy(g, dest)
+	return in, err
 }
 
 // buildPlan plans the carries and checks that replaying them onto the old
@@ -480,6 +482,11 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if r.FinalTree, err = g.Tree(head); err != nil {
 		return err
 	}
+	if r.Comparison != nil {
+		if err := compareLanded(g, r); err != nil {
+			return err
+		}
+	}
 	if err := verifyAll(g, r, prev); err != nil {
 		return err
 	}
@@ -561,14 +568,21 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 				Evidence: "this carry touches paths left unresolved by " + shorts(res.BlockedBy) + "; verify it again after they are resolved"})
 		}
 	}
-	if r.FinalChecks, err = finalChecks(g, v, r); err != nil {
+	mode := execute
+	switch {
+	case r.Comparison != nil:
+		mode = historical
+	case r.Command == "replay":
+		mode = deferred
+	}
+	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
 	applyAcceptances(r)
 	return nil
 }
 
-func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Check, error) {
+func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
 	oldTree, err := g.Tree(r.Plan.SourceOld)
 	if err != nil {
 		return nil, err
@@ -586,13 +600,8 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Che
 		return nil, err
 	}
 	checks = append(checks, dropped...)
-	if r.Inputs.Policy != "none" {
-		checks = append(checks, report.Check{Name: "repository-policy", Result: report.Fail, Path: PolicyFile,
-			Evidence: PolicyFile + " exists at the destination tip, and this build cannot apply repository policy; none of its requirements ran"})
-	} else {
-		checks = append(checks, report.Check{Name: "repository-checks", Result: report.Note, Evidence: "no repository checks are configured"})
-	}
-	return checks, nil
+	repo, err := repositoryChecks(g, r, mode)
+	return append(checks, repo...), err
 }
 
 // Verify reruns the checks for a saved session from its commits.
@@ -624,6 +633,9 @@ func Verify(dir, stateDir string) (*report.Report, error) {
 	}
 	g.AttrSource = r.Inputs.DestTip
 	if r.FinalTree, err = g.Tree(r.Head); err != nil {
+		return nil, err
+	}
+	if err := checkSavedPolicy(g, r); err != nil {
 		return nil, err
 	}
 	r.Outcome, r.Reason = "", ""

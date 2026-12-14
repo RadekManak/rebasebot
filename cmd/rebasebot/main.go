@@ -17,7 +17,9 @@ import (
 )
 
 const usage = `rebasebot keeps a fork equal to upstream plus its carries.
-This build works offline on a local repository. It never pushes.
+This build works on a local repository. It never pushes.
+Use trusted inputs. Sync, repair and verify can run the destination's
+verify commands with your permissions in a temporary checkout.
 
 Run a sync
   sync      replay the current branch's carries onto upstream and verify (--no-publish)
@@ -235,6 +237,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(stdout, stderr, cmd, false, err)
 		}
 	} else {
+		// JSON returns the saved record verbatim. The terminal report
+		// always shows the whole session, even after a focused edit.
+		if cmd == "report" {
+			r.Command = cmd
+		}
 		report.WriteText(stdout, r, explain != nil && *explain)
 	}
 	if !codes {

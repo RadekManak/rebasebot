@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
 // Version is the JSON schema version.
@@ -71,6 +73,8 @@ type Check struct {
 	Lines    []string `json:"lines,omitempty"`
 	// Kind refines the name, such as lost or resurrected for upstream-preserved.
 	Kind string `json:"kind,omitempty"`
+	// Command names the repository check that ran or was skipped.
+	Command string `json:"command,omitempty"`
 	// ID names a flag or failure by its exact evidence, carry, parent
 	// tree and result tree, so any change gives it a new ID.
 	ID string `json:"id,omitempty"`
@@ -253,14 +257,14 @@ type Committer struct {
 
 // Inputs are everything that determines the result.
 type Inputs struct {
-	DestTip      string    `json:"dest_tip"`
-	Onto         string    `json:"onto"`
-	OntoArg      string    `json:"onto_arg,omitempty"`
-	Committer    Committer `json:"committer"`
-	MergeOptions []string  `json:"merge_options"`
-	GitVersion   string    `json:"git_version"`
-	Policy       string    `json:"policy"`
-	ForceRebase  bool      `json:"force_rebase,omitempty"`
+	DestTip      string        `json:"dest_tip"`
+	Onto         string        `json:"onto"`
+	OntoArg      string        `json:"onto_arg,omitempty"`
+	Committer    Committer     `json:"committer"`
+	MergeOptions []string      `json:"merge_options"`
+	GitVersion   string        `json:"git_version"`
+	Policy       policy.Policy `json:"policy"`
+	ForceRebase  bool          `json:"force_rebase,omitempty"`
 	// ExcludeCommits are carries the sync command omitted before replay.
 	ExcludeCommits []string `json:"exclude_commits,omitempty"`
 }

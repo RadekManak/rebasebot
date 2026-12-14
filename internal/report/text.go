@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -68,11 +69,7 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 	p("")
 	p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
 	if r.Command != "plan" && r.Command != "audit" {
-		if r.Inputs.Policy == "none" {
-			p("No repository checks configured. Nothing pushed.")
-		} else {
-			p("%s was not applied. Nothing pushed.", "Repository policy")
-		}
+		p("%s Nothing pushed.", repositoryLine(r))
 	}
 	if r.Session != nil && r.Head != "" {
 		p("Saved locally in %s. Head %s is at %s.", r.Session.Dir, short(r.Head), r.Session.Ref)
@@ -163,11 +160,14 @@ func writeChecks(w io.Writer, cs []Check) {
 		if c.Kind != "" {
 			kind += " (" + c.Kind + ")"
 		}
+		if c.Command != "" {
+			loc = strconv.Quote(c.Command)
+		}
 		if loc != "" {
 			loc = " " + loc
 		}
 		label := string(c.Result)
-		if c.ID != "" {
+		if c.Result == Flag && c.ID != "" {
 			label += " " + c.ID
 		}
 		if c.Accepted != nil {
@@ -177,6 +177,15 @@ func writeChecks(w io.Writer, cs []Check) {
 		if a := c.Accepted; a != nil {
 			fmt.Fprintf(w, "    accepted by %s <%s> (%s, decision %s): %s\n", a.Actor.Name, a.Actor.Email, a.Actor.Kind, a.Decision, a.Reason)
 		}
+		if c.Command != "" {
+			if len(c.Lines) > 5 {
+				fmt.Fprintf(w, "    | ... %d earlier lines\n", len(c.Lines)-5)
+			}
+			for _, l := range c.Lines[max(0, len(c.Lines)-5):] {
+				fmt.Fprintf(w, "    | %s\n", l)
+			}
+			continue
+		}
 		for _, l := range limit(c.Lines, 3) {
 			fmt.Fprintf(w, "    | %s\n", strings.TrimSpace(l))
 		}
@@ -184,6 +193,39 @@ func writeChecks(w io.Writer, cs []Check) {
 			fmt.Fprintf(w, "    | ... %d more\n", len(c.Lines)-3)
 		}
 	}
+}
+
+// repositoryLine summarizes the policy's verify commands.
+func repositoryLine(r *Report) string {
+	want := len(r.Inputs.Policy.Verify)
+	if want == 0 {
+		return "No repository checks configured."
+	}
+	passed, failed, skipped := 0, 0, 0
+	for _, c := range r.FinalChecks {
+		switch {
+		case c.Name != "repository-check":
+		case c.Result == Pass:
+			passed++
+		case c.Kind == "not-run" || c.Kind == "blocked":
+			skipped++
+		default:
+			failed++
+		}
+	}
+	if passed+failed+skipped == 0 {
+		return capitalize(plural(want, "repository check", "repository checks")) + " did not run."
+	}
+	var parts []string
+	for _, n := range []struct {
+		n    int
+		what string
+	}{{passed, "passed"}, {failed, "failed"}, {skipped, "not run"}} {
+		if n.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n.n, n.what))
+		}
+	}
+	return "Repository checks: " + strings.Join(parts, ", ") + "."
 }
 
 func counts(c map[CarryOutcome]int) string {
@@ -256,7 +298,10 @@ func writeRepair(w io.Writer, r *Report) {
 		if r.Outcome != "" {
 			p("")
 			p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
-			if r.Command != "status" && (Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail) {
+			if len(r.Inputs.Policy.Verify) > 0 {
+				p("%s", repositoryLine(r))
+			}
+			if Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail {
 				p("Final tree %s", short(r.FinalTree))
 				writeChecks(w, r.FinalChecks)
 			}
