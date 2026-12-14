@@ -20,8 +20,11 @@ type Publication struct {
 	// Branch is the PR's head branch, and Base the branch it targets.
 	Branch string `json:"branch"`
 	Base   string `json:"base"`
-	// Repo is the head repository the forge names.
+	// Repo is the head repository the forge names, and BaseRepo the
+	// repository the PR targets when the forge names it apart, as
+	// GitHub does for a fork.
 	Repo     string `json:"repo,omitempty"`
+	BaseRepo string `json:"base_repo,omitempty"`
 	ForgeDir string `json:"forge_dir,omitempty"`
 	PR       string `json:"pr,omitempty"`
 	Number   int    `json:"number,omitempty"`

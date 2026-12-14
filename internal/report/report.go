@@ -23,6 +23,9 @@ const (
 	NeedsResolver      Outcome = "needs-resolver"
 	VerificationFailed Outcome = "verification-failed"
 	Error              Outcome = "error"
+	// Paused is sync meeting an open PR with a pause label: nothing
+	// was published.
+	Paused Outcome = "paused"
 )
 
 // ExitCode maps an outcome to the CLI exit code when exit codes are on.

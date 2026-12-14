@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
+	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -25,6 +26,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
 	forgeDir := fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
+	appID, appKey := githubAppFlags(fs)
 	var to, base, shape, stateDir, onto *string
 	var dryRun *bool
 	switch cmd {
@@ -66,7 +68,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	}
 	if len(pos) != want {
 		if want == 1 {
-			fmt.Fprintln(stderr, "resume needs the PR URL, as in rebasebot resume local:///srv/fork.git/pull/1")
+			fmt.Fprintln(stderr, "resume needs the PR URL, as in rebasebot resume https://github.com/org/repo/pull/123")
 		} else {
 			fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
 		}
@@ -78,10 +80,11 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
 	var r *report.Report
+	creds := github.Credentials{AppID: *appID, AppKey: *appKey}
 	if cmd == "resume" {
-		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, ForgeDir: *forgeDir})
+		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, ForgeDir: *forgeDir, GitHub: creds})
 	} else {
-		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push"})
+		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push", GitHub: creds})
 	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
@@ -97,4 +100,13 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	}
 	report.WriteTextWith(stdout, r, textOptions(dir, r, color))
 	return 0
+}
+
+// githubAppFlags adds the GitHub App flags. Their defaults stay empty in
+// help, so a key in the environment is never printed; the forge reads
+// REBASEBOT_GITHUB_APP_ID and REBASEBOT_GITHUB_APP_KEY itself.
+func githubAppFlags(fs *flag.FlagSet) (id, key *string) {
+	id = fs.String("github-app-id", "", "GitHub App ID to publish as, with --github-app-key (default: REBASEBOT_GITHUB_APP_ID)")
+	key = fs.String("github-app-key", "", "the GitHub App's private key: a PEM file path or the PEM itself (default: REBASEBOT_GITHUB_APP_KEY)")
+	return id, key
 }

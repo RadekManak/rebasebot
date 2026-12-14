@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/forge/local"
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -19,6 +20,8 @@ type ResumeOptions struct {
 	// Onto moves the PR onto a newer upstream and rechecks its decisions.
 	Onto     string
 	ForgeDir string
+	// GitHub names a GitHub App; without one a token is used.
+	GitHub github.Credentials
 }
 
 // maxUnmappedDiff bounds the diff resume shows for each unmapped commit.
@@ -39,15 +42,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	defer unlock()
-	repo, _, err := local.ParseURL(url)
-	if err != nil {
-		return nil, err
-	}
-	f, err := local.Open(repo, o.ForgeDir)
-	if err != nil {
-		return nil, err
-	}
-	pr, err := f.Get(url)
+	pr, ep, baseRepo, err := openPR(g, url, o)
 	if err != nil {
 		return nil, err
 	}
@@ -61,12 +56,9 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	if rec == nil {
 		return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to resume", pr.Number)
 	}
-	remote, err := remoteFor(g, pr.HeadRepo)
-	if err != nil {
-		return nil, err
-	}
+	remote := ep.remote
 	branch, base := pr.HeadBranch, pr.BaseBranch
-	refs, err := lsRemote(g, remote, branchRef(branch), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
+	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +69,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	if recSHA == "" {
 		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of PR #%d cannot be identified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, pr.Number)
 	}
-	m, err := readManifest(g, remote, recordRef(branch), recSHA)
+	m, err := readManifest(g, ep.env, remote, recordRef(branch), recSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +98,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	if refs[notesRef(base)] != "" {
 		specs = append(specs, "+"+notesRef(base)+":"+notesRef(base))
 	}
-	if _, err := g.Run(nil, append([]string{"fetch", "-q", "--no-tags", "--", remote}, specs...)); err != nil {
+	if _, err := g.RunEnv(ep.env, nil, append([]string{"fetch", "-q", "--no-tags", "--", remote}, specs...)); err != nil {
 		return nil, fmt.Errorf("cannot fetch the published session of PR #%d from %s: %w", pr.Number, remote, err)
 	}
 	r := m.Session
@@ -140,7 +132,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		}
 	}
 	r.Command = "resume"
-	r.Publication = &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: repo, ForgeDir: o.ForgeDir, PR: pr.URL, Number: pr.Number,
+	r.Publication = &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: ep.repo, BaseRepo: baseRepo, ForgeDir: o.ForgeDir, PR: pr.URL, Number: pr.Number,
 		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, Content: contentOf(g, recSHA), ExpectedHead: observed, Shape: m.Shape}
 	r.Published = true
 	g.AttrSource = r.Inputs.DestTip

@@ -28,11 +28,6 @@ func (r Repo) FullName() string { return r.Owner + "/" + r.Name }
 // CloneURL is the repository's HTTPS URL.
 func (r Repo) CloneURL() string { return "https://" + r.Host + "/" + r.FullName() + ".git" }
 
-// PRURL is the web URL of PR n.
-func (r Repo) PRURL(n int) string {
-	return "https://" + r.Host + "/" + r.FullName() + "/pull/" + strconv.Itoa(n)
-}
-
 // Same reports whether r and o name one repository. GitHub compares
 // owners and names without case.
 func (r Repo) Same(o Repo) bool {

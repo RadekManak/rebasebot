@@ -1,6 +1,7 @@
 // Command rebasebot keeps a downstream fork equal to upstream plus its
 // carries. It plans, replays and verifies a sync locally, audits past
-// syncs, and publishes to a local bare repository and its local forge.
+// syncs, and publishes to GitHub or to a local bare repository and its
+// local forge.
 package main
 
 import (
@@ -13,11 +14,12 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
+	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 const usage = `rebasebot keeps a fork equal to upstream plus its carries.
-This build publishes only to a local bare repository and its local forge.
+It publishes to GitHub or to a local bare repository and its local forge.
 Use trusted inputs. Sync, repair and verify can run the destination's
 verify, regenerate and refresh commands with your permissions in a
 temporary checkout.
@@ -25,6 +27,7 @@ temporary checkout.
 Run a sync
   sync      replay the current branch's carries onto upstream and verify, then
             publish with --to <remote>/<branch> or keep it local with --no-publish
+            (an open PR with a pr.pause-labels label stays as it is; --ignore-pause)
 
 Repair it, one carry at a time
   status    show saved progress, local edits and the next safe command (--all lists sessions)
@@ -55,13 +58,20 @@ Inspect
   push      push the branch, session refs and review notes without the PR
             (--shape linear omits the synthetic merge)
 
+GitHub credentials come only from the job, never from the repository:
+GITHUB_TOKEN or GH_TOKEN, a GitHub App (--github-app-id and --github-app-key,
+or REBASEBOT_GITHUB_APP_ID and REBASEBOT_GITHUB_APP_KEY), or gh auth login.
+They reach git only through the environment of each fetch and push, and
+repository commands never see them. GitHub Enterprise hosts other than
+*.ghe.com need GH_HOST; REBASEBOT_GITHUB_API_URL overrides the API URL.
+
 Every command accepts --json for one versioned report object on stdout.
 Repair commands accept --state-dir when several sessions exist. Repair
 worktrees live under .rebasebot/wt/ in the main checkout, which stays
 unchanged. Nothing leaves the checkout until sync --to, publish or push.
 
 Exit codes
-  0  ready or up to date
+  0  ready, up to date, or paused by a pause label
   1  the command could not run
   2  a carry needs a resolver
   3  a check needs review
@@ -75,7 +85,7 @@ Examples
   rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main
   rebasebot sync --onto refs/remotes/upstream/main --no-publish
   rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main
-  rebasebot resume local:///srv/fork.git/pull/1
+  rebasebot resume https://github.com/org/repo/pull/123
   rebasebot status --all
   rebasebot next
   rebasebot next --edit
@@ -94,7 +104,7 @@ rebasebot help --all shows them for every command.
 `
 
 var examples = map[string]string{
-	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run",
+	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
 	"plan":     "  rebasebot plan --onto upstream/main --explain",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
@@ -110,7 +120,7 @@ var examples = map[string]string{
 	"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
 	"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	"publish":  "  rebasebot publish --dry-run\n  rebasebot publish\n  rebasebot publish --to origin/rebase-main --json",
-	"resume":   "  rebasebot resume local:///srv/fork.git/pull/1\n  rebasebot resume local:///srv/fork.git/pull/1 --onto refs/remotes/upstream/main --json",
+	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume local:///srv/fork.git/pull/1",
 	"push":     "  rebasebot push --to origin/rebase-main --dry-run\n  rebasebot push --to origin/rebase-main --shape linear",
 }
 
@@ -137,8 +147,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
-	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo *bool
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey *string
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo, ignorePause *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
 	if !ok {
@@ -158,6 +168,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		base = fs.String("base", "", "with --to: the branch the PR targets (default: the local branch at the destination)")
 		forgeDir = fs.String("forge-dir", "", "with --to: the local forge's directory (default: rebasebot-forge inside the bare repository)")
 		dryRun = fs.Bool("dry-run", false, "with --to: show what would be published; save no session and touch no remote, forge or ref")
+		ignorePause = fs.Bool("ignore-pause", false, "with --to: update an open PR even when it carries one of the policy's pr.pause-labels")
+		appID, appKey = githubAppFlags(fs)
 		exitCode = fs.Bool("exit-code", false, "exit 2 when a resolver is needed and 3 when verification fails")
 		force = fs.Bool("force-rebase", false, "replay even when the destination already contains --onto")
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this sync, by SHA or prefix (repeat or separate with commas; needs --reason)")
@@ -304,10 +316,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(stdout, stderr, cmd, *asJSON, errors.New("use either --to to publish or --no-publish to keep the result local, not both"))
 		case *noPublish && *dryRun:
 			return fail(stdout, stderr, cmd, *asJSON, errors.New("--dry-run previews publication with --to; --no-publish already publishes nothing"))
-		case *to == "" && (*base != "" || *forgeDir != "" || *dryRun):
-			return fail(stdout, stderr, cmd, *asJSON, errors.New("--base, --forge-dir and --dry-run apply only with --to <remote>/<branch>"))
+		case *noPublish && *ignorePause:
+			return fail(stdout, stderr, cmd, *asJSON, errors.New("--ignore-pause lets --to update a paused PR; --no-publish already publishes nothing"))
+		case *to == "" && (*base != "" || *forgeDir != "" || *dryRun || *ignorePause || *appID != "" || *appKey != ""):
+			return fail(stdout, stderr, cmd, *asJSON, errors.New("--base, --forge-dir, --dry-run, --ignore-pause, --github-app-id and --github-app-key apply only with --to <remote>/<branch>"))
 		case *to != "":
-			o.Publish = &engine.PublishOptions{To: *to, Base: *base, ForgeDir: *forgeDir, DryRun: *dryRun}
+			o.Publish = &engine.PublishOptions{To: *to, Base: *base, ForgeDir: *forgeDir, DryRun: *dryRun, IgnorePause: *ignorePause,
+				GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}}
 		case !*noPublish:
 			return fail(stdout, stderr, cmd, *asJSON, errors.New("say where to publish with --to <remote>/<branch>, or keep the result local with --no-publish"))
 		}

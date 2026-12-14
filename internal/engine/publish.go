@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
-	"github.com/openshift-eng/rebasebot/internal/forge/local"
+	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -30,6 +31,10 @@ type PublishOptions struct {
 	// PushOnly pushes the branch, session refs and notes and leaves the
 	// PR alone.
 	PushOnly bool
+	// IgnorePause lets sync --to update a PR that carries a pause label.
+	IgnorePause bool
+	// GitHub names a GitHub App; without one a token is used.
+	GitHub github.Credentials
 }
 
 // manifestVersion is the version of the published session format.
@@ -153,44 +158,14 @@ func destBranch(g git.Repo, dest string) (string, error) {
 	return "", fmt.Errorf("cannot tell which branch the PR targets: %d local branches point at the destination %s; pass --base <branch>", len(bs), short(dest))
 }
 
-// remoteURL is the URL behind a remote name, or the argument itself when
-// it is a URL or path.
-func remoteURL(g git.Repo, remote string) (string, error) {
-	if u, err := g.Out("remote", "get-url", remote); err == nil {
-		return u, nil
-	}
-	if strings.Contains(remote, "/") || strings.Contains(remote, ":") {
-		return remote, nil
-	}
-	return "", fmt.Errorf("no Git remote named %q; add it with git remote add %s <url>", remote, quote(remote))
-}
-
-// localRepo is the bare repository behind remote. This build publishes
-// only to the local forge.
-func localRepo(g git.Repo, remote string) (string, error) {
-	u, err := remoteURL(g, remote)
-	if err != nil {
-		return "", err
-	}
-	top, err := g.Out("rev-parse", "--show-toplevel")
-	if err != nil {
-		top = g.Dir
-	}
-	repo, ok := local.RepoPath(u, top)
-	if !ok {
-		return "", fmt.Errorf("remote %s is %s; this build publishes only to a local bare repository (a path or file:// URL), whose PRs live in the local forge", remote, u)
-	}
-	return repo, nil
-}
-
 // lsRemote lists the remote's refs that publication reads.
-func lsRemote(g git.Repo, remote string, patterns ...string) (map[string]string, error) {
-	out, err := g.Lines(append([]string{"ls-remote", "--", remote}, patterns...)...)
+func lsRemote(g git.Repo, env []string, remote string, patterns ...string) (map[string]string, error) {
+	out, err := g.RunEnv(env, nil, append([]string{"ls-remote", "--", remote}, patterns...))
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the refs of %s: %w", remote, err)
 	}
 	refs := map[string]string{}
-	for _, l := range out {
+	for _, l := range strings.Split(string(out), "\n") {
 		sha, ref, ok := strings.Cut(l, "\t")
 		if ok {
 			refs[ref] = sha
@@ -206,9 +181,9 @@ func syncPrefix(id string) string { return "refs/rebasebot/sync/" + id + "/" }
 
 // readManifest fetches the manifest commit sha that ref names on remote,
 // when it is not here yet, and decodes it.
-func readManifest(g git.Repo, remote, ref, sha string) (*manifest, error) {
+func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest, error) {
 	if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
-		if _, err := g.Run(nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", remote, ref}); err != nil {
+		if _, err := g.RunEnv(env, nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", remote, ref}); err != nil {
 			return nil, fmt.Errorf("cannot fetch the session manifest %s from %s: %w", short(sha), remote, err)
 		}
 	}
@@ -649,17 +624,21 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if err != nil {
 		return err
 	}
-	repo, err := localRepo(g, pub.Remote)
+	ep, err := resolveRemote(g, pub.Remote, o.GitHub)
 	if err != nil {
 		return err
 	}
+	repo := ep.repo
 	pub.Repo = repo
+	if ep.gh != nil && !o.PushOnly && pub.BaseRepo == "" {
+		pub.BaseRepo = baseRepo(g, ep, pub.Base, r.Inputs.DestTip)
+	}
 	if !o.PushOnly && pub.Branch == pub.Base {
 		return &AmbiguousError{Msg: fmt.Sprintf("the PR would merge %s into itself; publish to a branch of its own; nothing pushed", pub.Branch),
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
 	}
 	id := r.Session.ID
-	refs, err := lsRemote(g, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*")
+	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*")
 	if err != nil {
 		return err
 	}
@@ -670,11 +649,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	var f forge.Forge
 	var look forge.Lookup
 	if !o.PushOnly {
-		lf, err := local.Open(repo, pub.ForgeDir)
-		if err != nil {
+		if f, err = ep.open(pub.BaseRepo, pub.ForgeDir, o.GitHub); err != nil {
 			return err
 		}
-		f = lf
 		if look, err = forge.Find(f, repo, pub.Branch); err != nil {
 			return err
 		}
@@ -685,8 +662,17 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return err
 		}
 	}
+	if stage1 && look.Open != nil && !o.IgnorePause {
+		if i := slices.IndexFunc(look.Open.Labels, func(l string) bool { return slices.Contains(r.Inputs.Policy.PauseLabels(), l) }); i >= 0 {
+			return paused(r, pub, look.Open, look.Open.Labels[i])
+		}
+	}
 	if stage1 && look.Open != nil && (rec == nil || rec.HasResolverWork || observed != rec.PublishedHead) {
 		return leaveAlone(r, pub, look.Open, rec)
+	}
+	if stage1 && look.Open != nil && !r.Inputs.Policy.RebuildWhenDestMoves() &&
+		rec.Onto == r.Inputs.Onto && r.RefreshCommit == "" && rec.DestTip != r.Inputs.DestTip {
+		return waitForUpstream(r, pub, look.Open, rec)
 	}
 	if look.Open != nil && rec == nil {
 		return &AmbiguousError{Msg: fmt.Sprintf("PR #%d (%s) from %s was not opened by rebasebot; rebasebot does not take it over; nothing pushed", look.Open.Number, look.Open.URL, pub.Branch),
@@ -719,7 +705,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	prev := 0
 	var remoteContent, remoteSync, remoteHead string
 	if observedRecord != "" {
-		old, err := readManifest(g, pub.Remote, recordRef(pub.Branch), observedRecord)
+		old, err := readManifest(g, ep.env, pub.Remote, recordRef(pub.Branch), observedRecord)
 		if err != nil {
 			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
 		}
@@ -783,7 +769,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			}
 		}
 		if observedNotes != "" {
-			if _, err := g.Run(nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", pub.Remote, notesRef(pub.Base)}); err != nil {
+			if _, err := g.RunEnv(ep.env, nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", pub.Remote, notesRef(pub.Base)}); err != nil {
 				return err
 			}
 		}
@@ -805,7 +791,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			// Immutable inputs and the manifest first, so the branch never
 			// names a session a fresh checkout cannot fetch.
 			if len(immutable) > 0 {
-				if _, err := g.Run(nil, append([]string{"push", "--porcelain", "--", pub.Remote}, immutable...)); err != nil {
+				if _, err := g.RunEnv(ep.env, nil, append([]string{"push", "--porcelain", "--", pub.Remote}, immutable...)); err != nil {
 					return fmt.Errorf("pushing the session inputs to %s failed; nothing on the branch changed; rerun the same command: %w", pub.Remote, err)
 				}
 			}
@@ -815,7 +801,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 				args = append(args, "--force-with-lease="+u.Ref+":"+u.Old)
 				specs = append(specs, u.New+":"+u.Ref)
 			}
-			out, err := g.Run(nil, append(append(args, "--", pub.Remote), specs...), 1)
+			out, err := g.RunEnv(ep.env, nil, append(append(args, "--", pub.Remote), specs...), 1)
 			if err != nil {
 				if bytes.Contains(out, []byte("stale info")) || strings.Contains(err.Error(), "stale info") {
 					return staleError(pub, "", expected)
@@ -837,7 +823,11 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		publishSummary(r, pub, res)
 		return nil
 	}
-	ch, err := forge.Apply(f, look, desiredPR(r, pub, repo, head, res.Revision), o.DryRun)
+	d, err := desiredPR(r, pub, repo, head, res.Revision)
+	if err != nil {
+		return err
+	}
+	ch, err := forge.Apply(f, look, d, o.DryRun)
 	if err != nil {
 		return fmt.Errorf("the branch is pushed, but updating the PR failed; rerun rebasebot publish to reconcile it: %w", err)
 	}
@@ -870,6 +860,45 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		}
 	}
 	publishSummary(r, pub, res)
+	if mc, ok := f.(forge.MergeCommits); ok && pub.Shape == report.ShapeSynthetic && r.SyncMerge != "" {
+		if allowed, err := mc.AllowsMergeCommits(); err == nil && !allowed {
+			r.Summary = append(r.Summary, fmt.Sprintf("Warning: %s does not allow merge commits. Land this PR with a merge commit; a squash or rebase rewrites the carries' commits, which the review notes and the next sync key on.", pub.BaseRepo))
+		}
+	}
+	return nil
+}
+
+// paused is stage 1 meeting an open PR that carries a pause label. It
+// changes nothing.
+func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label string) error {
+	res := r.Publish
+	res.Action = "paused"
+	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	r.Outcome = report.Paused
+	r.Reason = fmt.Sprintf("PR #%d carries the pause label %s", pr.Number, label)
+	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so sync left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
+	onto := r.Inputs.OntoArg
+	if onto == "" {
+		onto = r.Inputs.Onto
+	}
+	r.NextActions = []report.Action{
+		{Command: "rebasebot resume " + quote(pr.URL), Description: "work on the paused PR; resume and publish ignore pause labels"},
+		{Command: "rebasebot sync --onto " + quote(onto) + " --to " + quote(pub.Remote+"/"+pub.Branch) + " --ignore-pause", Description: "or update the PR anyway with this sync"},
+	}
+	return nil
+}
+
+// waitForUpstream is stage 1 meeting an open PR with no resolver work
+// when only the destination moved and the policy sets
+// rebuild-when-dest-moves: false. A push would reset its approvals, so
+// it waits for upstream or refresh changes.
+func waitForUpstream(r *report.Report, pub *report.Publication, pr *forge.PR, rec *forge.Record) error {
+	res := r.Publish
+	res.Action = "left-alone"
+	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	r.Summary = append(r.Summary, fmt.Sprintf("Only the destination moved, from %s to %s, since PR #%d (%s) was published. pr.rebuild-when-dest-moves is false, so the PR waits for upstream or refresh changes. Nothing pushed.",
+		short(rec.DestTip), short(r.Inputs.DestTip), pr.Number, pr.URL))
+	r.NextActions = []report.Action{{Command: "rebasebot publish", Description: "rebuild the PR on the new destination now"}}
 	return nil
 }
 
@@ -955,16 +984,47 @@ func prName(s *report.PRState) string {
 	return "(new)"
 }
 
-// desiredPR is what the PR should show for this publication.
-func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int) forge.Desired {
+// desiredPR is what the PR should show for this publication. The
+// policy's pr: section sets its title and how a PR that needs a
+// resolver is marked; a ready PR loses the tool's labels.
+func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int) (forge.Desired, error) {
+	pol := r.Inputs.Policy
 	title := fmt.Sprintf("Sync upstream %s into %s", short(r.Inputs.Onto), pub.Base)
 	if r.SyncMerge == "" && r.RefreshCommit != "" {
 		title = fmt.Sprintf("Refresh %s", pub.Base)
 	}
+	if t, ok, err := pol.PRTitle(titleData(r, pub)); ok {
+		if err != nil {
+			return forge.Desired{}, fmt.Errorf("%s pr.title: %w", policy.File, err)
+		}
+		title = t
+	}
+	ready := r.Outcome == report.Ready && len(openUnmapped(r)) == 0
+	var labels []string
+	if !ready {
+		labels = slices.Clone(pol.ResolverLabels())
+	}
 	return forge.Desired{HeadRepo: repo, HeadBranch: pub.Branch, BaseBranch: pub.Base, Title: title,
-		Text: func(url string) string { return prText(r, url) }, Draft: r.Outcome != report.Ready || len(openUnmapped(r)) > 0,
+		Text: func(url string) string { return prText(r, url) }, Draft: !ready && pol.ResolverDraft(), Labels: labels,
 		Record: forge.Record{SyncID: r.Session.ID, Revision: rev, PublishedHead: head, DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto,
-			InputsHash: r.Session.ID, HasResolverWork: resolverWork(r)}}
+			InputsHash: r.Session.ID, HasResolverWork: resolverWork(r)}}, nil
+}
+
+// titleData is what pr.title can name. Onto.Ref is the ref --onto
+// named, without refs/heads/, refs/tags/ or refs/remotes/, or the short
+// commit when --onto was a commit ID.
+func titleData(r *report.Report, pub *report.Publication) policy.PRTitleData {
+	ref := r.Inputs.OntoArg
+	for _, p := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
+		ref = strings.TrimPrefix(ref, p)
+	}
+	if ref == "" || len(ref) >= 4 && strings.HasPrefix(r.Inputs.Onto, strings.ToLower(ref)) && strings.Trim(strings.ToLower(ref), "0123456789abcdef") == "" {
+		ref = short(r.Inputs.Onto)
+	}
+	return policy.PRTitleData{
+		Onto: policy.OntoRef{SHA: r.Inputs.Onto, Short: short(r.Inputs.Onto), Ref: ref},
+		Dest: policy.DestRef{SHA: r.Inputs.DestTip, Short: short(r.Inputs.DestTip), Branch: pub.Base},
+	}
 }
 
 // prText is the managed section of the PR body: what needs attention,
@@ -1032,9 +1092,12 @@ func prText(r *report.Report, url string) string {
 		}
 		b.WriteString("Preparation:\n\n" + strings.Join(ps, "\n") + "\n\n")
 	}
+	head := fitText(b.String(), maxPRText-maxOmitted)
+	b.Reset()
+	b.WriteString(head)
 	if len(r.Results) > 0 {
 		b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
-		for _, res := range r.Results {
+		for i, res := range r.Results {
 			outcome := string(res.Outcome)
 			switch {
 			case res.SquashedInto != "":
@@ -1042,10 +1105,41 @@ func prText(r *report.Report, url string) string {
 			case res.ArrangeOp == report.ArrangeReword:
 				outcome += " · reworded: " + res.RewordedSubject
 			}
-			fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), short(res.ReplayedSHA))
+			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), short(res.ReplayedSHA))
+			if b.Len()+len(row) > maxPRText-maxOmitted {
+				more := "rebasebot report lists them all"
+				if url != "" {
+					more = "rebasebot resume " + url + " and then rebasebot report list them all"
+				}
+				fmt.Fprintf(&b, "\n%s not shown to keep the PR description under GitHub's limit; %s.\n", capital(plural(len(r.Results)-i, "more carry is", "more carries are")), more)
+				break
+			}
+			b.WriteString(row)
 		}
 	}
 	return b.String()
+}
+
+// maxPRText bounds the managed text of a PR body, well under GitHub's
+// 65,536 characters, so the hidden record after it and a person's own
+// text fit. maxOmitted is room for the line that counts omitted rows.
+const (
+	maxPRText  = 60000
+	maxOmitted = 400
+)
+
+// fitText cuts text at a line boundary to at most n bytes and says how
+// much it cut.
+func fitText(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	cut := text[:n-maxOmitted]
+	if i := strings.LastIndexByte(cut, '\n'); i > 0 {
+		cut = cut[:i+1]
+	}
+	cut = strings.ToValidUTF8(cut, "")
+	return cut + fmt.Sprintf("\n%d more characters are not shown to keep the PR description under GitHub's limit; rebasebot report shows everything.\n\n", len(text)-len(cut))
 }
 
 // checkRun is the rebasebot check for head. It passes only when the
