@@ -25,7 +25,7 @@ Run a sync
   sync      replay the current branch's carries onto upstream and verify (--no-publish)
 
 Repair it, one carry at a time
-  status    show saved progress, local edits and the next safe command
+  status    show saved progress, local edits and the next safe command (--all lists sessions)
   next      open the next carry that needs work in a repair worktree
   show      inspect a carry, its original diff, checks and decisions
   continue  save the repair worktree as the resolution and recheck what follows
@@ -77,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	var onto, syncRev, landed, stateDir, reason, check *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun *bool
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
 	var exclude, flagIDs listFlag
 	examples := map[string]string{
 		"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
@@ -86,7 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
 		"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
 		"report":   "  rebasebot report\n  rebasebot report --json",
-		"status":   "  rebasebot status\n  rebasebot status --json",
+		"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
 		"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
 		"edit":     "  rebasebot edit <carry>",
 		"show":     "  rebasebot show\n  rebasebot show <carry> --json",
@@ -129,6 +129,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
 	}
 	switch cmd {
+	case "status":
+		all = fs.Bool("all", false, "list every saved session with the --state-dir commands that continue it")
 	case "next", "edit":
 		reset = fs.Bool("reset", false, "save the open repair worktree to a backup ref, then reopen the carry from the session")
 	case "continue":
@@ -176,6 +178,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dir, err := os.Getwd()
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
+	}
+	if all != nil && *all {
+		if *stateDir != "" {
+			return fail(stdout, stderr, cmd, *asJSON, errors.New("use either --all or --state-dir, not both"))
+		}
+		l, err := engine.StatusAll(dir)
+		if err != nil {
+			return fail(stdout, stderr, cmd, *asJSON, err)
+		}
+		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l) })
 	}
 
 	var r *report.Report
@@ -283,4 +295,19 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 		}
 	}
 	return 1
+}
+
+// emit prints a result that is not a session report: one JSON object
+// with --json, else its text. Such reads and previews exit 0.
+func emit(stdout, stderr io.Writer, cmd string, asJSON bool, v any, text func(io.Writer)) int {
+	if !asJSON {
+		text(stdout)
+		return 0
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return fail(stdout, stderr, cmd, false, err)
+	}
+	return 0
 }
