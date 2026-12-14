@@ -13,7 +13,8 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// checkMode says whether a command may run the policy's verify commands.
+// checkMode says whether a command may run the policy's verify,
+// regenerate and refresh commands.
 type checkMode int
 
 const (
@@ -77,24 +78,15 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		}
 		return checks
 	}
-	switch {
-	case mode == historical:
-		return notRun(report.Note, "historical audits and replays never run repository commands"), nil
-	case mode == deferred:
-		return notRun(report.Fail, "rebasebot replay does not run repository commands; rebasebot verify runs them"), nil
-	case r.Head == "":
-		return notRun(report.Fail, "there is no candidate head"), nil
+	if level, why := held(r, mode); why != "" {
+		return notRun(level, why), nil
 	}
-	if r.Stop != nil && r.Stop.At != "" {
-		return notRun(report.Fail, "the replay is stopped for review (--stop-at "+r.Stop.Arg()+"), so the candidate is provisional; they run once it passes the last stop"), nil
+	for _, pr := range r.Preparation {
+		if !pr.Ran() {
+			return notRun(report.Fail, pr.Name+" did not complete, so the candidate is not prepared"), nil
+		}
 	}
-	if n := incomplete(r); n > 0 {
-		return notRun(report.Fail, fmt.Sprintf("%d carries are unresolved or wait on unresolved carries, so the candidate is incomplete", n)), nil
-	}
-	pinned := map[string]policy.Script{}
-	for _, s := range p.Scripts {
-		pinned[s.Path] = s
-	}
+	pinned := pinnedScripts(p)
 	var runnable []policy.Step
 	blocked := map[string]report.Check{}
 	for _, c := range p.Verify {
@@ -127,6 +119,35 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		results = results[1:]
 	}
 	return checks, nil
+}
+
+// held says why repository commands may not run on r's candidate now,
+// with the level a held command's check gets, or returns no reason when
+// they may run.
+func held(r *report.Report, mode checkMode) (report.Level, string) {
+	switch {
+	case mode == historical:
+		return report.Note, "historical audits and replays never run repository commands"
+	case mode == deferred:
+		return report.Fail, "rebasebot replay does not run repository commands; rebasebot verify runs them"
+	case r.Head == "":
+		return report.Fail, "there is no candidate head"
+	case r.Stop != nil && r.Stop.At != "":
+		return report.Fail, "the replay is stopped for review (--stop-at " + r.Stop.Arg() + "), so the candidate is provisional; they run once it passes the last stop"
+	}
+	if n := incomplete(r); n > 0 {
+		return report.Fail, fmt.Sprintf("%d carries are unresolved or wait on unresolved carries, so the candidate is incomplete", n)
+	}
+	return "", ""
+}
+
+// pinnedScripts indexes the destination's pinned scripts by path.
+func pinnedScripts(p policy.Policy) map[string]policy.Script {
+	pinned := map[string]policy.Script{}
+	for _, s := range p.Scripts {
+		pinned[s.Path] = s
+	}
+	return pinned
 }
 
 // stepFor pairs command with the pinned scripts it runs, or explains why

@@ -21,6 +21,11 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 	switch {
 	case r.Outcome == UpToDate:
 		p("Up to date. Upstream %s is already part of %s.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
+		writePreparation(w, r)
+	case r.SyncMerge == "" && len(r.Results) == 0 && r.Command != "plan" && r.Command != "audit" && len(r.Preparation) > 0 && r.Plan.SourceOld == "":
+		p("Upstream %s is already part of %s, so nothing was replayed.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
+		writePreparation(w, r)
+		writeFindings(w, r)
 	case r.Command == "plan":
 		writePlan(w, r, explain)
 	case r.Command == "audit":
@@ -60,6 +65,7 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 		if len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot next") {
 			p("Run %s to %s.", r.NextActions[0].Command, r.NextActions[0].Description)
 		}
+		writePreparation(w, r)
 		writeFindings(w, r)
 		if r.Comparison != nil {
 			cmp := r.Comparison
@@ -88,6 +94,27 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 		p("")
 		for _, a := range r.NextActions {
 			p("To %s, run %s", a.Description, a.Command)
+		}
+	}
+}
+
+// writePreparation says what regenerate and refresh did, or why they did
+// not run.
+func writePreparation(w io.Writer, r *Report) {
+	for _, pr := range r.Preparation {
+		name := capitalize(pr.Name)
+		switch pr.Status {
+		case PrepCommitted:
+			fmt.Fprintf(w, "%s committed %s · %s.\n", name, short(pr.Commit), pr.Subject)
+		case PrepEmpty:
+			fmt.Fprintf(w, "%s changed nothing, so it wrote no commit.\n", name)
+		case PrepNotRun:
+			fmt.Fprintf(w, "%s did not run: %s.\n", name, pr.Evidence)
+		default:
+			fmt.Fprintf(w, "%s %s: %s.\n", name, pr.Status, pr.Evidence)
+			for _, l := range limit(pr.Output, 10) {
+				fmt.Fprintf(w, "  %s\n", l)
+			}
 		}
 	}
 }

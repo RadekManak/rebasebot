@@ -19,7 +19,8 @@ import (
 const usage = `rebasebot keeps a fork equal to upstream plus its carries.
 This build works on a local repository. It never pushes.
 Use trusted inputs. Sync, repair and verify can run the destination's
-verify commands with your permissions in a temporary checkout.
+verify, regenerate and refresh commands with your permissions in a
+temporary checkout.
 
 Run a sync
   sync      replay the current branch's carries onto upstream and verify (--no-publish)
@@ -43,6 +44,7 @@ Inspect
             --sync <merge> replays a past sync and compares)
   audit     check the carries that landed after a past sync for lost upstream lines
   verify    rerun every check against the saved local session
+            (--regenerate reruns regenerate and diffs its output)
   report    show the saved local session
 
 Every command accepts --json for one versioned report object on stdout.
@@ -81,7 +83,7 @@ var examples = map[string]string{
 	"plan":     "  rebasebot plan --onto upstream/main --explain",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
-	"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
+	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
 	"report":   "  rebasebot report\n  rebasebot report --json",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
 	"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
@@ -113,7 +115,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
 	if !ok {
@@ -164,6 +166,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			foldIn = fs.String("fold-in", "", "apply this commit's change to the carry in its repair worktree, uncommitted; continue saves and verifies it")
 			dryRun = fs.Bool("dry-run", false, "with --fold-in: say whether the change applies cleanly, and change nothing")
 		}
+	case "verify":
+		regenerate = fs.Bool("regenerate", false, "also rerun regenerate from the saved pre-generation commit in a fresh checkout and fail with the diff if the result differs")
 	case "continue":
 		allowUnchanged = fs.Bool("allow-unchanged", false, "keep the files as next left them on purpose; markers, conflicts and intent are still checked")
 	case "drop":
@@ -257,7 +261,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			r, err = engine.Audit(dir, *syncRev, *landed)
 		}
 	case "verify":
-		r, err = engine.Verify(dir, *stateDir)
+		r, err = engine.Verify(dir, *stateDir, *regenerate)
 	case "report":
 		codes = false
 		r, err = engine.LoadReport(dir, *stateDir)

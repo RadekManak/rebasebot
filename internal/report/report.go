@@ -342,6 +342,34 @@ type Inputs struct {
 	ExcludeCommits []string `json:"exclude_commits,omitempty"`
 }
 
+// Preparation statuses beyond a command's own, such as failed or
+// timed-out: committed wrote a trailing commit, empty changed nothing,
+// and not-run says why the command was held back.
+const (
+	PrepCommitted = "committed"
+	PrepEmpty     = "empty"
+	PrepNotRun    = "not-run"
+)
+
+// Prep is one preparation command's run on the candidate: regenerate,
+// then refresh, each in a fresh checkout of the commit before it.
+type Prep struct {
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	Status  string `json:"status"`
+	// Parent is the commit the command ran on; for regenerate it is the
+	// pre-generation tree verify --regenerate starts from.
+	Parent string `json:"parent,omitempty"`
+	// Commit is the trailing commit it wrote, when it changed anything.
+	Commit   string   `json:"commit,omitempty"`
+	Subject  string   `json:"subject,omitempty"`
+	Evidence string   `json:"evidence"`
+	Output   []string `json:"output,omitempty"`
+}
+
+// Ran reports whether the command ran to completion.
+func (p Prep) Ran() bool { return p.Status == PrepCommitted || p.Status == PrepEmpty }
+
 // Comparison summarizes replay --sync against what landed.
 type Comparison struct {
 	SyncMerge         string   `json:"sync_merge"`
@@ -367,23 +395,28 @@ type Action struct {
 
 // Report is the single result of every command.
 type Report struct {
-	Version     int         `json:"version"`
-	Command     string      `json:"command"`
-	Outcome     Outcome     `json:"outcome"`
-	Reason      string      `json:"reason"`
-	Inputs      Inputs      `json:"inputs"`
-	Plan        Plan        `json:"plan"`
-	Results     []Result    `json:"results"`
-	SyncMerge   string      `json:"sync_merge,omitempty"`
-	Head        string      `json:"head"`
-	FinalTree   string      `json:"final_tree"`
-	FinalChecks []Check     `json:"final_checks"`
-	Comparison  *Comparison `json:"comparison,omitempty"`
-	Session     *Session    `json:"session,omitempty"`
-	Published   bool        `json:"published"`
-	Decisions   []Decision  `json:"decisions,omitempty"`
-	Repair      *Repair     `json:"repair,omitempty"`
-	Stop        *Stop       `json:"stop,omitempty"`
+	Version   int      `json:"version"`
+	Command   string   `json:"command"`
+	Outcome   Outcome  `json:"outcome"`
+	Reason    string   `json:"reason"`
+	Inputs    Inputs   `json:"inputs"`
+	Plan      Plan     `json:"plan"`
+	Results   []Result `json:"results"`
+	SyncMerge string   `json:"sync_merge,omitempty"`
+	Head      string   `json:"head"`
+	FinalTree string   `json:"final_tree"`
+	// RegenCommit and RefreshCommit are the trailing preparation commits,
+	// and Preparation records how each command ran or why it did not.
+	RegenCommit   string      `json:"regen_commit,omitempty"`
+	RefreshCommit string      `json:"refresh_commit,omitempty"`
+	Preparation   []Prep      `json:"preparation,omitempty"`
+	FinalChecks   []Check     `json:"final_checks"`
+	Comparison    *Comparison `json:"comparison,omitempty"`
+	Session       *Session    `json:"session,omitempty"`
+	Published     bool        `json:"published"`
+	Decisions     []Decision  `json:"decisions,omitempty"`
+	Repair        *Repair     `json:"repair,omitempty"`
+	Stop          *Stop       `json:"stop,omitempty"`
 	// Summary and Focus describe what this command did. They are not saved.
 	Summary     []string `json:"summary,omitempty"`
 	Focus       *Focus   `json:"focus,omitempty"`
@@ -462,6 +495,9 @@ func (r *Report) Decide() {
 		if len(where) > 0 {
 			r.Reason += " on " + strings.Join(where, " and ")
 		}
+	case len(r.Results) == 0 && r.RefreshCommit != "" && r.SyncMerge == "":
+		r.Outcome = Ready
+		r.Reason = "the destination already contains onto, and the refresh commit passed every check"
 	case len(r.Results) == 0 && r.Command != "audit":
 		r.Outcome = Ready
 		r.Reason = "no carries to replay"

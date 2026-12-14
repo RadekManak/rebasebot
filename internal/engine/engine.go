@@ -28,6 +28,7 @@ func Plan(dir, onto string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	holdPreparation(r, "rebasebot plan never runs repository commands")
 	if done, err := upToDate(g, r, false); err != nil || done {
 		return r, err
 	}
@@ -74,7 +75,12 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	}
 	r.Inputs.ForceRebase = o.Force
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
-		return r, err
+		// Only refresh can find work on a destination that already
+		// contains onto, and only a sync runs it.
+		if err != nil || command != "sync" || r.Inputs.Policy.Refresh == nil {
+			return r, err
+		}
+		return refreshOnly(g, r)
 	}
 	r.Stop = parseStop(o.StopAt)
 	if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
@@ -182,7 +188,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 		return nil, err
 	}
 	defer v.Close()
-	v.Rules = r.Inputs.Policy.Rules
+	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
 	pairs, _ := pair(r.Plan.Carries, landed)
 	byLanded := map[string]int{}
 	for i, l := range pairs {
@@ -247,6 +253,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	if r.FinalTree, err = g.Tree(tip); err != nil {
 		return nil, err
 	}
+	holdPreparation(r, "audits never run repository commands")
 	if r.FinalChecks, err = finalChecks(g, v, r, historical); err != nil {
 		return nil, err
 	}
@@ -465,9 +472,10 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	return replayAll(g, r, prev)
 }
 
-// replayAll applies the saved decisions and moves the session ref only
-// after verification returns a verdict. A failed check is a verdict.
-// An interrupted check leaves the previous session usable.
+// replayAll applies the saved decisions, prepares the candidate and moves
+// the session ref only after verification returns a verdict. A failed
+// check is a verdict. An interrupted command or check leaves the previous
+// session usable.
 func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
@@ -498,18 +506,19 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	}
 	markResolutions(r, results, applied)
 	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
-	staging := "refs/rebasebot/in-progress/" + r.Session.ID
-	merge, head, err := replay.Write(g, replay.Chain{Ref: staging, Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
+	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
 	if err != nil {
 		return err
 	}
 	promoted := false
 	defer func() {
 		if !promoted {
-			g.Run(nil, []string{"update-ref", "--no-deref", "-d", staging, head})
+			dropStaging(g, r)
 		}
 	}()
 	r.Results, r.SyncMerge, r.Head = results, merge, head
+	// A new candidate is prepared afresh.
+	r.Preparation, r.RegenCommit, r.RefreshCommit = nil, "", ""
 	if r.FinalTree, err = g.Tree(head); err != nil {
 		return err
 	}
@@ -521,27 +530,30 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if err := verifyAll(g, r, prev); err != nil {
 		return err
 	}
+	promoted = true
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
-	updates := fmt.Sprintf("update %s %s\ndelete %s %s\n", r.Session.Ref, head, staging, head)
-	if _, err := g.Run([]byte(updates), []string{"update-ref", "--no-deref", "--stdin"}); err != nil {
-		return err
-	}
-	promoted = true
 	return nil
 }
 
 // verifyAll reruns the checks from the written commits, reusing a check
 // list from prev only for an identical carry, outcome, parent and tree.
-// It then names each flag and applies recorded acceptances.
-func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
+// Once the candidate is complete it runs regenerate and refresh, then the
+// final checks on the prepared head. It then names each flag, applies
+// recorded acceptances and moves the session ref to the verified head.
+func verifyAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
+	defer func() {
+		if err != nil {
+			dropStaging(g, r)
+		}
+	}()
 	v, err := verify.Open(g)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
-	v.Rules = r.Inputs.Policy.Rules
+	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
 	key := func(res report.Result) string {
 		return strings.Join([]string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}, " ")
 	}
@@ -606,7 +618,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 				Evidence: fmt.Sprintf("tagged %s by %s; it stays in the replay because this build has no absorbed PR map to show upstream merged it", c.Label(), c.Classified)})
 		}
 		for _, pr := range res.Rules {
-			if pr.Rule == policy.RuleGenerated && !pr.Applied {
+			if pr.Rule == policy.RuleGenerated && !pr.Applied && !r.Inputs.Policy.CoversGenerated(pr.Path) {
 				res.Checks = append(res.Checks, report.Check{Name: "regeneration-required", Result: report.Fail, Path: pr.Path, Evidence: pr.Evidence})
 			}
 		}
@@ -626,37 +638,59 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	case r.Command == "replay":
 		mode = deferred
 	}
+	if err := prepare(g, r, mode); err != nil {
+		return err
+	}
 	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
 	applyAcceptances(r)
-	return nil
+	return promote(g, r)
 }
 
+// finalChecks checks the final, prepared tree against upstream and the
+// fork's delta, then each preparation commit, then runs the repository's
+// checks. When nothing was replayed, the fork's delta is the destination
+// against onto.
 func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
-	oldTree, err := g.Tree(r.Plan.SourceOld)
-	if err != nil {
-		return nil, err
-	}
-	destTree, dropped, err := intendedDest(g, r)
-	if err != nil {
-		return nil, err
-	}
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
 		return nil, err
 	}
-	checks, err := v.Final(verify.Change{Base: oldTree, Tree: destTree}, ontoTree, r.FinalTree)
+	fork := verify.Change{Base: ontoTree}
+	var dropped []report.Check
+	if r.Plan.SourceOld == "" {
+		if fork.Tree, err = g.Tree(r.Inputs.DestTip); err != nil {
+			return nil, err
+		}
+	} else {
+		if fork.Base, err = g.Tree(r.Plan.SourceOld); err != nil {
+			return nil, err
+		}
+		if fork.Tree, dropped, err = intendedDest(g, r); err != nil {
+			return nil, err
+		}
+	}
+	checks, err := v.Final(fork, ontoTree, r.FinalTree)
 	if err != nil {
 		return nil, err
 	}
 	checks = append(checks, dropped...)
+	prep, err := preparationChecks(g, v, r, mode)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, prep...)
 	repo, err := repositoryChecks(g, r, mode)
 	return append(checks, repo...), err
 }
 
-// Verify reruns the checks for a saved session from its commits.
-func Verify(dir, stateDir string) (*report.Report, error) {
+// Verify reruns the checks for a saved session from its commits. It
+// rechecks saved preparation commits rather than rerunning their
+// commands, unless regenerate is set: then it also reruns regenerate from
+// the saved pre-generation commit in a fresh checkout and fails with the
+// diff when the result differs.
+func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
 	unlock, err := lockSessions(g)
 	if err != nil {
@@ -668,6 +702,9 @@ func Verify(dir, stateDir string) (*report.Report, error) {
 		return nil, err
 	}
 	r.Command = "verify"
+	if regenerate && r.Inputs.Policy.Regenerate == nil {
+		return nil, fmt.Errorf("the destination's %s sets no regenerate command, so verify --regenerate has nothing to rerun", policy.File)
+	}
 	got, refErr := g.Commit(r.Session.Ref)
 	if r.Head == "" {
 		// Only a plan that fails to reproduce the destination stops
@@ -692,6 +729,14 @@ func Verify(dir, stateDir string) (*report.Report, error) {
 	r.Outcome, r.Reason = "", ""
 	if err := verifyAll(g, r, nil); err != nil {
 		return nil, err
+	}
+	if regenerate {
+		c, err := reproduceRegen(g, r)
+		if err != nil {
+			return nil, err
+		}
+		r.FinalChecks = append(r.FinalChecks, c)
+		applyAcceptances(r)
 	}
 	r.Decide()
 	r.NextActions = syncActions(r)
