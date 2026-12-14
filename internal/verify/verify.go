@@ -187,7 +187,7 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 		return nil, err
 	}
 	s := v.scope(orig, parent, result, origCh, rep)
-	checks, marked, err := s.markers(rep, "no conflict markers beyond those in the original and the parent")
+	checks, marked, err := s.markers(rep, false, "no conflict markers beyond those in the parent")
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +257,7 @@ func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, e
 		return nil, err
 	}
 	s := v.scope(fork, upstream, final, forkCh, out)
-	checks, marked, err := s.markers(out, "the final tree has no conflict markers beyond upstream's and the destination's")
+	checks, marked, err := s.markers(out, true, "the final tree has no conflict markers beyond upstream's and the destination's")
 	if err != nil {
 		return nil, err
 	}
@@ -364,20 +364,51 @@ func (s *scope) prepare(cs []change) error {
 	return nil
 }
 
-// markers checks the changed paths for new conflict markers and returns
-// the paths that have them. Line checks skip those paths: their content is
-// Git's conflict, and the marker failure already blocks readiness.
-func (s *scope) markers(cs []change, passEvidence string) ([]report.Check, map[string]bool, error) {
+// markers checks the changed paths for conflict markers the result has
+// beyond its parent, or for the final tree beyond upstream and the
+// destination, and returns the paths that have them. It reads every path,
+// including those the replay left as the original wrote them, because an
+// original can commit markers too. Line checks skip marked paths: their
+// content is a conflict, and the marker failure already blocks readiness.
+func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.Check, map[string]bool, error) {
 	if err := s.prepare(cs); err != nil {
 		return nil, nil, err
 	}
 	var found []report.Check
 	marked := map[string]bool{}
 	for _, c := range cs {
-		if ch, bad := markers(c.Path, s.files[c.Path]); bad {
-			found = append(found, ch)
-			marked[c.Path] = true
+		q := s.files[c.Path]
+		r, err := s.v.text(q, 3)
+		if err != nil {
+			return nil, nil, err
 		}
+		n, first := markerLines(r)
+		if n == 0 {
+			continue
+		}
+		p, err := s.v.text(q, 2)
+		if err != nil {
+			return nil, nil, err
+		}
+		o, err := s.v.text(q, 1)
+		if err != nil {
+			return nil, nil, err
+		}
+		inParent, _ := markerLines(p)
+		inOrig, _ := markerLines(o)
+		allowed, than := inParent, "the parent"
+		if final {
+			allowed, than = max(inParent, inOrig), "upstream and the destination"
+		}
+		if n <= allowed {
+			continue
+		}
+		ev := fmt.Sprintf("%d conflict marker lines, %d more than %s", n, n-allowed, than)
+		if !final && inOrig >= n {
+			ev += "; the original carry commits them too"
+		}
+		found = append(found, report.Check{Name: CheckMarkers, Result: report.Fail, Path: c.Path, Line: first, Evidence: ev})
+		marked[c.Path] = true
 	}
 	return orPass(found, CheckMarkers, passEvidence), marked, nil
 }
@@ -434,12 +465,13 @@ func dropPassIfFound(cs []report.Check) []report.Check {
 // line check passes by construction, so same is set and no content is read.
 type quad struct {
 	same       bool
+	e          [4]entry
 	b, c, p, r []string
 }
 
 func (v *Verifier) quad(es [4]entry) (*quad, error) {
 	if es[0] == es[2] && es[1] == es[3] {
-		return &quad{same: true}, nil
+		return &quad{same: true, e: es}, nil
 	}
 	var ls [4][]string
 	read := map[entry][]string{}
@@ -458,7 +490,20 @@ func (v *Verifier) quad(es [4]entry) (*quad, error) {
 		}
 		ls[i] = l
 	}
-	return &quad{b: ls[0], c: ls[1], p: ls[2], r: ls[3]}, nil
+	return &quad{e: es, b: ls[0], c: ls[1], p: ls[2], r: ls[3]}, nil
+}
+
+// text returns version i of a path (0 b, 1 c, 2 p, 3 r), reading it when
+// the quad skipped content.
+func (v *Verifier) text(q *quad, i int) ([]string, error) {
+	if !q.same {
+		return [][]string{q.b, q.c, q.p, q.r}[i], nil
+	}
+	if q.e[i].oid == "" {
+		return nil, nil
+	}
+	data, err := v.obj.content(q.e[i])
+	return lines(data), err
 }
 
 // lines splits a blob into lines. A binary blob is one line naming its hash.
@@ -513,45 +558,33 @@ func addedLines(b []string, hs []hunk) bag {
 	return m
 }
 
-func isMarker(s string) bool {
-	for _, p := range []string{"<<<<<<<", ">>>>>>>", "|||||||"} {
-		if s == p || strings.HasPrefix(s, p+" ") {
-			return true
-		}
-	}
-	return s == "======="
-}
+func hasMarker(s, m string) bool { return s == m || strings.HasPrefix(s, m+" ") }
 
-func countMarkers(ls []string) int {
-	n := 0
-	for _, s := range ls {
-		if isMarker(s) {
+// markerLines counts conflict marker lines and returns the first one's
+// line number. A "=======" line counts only between an opening and a
+// closing marker, so a Markdown heading underline is not a marker.
+func markerLines(ls []string) (int, int) {
+	n, first, open := 0, 0, false
+	for i, s := range ls {
+		var hit bool
+		switch {
+		case hasMarker(s, "<<<<<<<"):
+			hit, open = true, true
+		case hasMarker(s, ">>>>>>>"):
+			hit, open = true, false
+		case hasMarker(s, "|||||||"):
+			hit = true
+		case s == "=======":
+			hit = open
+		}
+		if hit {
 			n++
+			if first == 0 {
+				first = i + 1
+			}
 		}
 	}
-	return n
-}
-
-// markers reports conflict markers in the result beyond those already in
-// the original and the parent.
-func markers(path string, q *quad) (report.Check, bool) {
-	if q.same {
-		return report.Check{}, false
-	}
-	n := countMarkers(q.r)
-	allowed := max(countMarkers(q.c), countMarkers(q.p))
-	if n <= allowed {
-		return report.Check{}, false
-	}
-	first := 0
-	for i, s := range q.r {
-		if isMarker(s) {
-			first = i + 1
-			break
-		}
-	}
-	return report.Check{Name: CheckMarkers, Result: report.Fail, Path: path, Line: first,
-		Evidence: fmt.Sprintf("%d conflict marker lines, %d more than the original and parent", n, n-allowed)}, true
+	return n, first
 }
 
 // upstreamPreserved counts, within each region upstream changed between
