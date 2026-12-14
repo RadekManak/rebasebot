@@ -61,22 +61,52 @@ Exit codes
   while the replay is stopped at a carry.
 
 Examples
+  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main
   rebasebot sync --onto refs/remotes/upstream/main --no-publish
+  rebasebot status --all
   rebasebot next
   rebasebot continue
   rebasebot drop --reason "Upstream now handles this case"
+  rebasebot edit <carry> --fold-in <commit> --dry-run
   rebasebot plan --onto upstream/main --explain
+  rebasebot replay --onto upstream/main --stop-at conflicts
   rebasebot audit --sync <synthetic-merge> --json
+
+rebasebot help <command> shows a command's flags and examples;
+rebasebot help --all shows them for every command.
 `
+
+var examples = map[string]string{
+	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
+	"plan":     "  rebasebot plan --onto upstream/main --explain",
+	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
+	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
+	"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
+	"report":   "  rebasebot report\n  rebasebot report --json",
+	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
+	"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
+	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
+	"show":     "  rebasebot show\n  rebasebot show <carry> --json",
+	"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
+	"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
+	"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
+	"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
+}
+
+// commands lists every command in the order help --all shows them.
+var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "init", "plan", "replay", "audit", "verify", "report"}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprint(stdout, usage)
 		return 0
+	}
+	if args[0] == "help" {
+		return help(args[1:], stdout, stderr)
 	}
 	cmd, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
@@ -85,22 +115,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
 	var exclude, flagIDs listFlag
-	examples := map[string]string{
-		"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
-		"plan":     "  rebasebot plan --onto upstream/main --explain",
-		"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
-		"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
-		"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
-		"report":   "  rebasebot report\n  rebasebot report --json",
-		"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
-		"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
-		"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
-		"show":     "  rebasebot show\n  rebasebot show <carry> --json",
-		"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
-		"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
-		"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
-		"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
-	}
 	ex, ok := examples[cmd]
 	if !ok {
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
@@ -346,4 +360,30 @@ func emit(stdout, stderr io.Writer, cmd string, asJSON bool, v any, text func(io
 		return fail(stdout, stderr, cmd, false, err)
 	}
 	return 0
+}
+
+// help prints the overview, one command's flags and examples, or, with
+// --all, the overview followed by every command's flags and examples. It
+// writes to stdout so it can be paged or piped.
+func help(args []string, stdout, stderr io.Writer) int {
+	switch {
+	case len(args) == 0:
+		fmt.Fprint(stdout, usage)
+		return 0
+	case len(args) == 1 && (args[0] == "--all" || args[0] == "-all"):
+		fmt.Fprint(stdout, usage)
+		for _, c := range commands {
+			fmt.Fprintf(stdout, "\n")
+			run([]string{c, "-h"}, stdout, stdout)
+		}
+		return 0
+	case len(args) == 1:
+		if _, ok := examples[args[0]]; ok {
+			return run([]string{args[0], "-h"}, stdout, stdout)
+		}
+		fmt.Fprintf(stderr, "unknown command %q; rebasebot help lists them\n", args[0])
+		return 1
+	}
+	fmt.Fprintln(stderr, "help takes one command or --all, as in rebasebot help sync")
+	return 1
 }

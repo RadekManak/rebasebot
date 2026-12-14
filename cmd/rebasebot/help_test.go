@@ -1,0 +1,112 @@
+package main
+
+import (
+	"bytes"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// Every command has examples and appears once in help --all.
+func TestHelpListsEveryCommand(t *testing.T) {
+	listed := append([]string(nil), commands...)
+	sort.Strings(listed)
+	var known []string
+	for c := range examples {
+		known = append(known, c)
+	}
+	sort.Strings(known)
+	if strings.Join(listed, " ") != strings.Join(known, " ") {
+		t.Fatalf("help --all lists %v, examples cover %v", listed, known)
+	}
+	for _, c := range commands {
+		if !strings.Contains(usage, "\n  "+c+" ") {
+			t.Errorf("the overview does not describe %s", c)
+		}
+	}
+}
+
+func TestHelpAll(t *testing.T) {
+	r := newRepo(t)
+	res := r.cli("help", "--all")
+	if res.code != 0 || res.stderr != "" {
+		t.Fatalf("help --all = %d, stderr %q", res.code, res.stderr)
+	}
+	if !strings.HasPrefix(res.stdout, usage) {
+		t.Fatal("help --all does not start with the overview")
+	}
+	for _, c := range commands {
+		head := "Usage of rebasebot " + c + ":\n"
+		if strings.Count(res.stdout, head) != 1 {
+			t.Errorf("help --all shows %q %d times", head, strings.Count(res.stdout, head))
+		}
+		if !strings.Contains(res.stdout, examples[c]) {
+			t.Errorf("help --all lacks the %s examples", c)
+		}
+	}
+	for _, want := range []string{
+		"rebasebot status --all",
+		"rebasebot init --force",
+		"-stop-at string",
+		"rebasebot replay --onto upstream/main --stop-at <carry>",
+		"-fold-in string",
+		"rebasebot edit <carry> --fold-in <commit> --dry-run",
+	} {
+		if !strings.Contains(res.stdout, want) {
+			t.Errorf("help --all lacks %q", want)
+		}
+	}
+}
+
+func TestHelpForOneCommand(t *testing.T) {
+	r := newRepo(t)
+	res := r.cli("help", "edit")
+	if res.code != 0 || res.stderr != "" {
+		t.Fatalf("help edit = %d, stderr %q", res.code, res.stderr)
+	}
+	for _, want := range []string{"Usage of rebasebot edit:", "-fold-in", "-dry-run", examples["edit"]} {
+		if !strings.Contains(res.stdout, want) {
+			t.Errorf("help edit lacks %q:\n%s", want, res.stdout)
+		}
+	}
+	if strings.Contains(res.stdout, "Usage of rebasebot sync:") {
+		t.Error("help edit shows another command")
+	}
+	// The flag set's own -h prints the same text, on stderr.
+	if h := r.cli("edit", "-h"); h.code != 0 || h.stderr != res.stdout {
+		t.Errorf("edit -h = %d and differs from help edit:\n%s", h.code, h.stderr)
+	}
+	for _, args := range [][]string{nil, {"-h"}, {"--help"}} {
+		if res := r.cli(args...); res.code != 0 || res.stdout != usage {
+			t.Errorf("rebasebot %v = %d without the overview", args, res.code)
+		}
+	}
+}
+
+func TestHelpRefusals(t *testing.T) {
+	r := newRepo(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help", "frobnicate"}, `unknown command "frobnicate"`},
+		{[]string{"help", "sync", "edit"}, "help takes one command or --all"},
+	} {
+		res := r.cli(tc.args...)
+		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, tc.want) {
+			t.Errorf("rebasebot %v = %d, stdout %q, stderr %q", tc.args, res.code, res.stdout, res.stderr)
+		}
+	}
+}
+
+// run writes help to the writers it is given, so help can be captured
+// without the binary.
+func TestHelpWritesToStdout(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"help", "init"}, &out, &errb); code != 0 || errb.Len() != 0 {
+		t.Fatalf("help init = %d, stderr %q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "Usage of rebasebot init:") || !strings.Contains(out.String(), "-upstream") {
+		t.Fatalf("help init printed:\n%s", out.String())
+	}
+}
