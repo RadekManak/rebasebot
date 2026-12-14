@@ -221,7 +221,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "continue":
 		r, err = engine.Continue(dir, *stateDir, *allowUnchanged)
 	case "drop":
-		codes = *undo || *reason != "" && !*dryRun
+		codes = (*undo || *reason != "") && !*dryRun
 		r, err = engine.Drop(dir, *stateDir, carry, *reason, *undo, *dryRun)
 	case "accept":
 		codes = *reason != "" && !*dryRun

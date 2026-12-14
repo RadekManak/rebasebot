@@ -1,0 +1,191 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// stage writes content to path in the worktree and stages it.
+func (r *repo) stage(wt, path, content string) string {
+	r.t.Helper()
+	r.write(filepath.Join(wt, path), content)
+	r.git("-C", wt, "add", "--", path)
+	return r.git("-C", wt, "rev-parse", ":"+path)
+}
+
+func hasAction(as []report.Action, prefix string) bool {
+	return slices.ContainsFunc(as, func(a report.Action) bool { return strings.HasPrefix(a.Command, prefix) })
+}
+
+// A version staged and then edited again on disk exists only in the
+// index. next --reset backs it up as the second parent of the backup
+// commit and prints the command that recovers it, in text and in JSON.
+func TestResetKeepsAStagedVersion(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	blob := f.stage(wt, settings, lines("precious staged version"))
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+
+	text := f.cli("next", "--reset")
+	if text.code != 0 || !strings.Contains(text.stdout, "^2:"+settings) {
+		t.Fatalf("reset exit %d, want the staged recovery command:\n%s", text.code, text.stdout)
+	}
+	ref := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+	if got := f.git("rev-parse", ref+"^2:"+settings); got != blob {
+		t.Fatalf("backup %s^2 holds %s, want the staged blob %s", ref, got, blob)
+	}
+	if got := f.git("show", ref+":"+settings); got != strings.TrimSpace(settingsCorrect) {
+		t.Fatalf("backup %s holds %q, want the file on disk", ref, got)
+	}
+
+	f.stage(wt, settings, lines("second staged version"))
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	rep, code := f.json("next", "--reset")
+	if code != 0 || !hasAction(rep.NextActions, "git show 'refs/rebasebot/backup/") {
+		t.Fatalf("reset exit %d, JSON lacks the recovery command: %+v", code, rep.NextActions)
+	}
+}
+
+// continue saves the files on disk. A different staged version keeps
+// the worktree in place, and the output says where to find it.
+func TestContinueKeepsAStagedVersion(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	blob := f.stage(wt, settings, lines("precious staged version"))
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	done, code := f.json("continue")
+	if code != 0 || done.Repair != nil || done.Outcome != report.Ready {
+		t.Fatalf("continue exit %d outcome %s", code, done.Outcome)
+	}
+	if !exists(wt) || f.git("-C", wt, "rev-parse", ":"+settings) != blob {
+		t.Fatal("continue removed the only copy of the staged version")
+	}
+	if !slices.ContainsFunc(done.Summary, func(s string) bool { return strings.Contains(s, "diff --cached") }) {
+		t.Fatalf("summary does not say how to see the staged version: %q", done.Summary)
+	}
+}
+
+// A staged change counts as work even when the file on disk is back to
+// what next wrote. Dropping the carry or switching to another refuses
+// instead of removing it.
+func TestStagedChangeAloneBlocksDropAndSwitch(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	initial := f.read(filepath.Join(wt, settings))
+	blob := f.stage(wt, settings, lines("staged only"))
+	f.write(filepath.Join(wt, settings), initial)
+
+	before := f.savedRecord(opened)
+	for _, args := range [][]string{
+		{"drop", f.first[:8], "--reason", "test"},
+		{"next", f.third[:8]},
+	} {
+		if res := f.cli(args...); res.code != 1 || !strings.Contains(res.stderr+res.stdout, "--reset") {
+			t.Fatalf("%v exit %d, want a refusal naming next --reset:\n%s%s", args, res.code, res.stdout, res.stderr)
+		}
+	}
+	if f.savedRecord(opened) != before || f.git("-C", wt, "rev-parse", ":"+settings) != blob {
+		t.Fatal("a refused command changed the session or the index")
+	}
+}
+
+// A nested repository would be saved only as a gitlink, so no command
+// removes a worktree holding one. The refusal names the move that makes
+// it safe, and the command works once that is done.
+func TestNestedRepositoryBlocksRemoval(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	nested := filepath.Join(wt, "tools", "vendored")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.git("-C", nested, "init", "-q")
+	f.write(filepath.Join(nested, "work"), lines("only copy"))
+	f.git("-C", nested, "add", "work")
+	f.git("-C", nested, "commit", "-q", "-m", "nested work")
+
+	res := f.cli("next", "--reset", "--json")
+	if res.code != 1 || !strings.Contains(res.stdout+res.stderr, "mv ") || !strings.Contains(res.stdout+res.stderr, "tools/vendored") {
+		t.Fatalf("reset exit %d, want a refusal with the move:\n%s%s", res.code, res.stdout, res.stderr)
+	}
+	if f.read(filepath.Join(nested, "work")) != lines("only copy") {
+		t.Fatal("the nested repository was touched")
+	}
+	keep := t.TempDir()
+	if err := os.Rename(nested, filepath.Join(keep, "vendored")); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.cli("next", "--reset"); res.code != 0 {
+		t.Fatalf("reset after moving it out exit %d:\n%s%s", res.code, res.stdout, res.stderr)
+	}
+}
+
+// rebasebot never removes or replaces a worktree it did not open, even
+// at the path its session records.
+func TestUnrelatedWorktreeIsLeftAlone(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	f.git("worktree", "remove", "--force", wt)
+	f.git("worktree", "add", "-q", "--detach", wt, "main")
+	f.write(filepath.Join(wt, "mine"), lines("someone else's work"))
+
+	for _, args := range [][]string{{"next", "--reset"}, {"next", f.third[:8], "--reset"}} {
+		if res := f.cli(args...); res.code != 1 || !strings.Contains(res.stdout+res.stderr, "leaves it alone") {
+			t.Fatalf("%v exit %d, want a refusal:\n%s%s", args, res.code, res.stdout, res.stderr)
+		}
+	}
+	if !exists(filepath.Join(wt, "mine")) {
+		t.Fatal("the unrelated worktree was removed")
+	}
+
+	// A stale registration at the path of a carry not yet opened is not
+	// reclaimed either.
+	other := filepath.Join(filepath.Dir(wt), f.second[:12])
+	f.git("worktree", "add", "-q", "--detach", other, "main")
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	f.git("worktree", "remove", "--force", wt)
+	if res := f.cli("next", f.second[:8]); res.code != 1 || !strings.Contains(res.stdout+res.stderr, "did not open") {
+		t.Fatalf("next over a foreign registration exit %d:\n%s%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(f.git("worktree", "list", "--porcelain"), other) {
+		t.Fatal("the foreign registration was replaced")
+	}
+}
+
+// drop --undo --dry-run only previews: the drop stays and nothing is
+// written.
+func TestUndoDryRunOnlyPreviews(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	dropped, _ := f.json("drop", f.first[:8], "--reason", "test")
+	record := f.savedRecord(dropped)
+	ref := f.git("rev-parse", dropped.Session.Ref)
+
+	rep, code := f.json("drop", f.first[:8], "--undo", "--dry-run")
+	if code != 0 || rep.Results[0].Outcome != report.Dropped || !hasAction(rep.NextActions, "rebasebot drop --undo ") {
+		t.Fatalf("preview exit %d outcome %s actions %+v", code, rep.Results[0].Outcome, rep.NextActions)
+	}
+	if text := f.cli("drop", "--undo", "--dry-run", f.first[:8]); text.code != 0 || !strings.Contains(text.stdout, "Would restore") {
+		t.Fatalf("text preview exit %d:\n%s", text.code, text.stdout)
+	}
+	if f.savedRecord(dropped) != record || f.git("rev-parse", dropped.Session.Ref) != ref {
+		t.Fatal("the preview changed the session")
+	}
+}
