@@ -1,23 +1,26 @@
 # Remaining work for the Go rewrite
 
-The [design](design/design.md) describes the target. The [work log](work-log.tsv) records decisions and check results. Paths under `.scratch/` refer to local experiments.
+The [design](design/design.md) describes the target. The [work log](work-log.tsv) records decisions, experiments and measured results. Paths under `.scratch/` refer to local experiments.
 
-## Offline replay
+## Next decision
 
-- Make the CLI reproduce the nine carries that landed before autoscaler `7cf35a36de`. The [pinned history](../hack/replay-corpus/cases.json) records the older sync at `c4973f812` and the upstream base at `1a0f666ff`.
-- Check for lost upstream additions separately from deletions of text that predated the sync. Require evidence for each, including on paths outside the original carry.
-- Check marker lengths without allocating memory in proportion to the configured size. Test renames, mode-only conflicts, symlinks, and submodules.
-- Keep saved decisions and their session ref consistent across concurrent updates and interruptions.
-- Rerun the 36 pinned cases with the stricter runner. Match the original commit, landed commit, path, and deleted text for all [16 known losses](design/research/corpus-replay.md#judged-flags). Row 27 currently matches an older copy of the carry. Keep unpaired commits separate.
-- Extend `audit` to trace unresolved losses through later syncs to the branch tip. Verify that the missing TLS helper still appears on the AWS report for `main`.
-- Interrupt a repair, resume it, drop a carry, and undo the drop. Check that changing the parent tree invalidates the saved resolution.
-- Verify that a failing repository test blocks a clean pick.
-- Check repository policy, preparation commits, advisory findings, and merge strategy against the [invariants](design/design.md#invariants-come-before-code). Separate regenerated vendor output from changes that require a decision in the AWS audit.
+Have a maintainer who knows Git try [the disposable fork](../hack/try-repair.sh) with only the terminal prompts. Record where they hesitate, the first point where they need help and whether they can tell which branch and files changed. Use the result to revise the repair flow before building publication.
+
+The local trial covers a conflict, a dependent commit, a drop and undo, an interrupted edit and two local drafts. The full [acceptance test](design/cli-design.md#acceptance-test) also needs a PR, a new checkout and a stale push lease.
+
+## Local replay and verification
+
+- Reduce review noise on regenerated vendor changes. Use the [historical runner](../hack/replay-corpus/README.md) to track the 16 known losses and the flags on benign and intentional edits separately. Require a test for any exemption that could hide a real loss.
+- Report why landed commits have no matching original. Investigate the 43 unpaired landings in the 23 audits. Trace losses through subsequent syncs to the branch tip, including the AWS TLS helper on `main`.
+- Test renames, file mode changes, symlinks, submodules, repeated lines, split edits and mixed marker sizes. Check the memory cost of auditing large regenerated trees. Define how to handle octopus merges and unfamiliar release-branch histories.
+- Exercise recovery from a crash between Git ref updates and session file writes. Cover concurrent writers on platforms without Unix locks, cleanup of old sessions and interrupted temporary refs, and recovery when the saved report or its checksum is missing. Decide which development session formats to support before wider trials.
+- Finish the local command flow for listing sessions, stopping at a carry, folding edits into earlier commits and initializing a repository. Check the guidance for conflicting edits on a changed parent.
+- Implement remaining repository policy in small trials against the [invariants](design/design.md#invariants-come-before-code). Cover classification, path rules, merge drivers, preparation commits, merge strategy and config defaults. Check toolchain requirements and isolate untrusted builds from credentials.
+- Evaluate advisory findings, provenance and targeted triage on clean picks. Use independently planted breakages to measure misses and reviewer workload. Keep required repository tests as the readiness gate.
 
 ## Publication and migration
 
-- Exercise publication, fresh resume and retries against a local bare repository. Test a moved destination, a stale lease and a missing input ref.
-- Run the [guide-free repair test](design/cli-design.md#acceptance-test) with a maintainer who has never used the tool. Record the first point where they need help.
+- Exercise push, fresh resume and retries against a local bare repository. Test a moved destination, a stale lease and a missing input ref.
 - Run shadow reports alongside the Python jobs. Explain differences before enabling writes for a consumer.
-- Test the GitHub integration in designated scratch forks before adopting it in a scheduled job. Confirm access, credentials, required checks and policy with the repository owners.
+- Test the forge integration in designated scratch forks. Confirm access, credentials, required checks and policy with repository owners. Run the full guide-free acceptance test before adopting it in a scheduled job.
 - Follow the [migration sequence](design/design.md#6-migration-in-units-that-each-prove-themselves) for consumer trials, resolver evaluation and retirement of the Python image.
