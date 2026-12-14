@@ -23,7 +23,7 @@ const PolicyFile = ".rebasebot.yaml"
 // Plan plans a replay of HEAD's carries onto onto.
 func Plan(dir, onto string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
-	r, err := start(g, "plan", "HEAD", onto)
+	r, err := start(&g, "plan", "HEAD", onto)
 	if err != nil || r.Outcome == report.UpToDate {
 		return r, err
 	}
@@ -42,7 +42,7 @@ func Plan(dir, onto string) (*report.Report, error) {
 // local session. It never publishes.
 func Sync(dir, onto, command string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
-	r, err := start(g, command, "HEAD", onto)
+	r, err := start(&g, command, "HEAD", onto)
 	if err != nil || r.Outcome == report.UpToDate {
 		return r, err
 	}
@@ -64,7 +64,7 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := start(g, "replay", dest, onto)
+	r, err := start(&g, "replay", dest, onto)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := start(g, "audit", dest, onto)
+	r, err := start(&g, "audit", dest, onto)
 	if err != nil {
 		return nil, err
 	}
@@ -208,8 +208,10 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	return r, nil
 }
 
-// start pins the inputs and handles the up-to-date case.
-func start(g git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
+// start pins the inputs and handles the up-to-date case. It pins g's
+// attributes to the destination tip, so every later merge reads
+// .gitattributes from that commit and never from a working tree.
+func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
 	if ontoRev == "" {
 		return nil, fmt.Errorf("--onto is required")
 	}
@@ -222,7 +224,7 @@ func start(g git.Repo, command, destRev, ontoRev string) (*report.Report, error)
 		return nil, fmt.Errorf("cannot resolve --onto %s: %w", ontoRev, err)
 	}
 	g.AttrSource = dest
-	in, err := inputs(g, dest, onto)
+	in, err := inputs(*g, dest, onto)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +315,6 @@ func buildPlan(g git.Repo, r *report.Report) error {
 
 // run plans, replays, writes and verifies. syncMerge is set for replay --sync.
 func run(g git.Repo, r *report.Report, syncMerge string) error {
-	g.AttrSource = r.Inputs.DestTip
 	if err := buildPlan(g, r); err != nil {
 		return err
 	}

@@ -1,0 +1,86 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// conflictingFork has one carry and one upstream change to the same line
+// of x, so plain Git conflicts on x.
+func conflictingFork(t *testing.T, files map[string]string) (*repo, string) {
+	r := newRepo(t)
+	base := map[string]string{"x": lines("base")}
+	for p, c := range files {
+		base[p] = c
+	}
+	r.commit("base", base)
+	r.git("branch", "upstream")
+	carry := r.commit("carry: edit x", map[string]string{"x": lines("fork")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: edit x", map[string]string{"x": lines("upstream")})
+	r.git("checkout", "-q", "main")
+	return r, carry
+}
+
+// The caller's merge drivers and hooks are part of their environment, not
+// of the fork. A driver that reports success without merging would make a
+// live carry look empty, so none of them may run.
+func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
+	r, carry := conflictingFork(t, map[string]string{".gitattributes": "x merge=custom\n"})
+	ran := filepath.Join(r.home, "ran")
+	r.git("config", "merge.custom.driver", "echo driver >> '"+ran+"'; true")
+	r.git("config", "merge.default", "custom")
+	hook := filepath.Join(r.dir, ".git", "hooks", "reference-transaction")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho hook >> '"+ran+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 2 || rep.Outcome != report.NeedsResolver {
+		t.Fatalf("exit %d outcome %s (%s), want needs-resolver", code, rep.Outcome, rep.Reason)
+	}
+	if res := resultFor(t, rep, carry); res.Outcome != report.Pending {
+		t.Fatalf("carry is %s (%s), want pending on x", res.Outcome, res.Evidence)
+	}
+	merge := r.syncMerge(rep.Inputs.DestTip, rep.Inputs.Onto)
+	r.cli("plan", "--onto", "upstream")
+	r.cli("replay", "--sync", merge, "--landed", rep.Head)
+	r.cli("audit", "--sync", merge, "--landed", rep.Head)
+	if b, err := os.ReadFile(ran); err == nil {
+		t.Fatalf("the caller's driver or hook ran:\n%s", b)
+	}
+}
+
+// Attributes come from the destination tip. An uncommitted .gitattributes
+// in the checkout must not turn the conflict into a union merge.
+func TestWorkingTreeAttributesAreIgnored(t *testing.T) {
+	r, carry := conflictingFork(t, nil)
+	if err := os.WriteFile(filepath.Join(r.dir, ".gitattributes"), []byte("x merge=union\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	if res := resultFor(t, rep, carry); res.Outcome != report.Pending {
+		t.Fatalf("sync: carry is %s, want pending", res.Outcome)
+	}
+	merge := r.syncMerge(rep.Inputs.DestTip, rep.Inputs.Onto)
+	r.git("checkout", "-q", "--detach", merge)
+	landed := r.commit("carry: edit x", map[string]string{"x": lines("upstream", "fork")})
+	audit, _ := r.json("audit", "--sync", merge, "--landed", landed)
+	if res := resultFor(t, audit, carry); len(res.Conflicts) == 0 {
+		t.Fatalf("audit: plain Git's replay of %s merged cleanly, so it read the working tree's attributes", carry)
+	}
+}
+
+// A git command that outlives the timeout is killed and reported.
+func TestGitTimeoutIsAnError(t *testing.T) {
+	r, _ := conflictingFork(t, nil)
+	t.Setenv("REBASEBOT_GIT_TIMEOUT", "1ns")
+	res := r.cli("sync", "--onto", "upstream", "--no-publish", "--json")
+	if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stdout, "timed out") {
+		t.Fatalf("exit %d\n%s%s", res.code, res.stdout, res.stderr)
+	}
+}

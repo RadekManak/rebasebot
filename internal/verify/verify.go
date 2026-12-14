@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -85,10 +88,91 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 	if err != nil {
 		return nil, err
 	}
-	if clean && tree == parent {
-		return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged"}}, nil
+	if !clean || tree != parent {
+		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Evidence: "the carry is reported empty, but plain Git's replay of the original on the same parent changes the tree"}}, nil
 	}
-	return []report.Check{{Name: CheckEmpty, Result: report.Fail, Evidence: "the carry is reported empty, but plain Git's replay of the original on the same parent changes the tree"}}, nil
+	absent, err := v.absent(orig, parent)
+	if err != nil {
+		return nil, err
+	}
+	if len(absent) > 0 {
+		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Lines: absent,
+			Evidence: fmt.Sprintf("the carry is reported empty, but merging each changed file on its own shows %s of the original missing from the parent", count(len(absent), "path"))}}, nil
+	}
+	return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged, and each file the original changed already has that change on the parent"}}, nil
+}
+
+// absent lists the paths whose original change is not already on parent.
+// It merges each file with git merge-file, which reads no attributes and
+// runs no merge driver, so it does not share the tree merge's settings.
+func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
+	cs, err := changes(v.g, orig.Base, orig.Tree)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]string, len(cs))
+	for i, c := range cs {
+		specs[i] = parent + ":" + c.Path
+	}
+	ps, err := v.obj.resolve(specs)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i, c := range cs {
+		b, want, have := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID), ps[i]
+		if have == want {
+			continue
+		}
+		if want.typ != "blob" || have.typ != "blob" || b.oid != "" && b.typ != "blob" {
+			out = append(out, c.Path)
+			continue
+		}
+		ok, err := v.fileMerged(b, have, want)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			out = append(out, c.Path)
+		}
+	}
+	return out, nil
+}
+
+// fileMerged reports whether merging base→theirs into ours with Git's file
+// merge is clean and leaves ours unchanged.
+func (v *Verifier) fileMerged(base, ours, theirs entry) (bool, error) {
+	dir, err := os.MkdirTemp("", "rebasebot-verify-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(dir)
+	var paths []string
+	var oursData []byte
+	for i, e := range []entry{ours, base, theirs} {
+		var data []byte
+		if e.oid != "" {
+			if data, err = v.obj.content(e); err != nil {
+				return false, err
+			}
+		}
+		if i == 0 {
+			oursData = data
+		}
+		p := filepath.Join(dir, strconv.Itoa(i))
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			return false, err
+		}
+		paths = append(paths, p)
+	}
+	out, err := v.g.Run(nil, append([]string{"merge-file", "-p", "--diff3"}, paths...))
+	if git.ExitCode(err) > 0 {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(out, oursData), nil
 }
 
 // Carry checks one replayed carry: orig is the change as originally

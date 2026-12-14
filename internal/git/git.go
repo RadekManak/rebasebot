@@ -11,7 +11,67 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
+
+// Timeout bounds every git command and long-lived git process. A process
+// that runs past it is killed with its children. REBASEBOT_GIT_TIMEOUT
+// overrides it with a Go duration such as 90s.
+var Timeout = 20 * time.Minute
+
+func init() {
+	if v := os.Getenv("REBASEBOT_GIT_TIMEOUT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			Timeout = d
+		}
+	}
+}
+
+// plainDriver stands in for every merge driver the caller configured. It
+// is Git's own text merge, so a path marked merge=<name> merges as if the
+// driver did not exist.
+const plainDriver = "git merge-file --diff3 --marker-size=%L -L ours -L base -L theirs %A %O %B"
+
+var (
+	plainMu    sync.Mutex
+	plainCache = map[string][]string{}
+)
+
+// plain returns the -c options that keep the caller's environment out of
+// every command: configured merge drivers become Git's text merge, a
+// default driver cannot be chosen, and hooks do not run.
+func (r Repo) plain() ([]string, error) {
+	plainMu.Lock()
+	defer plainMu.Unlock()
+	if opts, ok := plainCache[r.Dir]; ok {
+		return opts, nil
+	}
+	opts := []string{"-c", "merge.default=text", "-c", "core.hooksPath=" + os.DevNull}
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "config", "--null", "--get-regexp", `^merge\..+\.driver$`)
+	cmd.Dir = r.Dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, fmt.Errorf("git config: reading merge drivers: timed out after %s", Timeout)
+	}
+	var ee *exec.ExitError
+	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
+		return nil, fmt.Errorf("git config: reading merge drivers: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, rec := range strings.Split(string(out), "\x00") {
+		key, _, _ := strings.Cut(rec, "\n")
+		if key != "" && !seen[key] {
+			seen[key] = true
+			opts = append(opts, "-c", key+"="+plainDriver)
+		}
+	}
+	plainCache[r.Dir] = opts
+	return opts, nil
+}
 
 // Repo is a local repository. Dir may be a worktree or a bare repository.
 type Repo struct {
@@ -41,34 +101,52 @@ func ExitCode(err error) int {
 	return -1
 }
 
-// Command builds a git command with the options every invocation shares.
-func (r Repo) Command(ctx context.Context, args ...string) *exec.Cmd {
-	full := []string{"-c", "gc.auto=0", "-c", "core.quotePath=false", "-c", "commit.gpgSign=false"}
+// command builds a git command with the options every invocation shares.
+func (r Repo) command(ctx context.Context, env []string, args ...string) (*exec.Cmd, error) {
+	plain, err := r.plain()
+	if err != nil {
+		return nil, err
+	}
+	full := append([]string{"-c", "gc.auto=0", "-c", "core.quotePath=false", "-c", "commit.gpgSign=false"}, plain...)
 	if r.AttrSource != "" {
 		full = append(full, "--attr-source="+r.AttrSource)
 	}
 	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
-	cmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	return cmd
+	cmd.Env = append(append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"), env...)
+	killGroup(cmd)
+	return cmd, nil
 }
 
 // Run executes git with optional stdin and returns stdout. A non-zero exit
 // is an *Error, unless the code is listed in ok.
 func (r Repo) Run(stdin []byte, args []string, ok ...int) ([]byte, error) {
-	cmd := r.Command(context.Background(), args...)
+	return r.RunEnv(nil, stdin, args, ok...)
+}
+
+// RunEnv is Run with extra environment variables.
+func (r Repo) RunEnv(env []string, stdin []byte, args []string, ok ...int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer cancel()
+	cmd, err := r.command(ctx, env, args...)
+	if err != nil {
+		return nil, err
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	err := cmd.Run()
+	err = cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, fmt.Errorf("git %s: timed out after %s", strings.Join(args, " "), Timeout)
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) {
-			return nil, err
+			return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 		}
 		code := ee.ExitCode()
 		for _, c := range ok {
@@ -129,28 +207,39 @@ func (r Repo) GitDir() (string, error) {
 	return r.Out("rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
-// Process is a long-lived git process with pipes on both ends.
+// Process is a long-lived git process with pipes on both ends. It is
+// killed with its children once it outlives Timeout.
 type Process struct {
 	cmd    *exec.Cmd
+	ctx    context.Context
+	cancel context.CancelFunc
 	In     io.WriteCloser
 	Out    io.Reader
-	stderr bytes.Buffer
+	stderr lockedBuffer
 }
 
 // Start launches a long-lived git process.
 func (r Repo) Start(args ...string) (*Process, error) {
-	cmd := r.Command(context.Background(), args...)
-	p := &Process{cmd: cmd}
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	cmd, err := r.command(ctx, nil, args...)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	p := &Process{cmd: cmd, ctx: ctx, cancel: cancel}
 	in, err := cmd.StdinPipe()
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	cmd.Stderr = &p.stderr
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return nil, err
 	}
 	p.In, p.Out = in, out
@@ -159,12 +248,41 @@ func (r Repo) Start(args ...string) (*Process, error) {
 
 // Close ends input and waits for the process.
 func (p *Process) Close() error {
+	defer p.cancel()
 	p.In.Close()
-	if err := p.cmd.Wait(); err != nil {
+	err := p.cmd.Wait()
+	if p.ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("%s: timed out after %s", strings.Join(p.cmd.Args, " "), Timeout)
+	}
+	if err != nil {
 		return fmt.Errorf("%s: %w: %s", strings.Join(p.cmd.Args, " "), err, strings.TrimSpace(p.stderr.String()))
 	}
 	return nil
 }
 
-// Stderr returns what the process has written to stderr so far.
-func (p *Process) Stderr() string { return p.stderr.String() }
+// Stderr returns what the process has written to stderr so far, and says
+// so when the process was killed for running too long.
+func (p *Process) Stderr() string {
+	if p.ctx.Err() == context.DeadlineExceeded {
+		return fmt.Sprintf("timed out after %s; %s", Timeout, p.stderr.String())
+	}
+	return p.stderr.String()
+}
+
+// lockedBuffer is a buffer the process writes while the caller reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}

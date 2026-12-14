@@ -172,3 +172,24 @@ func TestMoveIsJudgedByPosition(t *testing.T) {
 		t.Errorf("flagged %v", got)
 	}
 }
+
+// The per-file merge decides presence by content alone, so it stands
+// whatever the tree merge's settings did.
+func TestAbsentListsChangesTheParentLacks(t *testing.T) {
+	b := map[string]string{"have.txt": "a\nb\nc\n", "lack.txt": "a\nb\nc\n", "gone.txt": "x\n"}
+	c := map[string]string{"have.txt": "a\nB\nc\n", "lack.txt": "a\nB\nc\n", "new.txt": "n\n"}
+	p := map[string]string{"have.txt": "up\na\nB\nc\n", "lack.txt": "a\nb\nc\nup\n", "gone.txt": "x\n", "new.txt": "n\n"}
+	g, ts := trees(t, b, c, p)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	got, err := v.absent(Change{Base: ts[0], Tree: ts[1]}, ts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"gone.txt", "lack.txt"}) {
+		t.Fatalf("absent %v, want gone.txt and lack.txt", got)
+	}
+}
