@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -27,6 +28,9 @@ func fixer(r *report.Report) (replay.Fixer, map[string]string) {
 		c := r.Plan.Carries[i]
 		if d := activeDrop(r, c.SHA); d != nil {
 			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("dropped on purpose by %s (decision %s): %s", d.Actor.Name, d.ID, d.Reason)}
+		}
+		if c.Tag == policy.TagDrop {
+			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("tagged drop by %s in %s; omitted from this sync after the plan reproduced the destination with it", c.Classified, policy.File)}
 		}
 		for k := len(r.Decisions) - 1; k >= 0; k-- {
 			d := r.Decisions[k]
@@ -125,9 +129,9 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		return "", nil, err
 	}
 	var names []string
-	for _, d := range r.Decisions {
-		if d.Kind == report.DecisionDrop && d.Status == report.DecisionActive {
-			names = append(names, short(d.Carry))
+	for i, c := range r.Plan.Carries {
+		if activeDrop(r, c.SHA) != nil || classifiedDrop(r, i) {
+			names = append(names, short(c.SHA))
 		}
 	}
 	if len(names) == 0 {
@@ -138,7 +142,7 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 		return "", nil, err
 	}
 	fix := func(i int, _ string) replay.Fix {
-		return replay.Fix{Drop: activeDrop(r, r.Plan.Carries[i].SHA) != nil}
+		return replay.Fix{Drop: activeDrop(r, r.Plan.Carries[i].SHA) != nil || classifiedDrop(r, i)}
 	}
 	results, err := replay.Run(g, old, r.Plan.Carries, fix)
 	if err != nil {
@@ -154,6 +158,13 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 	}
 	return tree, []report.Check{{Name: "drops-accounted", Result: report.Note,
 		Evidence: fmt.Sprintf("the final checks compare with the destination without the dropped %s", strings.Join(names, ", "))}}, nil
+}
+
+// classifiedDrop reports whether carry i is omitted because classify
+// tagged it drop, rather than by a recorded decision.
+func classifiedDrop(r *report.Report, i int) bool {
+	c := r.Plan.Carries[i]
+	return c.Tag == policy.TagDrop && activeDrop(r, c.SHA) == nil
 }
 
 func activeDrop(r *report.Report, sha string) *report.Decision {

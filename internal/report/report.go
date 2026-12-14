@@ -223,6 +223,25 @@ type Carry struct {
 	BaseTree         string `json:"base_tree"`
 	Tree             string `json:"tree"`
 	Reason           string `json:"reason"`
+	// Tag is classify's verdict: carry, drop, upstream-pr or untagged.
+	// A drop replays in the reproduction check and is omitted after it.
+	Tag string `json:"tag,omitempty"`
+	// PRs are an upstream-pr carry's pull request numbers.
+	PRs []int `json:"prs,omitempty"`
+	// Classified says which classify entry decided Tag.
+	Classified string `json:"classified,omitempty"`
+}
+
+// Label renders a carry's tag for people, as in upstream-pr(#12, #34).
+func (c Carry) Label() string {
+	if c.Tag != policy.TagUpstreamPR || len(c.PRs) == 0 {
+		return c.Tag
+	}
+	ns := make([]string, len(c.PRs))
+	for i, n := range c.PRs {
+		ns[i] = "#" + strconv.Itoa(n)
+	}
+	return c.Tag + "(" + strings.Join(ns, ", ") + ")"
 }
 
 // Plan is the pinned replay plan.
@@ -278,7 +297,10 @@ type Result struct {
 	BlockedBy   []string     `json:"blocked_by"`
 	Checks      []Check      `json:"checks"`
 	Evidence    string       `json:"evidence,omitempty"`
-	Landed      *Landed      `json:"landed,omitempty"`
+	// Diff is the omitted change of a carry classify dropped, cut at a
+	// size limit.
+	Diff   string  `json:"diff,omitempty"`
+	Landed *Landed `json:"landed,omitempty"`
 }
 
 // Committer is the pinned identity for commits the tool writes.

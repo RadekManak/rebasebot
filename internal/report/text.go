@@ -5,6 +5,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
 // WriteText renders the report for a terminal. It leads with what happened
@@ -110,9 +112,18 @@ func writePlan(w io.Writer, r *Report, explain bool) {
 		if c.Kind == KindRecovered {
 			fmt.Fprintf(w, " [recovered]")
 		}
+		switch c.Tag {
+		case policy.TagDrop:
+			fmt.Fprintf(w, " [drop: omitted after reproduction]")
+		case policy.TagUpstreamPR:
+			fmt.Fprintf(w, " [%s]", c.Label())
+		}
 		fmt.Fprintln(w)
 		if explain {
 			fmt.Fprintf(w, "     phase %d, first-parent %d, topo %d: %s\n", c.Phase, c.FirstParentIndex+1, c.TopoIndex+1, c.Reason)
+			if len(r.Inputs.Policy.Classify) > 0 {
+				fmt.Fprintf(w, "     tagged %s: %s\n", c.Label(), c.Classified)
+			}
 		}
 	}
 	fmt.Fprintf(w, "Reproduction: %s. %s\n", r.Plan.Reproduction.Result, r.Plan.Reproduction.Evidence)

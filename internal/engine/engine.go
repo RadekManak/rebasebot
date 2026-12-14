@@ -15,6 +15,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 	"github.com/openshift-eng/rebasebot/internal/verify"
@@ -353,6 +354,9 @@ func buildPlan(g git.Repo, r *report.Report) error {
 			p = bp
 		}
 	}
+	if err := plan.Classify(&p, r.Inputs.Policy); err != nil {
+		return err
+	}
 	r.Plan = p
 	if r.Inputs.ForceRebase {
 		if up, err := g.IsAncestor(r.Inputs.Onto, r.Inputs.DestTip); err != nil {
@@ -482,6 +486,13 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			results[i].Evidence = "upstream commit " + src + " has the same patch ID; " + results[i].Evidence
 		}
 	}
+	for i := range results {
+		if results[i].Outcome == report.Dropped && classifiedDrop(r, i) {
+			if results[i].Diff, err = changeDiff(g, r.Plan.Carries[i]); err != nil {
+				return err
+			}
+		}
+	}
 	markResolutions(r, results, applied)
 	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
 	staging := "refs/rebasebot/in-progress/" + r.Session.ID
@@ -534,7 +545,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" {
+			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" {
 				continue
 			}
 			c.ID, c.Accepted = "", nil
@@ -577,11 +588,20 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 				}
 			}
 		}
+		c := r.Plan.Carries[i]
 		if res.Outcome == report.Dropped {
-			res.Checks = append(res.Checks, report.Check{Name: "decision", Result: report.Note, Evidence: res.Evidence})
+			name := "decision"
+			if classifiedDrop(r, i) {
+				name = "classify"
+			}
+			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
 			continue
 		}
-		if r.Plan.Carries[i].Kind == report.KindRecovered {
+		if c.Tag == policy.TagUpstreamPR {
+			res.Checks = append(res.Checks, report.Check{Name: "classify", Result: report.Note,
+				Evidence: fmt.Sprintf("tagged %s by %s; it stays in the replay because this build has no absorbed PR map to show upstream merged it", c.Label(), c.Classified)})
+		}
+		if c.Kind == report.KindRecovered {
 			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
 		}
