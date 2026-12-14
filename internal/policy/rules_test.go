@@ -31,7 +31,10 @@ func TestParseClassifyRulesAndSubjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Classify) != 4 || p.Classify[2].PR != "$1" || p.Classify[0].Line != 2 || p.Classify[3].Line != 5 {
+	// The default regenerate and refresh subjects get drop entries after
+	// the repository's own.
+	if len(p.Classify) != 6 || p.Classify[2].PR != "$1" || p.Classify[0].Line != 2 || p.Classify[3].Line != 5 ||
+		!p.Classify[4].Default || p.Classify[4].As != TagDrop || !p.Classify[5].Default || p.Classify[3].Default {
 		t.Fatalf("classify %+v", p.Classify)
 	}
 	if len(p.Rules) != 5 || p.Rules[1].As != RulePreferFork || p.Rules[1].Line != 10 || !slices.Equal(p.Rules[3].Paths, []string{"vendor/**", "go.sum", "openshift/manifests/**"}) {
@@ -108,7 +111,6 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"pr:\n  title: x\n", "line 1: pr is not supported"},
 		{"analyze: ./x\n", "analyze is not supported"},
 		{"triage: ./x\n", "triage is not supported"},
-		{"refresh:\n  run: x\n", "refresh is not supported"},
 	} {
 		_, err := Parse([]byte(c.in))
 		var pe *Error

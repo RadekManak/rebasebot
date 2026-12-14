@@ -1,6 +1,6 @@
 // Package policy reads the repository policy, .rebasebot.yaml, from a
-// pinned destination commit and runs its required verify commands on a
-// candidate.
+// pinned destination commit and runs its verify, regenerate and refresh
+// commands on a candidate.
 //
 // Trust boundary. The policy and every local script a command names
 // directly come from the destination before the sync, never from the
@@ -52,9 +52,13 @@ type Policy struct {
 	Classify []Classify `json:"classify,omitempty"`
 	Rules    []Rule     `json:"rules,omitempty"`
 	Subjects *Subjects  `json:"subjects,omitempty"`
+	// Regenerate and Refresh prepare a complete candidate, in that
+	// order, each in its own trailing commit.
+	Regenerate *Command `json:"regenerate,omitempty"`
+	Refresh    *Command `json:"refresh,omitempty"`
 }
 
-// Script is a local file a verify command runs directly, with every tree
+// Script is a local file a verify, regenerate or refresh command runs directly, with every tree
 // entry Git or the kernel passes through to reach it: each directory,
 // each symlink and its target, and the file. A script that is changed
 // directly, through a symlink or through a symlinked directory has a
@@ -89,8 +93,8 @@ func (e *Error) Error() string {
 // supported settings, and settings the design defines that this build
 // cannot apply yet. Both lists are closed: anything else is unknown.
 var (
-	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects"}
-	unsupported = []string{"extends", "include-prs", "regenerate", "refresh", "analyze", "triage", "pr"}
+	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh"}
+	unsupported = []string{"extends", "include-prs", "analyze", "triage", "pr"}
 )
 
 // Parse reads a policy strictly. Unknown keys, unsupported settings,
@@ -148,6 +152,10 @@ func Parse(data []byte) (Policy, error) {
 			p.Rules, err = ruleEntries(v)
 		case "subjects":
 			p.Subjects, subjectLines, err = subjectEntries(v)
+		case Regenerate:
+			p.Regenerate, err = commandEntry(k.Value, k, v)
+		case Refresh:
+			p.Refresh, err = commandEntry(k.Value, k, v)
 		default:
 			msg := fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))
 			if slices.Contains(unsupported, k.Value) {
@@ -159,7 +167,11 @@ func Parse(data []byte) (Policy, error) {
 			return p, err
 		}
 	}
-	return p, p.checkSubjects(subjectLines)
+	p.addDefaultClassify()
+	if err := p.checkSubjects(subjectLines); err != nil {
+		return p, err
+	}
+	return p, p.checkDefaultSubjects()
 }
 
 func text(name string, v *yaml.Node) (string, error) {
@@ -187,8 +199,8 @@ func commands(v *yaml.Node) ([]string, error) {
 }
 
 // Load reads and parses the policy at commit, and records the entry of
-// every script its verify commands name. A commit without the file has an
-// empty policy.
+// every script its verify, regenerate and refresh commands name. A commit
+// without the file has an empty policy.
 func Load(g git.Repo, commit string) (Policy, error) {
 	entry, err := Entry(g, commit, File)
 	if err != nil || entry == "" {
@@ -216,7 +228,7 @@ func Load(g git.Repo, commit string) (Policy, error) {
 	}
 	p.Entry = entry
 	seen := map[string]bool{}
-	for _, c := range p.Verify {
+	for _, c := range p.Commands() {
 		paths, _ := References(c)
 		for _, path := range paths {
 			if seen[path] {
@@ -233,6 +245,17 @@ func Load(g git.Repo, commit string) (Policy, error) {
 	}
 	slices.SortFunc(p.Scripts, func(a, b Script) int { return strings.Compare(a.Path, b.Path) })
 	return p, nil
+}
+
+// Commands lists every command the policy runs on a candidate: verify,
+// then regenerate and refresh. Each script they name is pinned the same
+// way.
+func (p Policy) Commands() []string {
+	cmds := slices.Clone(p.Verify)
+	for _, c := range p.Preparation() {
+		cmds = append(cmds, c.Run)
+	}
+	return cmds
 }
 
 // Resolve follows path through rev's tree the way the kernel follows it

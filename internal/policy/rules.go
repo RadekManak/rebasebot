@@ -37,6 +37,9 @@ type Classify struct {
 	// PR expands to the PR numbers of an upstream-pr commit, as in $1.
 	PR   string `json:"pr,omitempty"`
 	Line int    `json:"line"`
+	// Default marks an entry the policy did not write: the drop entry
+	// for a default regenerate or refresh subject, after the repo's own.
+	Default bool `json:"default,omitempty"`
 }
 
 // Rule is one rules entry. The first entry with a pattern that matches a

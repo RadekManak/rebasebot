@@ -213,10 +213,33 @@ func skeleton(upstream, onto string) (string, error) {
 #   - paths: ["vendor/**", "**/zz_generated*.go"]
 #     as: generated
 
+# Preparation commands, run in this order on the complete replayed result,
+# each in a temporary checkout with your permissions and without
+# credentials. Each nonempty result becomes its own trailing commit, and
+# every path it changes must match its outputs. Listing a file in outputs
+# lets the command change it; the file is still checked for lost upstream
+# changes unless a rule above marks it generated. Scripts they name are
+# taken from the destination.
+# regenerate derives files from the tree. Conflicts on generated paths its
+# outputs cover take upstream's version for it to rebuild.
+# regenerate:
+#   run: go mod tidy && go mod vendor
+#   outputs: ["go.mod", "go.sum", "vendor/**"]
+# refresh pulls external inputs; it runs on every sync, even when upstream
+# has not moved.
+# refresh:
+#   run: ./hack/update-dependency.sh
+#   outputs: ["go.mod", "go.sum"]
+
 # Commit subject templates for commits rebasebot writes. They can use
-# .Merge, .Onto and .Dest with .SHA and .Short.
+# .Merge, .Onto and .Dest with .SHA and .Short. regenerate and refresh
+# default to "rebasebot: regenerate" and "rebasebot: refresh", which the
+# plan drops after your classify entries; a custom subject needs a classify
+# entry that tags it drop.
 # subjects:
 #   recovered: "UPSTREAM: <carry>: changes made in merge {{.Merge.Short}}"
+#   regenerate: "UPSTREAM: <drop>: regenerate"
+#   refresh: "UPSTREAM: <drop>: refresh"
 `, nil
 }
 

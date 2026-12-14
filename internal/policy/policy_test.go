@@ -29,7 +29,6 @@ func TestParseFailsClosed(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"verify:\n  - make\nverify:\n  - true\n", "line 3: verify is set twice"},
 		{"verfy:\n  - make\n", "line 1: unknown setting verfy"},
-		{"regenerate:\n  run: make update\n", "line 1: regenerate is not supported"},
 		{"extends: git:x@main:y.yaml\n", "extends is not supported"},
 		{"strategy: merge\n", "strategy \"merge\" is not supported"},
 		{"verify: make test\n", "verify must list at least one"},

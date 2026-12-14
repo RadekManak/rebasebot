@@ -26,10 +26,13 @@ func Classify(p *report.Plan, pol policy.Policy) error {
 		}
 		t := pol.Tag(c.Subject)
 		c.Tag, c.PRs = t.Tag, t.PRs
-		if t.Entry > 0 {
+		switch {
+		case t.Entry > 0 && pol.Classify[t.Entry-1].Default:
+			c.Classified = fmt.Sprintf("rebasebot's default classify entry for the commits it writes, after the repository's own, matches subject /%s/", pol.Classify[t.Entry-1].Subject)
+		case t.Entry > 0:
 			e := pol.Classify[t.Entry-1]
 			c.Classified = fmt.Sprintf("classify entry %d (line %d) matches subject /%s/", t.Entry, e.Line, e.Subject)
-		} else {
+		default:
 			c.Classified = "no classify entry matches the subject"
 		}
 	}
@@ -37,6 +40,9 @@ func Classify(p *report.Plan, pol policy.Policy) error {
 		var es []string
 		for i, e := range pol.Classify {
 			s := fmt.Sprintf("%d. line %d: /%s/ as %s", i+1, e.Line, e.Subject, e.As)
+			if e.Default {
+				s = fmt.Sprintf("%d. default: /%s/ as %s", i+1, e.Subject, e.As)
+			}
 			if e.PR != "" {
 				s += " pr " + e.PR
 			}
