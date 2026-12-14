@@ -109,7 +109,7 @@ func TestParsePreparationFailsClosed(t *testing.T) {
 		{"include-prs: []\n", "include-prs is not supported"},
 		{"analyze: x\n", "analyze is not supported"},
 		{"triage: x\n", "triage is not supported"},
-		{"pr: {}\n", "pr is not supported"},
+		{"pr: {}\n", "line 1: pr must set at least one of"},
 		{"strategy: merge\n", "strategy \"merge\" is not supported"},
 	} {
 		_, err := Parse([]byte(c.in))

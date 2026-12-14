@@ -56,6 +56,8 @@ type Policy struct {
 	// order, each in its own trailing commit.
 	Regenerate *Command `json:"regenerate,omitempty"`
 	Refresh    *Command `json:"refresh,omitempty"`
+	// PR titles and marks the PR the tool publishes.
+	PR *PR `json:"pr,omitempty"`
 }
 
 // Script is a local file a verify, regenerate, refresh or driver command runs directly, with every tree
@@ -93,8 +95,8 @@ func (e *Error) Error() string {
 // supported settings, and settings the design defines that this build
 // cannot apply yet. Both lists are closed: anything else is unknown.
 var (
-	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh"}
-	unsupported = []string{"extends", "include-prs", "analyze", "triage", "pr"}
+	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr"}
+	unsupported = []string{"extends", "include-prs", "analyze", "triage"}
 )
 
 // Parse reads a policy strictly. Unknown keys, unsupported settings,
@@ -156,6 +158,8 @@ func Parse(data []byte) (Policy, error) {
 			p.Regenerate, err = commandEntry(k.Value, k, v)
 		case Refresh:
 			p.Refresh, err = commandEntry(k.Value, k, v)
+		case "pr":
+			p.PR, err = prEntries(v)
 		default:
 			msg := fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))
 			if slices.Contains(unsupported, k.Value) {
