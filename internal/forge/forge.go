@@ -5,6 +5,8 @@
 package forge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,6 +89,24 @@ type CheckRun struct {
 	Annotations []Annotation `json:"annotations"`
 	// Omitted counts annotations beyond MaxAnnotations.
 	Omitted int `json:"omitted,omitempty"`
+	// Digest is set by a forge that cannot return a whole check. It is
+	// the Digest of the check that was posted.
+	Digest string `json:"digest,omitempty"`
+}
+
+// Digest identifies a check's content, for a forge that stores only
+// part of it.
+func Digest(c CheckRun) string {
+	c.Digest = ""
+	b, _ := json.Marshal(c)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// MergeCommits is a forge that can tell whether the base repository
+// lets a PR land as a merge commit, which keeps the carries' SHAs.
+type MergeCommits interface {
+	AllowsMergeCommits() (bool, error)
 }
 
 // Forge stores pull requests and checks.
@@ -359,7 +379,11 @@ func Post(f Forge, c CheckRun, dryRun bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if old != nil {
+	if old != nil && old.Digest != "" {
+		if old.Digest == Digest(c) {
+			return false, nil
+		}
+	} else if old != nil {
 		a, _ := json.Marshal(old)
 		b, _ := json.Marshal(c)
 		if string(a) == string(b) {
