@@ -27,6 +27,8 @@ temporary checkout.
 Run a sync
   sync      replay the current branch's carries onto upstream and verify, then
             publish with --to <remote>/<branch> or keep it local with --no-publish
+            (upstream is --onto, else what .rebasebot.yaml's onto: selects:
+            latest-branch:<glob>, latest-tag:<glob> or a ref)
             (an open PR with a pr.pause-labels label stays as it is; --ignore-pause)
 
 Repair it, one carry at a time
@@ -109,8 +111,8 @@ rebasebot help --all shows them for every command.
 `
 
 var examples = map[string]string{
-	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
-	"plan":     "  rebasebot plan --onto upstream/main --explain",
+	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --to rebase/main --json > report.json\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
+	"plan":     "  rebasebot plan --onto upstream/main --explain\n  rebasebot plan",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json\n  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run\n  rebasebot verify --pr local:///srv/fork.git/pull/1 --json",
@@ -168,7 +170,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch cmd {
 	case "sync":
-		onto = fs.String("onto", "", "upstream commit or ref to replay onto (required)")
+		onto = fs.String("onto", "", "upstream commit or ref to replay onto (default: what the destination's onto: selects; --force-rebase needs it)")
 		noPublish = fs.Bool("no-publish", false, "keep the result local; publish later with rebasebot publish --to <remote>/<branch>")
 		to = fs.String("to", "", "publish the verified result to <remote>/<branch> and open or update its PR; an open PR holding resolver work is left alone")
 		base = fs.String("base", "", "with --to: the branch the PR targets (default: the local branch at the destination)")
@@ -181,10 +183,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this sync, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "plan":
-		onto = fs.String("onto", "", "upstream commit or ref to plan onto (required)")
+		onto = fs.String("onto", "", "upstream commit or ref to plan onto (default: what the destination's onto: selects)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
 	case "replay":
-		onto = fs.String("onto", "", "upstream commit or ref to replay onto")
+		onto = fs.String("onto", "", "upstream commit or ref to replay onto (default: what the destination's onto: selects)")
 		syncRev = fs.String("sync", "", "replay a past synthetic sync merge and compare with what landed")
 		landed = fs.String("landed", "", "with --sync: the head of the PR that landed the sync, when no branch shows it")
 		stopAt = fs.String("stop-at", "", "stop at the first conflict (conflicts), at every carry in turn (all), or at one carry by SHA or prefix, and open it in a repair worktree; continue goes on to the next stop")

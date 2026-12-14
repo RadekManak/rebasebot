@@ -22,9 +22,14 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/verify"
 )
 
-// Plan plans a replay of HEAD's carries onto onto.
+// Plan plans a replay of HEAD's carries onto onto, or without one onto
+// the upstream the destination policy's onto: selects.
 func Plan(dir, onto string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
+	onto, err := ontoFor(g, onto, "rebasebot plan")
+	if err != nil {
+		return nil, err
+	}
 	r, err := start(&g, "plan", "HEAD", onto)
 	if err != nil {
 		return nil, err
@@ -61,13 +66,31 @@ type SyncOptions struct {
 }
 
 // Sync replays HEAD's carries onto onto, verifies the result and saves a
-// local session. It never publishes. Repeating it with the same inputs
-// keeps the session's decisions and open repair.
+// local session, then publishes it when o.Publish is set. Without onto it
+// replays onto the upstream the destination policy's onto: selects.
+// Repeating it with the same inputs keeps the session's decisions and
+// open repair.
 func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if len(o.Exclude) > 0 && strings.TrimSpace(o.Reason) == "" {
 		return nil, fmt.Errorf("--exclude-commits needs --reason \"explain why\"")
 	}
+	if o.Force && onto == "" {
+		// Moving to an older upstream is a deliberate choice of commit.
+		return nil, fmt.Errorf("--force-rebase needs an explicit --onto <commit>; it never replays onto what onto: selects")
+	}
 	g := git.Repo{Dir: dir}
+	cmdLine := "rebasebot " + command
+	switch {
+	case command != "sync":
+	case o.Publish != nil:
+		cmdLine += " --to " + quote(o.Publish.To)
+	default:
+		cmdLine += " --no-publish"
+	}
+	onto, err := ontoFor(g, onto, cmdLine)
+	if err != nil {
+		return nil, err
+	}
 	unlock, err := lockSessions(g)
 	if err != nil {
 		return nil, err
@@ -328,7 +351,8 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	return r, nil
 }
 
-// start pins the inputs. It pins g's attributes to the destination tip, so every later merge reads
+// start pins the inputs. ontoRev is the --onto that names upstream, or
+// the full ref an onto: selector chose, and is recorded as OntoArg. It pins g's attributes to the destination tip, so every later merge reads
 // .gitattributes from that commit and never from a working tree.
 func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
 	if ontoRev == "" {
