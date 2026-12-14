@@ -282,3 +282,67 @@ func TestVerifyPROnGitHub(t *testing.T) {
 		t.Fatalf("checks after verify --pr: %+v", f.gh.Checks())
 	}
 }
+
+// pr opens the PR for a session push already pushed, and pushes
+// nothing. Before the push it fails with the command that pushes, and a
+// review ref missing from the remote stops it the same way.
+func TestPRPlumbingOpensThePRForAPushedSession(t *testing.T) {
+	f := newPublishFork(t)
+	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 {
+		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)
+	}
+	b := f.clone()
+	b.json("resume", f.url)
+	opened, _ := b.json("next")
+	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+
+	before := f.remoteState()
+	reason, actions := failure(t, b.cli("pr", "--json"))
+	if !strings.Contains(reason, "pushes nothing") || !hasAction(actions, "rebasebot push --to origin/rebase-main") || f.remoteState() != before {
+		t.Fatalf("pr before push: %s %v", reason, actions)
+	}
+
+	pushed, code := b.json("push")
+	if code != 0 || pushed.Publish.Action != "pushed" {
+		t.Fatalf("push: exit %d (%s)", code, pushed.Reason)
+	}
+	head := f.bare("rev-parse", "refs/heads/rebase-main")
+	review := "refs/rebasebot/review/main/" + f.first
+	resolution := f.bare("rev-parse", review)
+	f.bare("update-ref", "-d", review)
+	before = f.remoteState()
+	reason, actions = failure(t, b.cli("pr", "--json"))
+	if !strings.Contains(reason, "review refs") || !hasAction(actions, "rebasebot push --to origin/rebase-main") || f.remoteState() != before {
+		t.Fatalf("pr without the review ref: %s %v", reason, actions)
+	}
+	if rep, code := b.json("push"); code != 0 || rep.Publish.Action != "unchanged" || f.bare("rev-parse", review) != resolution {
+		t.Fatalf("push restoring the review ref: exit %d publish %+v", code, rep.Publish)
+	}
+
+	before = f.remoteState()
+	dry, code := b.json("pr", "--dry-run")
+	if code != 0 || dry.Publish.PR.Action != "updated" || !dry.Publish.Check.Posted || len(dry.Publish.Pushed) != 0 || f.remoteState() != before ||
+		!hasAction(dry.NextActions, "rebasebot pr") {
+		t.Fatalf("pr --dry-run: exit %d publish %+v actions %v", code, dry.Publish, dry.NextActions)
+	}
+	rep, code := b.json("pr")
+	if code != 0 || rep.Publish.PR.Action != "updated" || rep.Publish.PR.Draft || len(rep.Publish.Pushed) != 0 {
+		t.Fatalf("pr: exit %d publish %+v", code, rep.Publish)
+	}
+	if pr := f.pr(1); pr.Draft || pr.HeadSHA != head || !strings.Contains(pr.Body, "resolution "+resolution[:12]) {
+		t.Fatalf("PR after pr: %+v", pr)
+	}
+	if c := f.check(head); c == nil || c.Conclusion != forge.Pass {
+		t.Fatalf("check after pr: %+v", c)
+	}
+	if f.bare("rev-parse", "refs/heads/rebase-main") != head {
+		t.Fatal("pr moved the branch")
+	}
+	after := f.remoteState()
+	if again, code := b.json("pr"); code != 0 || again.Publish.PR.Action != "unchanged" || again.Publish.Check.Posted || f.remoteState() != after {
+		t.Fatalf("pr again: exit %d publish %+v", code, again.Publish)
+	}
+}

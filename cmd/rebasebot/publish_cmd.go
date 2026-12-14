@@ -15,10 +15,10 @@ import (
 
 // publishing reports whether runPublish handles cmd.
 func publishing(cmd string) bool {
-	return cmd == "publish" || cmd == "push" || cmd == "resume"
+	return cmd == "publish" || cmd == "push" || cmd == "pr" || cmd == "resume"
 }
 
-// runPublish runs publish, push and resume. Each exits 0 once it did its
+// runPublish runs publish, push, pr and resume. Each exits 0 once it did its
 // work, whatever the session's outcome, and 1 when it could not.
 func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
@@ -27,9 +27,15 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	colorMode := fs.String("color", "auto", colorUsage)
 	forgeDir := fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
 	appID, appKey := githubAppFlags(fs)
-	var to, base, shape, stateDir, onto *string
+	var to, base, stateDir, onto *string
+	shape := new(string)
 	var dryRun *bool
 	switch cmd {
+	case "pr":
+		to = fs.String("to", "", "<remote>/<branch> that already holds the session, as push left it (default: the target resume or the last push remembered)")
+		base = fs.String("base", "", "the branch the PR targets (default: the remembered one, or the local branch at the destination)")
+		dryRun = fs.Bool("dry-run", false, "show what would change on the PR and its check; touch neither the forge nor the session")
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
 	case "publish", "push":
 		to = fs.String("to", "", "<remote>/<branch> to push to (default: the target resume or the last publish remembered)")
 		base = fs.String("base", "", "the branch the PR targets (default: the remembered one, or the local branch at the destination)")
@@ -84,7 +90,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	if cmd == "resume" {
 		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, ForgeDir: *forgeDir, GitHub: creds})
 	} else {
-		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push", GitHub: creds})
+		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push", PROnly: cmd == "pr", GitHub: creds})
 	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)

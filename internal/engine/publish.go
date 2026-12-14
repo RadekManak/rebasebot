@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"slices"
@@ -32,6 +33,9 @@ type PublishOptions struct {
 	// PushOnly pushes the branch, session refs and notes and leaves the
 	// PR alone.
 	PushOnly bool
+	// PROnly opens or updates the PR and posts its check for a session
+	// already pushed, and pushes nothing.
+	PROnly bool
 	// IgnorePause lets sync --to update a PR that carries a pause label.
 	IgnorePause bool
 	// GitHub names a GitHub App; without one a token is used.
@@ -72,11 +76,17 @@ type mapping struct {
 }
 
 // Publish pushes the saved session and updates its PR. With PushOnly it
-// is the push plumbing and leaves the PR alone.
+// is the push plumbing and leaves the PR alone; with PROnly it is the pr
+// plumbing and pushes nothing.
 func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err error) {
 	cmd := "publish"
-	if o.PushOnly {
+	switch {
+	case o.PushOnly && o.PROnly:
+		return nil, errors.New("push leaves the PR alone and pr pushes nothing; choose one")
+	case o.PushOnly:
 		cmd = "push"
+	case o.PROnly:
+		cmd = "pr"
 	}
 	s, err := open(dir, stateDir, cmd, !o.DryRun)
 	if err != nil {
@@ -718,6 +728,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		remoteContent = contentOf(g, observedRecord)
 	}
 	unchanged := observed == head && observedRecord != "" && remoteSync == id && remoteContent == content
+	if o.PROnly && !unchanged {
+		return notPushed(pub, observed, head)
+	}
 	if unchanged {
 		// Everything is already on the remote, perhaps from a push that
 		// stopped before the PR update. Only the PR and check remain.
@@ -827,6 +840,10 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	// The review refs follow the branch: a rerun after a partial push
 	// rebuilds them, and refs for carries no longer reviewed go.
 	rvUpdates, rvSpecs := reviewUpdates(refs, pub.Base, rv)
+	if o.PROnly && len(rvSpecs) > 0 {
+		return &AmbiguousError{Msg: fmt.Sprintf("the review refs under %s on %s do not match this session, so the PR would link resolutions that are not there; rebasebot pr pushes nothing", reviewPrefix(pub.Base), pub.Remote),
+			Choices: pushChoices(pub)}
+	}
 	res.Pushed = append(res.Pushed, rvUpdates...)
 	if !o.DryRun && len(rvSpecs) > 0 {
 		if _, err := g.RunEnv(ep.env, nil, append([]string{"push", "--porcelain", "--", pub.Remote}, rvSpecs...)); err != nil {
@@ -880,6 +897,27 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		}
 	}
 	return nil
+}
+
+// notPushed is pr meeting a branch that does not hold this session.
+func notPushed(pub *report.Publication, observed, head string) error {
+	why := fmt.Sprintf("%s/%s holds another revision of this session or another session", pub.Remote, pub.Branch)
+	switch {
+	case observed == "":
+		why = fmt.Sprintf("the branch %s is not on %s yet", pub.Branch, pub.Remote)
+	case observed != head:
+		why = fmt.Sprintf("%s/%s is at %s, not at this session's head %s", pub.Remote, pub.Branch, short(observed), short(head))
+	}
+	return &AmbiguousError{Msg: why + "; rebasebot pr opens the PR for a session already pushed and pushes nothing", Choices: pushChoices(pub)}
+}
+
+// pushChoices are the commands that push the session pr needs.
+func pushChoices(pub *report.Publication) []report.Action {
+	to := quote(pub.Remote + "/" + pub.Branch)
+	return []report.Action{
+		{Command: "rebasebot push --to " + to, Description: "push the branch, session refs and review refs, then rerun rebasebot pr"},
+		{Command: "rebasebot publish --to " + to, Description: "or push and update the PR in one step"},
+	}
 }
 
 // paused is stage 1 meeting an open PR that carries a pause label. It
@@ -984,6 +1022,8 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 		r.Summary = append(r.Summary, "It replaces "+res.PR.Replaces+", which stays closed.")
 	}
 	switch {
+	case res.DryRun && res.PR != nil && r.Command == "pr":
+		r.NextActions = []report.Action{{Command: "rebasebot pr", Description: "apply this update"}}
 	case res.DryRun && res.PR != nil:
 		r.NextActions = []report.Action{{Command: "rebasebot publish", Description: "apply this update"}}
 	case res.DryRun:

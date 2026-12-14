@@ -58,6 +58,8 @@ Inspect
   report    show the saved local session
   push      push the branch, session refs and review notes without the PR
             (--shape linear omits the synthetic merge)
+  pr        open or update the PR and its rebasebot check from the saved session;
+            the branch must already be pushed
 
 GitHub credentials come only from the job, never from the repository:
 GITHUB_TOKEN or GH_TOKEN, a GitHub App (--github-app-id and --github-app-key,
@@ -79,7 +81,7 @@ Exit codes
   sync returns 2 and 3 only with --exit-code. status, show, next, edit
   and previews exit 0 once they show a session. continue, drop, accept
   and arrange return the session's outcome code. replay --stop-at returns 2
-  while the replay is stopped at a carry. publish, push and resume exit
+  while the replay is stopped at a carry. publish, push, pr and resume exit
   0 once they did their work; a stale lease exits 1. verify --pr returns
   the PR's outcome code.
 
@@ -125,10 +127,11 @@ var examples = map[string]string{
 	"publish":  "  rebasebot publish --dry-run\n  rebasebot publish\n  rebasebot publish --to origin/rebase-main --json",
 	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume local:///srv/fork.git/pull/1",
 	"push":     "  rebasebot push --to origin/rebase-main --dry-run\n  rebasebot push --to origin/rebase-main --shape linear",
+	"pr":       "  rebasebot push --to origin/rebase-main && rebasebot pr --dry-run\n  rebasebot pr\n  rebasebot pr --to origin/rebase-main --base main --json",
 }
 
 // commands lists every command in the order help --all shows them.
-var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "arrange", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push"}
+var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "arrange", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push", "pr"}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
