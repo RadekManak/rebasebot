@@ -1,0 +1,166 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+func (r *repo) initJSON(args ...string) (report.InitResult, result) {
+	r.t.Helper()
+	res := r.cli(append([]string{"init", "--json"}, args...)...)
+	var got report.InitResult
+	if res.code == 0 {
+		decodeStrict(r.t, res, &got)
+	}
+	return got, res
+}
+
+// init previews, then writes a skeleton that this build parses as an
+// empty policy, from any directory of the worktree, and touches nothing
+// else. Committed, it is a policy every command accepts.
+func TestInitWritesAParsableSkeleton(t *testing.T) {
+	r, _ := conflictingFork(t, nil)
+	if err := os.Mkdir(filepath.Join(r.dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(r.dir, ".rebasebot.yaml")
+	status := r.git("status", "--porcelain")
+
+	preview, res := r.initJSON("--dry-run")
+	if res.code != 0 || !preview.DryRun || preview.Written || preview.Path != path || !strings.Contains(preview.Summary[0], "Would write") {
+		t.Fatalf("dry run exit %d: %+v", res.code, preview)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("init --dry-run wrote the file")
+	}
+	text := r.cli("init", "--dry-run")
+	if text.code != 0 || !strings.Contains(text.stdout, "    # verify:") || !strings.Contains(text.stdout, "Nothing changed.") {
+		t.Fatalf("dry run text exit %d:\n%s", text.code, text.stdout)
+	}
+
+	cmd := r.in(filepath.Join(r.dir, "sub"), "init", "--json")
+	if cmd.code != 0 {
+		t.Fatalf("init from a subdirectory: exit %d", cmd.code)
+	}
+	var wrote report.InitResult
+	decodeStrict(t, cmd, &wrote)
+	if !wrote.Written || wrote.Replaced || wrote.Path != path || wrote.Content != preview.Content || r.read(path) != wrote.Content {
+		t.Fatalf("wrote %+v", wrote)
+	}
+	p, err := policy.Parse([]byte(wrote.Content))
+	if err != nil || p.Upstream != "" || p.Onto != "" || len(p.Verify) != 0 || p.Strategy != "" {
+		t.Fatalf("skeleton parses to %+v, %v", p, err)
+	}
+	if got := r.git("status", "--porcelain"); got != strings.TrimSpace(status+"\n?? .rebasebot.yaml") {
+		t.Fatalf("init changed more than the policy file:\n%s", got)
+	}
+	for _, a := range wrote.NextActions {
+		if strings.HasPrefix(a.Command, "git -C") {
+			if out := r.sh(a.Command); out.code != 0 {
+				t.Fatalf("%q: exit %d\n%s", a.Command, out.code, out.stderr)
+			}
+		}
+	}
+	if r.git("log", "-1", "--format=%s") != "Add rebasebot policy" || r.git("show", "--name-only", "--format=", "HEAD") != ".rebasebot.yaml" {
+		t.Fatal("the suggested commit did not commit only the policy")
+	}
+	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 2 || rep.Inputs.Policy.Entry == "" {
+		t.Fatalf("sync with the committed skeleton: exit %d (%s)", code, rep.Reason)
+	}
+}
+
+// An existing policy is kept unless --force replaces it. --force writes
+// the given values exactly, however YAML would read them unquoted.
+func TestInitRefusesToOverwriteWithoutForce(t *testing.T) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"x": lines("base")})
+	path := filepath.Join(r.dir, ".rebasebot.yaml")
+	r.write(path, "verify:\n  - make test\n")
+
+	got, code := r.json("init")
+	if code != 1 || got.Outcome != report.Error || !strings.Contains(got.Reason, "already exists") || len(got.NextActions) != 2 ||
+		!strings.Contains(got.NextActions[1].Command, "rebasebot init --force") {
+		t.Fatalf("exit %d: %+v", code, got)
+	}
+	if r.read(path) != "verify:\n  - make test\n" {
+		t.Fatal("refused init changed the file")
+	}
+	if _, code := r.json("init", "--dry-run"); code != 1 {
+		t.Fatalf("a dry run must refuse what the real run refuses; exit %d", code)
+	}
+
+	onto := "refs/remotes/upstream/main # not a comment: really"
+	up := "https://example.com/org/repo"
+	preview, res := r.initJSON("--force", "--dry-run", "--upstream", up, "--onto", onto)
+	if res.code != 0 || !preview.Replaced || preview.Written || r.read(path) != "verify:\n  - make test\n" {
+		t.Fatalf("force dry run exit %d: %+v", res.code, preview)
+	}
+	wrote, res := r.initJSON("--force", "--upstream", up, "--onto", onto)
+	if res.code != 0 || !wrote.Replaced || !wrote.Written {
+		t.Fatalf("force exit %d: %+v\n%s", res.code, wrote, res.stderr)
+	}
+	p, err := policy.Parse([]byte(r.read(path)))
+	if err != nil || p.Upstream != up || p.Onto != onto {
+		t.Fatalf("written policy %+v, %v", p, err)
+	}
+	if !strings.Contains(r.cli("init", "--force", "--dry-run").stdout, "Would replace") {
+		t.Fatal("text preview does not say it would replace")
+	}
+}
+
+// --force replaces a symlink itself, never the file it points to, and
+// never replaces a directory.
+func TestInitForceNeverWritesThroughALink(t *testing.T) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"x": lines("base")})
+	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
+	r.write(outside, "keep\n")
+	path := filepath.Join(r.dir, ".rebasebot.yaml")
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, res := r.initJSON("--force"); res.code != 0 {
+		t.Fatalf("exit %d: %s", res.code, res.stderr)
+	}
+	if r.read(outside) != "keep\n" {
+		t.Fatal("init wrote through the symlink")
+	}
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("the link was not replaced by a file: %v", err)
+	}
+
+	os.Remove(path)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, code := r.json("init", "--force"); code != 1 || !strings.Contains(got.Reason, "is a directory") {
+		t.Fatalf("directory: exit %d (%s)", code, got.Reason)
+	}
+}
+
+// Values that cannot be one YAML line, and a directory outside any
+// worktree, are refused before anything is written.
+func TestInitRefusesBadInput(t *testing.T) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"x": lines("base")})
+	for _, args := range [][]string{{"--onto", "a\nverify: [x]"}, {"--upstream", "   "}} {
+		got, code := r.json(append([]string{"init"}, args...)...)
+		if code != 1 || got.Outcome != report.Error {
+			t.Fatalf("%q: exit %d (%s)", args, code, got.Reason)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(r.dir, ".rebasebot.yaml")); !os.IsNotExist(err) {
+		t.Fatal("refused init wrote the file")
+	}
+	if res := r.cli("init", "extra"); res.code != 1 || !strings.Contains(res.stderr, "unexpected argument") {
+		t.Fatalf("positional argument: exit %d\n%s", res.code, res.stderr)
+	}
+	if res := r.in(t.TempDir(), "init"); res.code != 1 {
+		t.Fatalf("outside a worktree: exit %d", res.code)
+	}
+}

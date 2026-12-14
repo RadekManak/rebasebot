@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Listing is the result of status --all: every saved session in the
@@ -75,6 +76,40 @@ func WriteListing(w io.Writer, l *Listing) {
 	if len(l.NextActions) > 0 {
 		p("")
 		for _, a := range l.NextActions {
+			p("To %s, run %s", a.Description, a.Command)
+		}
+	}
+}
+
+// InitResult is the result of init: the skeleton policy and where it was
+// written, or would be with --dry-run.
+type InitResult struct {
+	Version     int      `json:"version"`
+	Command     string   `json:"command"`
+	Path        string   `json:"path"`
+	Written     bool     `json:"written"`
+	Replaced    bool     `json:"replaced"`
+	DryRun      bool     `json:"dry_run"`
+	Content     string   `json:"content"`
+	Summary     []string `json:"summary"`
+	NextActions []Action `json:"next_actions"`
+}
+
+// WriteInit renders init for a terminal. A preview shows the skeleton.
+func WriteInit(w io.Writer, r *InitResult) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	for _, l := range r.Summary {
+		p("%s", l)
+	}
+	if r.DryRun {
+		p("")
+		for _, l := range strings.Split(strings.TrimRight(r.Content, "\n"), "\n") {
+			p("    %s", l)
+		}
+	}
+	if len(r.NextActions) > 0 {
+		p("")
+		for _, a := range r.NextActions {
 			p("To %s, run %s", a.Description, a.Command)
 		}
 	}

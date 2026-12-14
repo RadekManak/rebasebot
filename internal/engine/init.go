@@ -1,0 +1,196 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// InitOptions are the choices init takes. Upstream and Onto are written
+// as given; empty ones stay commented placeholders.
+type InitOptions struct {
+	Upstream, Onto string
+	Force, DryRun  bool
+}
+
+// Init writes a commented skeleton policy to the root of the current
+// worktree. It infers nothing from the repository, refuses to replace an
+// existing file without Force, and touches no other path.
+func Init(dir string, o InitOptions) (*report.InitResult, error) {
+	g := git.Repo{Dir: dir}
+	root, err := g.Out("rev-parse", "--show-toplevel")
+	if err != nil || root == "" {
+		return nil, fmt.Errorf("init writes %s to the root of a working tree, and %s is not in one", policy.File, dir)
+	}
+	for _, v := range []struct{ name, val string }{{"--upstream", o.Upstream}, {"--onto", o.Onto}} {
+		if strings.IndexFunc(v.val, unicode.IsControl) >= 0 {
+			return nil, fmt.Errorf("%s must be one line without control characters", v.name)
+		}
+		if v.val != "" && strings.TrimSpace(v.val) == "" {
+			return nil, fmt.Errorf("%s must not be blank", v.name)
+		}
+	}
+	content, err := skeleton(o.Upstream, o.Onto)
+	if err != nil {
+		return nil, err
+	}
+	// The skeleton must be a policy this build applies as written.
+	if _, err := policy.Parse([]byte(content)); err != nil {
+		return nil, fmt.Errorf("the skeleton would not parse, so nothing was written: %w", err)
+	}
+	path := filepath.Join(root, policy.File)
+	res := &report.InitResult{Version: report.Version, Command: "init", Path: path, DryRun: o.DryRun, Content: content, Summary: []string{}, NextActions: []report.Action{}}
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, err
+	case info.IsDir():
+		return nil, fmt.Errorf("%s is a directory; init replaces only a file; nothing changed", path)
+	case !o.Force:
+		again := initCommand(o) + " --force"
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s already exists; init leaves it unchanged unless you pass --force; nothing changed", path),
+			Choices: []report.Action{
+				{Command: again + " --dry-run", Description: "preview the skeleton that would replace it"},
+				{Command: again, Description: "replace it with the skeleton"},
+			}}
+	default:
+		res.Replaced = true
+	}
+	verb := "Wrote"
+	if res.Replaced {
+		verb = "Replaced"
+	}
+	if o.DryRun {
+		res.Summary = append(res.Summary, fmt.Sprintf("Would write %s. Nothing changed.", path))
+		if res.Replaced {
+			res.Summary[0] = fmt.Sprintf("Would replace %s. Nothing changed.", path)
+		}
+	} else {
+		if res.Replaced {
+			err = writeAtomic(path, []byte(content))
+		} else {
+			err = writeNew(path, []byte(content))
+		}
+		if err != nil {
+			return nil, err
+		}
+		res.Written = true
+		res.Summary = append(res.Summary, fmt.Sprintf("%s %s. Nothing else changed.", verb, path))
+	}
+	var set []string
+	if o.Upstream != "" {
+		set = append(set, "upstream "+o.Upstream)
+	}
+	if o.Onto != "" {
+		set = append(set, "onto "+o.Onto)
+	}
+	if len(set) > 0 {
+		res.Summary = append(res.Summary, "It sets "+strings.Join(set, " and ")+". Every other setting is a commented placeholder.")
+	} else {
+		res.Summary = append(res.Summary, "Every setting is a commented placeholder. Uncomment the ones this fork needs.")
+	}
+	res.Summary = append(res.Summary, "rebasebot reads the policy from the destination branch's commit, so it applies once you commit it.")
+	if o.DryRun {
+		a := initCommand(o)
+		if res.Replaced {
+			a += " --force"
+		}
+		res.NextActions = append(res.NextActions, report.Action{Command: a, Description: "write it"})
+		return res, nil
+	}
+	onto := o.Onto
+	if onto == "" {
+		onto = "<upstream>"
+	}
+	res.NextActions = append(res.NextActions,
+		report.Action{Command: "git -C " + quote(root) + " add -- " + policy.File + " && git -C " + quote(root) + " commit -m 'Add rebasebot policy' -- " + policy.File, Description: "commit it after editing"},
+		report.Action{Command: "rebasebot plan --onto " + quote(onto) + " --explain", Description: "preview a sync"},
+	)
+	return res, nil
+}
+
+// initCommand repeats init with the caller's values.
+func initCommand(o InitOptions) string {
+	cmd := "rebasebot init"
+	if o.Upstream != "" {
+		cmd += " --upstream " + quote(o.Upstream)
+	}
+	if o.Onto != "" {
+		cmd += " --onto " + quote(o.Onto)
+	}
+	return cmd
+}
+
+// skeleton is the commented starter policy. It names only settings this
+// build applies.
+func skeleton(upstream, onto string) (string, error) {
+	setting := func(name, val, placeholder string) (string, error) {
+		if val == "" {
+			return "# " + name + ": " + placeholder + "\n", nil
+		}
+		b, err := yaml.Marshal(val)
+		if err != nil {
+			return "", err
+		}
+		return name + ": " + string(b), nil
+	}
+	up, err := setting("upstream", upstream, "https://github.com/<org>/<repo>")
+	if err != nil {
+		return "", err
+	}
+	on, err := setting("onto", onto, "refs/remotes/upstream/main")
+	if err != nil {
+		return "", err
+	}
+	return `# rebasebot policy for this fork.
+#
+# rebasebot reads this file from the destination branch's commit, never from
+# a working tree, so commit it before the next sync. Unknown settings are
+# errors, so nothing here is silently ignored.
+
+# The upstream repository this fork follows.
+` + up + `
+# The upstream commit to replay onto: a ref or a commit. This build records
+# it; pass --onto to sync, plan and replay.
+` + on + `
+# How carries reach the new upstream. This build replays them one by one.
+# strategy: replay
+
+# Commands that must pass on the replayed result before it is ready. Each
+# runs in a temporary checkout of the result, with your permissions and
+# without credentials. Scripts they name are taken from the destination.
+# verify:
+#   - make verify
+#   - go test ./...
+`, nil
+}
+
+// writeNew creates path with data and fails if it exists, so a file that
+// appears meanwhile is never replaced.
+func writeNew(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s appeared while init ran; nothing changed", path)
+		}
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}

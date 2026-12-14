@@ -33,6 +33,9 @@ Repair it, one carry at a time
   drop      preview, omit or restore (--undo) a carry in this sync only
   accept    record a reason for accepting specific flags
 
+Onboard
+  init      write a commented skeleton .rebasebot.yaml; infers nothing (--upstream, --onto)
+
 Inspect
   plan      show which commits replay and in which order (--explain for why)
   replay    replay without stopping (--sync <merge> replays a past sync and compares)
@@ -76,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
-	var onto, syncRev, landed, stateDir, reason, check *string
+	var onto, syncRev, landed, stateDir, reason, check, upstream *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all *bool
 	var exclude, flagIDs listFlag
 	examples := map[string]string{
@@ -92,6 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"show":     "  rebasebot show\n  rebasebot show <carry> --json",
 		"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
 		"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
+		"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
 		"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	}
 	ex, ok := examples[cmd]
@@ -124,8 +128,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "audit":
 		syncRev = fs.String("sync", "", "the past synthetic sync merge to audit (required)")
 		landed = fs.String("landed", "", "the head of the PR that landed the sync, when no branch shows it")
+	case "init":
+		upstream = fs.String("upstream", "", "write this upstream repository URL instead of a commented placeholder")
+		onto = fs.String("onto", "", "write this upstream ref or commit to replay onto instead of a commented placeholder")
+		force = fs.Bool("force", false, "replace an existing .rebasebot.yaml")
+		dryRun = fs.Bool("dry-run", false, "print the skeleton without writing it")
 	}
-	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" {
+	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" && cmd != "init" {
 		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
 	}
 	switch cmd {
@@ -178,6 +187,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dir, err := os.Getwd()
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
+	}
+	if cmd == "init" {
+		res, err := engine.Init(dir, engine.InitOptions{Upstream: *upstream, Onto: *onto, Force: *force, DryRun: *dryRun})
+		if err != nil {
+			return fail(stdout, stderr, cmd, *asJSON, err)
+		}
+		return emit(stdout, stderr, cmd, *asJSON, res, func(w io.Writer) { report.WriteInit(w, res) })
 	}
 	if all != nil && *all {
 		if *stateDir != "" {
