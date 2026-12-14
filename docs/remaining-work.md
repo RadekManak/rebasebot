@@ -4,8 +4,8 @@ The [design](design/design.md) describes the target. The [work log](work-log.tsv
 
 ## Offline replay
 
-- Recover the earlier autoscaler sync landed as `c4973f812`. Its replay branch merged the destination back in. Require both the CLI and the runner to reproduce the nine carries that rebuild the fork before `7cf35a36de`.
-- Check that the history runner refuses a work directory nested in a source checkout. Reject duplicate results and require evidence of an upstream loss for each known loss.
+- Make the CLI reproduce the nine carries that landed before autoscaler `7cf35a36de`. The [pinned history](../hack/replay-corpus/cases.json) records the older sync at `c4973f812` and the upstream base at `1a0f666ff`.
+- Check for lost upstream additions separately from deletions of text that predated the sync. Require evidence for each, including on paths outside the original carry.
 - Check marker lengths without allocating memory in proportion to the configured size. Test renames, mode-only conflicts, symlinks, and submodules.
 - Keep saved decisions and their session ref consistent across concurrent updates and interruptions.
 - Rerun the 36 pinned cases with the stricter runner. Match the original commit, landed commit, path, and deleted text for all [16 known losses](design/research/corpus-replay.md#judged-flags). Row 27 currently matches an older copy of the carry. Keep unpaired commits separate.
