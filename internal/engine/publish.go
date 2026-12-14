@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 	"time"
@@ -638,7 +639,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
 	}
 	id := r.Session.ID
-	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*")
+	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*")
 	if err != nil {
 		return err
 	}
@@ -699,6 +700,10 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 	res.Head = head
 	m, content, err := buildManifest(g, r, pub, repo, head, pushed)
+	if err != nil {
+		return err
+	}
+	rv, err := reviews(g, r, pub.Base, pushed)
 	if err != nil {
 		return err
 	}
@@ -819,11 +824,20 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return err
 		}
 	}
+	// The review refs follow the branch: a rerun after a partial push
+	// rebuilds them, and refs for carries no longer reviewed go.
+	rvUpdates, rvSpecs := reviewUpdates(refs, pub.Base, rv)
+	res.Pushed = append(res.Pushed, rvUpdates...)
+	if !o.DryRun && len(rvSpecs) > 0 {
+		if _, err := g.RunEnv(ep.env, nil, append([]string{"push", "--porcelain", "--", pub.Remote}, rvSpecs...)); err != nil {
+			return fmt.Errorf("the branch is pushed, but pushing its review refs under %s failed; rerun the same command: %w", reviewPrefix(pub.Base), err)
+		}
+	}
 	if o.PushOnly {
 		publishSummary(r, pub, res)
 		return nil
 	}
-	d, err := desiredPR(r, pub, repo, head, res.Revision)
+	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
 	if err != nil {
 		return err
 	}
@@ -947,6 +961,12 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 		}
 	}
 	switch {
+	case res.Action == "unchanged" && len(res.Pushed) > 0:
+		verb := "Rebuilt"
+		if res.DryRun {
+			verb = "Would rebuild"
+		}
+		r.Summary = append(r.Summary, fmt.Sprintf("%s already has revision %d at %s. %s its review refs under %s.", where, res.Revision, short(res.Head), verb, reviewPrefix(pub.Base)))
 	case res.Action == "unchanged" && res.PR != nil && res.PR.Action == "unchanged" && (res.Check == nil || !res.Check.Posted):
 		r.Summary = append(r.Summary, fmt.Sprintf("Up to date: %s already has revision %d at %s. Nothing pushed.", where, res.Revision, short(res.Head)))
 	case res.Action == "unchanged" && res.PR == nil:
@@ -998,7 +1018,7 @@ func prName(s *report.PRState) string {
 // desiredPR is what the PR should show for this publication. The
 // policy's pr: section sets its title and how a PR that needs a
 // resolver is marked; a ready PR loses the tool's labels.
-func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int) (forge.Desired, error) {
+func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int, rv prReviews) (forge.Desired, error) {
 	pol := r.Inputs.Policy
 	title := fmt.Sprintf("Sync upstream %s into %s", short(r.Inputs.Onto), pub.Base)
 	if r.SyncMerge == "" && r.RefreshCommit != "" {
@@ -1016,7 +1036,7 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 		labels = slices.Clone(pol.ResolverLabels())
 	}
 	return forge.Desired{HeadRepo: repo, HeadBranch: pub.Branch, BaseBranch: pub.Base, Title: title,
-		Text: func(url string) string { return prText(r, url) }, Draft: !ready && pol.ResolverDraft(), Labels: labels,
+		Text: func(url string) string { return prText(r, url, rv) }, Draft: !ready && pol.ResolverDraft(), Labels: labels,
 		Record: forge.Record{SyncID: r.Session.ID, Revision: rev, PublishedHead: head, DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto,
 			InputsHash: r.Session.ID, HasResolverWork: resolverWork(r)}}, nil
 }
@@ -1038,12 +1058,43 @@ func titleData(r *report.Report, pub *report.Publication) policy.PRTitleData {
 	}
 }
 
+// prReviews is what the PR body says about each carry's review commits.
+type prReviews struct {
+	byCarry map[string]review
+	// prefix holds the review refs.
+	prefix string
+	// commitURL links a commit of the head repository on the forge's web
+	// pages, or is nil on a forge without them.
+	commitURL func(sha string) string
+}
+
+// prReviewsFor indexes the review commits for the PR body. On GitHub each
+// links to its commit page in the head repository.
+func prReviewsFor(ep *endpoint, repo, base string, rv []review) prReviews {
+	p := prReviews{byCarry: map[string]review{}, prefix: reviewPrefix(base)}
+	for _, x := range rv {
+		p.byCarry[x.Carry] = x
+	}
+	if ep != nil && ep.gh != nil {
+		host := ep.gh.Host
+		p.commitURL = func(sha string) string { return "https://" + host + "/" + repo + "/commit/" + sha }
+	}
+	return p
+}
+
+// mdText keeps text from the session, such as a subject or a reason, from
+// opening an HTML comment in the PR body, which would hide what follows
+// or forge the hidden record. GitHub renders the entity as the original.
+func mdText(s string) string { return strings.ReplaceAll(s, "<!--", "&lt;!--") }
+
 // prText is the managed section of the PR body: what needs attention,
 // the exact resume command, decisions, preparation commits, then
-// per-carry outcomes.
-func prText(r *report.Report, url string) string {
+// per-carry outcomes with their review commits, the rule or resolver
+// behind each settled path, and upstream's delta on owned paths. It
+// stays within maxPRText, cutting the later parts first.
+func prText(r *report.Report, url string, rv prReviews) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, capital(r.Reason))
+	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, mdText(capital(r.Reason)))
 	if r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "" {
 		fmt.Fprintf(&b, "Refreshes %s (already contains upstream %s).\n\n", short(r.Inputs.DestTip), short(r.Inputs.Onto))
 	} else {
@@ -1057,9 +1108,9 @@ func prText(r *report.Report, url string) string {
 		if res.Outcome == report.Pending {
 			var ps []string
 			for _, c := range res.Conflicts {
-				ps = append(ps, "`"+c.Path+"`")
+				ps = append(ps, "`"+mdText(c.Path)+"`")
 			}
-			pending = append(pending, fmt.Sprintf("- %s · %s: %s", short(res.Carry.SHA), res.Carry.Subject, strings.Join(ps, ", ")))
+			pending = append(pending, fmt.Sprintf("- %s · %s: %s", short(res.Carry.SHA), mdText(res.Carry.Subject), strings.Join(ps, ", ")))
 		}
 	}
 	if len(pending) > 0 {
@@ -1070,12 +1121,12 @@ func prText(r *report.Report, url string) string {
 		if d.Status != report.DecisionActive {
 			continue
 		}
-		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), d.Subject, d.Actor.Name, d.Actor.Kind)
+		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), mdText(d.Subject), mdText(d.Actor.Name), d.Actor.Kind)
 		if d.Kind == report.DecisionArrange {
-			line = fmt.Sprintf("- arrange · %s by %s (%s)", d.Subject, d.Actor.Name, d.Actor.Kind)
+			line = fmt.Sprintf("- arrange · %s by %s (%s)", mdText(d.Subject), mdText(d.Actor.Name), d.Actor.Kind)
 		}
 		if d.Reason != "" {
-			line += ": " + d.Reason
+			line += ": " + mdText(d.Reason)
 		}
 		ds = append(ds, line)
 		if d.Arrangement != nil {
@@ -1083,7 +1134,7 @@ func prText(r *report.Report, url string) string {
 				l := fmt.Sprintf("  - %s %s", e.Op, short(e.Carry))
 				if e.Op == report.ArrangeReword {
 					subject, _, _ := strings.Cut(e.Message, "\n")
-					l += ": " + subject
+					l += ": " + mdText(subject)
 				}
 				ds = append(ds, l)
 			}
@@ -1097,47 +1148,156 @@ func prText(r *report.Report, url string) string {
 		for _, pr := range r.Preparation {
 			line := fmt.Sprintf("- %s (%s)", pr.Name, pr.Status)
 			if pr.Commit != "" {
-				line += fmt.Sprintf(": %s · %s", short(pr.Commit), pr.Subject)
+				line += fmt.Sprintf(": %s · %s", short(pr.Commit), mdText(pr.Subject))
 			}
 			ps = append(ps, line)
 		}
 		b.WriteString("Preparation:\n\n" + strings.Join(ps, "\n") + "\n\n")
 	}
+	if len(rv.byCarry) > 0 {
+		fmt.Fprintf(&b, "Each carry that a rule, a resolver or an accepted flag changed has two review commits under `%s<carry>`: `conflicts:` is Git's merge with its markers, and `resolution:` puts the published tree on top.\n\n", rv.prefix)
+	}
 	head := fitText(b.String(), maxPRText-maxOmitted)
 	b.Reset()
 	b.WriteString(head)
+	more := "rebasebot report shows everything"
+	if url != "" {
+		more = "rebasebot resume " + url + " and then rebasebot report show everything"
+	}
+	// add writes s while it fits. The first part that does not fit is
+	// counted in one line, and nothing after it is written.
+	cut := false
+	add := func(s string, omitted func() string) bool {
+		if cut {
+			return false
+		}
+		if b.Len()+len(s) > maxPRText-maxOmitted {
+			fmt.Fprintf(&b, "\n%s not shown to keep the PR description under GitHub's limit; %s.\n", capital(omitted()), more)
+			cut = true
+			return false
+		}
+		b.WriteString(s)
+		return true
+	}
 	if len(r.Results) > 0 {
 		const tableHeader = "| Carry | Outcome | Replayed |\n| --- | --- | --- |\n"
-		headerWritten := false
 		for i, res := range r.Results {
 			outcome := string(res.Outcome)
 			switch {
 			case res.SquashedInto != "":
 				outcome += fmt.Sprintf(" · %s into %s", res.ArrangeOp, short(res.SquashedInto))
 			case res.ArrangeOp == report.ArrangeReword:
-				outcome += " · reworded: " + res.RewordedSubject
+				outcome += " · reworded: " + mdText(res.RewordedSubject)
 			}
-			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), short(res.ReplayedSHA))
-			add := len(row)
-			if !headerWritten {
-				add += len(tableHeader)
-			}
-			if b.Len()+add > maxPRText-maxOmitted {
-				more := "rebasebot report lists them all"
-				if url != "" {
-					more = "rebasebot resume " + url + " and then rebasebot report list them all"
+			replayed := short(res.ReplayedSHA)
+			if x, ok := rv.byCarry[res.Carry.SHA]; ok {
+				if rv.commitURL != nil {
+					replayed += fmt.Sprintf(" · [resolution](%s)", rv.commitURL(x.Resolution))
+				} else {
+					replayed += " · resolution " + short(x.Resolution)
 				}
-				fmt.Fprintf(&b, "\n%s not shown to keep the PR description under GitHub's limit; %s.\n", capital(plural(len(r.Results)-i, "more carry is", "more carries are")), more)
+			}
+			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(mdText(res.Carry.Subject), "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), replayed)
+			if i == 0 {
+				row = tableHeader + row
+			}
+			if !add(row, func() string { return plural(len(r.Results)-i, "more carry is", "more carries are") }) {
 				break
 			}
-			if !headerWritten {
-				b.WriteString(tableHeader)
-				headerWritten = true
-			}
-			b.WriteString(row)
+		}
+	}
+	settled := settledPaths(r)
+	for i, l := range settled {
+		if i == 0 {
+			l = "\nHow each settled path was resolved:\n\n" + l
+		}
+		if !add(l+"\n", func() string { return plural(len(settled)-i, "more settled path is", "more settled paths are") }) {
+			break
+		}
+	}
+	deltas := ownedDeltas(r)
+	for i, d := range deltas {
+		if i == 0 {
+			d = "\n" + d
+		}
+		if !add(d, func() string {
+			return plural(len(deltas)-i, "more upstream delta on an owned path is", "more upstream deltas on owned paths are")
+		}) {
+			break
 		}
 	}
 	return b.String()
+}
+
+// settledPaths names the rule or resolver behind each path a rule or a
+// resolver settled, one line per carry.
+func settledPaths(r *report.Report) []string {
+	var out []string
+	for _, res := range r.Results {
+		lead := fmt.Sprintf("- %s · %s: ", short(res.Carry.SHA), mdText(res.Carry.Subject))
+		var ps []string
+		for _, pr := range res.Rules {
+			if pr.Applied {
+				ps = append(ps, fmt.Sprintf("`%s` by rule `%s` (%s line %d)", mdText(pr.Path), pr.Rule, policy.File, pr.Line))
+			}
+		}
+		if res.Outcome == report.Proposed {
+			by := "a saved resolution"
+			if d := resolver(r, res.Carry.SHA); d != nil {
+				by = fmt.Sprintf("resolver %s (%s), decision %s", mdText(d.Actor.Name), d.Actor.Kind, d.ID)
+			}
+			var cs []string
+			for _, c := range res.Conflicts {
+				cs = append(cs, "`"+mdText(c.Path)+"`")
+			}
+			if len(cs) == 0 {
+				ps = append(ps, "edited by "+by)
+			} else {
+				ps = append(ps, strings.Join(cs, ", ")+" by "+by)
+			}
+		}
+		if len(ps) > 0 {
+			out = append(out, lead+strings.Join(ps, "; "))
+		}
+	}
+	return out
+}
+
+// maxDelta bounds each owned path's upstream delta in the PR body.
+const maxDelta = 4000
+
+// ownedDeltas shows, for each owned path a rule settled, what upstream
+// changed there, folded so it does not crowd the page.
+func ownedDeltas(r *report.Report) []string {
+	var out []string
+	for _, res := range r.Results {
+		for _, pr := range res.Rules {
+			if !pr.Applied || pr.Rule != policy.RuleOwned || pr.UpstreamDelta == "" {
+				continue
+			}
+			delta := pr.UpstreamDelta
+			if len(delta) > maxDelta {
+				delta = delta[:maxDelta]
+				if i := strings.LastIndexByte(delta, '\n'); i > 0 {
+					delta = delta[:i+1]
+				}
+				delta = strings.ToValidUTF8(delta, "") + "... cut; rebasebot show " + short(res.Carry.SHA) + " shows the rest\n"
+			}
+			// Inside a code block GitHub shows the text as is; a zero-width
+			// joiner only keeps it from reading as a comment here.
+			delta = strings.ReplaceAll(delta, "<!--", "<!-‍-")
+			if !strings.HasSuffix(delta, "\n") {
+				delta += "\n"
+			}
+			fence := "```"
+			for strings.Contains(delta, fence) {
+				fence += "`"
+			}
+			out = append(out, fmt.Sprintf("<details><summary>Upstream's delta on owned <code>%s</code> · %s · %s</summary>\n\n%sdiff\n%s%s\n\n</details>\n",
+				html.EscapeString(pr.Path), short(res.Carry.SHA), html.EscapeString(res.Carry.Subject), fence, delta, fence))
+		}
+	}
+	return out
 }
 
 // maxPRText bounds the managed text of a PR body, well under GitHub's
