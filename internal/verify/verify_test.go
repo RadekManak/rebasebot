@@ -276,3 +276,87 @@ func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
 		}
 	}
 }
+
+// A path that is generated and rebuilt by regenerate reports upstream's
+// lost lines as a note; a semantic output such as go.mod that regenerate
+// also writes, but no rule marks generated, still flags.
+func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
+	b := map[string]string{"go.mod": "module x\n", "vendor/a.go": "v1\n"}
+	c := map[string]string{"go.mod": "module x\n", "vendor/a.go": "fork\n"}
+	p := map[string]string{"go.mod": "module x\nrequire y v1\n", "vendor/a.go": "upstream\n"}
+	r := map[string]string{"go.mod": "module x\n", "vendor/a.go": "regenerated\n"}
+	g, ts := trees(t, b, c, p, r)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.Rules = []policy.Rule{{Paths: []string{"vendor/**"}, As: policy.RuleGenerated, Line: 2}}
+	v.Regenerate = &policy.Command{Run: "make vendor", Outputs: []string{"go.mod", "vendor/**"}, Line: 4}
+	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); !slices.Contains(got, "upstream-preserved lost go.mod") {
+		t.Fatalf("go.mod must flag: %v", got)
+	}
+	for _, c := range checks {
+		if c.Path != "vendor/a.go" || c.Result == report.Pass {
+			continue
+		}
+		if c.Result != report.Note || !strings.Contains(c.Evidence, "generated (line 2)") || !strings.Contains(c.Evidence, "outputs (line 4)") {
+			t.Fatalf("vendor/a.go: %+v", c)
+		}
+	}
+
+	// Without regenerate the generated path is no longer exempt.
+	v.Regenerate = nil
+	checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); !slices.ContainsFunc(got, func(s string) bool { return strings.HasSuffix(s, " vendor/a.go") }) {
+		t.Fatalf("vendor/a.go must flag without regenerate: %v", got)
+	}
+}
+
+// Prepared flags every path a preparation command changes outside its
+// outputs, and markers it leaves anywhere.
+func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
+	parent := map[string]string{"go.mod": "module x\n", "keep.txt": "k\n", "gone.txt": "g\n"}
+	tree := map[string]string{"go.mod": "module y\n", "keep.txt": "k\n", "new.txt": "n\n", "vendor/a.go": "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"}
+	g, ts := trees(t, parent, tree)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	checks, err := v.Prepared("regenerate", []string{"go.mod", "vendor/**"}, ts[0], ts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := flagged(checks)
+	for _, want := range []string{"declared-outputs outside-declared-outputs new.txt", "declared-outputs outside-declared-outputs gone.txt"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("missing %q in %v", want, got)
+		}
+	}
+	if slices.ContainsFunc(got, func(s string) bool {
+		return strings.HasPrefix(s, "declared-outputs") && strings.HasSuffix(s, " go.mod")
+	}) {
+		t.Fatalf("a declared output was flagged: %v", got)
+	}
+	if !slices.ContainsFunc(checks, func(c report.Check) bool {
+		return c.Name == CheckMarkers && c.Result == report.Fail && strings.HasPrefix(c.Evidence, "regenerate leaves ")
+	}) {
+		t.Fatalf("markers not reported: %+v", checks)
+	}
+
+	clean, err := v.Prepared("refresh", []string{"**"}, ts[0], ts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(clean); len(got) != 0 {
+		t.Fatalf("an empty change flagged %v", got)
+	}
+}

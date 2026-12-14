@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/pathmatch"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -26,6 +27,7 @@ const (
 	CheckUpstream = "upstream-preserved"
 	CheckIntent   = "intent-preserved"
 	CheckEmpty    = "empty-replay"
+	CheckOutputs  = "declared-outputs"
 )
 
 // Change is what a carry did: the tree before it and the tree after it.
@@ -44,6 +46,33 @@ type Verifier struct {
 	// notes, not flags, so they stay visible without needing a decision.
 	// Every other rule's output is checked like any resolution.
 	Rules []policy.Rule
+	// Regenerate is the destination policy's regenerate command, or nil.
+	// A path whose first matching rule is generated and that its outputs
+	// cover is rebuilt after replay, so its upstream and intent findings
+	// are notes. A path only listed in its outputs is checked as usual.
+	Regenerate *policy.Command
+}
+
+func (v *Verifier) policy() policy.Policy {
+	return policy.Policy{Rules: v.Rules, Regenerate: v.Regenerate}
+}
+
+// regenerated turns each flag on a path regeneration rebuilds into a note
+// that names the rule and regenerate, so it stays visible without
+// needing a decision.
+func (v *Verifier) regenerated(cs []report.Check) []report.Check {
+	p := v.policy()
+	for i, c := range cs {
+		if c.Result != report.Flag || c.Path == "" {
+			continue
+		}
+		if rule, ok := p.Generated(c.Path); ok {
+			cs[i].Result = report.Note
+			cs[i].Evidence = fmt.Sprintf("%s declares this path generated (line %d) and regenerate's outputs (line %d) cover it, so regeneration rebuilds it; review: %s",
+				policy.File, rule.Line, v.Regenerate.Line, c.Evidence)
+		}
+	}
+	return cs
 }
 
 // Open starts a verifier.
@@ -229,11 +258,16 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: d.Path, Kind: "differs-from-git",
 				Evidence: "plain Git replays the original cleanly on the same parent, and the result differs from it at this path"})
 		}
-		return cs, nil
+		return v.regenerated(cs), nil
 	}
 	if s.parent == s.result {
-		return []report.Check{{Name: CheckIntent, Result: report.Flag, Kind: "empty-after-conflict",
-			Evidence: fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; dropping the change needs a decision", strings.Join(conflicted, ", "))}}, nil
+		c := report.Check{Name: CheckIntent, Result: report.Flag, Kind: "empty-after-conflict",
+			Evidence: fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; dropping the change needs a decision", strings.Join(conflicted, ", "))}
+		if v.allRegenerated(origCh) {
+			c.Result = report.Note
+			c.Evidence = fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; every path the original changed is declared generated and covered by regenerate's outputs, so regeneration rebuilds it", strings.Join(conflicted, ", "))
+		}
+		return []report.Check{c}, nil
 	}
 	cs, err := s.edits(origCh, marked, fmt.Sprintf("the replay conflicted in %s; every original addition and deletion is present at its original anchor", strings.Join(conflicted, ", ")))
 	if err != nil {
@@ -249,7 +283,18 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 				Evidence: "the result changes a path the original carry did not touch"})
 		}
 	}
-	return dropPassIfFound(cs), nil
+	return dropPassIfFound(v.regenerated(cs)), nil
+}
+
+// allRegenerated reports whether regeneration rebuilds every path in cs.
+func (v *Verifier) allRegenerated(cs []change) bool {
+	p := v.policy()
+	for _, c := range cs {
+		if !p.CoversGenerated(c.Path) {
+			return false
+		}
+	}
+	return len(cs) > 0
 }
 
 // Final checks the final tree against the fork's whole delta and upstream:
@@ -275,6 +320,54 @@ func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, e
 	}
 	in, err := s.edits(forkCh, marked, "every addition and deletion of the fork's delta is present in the final tree")
 	return append(append(checks, up...), in...), err
+}
+
+// Prepared checks a preparation commit, name being regenerate or refresh,
+// against its parent. Every path it adds, deletes or changes, in content
+// or mode, must match one of outputs; each side of a rename is its own
+// path. It may add no conflict markers. Upstream and intent preservation
+// of its result are Final's job, so a semantic file listed in outputs is
+// still checked there.
+func (v *Verifier) Prepared(name string, outputs []string, parent, tree string) ([]report.Check, error) {
+	cs, err := changes(v.g, parent, tree)
+	if err != nil {
+		return nil, err
+	}
+	var found []report.Check
+	for _, c := range cs {
+		if pathmatch.Any(outputs, c.Path) {
+			continue
+		}
+		found = append(found, report.Check{Name: CheckOutputs, Result: report.Flag, Path: c.Path, Kind: "outside-declared-outputs",
+			Evidence: fmt.Sprintf("%s %s, which its declared outputs do not cover", name, what(c))})
+	}
+	checks := orPass(found, CheckOutputs, fmt.Sprintf("every path %s changed is one of its declared outputs", name))
+	s := v.scope(Change{Base: parent, Tree: parent}, parent, tree, nil, cs)
+	marks, _, err := s.markers(cs, false, name+" adds no conflict markers")
+	if err != nil {
+		return nil, err
+	}
+	for i := range marks {
+		if marks[i].Result == report.Fail {
+			marks[i].Evidence = name + " leaves " + marks[i].Evidence
+		}
+	}
+	return append(checks, marks...), nil
+}
+
+// what says how a preparation command changed a path.
+func what(c change) string {
+	switch {
+	case c.OldMode == "000000":
+		return fmt.Sprintf("adds this path (mode %s)", c.NewMode)
+	case c.NewMode == "000000":
+		return "deletes this path"
+	case c.OldMode != c.NewMode && c.OldOID == c.NewOID:
+		return fmt.Sprintf("changes this path's mode from %s to %s", c.OldMode, c.NewMode)
+	case c.OldMode != c.NewMode:
+		return fmt.Sprintf("changes this path and its mode from %s to %s", c.OldMode, c.NewMode)
+	}
+	return "changes this path"
 }
 
 // scope is one comparison: an original change, and the parent and result
@@ -439,13 +532,13 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 			continue
 		}
 		fs := upstreamPreserved(c.Path, s.files[c.Path])
-		if rule, ok := (policy.Policy{Rules: s.v.Rules}).Owned(c.Path); ok {
+		if rule, ok := s.v.policy().Owned(c.Path); ok {
 			for i := range fs {
 				fs[i].Result = report.Note
 				fs[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, fs[i].Evidence)
 			}
 		}
-		found = append(found, fs...)
+		found = append(found, s.v.regenerated(fs)...)
 	}
 	return orPass(found, CheckUpstream, skipped(passEvidence, marked)), nil
 }
@@ -457,7 +550,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	var found []report.Check
 	for _, c := range cs {
 		if !marked[c.Path] {
-			found = append(found, editsPresent(c.Path, s.files[c.Path])...)
+			found = append(found, s.v.regenerated(editsPresent(c.Path, s.files[c.Path]))...)
 		}
 	}
 	return orPass(found, CheckIntent, skipped(passEvidence, marked)), nil
