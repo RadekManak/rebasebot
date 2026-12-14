@@ -122,7 +122,7 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 	}
 	switch len(dirs) {
 	case 0:
-		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first")
+		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first, or rebasebot resume <pr-url> to pick up a published PR")
 	case 1:
 		return read(dirs[0])
 	}
@@ -213,6 +213,7 @@ func read(dir string) (*report.Report, error) {
 	if r.Version != report.Version {
 		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", dir, r.Version, report.Version)
 	}
+	r.Publish = nil
 	if r.Session == nil || filepath.Base(dir) != r.Session.ID {
 		return nil, fmt.Errorf("session record %s does not name its own session", dir)
 	}

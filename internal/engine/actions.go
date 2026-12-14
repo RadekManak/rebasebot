@@ -34,14 +34,84 @@ func scopeActionList(r *report.Report, actions []report.Action) {
 		}
 		verb, _, _ := strings.Cut(rest, " ")
 		switch verb {
-		case "status", "next", "edit", "show", "continue", "drop", "accept", "report", "verify":
+		case "status", "next", "edit", "show", "continue", "drop", "accept", "report", "verify", "publish", "push":
 			actions[i].Command += " --state-dir " + quote(r.Session.Dir)
 		}
 	}
 }
 
-// syncActions lists commands that work now for a local session. Nothing
-// here publishes, because this build has no publishing.
+// publishActions are the commands that publish a session with a
+// publish target: fold in waiting unmapped commits first, then preview
+// and publish local work the PR does not have yet. A session without a
+// target gets none, so a local-only sync offers no publishing.
+func publishActions(r *report.Report) []report.Action {
+	pub := r.Publication
+	if pub == nil {
+		return nil
+	}
+	var as []report.Action
+	for _, u := range openUnmapped(r) {
+		for _, c := range u.Candidates {
+			as = append(as, report.Action{Command: "rebasebot edit " + short(c) + " --fold-in " + short(u.SHA),
+				Description: fmt.Sprintf("fold %s · %s into %s, then run rebasebot continue", short(u.SHA), u.Subject, short(c))})
+		}
+		if len(u.Candidates) == 0 {
+			as = append(as, report.Action{Command: "git show " + short(u.SHA),
+				Description: fmt.Sprintf("inspect %s · %s and fold it into its carry with rebasebot edit <carry> --fold-in %s", short(u.SHA), u.Subject, short(u.SHA))})
+		}
+	}
+	if len(as) > 0 || unpublished(r) == "" {
+		return as
+	}
+	return []report.Action{
+		{Command: "rebasebot publish --dry-run", Description: "preview the update to " + publishedWhere(pub)},
+		{Command: "rebasebot publish", Description: "push it with a lease and update " + publishedWhere(pub)},
+	}
+}
+
+func publishedWhere(pub *report.Publication) string {
+	if pub.Number > 0 {
+		return fmt.Sprintf("PR #%d", pub.Number)
+	}
+	return pub.Remote + "/" + pub.Branch
+}
+
+// unpublished says what local work the PR does not show yet, or "".
+func unpublished(r *report.Report) string {
+	pub := r.Publication
+	switch {
+	case pub == nil:
+		return ""
+	case pub.Revision == 0:
+		return "nothing is published yet"
+	case pub.SyncID != r.Session.ID:
+		return fmt.Sprintf("the session moved to upstream %s, which %s does not show yet", short(r.Inputs.Onto), publishedWhere(pub))
+	case contentHash(r, pub, pub.Repo) != pub.Content:
+		return fmt.Sprintf("local work differs from revision %d on %s", pub.Revision, publishedWhere(pub))
+	}
+	return ""
+}
+
+// publicationLine is status's line about published and local work.
+func publicationLine(r *report.Report) string {
+	pub := r.Publication
+	line := fmt.Sprintf("Publish target %s/%s into %s.", pub.Remote, pub.Branch, pub.Base)
+	if pub.PR != "" {
+		line = fmt.Sprintf("PR #%d (%s), revision %d at %s.", pub.Number, pub.PR, pub.Revision, short(pub.PublishedHead))
+	}
+	if why := unpublished(r); why != "" {
+		line += " Unpublished: " + why + "."
+	} else {
+		line += " Every local decision is published."
+	}
+	if n := len(openUnmapped(r)); n > 0 {
+		line += fmt.Sprintf(" %s on the PR branch %s to be folded into a carry before publishing.", capital(plural(n, "commit", "commits")), needVerb(n))
+	}
+	return line
+}
+
+// syncActions lists commands that work now for a local session. Only a
+// session with a publish target offers to publish.
 func syncActions(r *report.Report) []report.Action {
 	var as []report.Action
 	if k := nextTarget(r); k >= 0 {
@@ -61,6 +131,7 @@ func syncActions(r *report.Report) []report.Action {
 		report.Action{Command: "rebasebot report --state-dir " + quote(r.Session.Dir), Description: "show the saved result again"},
 		report.Action{Command: "rebasebot verify --state-dir " + quote(r.Session.Dir), Description: "rerun every check against the saved commits"},
 	)
+	as = append(as, publishActions(r)...)
 	if r.Head != "" {
 		as = append(as, report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)),
 			Description: "list the local commits"})

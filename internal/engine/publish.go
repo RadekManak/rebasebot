@@ -1,0 +1,923 @@
+package engine
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/local"
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// PublishOptions are the choices of publish, push and sync --to.
+type PublishOptions struct {
+	// To is <remote>/<branch>. Empty reuses the session's target.
+	To string
+	// Base is the branch the PR targets. Empty reuses the session's, or
+	// the local branch whose tip is the destination.
+	Base string
+	// Shape is synthetic or linear. Empty reuses the session's.
+	Shape    string
+	ForgeDir string
+	DryRun   bool
+	// PushOnly pushes the branch, session refs and notes and leaves the
+	// PR alone.
+	PushOnly bool
+}
+
+// manifestVersion is the version of the published session format.
+const manifestVersion = 1
+
+// manifest is the published session: what a fresh checkout needs to
+// resume the PR. It lives in manifest.json in a commit under
+// refs/rebasebot/sync/<sync-id>/rev-<n>.
+type manifest struct {
+	Version  int    `json:"version"`
+	SyncID   string `json:"sync_id"`
+	Revision int    `json:"revision"`
+	// Repo, Branch and Base name the target.
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	Base   string `json:"base"`
+	Shape  string `json:"shape"`
+	// PublishedHead is the branch head this revision pushed.
+	PublishedHead string `json:"published_head"`
+	// Inputs maps each pinned ref to its commit. Every one must exist
+	// before the session can be resumed.
+	Inputs map[string]string `json:"inputs"`
+	// Saved maps each local resolution ref to its pinned commit.
+	Saved   map[string]string `json:"saved,omitempty"`
+	Mapping []mapping         `json:"mapping"`
+	Session *report.Report    `json:"session"`
+}
+
+// mapping pairs an original carry with the commit it replayed to.
+type mapping struct {
+	Original string              `json:"original"`
+	Replayed string              `json:"replayed,omitempty"`
+	Outcome  report.CarryOutcome `json:"outcome"`
+}
+
+// Publish pushes the saved session and updates its PR. With PushOnly it
+// is the push plumbing and leaves the PR alone.
+func Publish(dir, stateDir string, o PublishOptions) (*report.Report, error) {
+	cmd := "publish"
+	if o.PushOnly {
+		cmd = "push"
+	}
+	s, err := open(dir, stateDir, cmd, !o.DryRun)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	if err := publish(s.g, s.r, o, false); err != nil {
+		return nil, err
+	}
+	return s.r, nil
+}
+
+// target resolves where r publishes, from the options and the session.
+func target(g git.Repo, r *report.Report, o PublishOptions) (*report.Publication, error) {
+	pub := &report.Publication{}
+	if r.Publication != nil {
+		c := *r.Publication
+		pub = &c
+	}
+	if o.To != "" {
+		remote, branch, ok := strings.Cut(o.To, "/")
+		if !ok || remote == "" || branch == "" {
+			return nil, fmt.Errorf("--to %q needs the form <remote>/<branch>, as in --to origin/rebase-main", o.To)
+		}
+		if _, err := g.Out("check-ref-format", "refs/heads/"+branch); err != nil {
+			return nil, fmt.Errorf("--to %q names an invalid branch %q", o.To, branch)
+		}
+		if pub.Branch != "" && (pub.Branch != branch || pub.Remote != remote) {
+			// A new target is a new PR; nothing about the old one applies.
+			pub = &report.Publication{}
+		}
+		pub.Remote, pub.Branch = remote, branch
+	}
+	if pub.Branch == "" {
+		return nil, &AmbiguousError{Msg: "this session has no publish target; nothing pushed",
+			Choices: []report.Action{{Command: "rebasebot publish --to <remote>/<branch>", Description: "name the remote and the PR's head branch"}}}
+	}
+	if o.Base != "" {
+		pub.Base = o.Base
+	}
+	if pub.Base == "" {
+		base, err := destBranch(g, r.Inputs.DestTip)
+		if err != nil {
+			return nil, err
+		}
+		pub.Base = base
+	}
+	if o.ForgeDir != "" {
+		pub.ForgeDir = o.ForgeDir
+	}
+	switch o.Shape {
+	case "":
+		if pub.Shape == "" {
+			pub.Shape = report.ShapeSynthetic
+		}
+	case report.ShapeSynthetic, report.ShapeLinear:
+		pub.Shape = o.Shape
+	default:
+		return nil, fmt.Errorf("--shape %q is not synthetic or linear", o.Shape)
+	}
+	return pub, nil
+}
+
+// destBranch names the branch the PR targets: the current branch when
+// its tip is dest, else the only local branch whose tip is dest.
+func destBranch(g git.Repo, dest string) (string, error) {
+	if b, err := g.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil && b != "" {
+		if tip, err := g.Commit("refs/heads/" + b); err == nil && tip == dest {
+			return b, nil
+		}
+	}
+	bs, err := g.Lines("for-each-ref", "--points-at", dest, "--format=%(refname:short)", "refs/heads/")
+	if err != nil {
+		return "", err
+	}
+	if len(bs) == 1 {
+		return bs[0], nil
+	}
+	return "", fmt.Errorf("cannot tell which branch the PR targets: %d local branches point at the destination %s; pass --base <branch>", len(bs), short(dest))
+}
+
+// remoteURL is the URL behind a remote name, or the argument itself when
+// it is a URL or path.
+func remoteURL(g git.Repo, remote string) (string, error) {
+	if u, err := g.Out("remote", "get-url", remote); err == nil {
+		return u, nil
+	}
+	if strings.Contains(remote, "/") || strings.Contains(remote, ":") {
+		return remote, nil
+	}
+	return "", fmt.Errorf("no Git remote named %q; add it with git remote add %s <url>", remote, quote(remote))
+}
+
+// localRepo is the bare repository behind remote. This build publishes
+// only to the local forge.
+func localRepo(g git.Repo, remote string) (string, error) {
+	u, err := remoteURL(g, remote)
+	if err != nil {
+		return "", err
+	}
+	top, err := g.Out("rev-parse", "--show-toplevel")
+	if err != nil {
+		top = g.Dir
+	}
+	repo, ok := local.RepoPath(u, top)
+	if !ok {
+		return "", fmt.Errorf("remote %s is %s; this build publishes only to a local bare repository (a path or file:// URL), whose PRs live in the local forge", remote, u)
+	}
+	return repo, nil
+}
+
+// lsRemote lists the remote's refs that publication reads.
+func lsRemote(g git.Repo, remote string, patterns ...string) (map[string]string, error) {
+	out, err := g.Lines(append([]string{"ls-remote", "--", remote}, patterns...)...)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the refs of %s: %w", remote, err)
+	}
+	refs := map[string]string{}
+	for _, l := range out {
+		sha, ref, ok := strings.Cut(l, "\t")
+		if ok {
+			refs[ref] = sha
+		}
+	}
+	return refs, nil
+}
+
+func branchRef(b string) string   { return "refs/heads/" + b }
+func recordRef(b string) string   { return "refs/rebasebot/heads/" + b }
+func notesRef(base string) string { return "refs/notes/rebasebot/" + base }
+func syncPrefix(id string) string { return "refs/rebasebot/sync/" + id + "/" }
+
+// readManifest fetches the manifest commit sha that ref names on remote,
+// when it is not here yet, and decodes it.
+func readManifest(g git.Repo, remote, ref, sha string) (*manifest, error) {
+	if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
+		if _, err := g.Run(nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", remote, ref}); err != nil {
+			return nil, fmt.Errorf("cannot fetch the session manifest %s from %s: %w", short(sha), remote, err)
+		}
+	}
+	b, err := g.Run(nil, []string{"cat-file", "blob", sha + ":manifest.json"})
+	if err != nil {
+		return nil, fmt.Errorf("commit %s holds no rebasebot manifest: %w", short(sha), err)
+	}
+	var m manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("the session manifest %s is damaged: %w", short(sha), err)
+	}
+	if m.Version != manifestVersion {
+		return nil, fmt.Errorf("the session manifest %s has version %d; this build reads version %d", short(sha), m.Version, manifestVersion)
+	}
+	if m.Session == nil || m.Session.Session == nil || m.Session.Session.ID != m.SyncID {
+		return nil, fmt.Errorf("the session manifest %s does not name its own session", short(sha))
+	}
+	return &m, nil
+}
+
+// published is the session as a manifest stores it: nothing local to
+// one checkout and nothing that changes with the command that ran.
+func published(r *report.Report) *report.Report {
+	c := *r
+	sess := *r.Session
+	sess.Dir = ""
+	c.Session = &sess
+	c.Command, c.Summary, c.Focus, c.Repair, c.Publish, c.Publication = "", nil, nil, nil, nil, nil
+	c.Published = false
+	c.NextActions = []report.Action{}
+	return &c
+}
+
+// buildManifest describes what publishing r at head would record. Its
+// content hash leaves out the revision, so an unchanged session
+// publishes nothing new.
+func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, head string) (*manifest, string, error) {
+	id := r.Session.ID
+	m := &manifest{Version: manifestVersion, SyncID: id, Repo: repo, Branch: pub.Branch, Base: pub.Base, Shape: pub.Shape,
+		PublishedHead: head, Inputs: map[string]string{}, Mapping: []mapping{}, Session: published(r)}
+	pre := syncPrefix(id)
+	m.Inputs[pre+"inputs/dest"] = r.Inputs.DestTip
+	m.Inputs[pre+"inputs/onto"] = r.Inputs.Onto
+	m.Inputs[pre+"heads/"+r.Head] = r.Head
+	m.Inputs[pre+"heads/"+head] = head
+	for _, d := range r.Decisions {
+		if d.Saved == "" {
+			continue
+		}
+		c, err := g.Commit(d.Saved)
+		if err != nil {
+			return nil, "", fmt.Errorf("decision %s keeps its resolution in %s, which is gone; rerun the sync from a checkout that has it: %w", d.ID, d.Saved, err)
+		}
+		if m.Saved == nil {
+			m.Saved = map[string]string{}
+		}
+		m.Saved[d.Saved] = c
+		m.Inputs[pre+"inputs/saved/"+c] = c
+	}
+	for _, res := range r.Results {
+		m.Mapping = append(m.Mapping, mapping{Original: res.Carry.SHA, Replayed: res.ReplayedSHA, Outcome: res.Outcome})
+	}
+	return m, contentHash(r, pub, repo), nil
+}
+
+// contentHash identifies what publishing r to pub records. Everything
+// else in a manifest derives from these, so equal hashes mean nothing
+// new to publish.
+func contentHash(r *report.Report, pub *report.Publication, repo string) string {
+	b, _ := json.Marshal(struct {
+		Session                   *report.Report
+		Repo, Branch, Base, Shape string
+	}{published(r), repo, pub.Branch, pub.Base, pub.Shape})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// writeManifest writes m as a commit with no parents. The pinned
+// identity and date make the same manifest the same commit, so a retry
+// after a partial push matches what it already pushed.
+func writeManifest(g git.Repo, r *report.Report, m *manifest, content string) (string, error) {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	blob, err := g.Run(append(b, '\n'), []string{"hash-object", "-w", "--stdin"})
+	if err != nil {
+		return "", err
+	}
+	tree, err := g.Run([]byte("100644 blob "+strings.TrimSpace(string(blob))+"\tmanifest.json\n"), []string{"mktree"})
+	if err != nil {
+		return "", err
+	}
+	c := r.Inputs.Committer
+	env := []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
+		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
+	msg := fmt.Sprintf("rebasebot session %s revision %d\n\nBranch: %s\nBase: %s\nHead: %s\nContent: %s\n", m.SyncID, m.Revision, m.Branch, m.Base, m.PublishedHead, content)
+	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", strings.TrimSpace(string(tree))})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// contentOf reads the content hash a manifest commit records.
+func contentOf(g git.Repo, sha string) string {
+	msg, err := g.Out("log", "-1", "--format=%B", sha)
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(msg, "\n") {
+		if v, ok := strings.CutPrefix(l, "Content: "); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// linear rewrites the replayed carries straight onto upstream, without
+// the synthetic merge. The trees are the same.
+func linear(g git.Repo, r *report.Report) (string, error) {
+	prev := r.Inputs.Onto
+	c := r.Inputs.Committer
+	for _, res := range r.Results {
+		if res.ReplayedSHA == "" {
+			continue
+		}
+		raw, err := g.Run(nil, []string{"cat-file", "commit", res.ReplayedSHA})
+		if err != nil {
+			return "", err
+		}
+		head, msg, _ := strings.Cut(string(raw), "\n\n")
+		var env []string
+		for _, l := range strings.Split(head, "\n") {
+			if a, ok := strings.CutPrefix(l, "author "); ok {
+				name, rest, _ := strings.Cut(a, " <")
+				email, date, _ := strings.Cut(rest, "> ")
+				env = append(env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date)
+			}
+		}
+		env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
+		out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", res.FinalTree, "-p", prev})
+		if err != nil {
+			return "", err
+		}
+		prev = strings.TrimSpace(string(out))
+	}
+	return prev, nil
+}
+
+// writeNotes adds a review note to each replayed commit, and to the
+// original of each dropped carry, on top of the remote's notes. It
+// returns the new notes commit.
+func writeNotes(g git.Repo, r *report.Report, from string, rev int) (string, error) {
+	tmp := "refs/notes/rebasebot-publish/" + r.Session.ID
+	var s bytes.Buffer
+	c := r.Inputs.Committer
+	msg := fmt.Sprintf("rebasebot review notes for session %s revision %d\n", r.Session.ID, rev)
+	fmt.Fprintf(&s, "commit %s\ncommitter %s <%s> %s\ndata %d\n%s", tmp, c.Name, c.Email, c.Date, len(msg), msg)
+	if from != "" {
+		fmt.Fprintf(&s, "from %s\n", from)
+	}
+	n := 0
+	for _, res := range r.Results {
+		obj := res.ReplayedSHA
+		if res.Outcome == report.Dropped || obj == "" {
+			obj = res.Carry.SHA
+		}
+		note := noteText(r, res)
+		fmt.Fprintf(&s, "N inline %s\ndata %d\n%s\n", obj, len(note), note)
+		n++
+	}
+	s.WriteString("\ndone\n")
+	if n == 0 && from != "" {
+		return from, nil
+	}
+	if _, err := g.Run(s.Bytes(), []string{"fast-import", "--quiet", "--done", "--force"}); err != nil {
+		return "", err
+	}
+	sha, err := g.Commit(tmp)
+	if err != nil {
+		return "", err
+	}
+	g.Run(nil, []string{"update-ref", "-d", tmp})
+	return sha, nil
+}
+
+// noteText is the review note for one carry: its outcome, conflicts,
+// rules, decisions and open or accepted findings.
+func noteText(r *report.Report, res report.Result) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "rebasebot: %s %s · %s\n", res.Outcome, short(res.Carry.SHA), res.Carry.Subject)
+	fmt.Fprintf(&b, "session %s onto %s\n", r.Session.ID, short(r.Inputs.Onto))
+	if res.Evidence != "" {
+		fmt.Fprintf(&b, "evidence: %s\n", res.Evidence)
+	}
+	for _, c := range res.Conflicts {
+		fmt.Fprintf(&b, "conflict: %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
+	}
+	for _, pr := range res.Rules {
+		fmt.Fprintf(&b, "rule: %s on %s, applied %v\n", pr.Rule, pr.Path, pr.Applied)
+	}
+	for _, d := range r.Decisions {
+		if d.Carry != res.Carry.SHA {
+			continue
+		}
+		line := fmt.Sprintf("decision %s: %s, %s by %s <%s> (%s)", d.ID, d.Kind, d.Status, d.Actor.Name, d.Actor.Email, d.Actor.Kind)
+		if d.Flag != nil {
+			line += " for " + d.Flag.Name + " " + d.Flag.ID
+		}
+		if d.Reason != "" {
+			line += ": " + d.Reason
+		}
+		if len(d.FoldedIn) > 0 {
+			line += "; folds in " + strings.Join(d.FoldedIn, ", ")
+		}
+		b.WriteString(line + "\n")
+	}
+	for _, c := range res.Checks {
+		switch {
+		case c.Accepted != nil:
+			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+		case c.Open():
+			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+		}
+	}
+	return b.String()
+}
+
+// resolverWork reports whether a person or agent recorded a decision
+// that the session keeps.
+func resolverWork(r *report.Report) bool {
+	for _, d := range r.Decisions {
+		if d.Status == report.DecisionActive && !strings.HasPrefix(d.Note, "excluded with --exclude-commits") {
+			return true
+		}
+	}
+	return false
+}
+
+// openUnmapped lists unmapped commits that no saved resolution folds in.
+func openUnmapped(r *report.Report) []report.Unmapped {
+	if r.Publication == nil {
+		return nil
+	}
+	var out []report.Unmapped
+	for _, u := range r.Publication.Unmapped {
+		folded := false
+		for _, d := range r.Decisions {
+			if d.Kind == report.DecisionResolve && d.Status == report.DecisionActive && slices.Contains(d.FoldedIn, u.SHA) {
+				folded = true
+			}
+		}
+		if !folded {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// unmappedError blocks publication until every unmapped commit is
+// folded into a carry.
+func unmappedError(us []report.Unmapped) error {
+	var as []report.Action
+	for _, u := range us {
+		if len(u.Candidates) == 0 {
+			as = append(as, report.Action{Command: "git show " + short(u.SHA), Description: fmt.Sprintf("inspect %s · %s, which touches no carry's paths; fold it into the carry it belongs to with rebasebot edit <carry> --fold-in %s", short(u.SHA), u.Subject, short(u.SHA))})
+		}
+		for _, c := range u.Candidates {
+			as = append(as, report.Action{Command: "rebasebot edit " + short(c) + " --fold-in " + short(u.SHA), Description: fmt.Sprintf("fold %s · %s into %s, then run rebasebot continue", short(u.SHA), u.Subject, short(c))})
+		}
+	}
+	return &AmbiguousError{Msg: fmt.Sprintf("%s on the PR branch %s not part of any carry; fold each into its carry before publishing; nothing pushed",
+		plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1]), Choices: as}
+}
+
+// staleError says the remote branch moved and how to pick it up.
+func staleError(pub *report.Publication, observed, expected string) error {
+	what := "the branch " + pub.Branch
+	if pub.Number > 0 {
+		what = fmt.Sprintf("PR #%d", pub.Number)
+	}
+	was := "no branch"
+	if expected != "" {
+		was = short(expected)
+	}
+	now := "deleted"
+	if observed != "" {
+		now = short(observed)
+	}
+	msg := fmt.Sprintf("%s changed since this session last read it (%s, now %s). Nothing pushed. Local edits are saved.", what, was, now)
+	var as []report.Action
+	if pub.PR != "" {
+		as = append(as, report.Action{Command: "rebasebot resume " + quote(pub.PR), Description: "inspect the new head and reapply matching decisions"})
+	} else {
+		as = append(as, report.Action{Command: "git fetch " + quote(pub.Remote) + " " + quote(pub.Branch), Description: "inspect the new head"})
+	}
+	return &AmbiguousError{Msg: msg, Choices: as}
+}
+
+// publish pushes r and, unless PushOnly, reconciles its PR and check.
+// stage1 is sync --to: it never overwrites a PR that holds resolver
+// work. The session is saved after the push and again after the PR
+// update, never on a dry run.
+func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error {
+	if r.Head == "" {
+		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; nothing to publish; run rebasebot plan --onto %s --explain", r.Session.ID, quote(r.Inputs.Onto))
+	}
+	if r.Stop != nil && r.Stop.At != "" {
+		return &AmbiguousError{Msg: "the replay is stopped at " + short(r.Stop.At) + "; step through the rest before publishing; nothing pushed",
+			Choices: []report.Action{{Command: "rebasebot next", Description: "open the carry it stopped at"}}}
+	}
+	pub, err := target(g, r, o)
+	if err != nil {
+		return err
+	}
+	repo, err := localRepo(g, pub.Remote)
+	if err != nil {
+		return err
+	}
+	pub.Repo = repo
+	id := r.Session.ID
+	refs, err := lsRemote(g, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*")
+	if err != nil {
+		return err
+	}
+	observed, observedRecord, observedNotes := refs[branchRef(pub.Branch)], refs[recordRef(pub.Branch)], refs[notesRef(pub.Base)]
+	res := &report.PublishResult{DryRun: o.DryRun, Target: pub.Remote + "/" + pub.Branch, Shape: pub.Shape}
+	r.Publish = res
+
+	var f forge.Forge
+	var look forge.Lookup
+	if !o.PushOnly {
+		lf, err := local.Open(repo, pub.ForgeDir)
+		if err != nil {
+			return err
+		}
+		f = lf
+		if look, err = forge.Find(f, repo, pub.Branch); err != nil {
+			return err
+		}
+	}
+	var rec *forge.Record
+	if look.Open != nil {
+		if rec, err = forge.ParseRecord(look.Open.Body); err != nil {
+			return err
+		}
+	}
+	if stage1 && look.Open != nil && (rec == nil || rec.HasResolverWork || observed != rec.PublishedHead) {
+		return leaveAlone(r, pub, look.Open, rec)
+	}
+	if !o.PushOnly {
+		if closed, same := look.ClosedUnchanged(id); same {
+			res.Action = "up-to-date"
+			res.PR = &report.PRState{URL: closed.URL, Number: closed.Number, Action: "unchanged", State: string(closed.State), Draft: closed.Draft, Title: closed.Title}
+			r.Outcome = report.UpToDate
+			r.Reason = fmt.Sprintf("PR #%d was %s with these inputs; rebasebot does not reopen it", closed.Number, closed.State)
+			r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was %s with these same inputs. Nothing pushed; it stays %s.", closed.Number, closed.URL, closed.State, closed.State))
+			r.NextActions = []report.Action{{Command: "rebasebot sync --onto <newer-upstream> --to " + quote(res.Target), Description: "open a new PR once upstream has new commits"}}
+			return nil
+		}
+	}
+
+	head := r.Head
+	if pub.Shape == report.ShapeLinear {
+		if head, err = linear(g, r); err != nil {
+			return err
+		}
+	}
+	res.Head = head
+	m, content, err := buildManifest(g, r, pub, repo, head)
+	if err != nil {
+		return err
+	}
+	prev := 0
+	var remoteContent, remoteSync string
+	if observedRecord != "" {
+		old, err := readManifest(g, pub.Remote, recordRef(pub.Branch), observedRecord)
+		if err != nil {
+			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
+		}
+		prev, remoteSync = old.Revision, old.SyncID
+		remoteContent = contentOf(g, observedRecord)
+	}
+	unchanged := observed == head && observedRecord != "" && remoteSync == id && remoteContent == content
+	if unchanged {
+		// Everything is already on the remote, perhaps from a push that
+		// stopped before the PR update. Only the PR and check remain.
+		res.Action, res.Revision, res.Manifest = "unchanged", prev, observedRecord
+		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = prev, observedRecord, head, head, id, content
+	} else {
+		expected := pub.ExpectedHead
+		switch {
+		case stage1 && rec != nil && observed == rec.PublishedHead:
+			// The PR record vouches for the head: nobody pushed since.
+			expected = observed
+		case expected == "" && rec != nil && observed != rec.PublishedHead:
+			return staleError(pub, observed, rec.PublishedHead)
+		case expected == "":
+			expected = observed
+		}
+		if observed != expected {
+			return staleError(pub, observed, expected)
+		}
+		if us := openUnmapped(r); len(us) > 0 {
+			return unmappedError(us)
+		}
+		rev := prev + 1
+		var mc string
+		for {
+			m.Revision = rev
+			if mc, err = writeManifest(g, r, m, content); err != nil {
+				return err
+			}
+			got := refs[syncPrefix(id)+fmt.Sprintf("rev-%d", rev)]
+			if got == "" || got == mc {
+				break
+			}
+			rev++
+		}
+		res.Action, res.Revision, res.Manifest = "pushed", rev, mc
+		pinned := map[string]string{syncPrefix(id) + fmt.Sprintf("rev-%d", rev): mc}
+		for ref, sha := range m.Inputs {
+			pinned[ref] = sha
+		}
+		var immutable []string
+		for _, ref := range report.SortedKeys(pinned) {
+			if refs[ref] != pinned[ref] {
+				res.Pushed = append(res.Pushed, report.RefUpdate{Ref: ref, Old: refs[ref], New: pinned[ref]})
+				immutable = append(immutable, pinned[ref]+":"+ref)
+			}
+		}
+		if observedNotes != "" {
+			if _, err := g.Run(nil, []string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", pub.Remote, notesRef(pub.Base)}); err != nil {
+				return err
+			}
+		}
+		notes, err := writeNotes(g, r, observedNotes, rev)
+		if err != nil {
+			return err
+		}
+		leased := []report.RefUpdate{
+			{Ref: branchRef(pub.Branch), Old: observed, New: head},
+			{Ref: recordRef(pub.Branch), Old: observedRecord, New: mc},
+			{Ref: notesRef(pub.Base), Old: observedNotes, New: notes},
+		}
+		for _, u := range leased {
+			if u.Old != u.New {
+				res.Pushed = append(res.Pushed, u)
+			}
+		}
+		if !o.DryRun {
+			// Immutable inputs and the manifest first, so the branch never
+			// names a session a fresh checkout cannot fetch.
+			if len(immutable) > 0 {
+				if _, err := g.Run(nil, append([]string{"push", "--porcelain", "--", pub.Remote}, immutable...)); err != nil {
+					return fmt.Errorf("pushing the session inputs to %s failed; nothing on the branch changed; rerun the same command: %w", pub.Remote, err)
+				}
+			}
+			args := []string{"push", "--porcelain", "--atomic"}
+			var specs []string
+			for _, u := range leased {
+				args = append(args, "--force-with-lease="+u.Ref+":"+u.Old)
+				specs = append(specs, u.New+":"+u.Ref)
+			}
+			out, err := g.Run(nil, append(append(args, "--", pub.Remote), specs...), 1)
+			if err != nil {
+				if bytes.Contains(out, []byte("stale info")) || strings.Contains(err.Error(), "stale info") {
+					return staleError(pub, "", expected)
+				}
+				return fmt.Errorf("pushing %s to %s failed; the session inputs are on the remote and a rerun reconciles them: %w", pub.Branch, pub.Remote, err)
+			}
+			g.Run(nil, []string{"update-ref", notesRef(pub.Base), notes})
+		}
+		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = rev, mc, head, head, id, content
+		pub.Unmapped = nil
+	}
+	if !o.DryRun {
+		r.Publication, r.Published = pub, true
+		if err := save(g, r); err != nil {
+			return err
+		}
+	}
+	if o.PushOnly {
+		publishSummary(r, pub, res)
+		return nil
+	}
+	ch, err := forge.Apply(f, look, desiredPR(r, pub, repo, head, res.Revision), o.DryRun)
+	if err != nil {
+		return fmt.Errorf("the branch is pushed, but updating the PR failed; rerun rebasebot publish to reconcile it: %w", err)
+	}
+	res.PR = &report.PRState{URL: ch.PR.URL, Number: ch.PR.Number, Action: ch.Action, State: string(ch.PR.State), Draft: ch.PR.Draft, Title: ch.PR.Title, Fields: ch.Fields, Kept: ch.Kept}
+	if ch.Replaces != nil {
+		res.PR.Replaces = ch.Replaces.URL
+	}
+	if !o.DryRun {
+		// The forge may report the new head a moment after the push.
+		for i := 0; i < 10 && ch.PR.HeadSHA != head; i++ {
+			time.Sleep(time.Duration(i*50) * time.Millisecond)
+			if got, err := f.Get(ch.PR.URL); err == nil {
+				ch.PR = got
+			}
+		}
+		if ch.PR.HeadSHA != head {
+			return fmt.Errorf("the forge still reports %s as the head of %s, not the pushed %s; rerun rebasebot publish", short(ch.PR.HeadSHA), ch.PR.URL, short(head))
+		}
+	}
+	cr := checkRun(r, head)
+	posted, err := forge.Post(f, cr, o.DryRun)
+	if err != nil {
+		return fmt.Errorf("the PR is updated, but posting the %s check failed; rerun rebasebot publish: %w", forge.CheckName, err)
+	}
+	res.Check = &report.CheckState{Name: cr.Name, HeadSHA: cr.HeadSHA, Conclusion: string(cr.Conclusion), Posted: posted}
+	if !o.DryRun && (pub.PR != ch.PR.URL || pub.Number != ch.PR.Number) {
+		pub.PR, pub.Number = ch.PR.URL, ch.PR.Number
+		if err := save(g, r); err != nil {
+			return err
+		}
+	}
+	publishSummary(r, pub, res)
+	return nil
+}
+
+// leaveAlone is stage 1 meeting a PR with resolver work. It changes
+// nothing and says whether upstream moved.
+func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, rec *forge.Record) error {
+	res := r.Publish
+	res.Action = "left-alone"
+	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	why := "it holds resolver work"
+	if rec == nil {
+		why = "it has no rebasebot record, so a person opened it"
+	} else if !rec.HasResolverWork {
+		why = "someone pushed to its branch since the last publication"
+	}
+	switch {
+	case rec != nil && rec.Onto != r.Inputs.Onto:
+		r.Summary = append(r.Summary, fmt.Sprintf("Upstream moved from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.", short(rec.Onto), short(r.Inputs.Onto), pr.Number, pr.URL, why))
+		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pr.URL) + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new upstream and recheck its resolutions"}}
+	default:
+		r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was left as is because %s. Nothing pushed.", pr.Number, pr.URL, why))
+		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pr.URL), Description: "continue the PR's resolver work"}}
+	}
+	return nil
+}
+
+// publishSummary says what happened and what to run next.
+func publishSummary(r *report.Report, pub *report.Publication, res *report.PublishResult) {
+	where := res.Target
+	if res.PR != nil && res.PR.URL != "" {
+		where = res.PR.URL
+	}
+	readiness := "marked as needing a resolver (draft)"
+	if res.PR != nil && !res.PR.Draft {
+		readiness = "ready for review"
+	}
+	switch {
+	case res.Action == "unchanged" && res.PR != nil && res.PR.Action == "unchanged" && (res.Check == nil || !res.Check.Posted):
+		r.Summary = append(r.Summary, fmt.Sprintf("Up to date: %s already has revision %d at %s. Nothing pushed.", where, res.Revision, short(res.Head)))
+	case res.Action == "unchanged" && res.PR == nil:
+		r.Summary = append(r.Summary, fmt.Sprintf("Up to date: %s already holds revision %d at %s. Nothing pushed.", where, res.Revision, short(res.Head)))
+	case res.DryRun && res.PR != nil:
+		r.Summary = append(r.Summary, fmt.Sprintf("Would publish revision %d at %s to %s and %s PR %s, %s. Nothing pushed.", res.Revision, short(res.Head), res.Target, verbFor(res.PR.Action), prName(res.PR), readiness))
+	case res.DryRun:
+		r.Summary = append(r.Summary, fmt.Sprintf("Would push revision %d at %s to %s. Nothing pushed.", res.Revision, short(res.Head), res.Target))
+	case res.PR != nil:
+		r.Summary = append(r.Summary, fmt.Sprintf("Published revision %d at %s to %s. PR %s %s, %s.", res.Revision, short(res.Head), res.Target, where, res.PR.Action, readiness))
+	default:
+		r.Summary = append(r.Summary, fmt.Sprintf("Pushed revision %d at %s to %s with its session and review notes. No PR changed.", res.Revision, short(res.Head), res.Target))
+	}
+	if res.PR != nil && res.PR.Replaces != "" {
+		r.Summary = append(r.Summary, "It replaces "+res.PR.Replaces+", which stays closed.")
+	}
+	switch {
+	case res.DryRun && res.PR != nil:
+		r.NextActions = []report.Action{{Command: "rebasebot publish", Description: "apply this update"}}
+	case res.DryRun:
+		r.NextActions = []report.Action{{Command: "rebasebot push", Description: "push it"}}
+	case pub.PR != "":
+		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pub.PR), Description: "pick the PR up in another checkout"}}
+		if r.Outcome != report.Ready {
+			r.NextActions = append([]report.Action{{Command: "rebasebot next", Description: "keep resolving the carries that need work"}}, r.NextActions...)
+		}
+	default:
+		r.NextActions = []report.Action{{Command: "rebasebot status", Description: "see saved progress"}}
+	}
+}
+
+func verbFor(action string) string {
+	switch action {
+	case "created":
+		return "open"
+	case "updated":
+		return "update"
+	}
+	return "keep"
+}
+
+func prName(s *report.PRState) string {
+	if s.Number > 0 {
+		return fmt.Sprintf("#%d", s.Number)
+	}
+	return "(new)"
+}
+
+// desiredPR is what the PR should show for this publication.
+func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev int) forge.Desired {
+	title := fmt.Sprintf("Sync upstream %s into %s", short(r.Inputs.Onto), pub.Base)
+	return forge.Desired{HeadRepo: repo, HeadBranch: pub.Branch, BaseBranch: pub.Base, Title: title,
+		Text: func(url string) string { return prText(r, url) }, Draft: r.Outcome != report.Ready || len(openUnmapped(r)) > 0,
+		Record: forge.Record{SyncID: r.Session.ID, Revision: rev, PublishedHead: head, DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto,
+			InputsHash: r.Session.ID, HasResolverWork: resolverWork(r)}}
+}
+
+// prText is the managed section of the PR body: what needs attention,
+// the exact resume command, decisions, then per-carry outcomes.
+func prText(r *report.Report, url string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, capital(r.Reason))
+	fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
+	if url != "" {
+		fmt.Fprintf(&b, "To work on it in any checkout, run\n\n    rebasebot resume %s\n\n", url)
+	}
+	var pending []string
+	for _, res := range r.Results {
+		if res.Outcome == report.Pending {
+			var ps []string
+			for _, c := range res.Conflicts {
+				ps = append(ps, "`"+c.Path+"`")
+			}
+			pending = append(pending, fmt.Sprintf("- %s · %s: %s", short(res.Carry.SHA), res.Carry.Subject, strings.Join(ps, ", ")))
+		}
+	}
+	if len(pending) > 0 {
+		b.WriteString("Paths needing a resolver:\n\n" + strings.Join(pending, "\n") + "\n\n")
+	}
+	var ds []string
+	for _, d := range r.Decisions {
+		if d.Status != report.DecisionActive {
+			continue
+		}
+		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), d.Subject, d.Actor.Name, d.Actor.Kind)
+		if d.Reason != "" {
+			line += ": " + d.Reason
+		}
+		ds = append(ds, line)
+	}
+	if len(ds) > 0 {
+		b.WriteString("Decisions:\n\n" + strings.Join(ds, "\n") + "\n\n")
+	}
+	b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
+	for _, res := range r.Results {
+		fmt.Fprintf(&b, "| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), res.Outcome, short(res.ReplayedSHA))
+	}
+	return b.String()
+}
+
+// checkRun is the rebasebot check for head. It passes only when the
+// session is ready and no unmapped commit waits.
+func checkRun(r *report.Report, head string) forge.CheckRun {
+	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: head, Conclusion: forge.Fail, Annotations: []forge.Annotation{}}
+	us := openUnmapped(r)
+	if r.Outcome == report.Ready && len(us) == 0 {
+		c.Conclusion = forge.Pass
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %s.", r.Outcome, capital(r.Reason))
+	if len(us) > 0 {
+		fmt.Fprintf(&b, " %s on the branch not part of any carry.", plural(len(us), "commit", "commits"))
+	}
+	byActor := map[string]int{}
+	add := func(res *report.Result, ck report.Check) {
+		level := ""
+		msg := ck.Name + ": " + ck.Evidence
+		switch {
+		case ck.Accepted != nil:
+			level = "notice"
+			byActor[ck.Accepted.Actor.Name]++
+			msg = fmt.Sprintf("accepted by %s: %s (%s)", ck.Accepted.Actor.Name, ck.Accepted.Reason, msg)
+		case ck.Result == report.Fail:
+			level = "failure"
+		case ck.Result == report.Flag:
+			level = "warning"
+		default:
+			return
+		}
+		if res != nil {
+			msg = short(res.Carry.SHA) + " · " + res.Carry.Subject + ": " + msg
+		}
+		if ck.Path != "" {
+			c.Annotations = append(c.Annotations, forge.Annotation{Path: ck.Path, Line: ck.Line, Level: level, Message: msg})
+		}
+	}
+	for i := range r.Results {
+		res := &r.Results[i]
+		for _, cf := range res.Conflicts {
+			if res.Outcome == report.Pending {
+				c.Annotations = append(c.Annotations, forge.Annotation{Path: cf.Path, Level: "failure", Message: short(res.Carry.SHA) + " · " + res.Carry.Subject + ": unresolved conflict"})
+			}
+		}
+		for _, ck := range res.Checks {
+			add(res, ck)
+		}
+	}
+	for _, ck := range r.FinalChecks {
+		add(nil, ck)
+	}
+	for _, name := range report.SortedKeys(byActor) {
+		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), name)
+	}
+	c.Summary = b.String()
+	return c
+}

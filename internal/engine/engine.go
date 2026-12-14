@@ -54,6 +54,9 @@ type SyncOptions struct {
 	// StopAt is replay's --stop-at: conflicts, all, or a carry SHA or
 	// prefix. The replay stops there and opens that carry.
 	StopAt string
+	// Publish, when set, publishes the verified result (sync --to). With
+	// its DryRun the sync saves nothing and leaves every ref as it was.
+	Publish *PublishOptions
 }
 
 // Sync replays HEAD's carries onto onto, verifies the result and saves a
@@ -83,13 +86,67 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		return refreshOnly(g, r)
 	}
 	r.Stop = parseStop(o.StopAt)
+	if o.Publish != nil && o.Publish.DryRun {
+		restore, err := keepRefs(g, "refs/rebasebot/sessions/")
+		if err != nil {
+			return nil, err
+		}
+		defer restore()
+	}
 	if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
 		return nil, err
 	}
 	if r.Stop != nil {
 		return stopReplay(g, dir, r)
 	}
-	return r, save(g, r)
+	if o.Publish == nil {
+		return r, save(g, r)
+	}
+	if !o.Publish.DryRun {
+		if err := save(g, r); err != nil {
+			return nil, err
+		}
+	}
+	if r.Head == "" {
+		// A plan that does not reproduce the destination writes nothing
+		// to publish; its report says why.
+		return r, nil
+	}
+	return r, publish(g, r, *o.Publish, true)
+}
+
+// keepRefs records the refs under prefix and returns a function that
+// puts them back as they were, for a dry run that must leave the
+// saved sessions unchanged.
+func keepRefs(g git.Repo, prefix string) (func(), error) {
+	before, err := g.Lines("for-each-ref", "--format=%(objectname) %(refname)", prefix)
+	if err != nil {
+		return nil, err
+	}
+	was := map[string]string{}
+	for _, l := range before {
+		sha, ref, _ := strings.Cut(l, " ")
+		was[ref] = sha
+	}
+	return func() {
+		after, err := g.Lines("for-each-ref", "--format=%(objectname) %(refname)", prefix)
+		if err != nil {
+			return
+		}
+		var cmds strings.Builder
+		for _, l := range after {
+			sha, ref, _ := strings.Cut(l, " ")
+			switch old, ok := was[ref]; {
+			case !ok:
+				fmt.Fprintf(&cmds, "delete %s %s\n", ref, sha)
+			case old != sha:
+				fmt.Fprintf(&cmds, "update %s %s %s\n", ref, old, sha)
+			}
+		}
+		if cmds.Len() > 0 {
+			g.Run([]byte(cmds.String()), []string{"update-ref", "--no-deref", "--stdin"})
+		}
+	}, nil
 }
 
 // ReplaySync replays a historical sync from its own inputs and compares

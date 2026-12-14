@@ -417,6 +417,11 @@ type Report struct {
 	Decisions     []Decision  `json:"decisions,omitempty"`
 	Repair        *Repair     `json:"repair,omitempty"`
 	Stop          *Stop       `json:"stop,omitempty"`
+	// Publication is the session's publish target and last publication.
+	Publication *Publication `json:"publication,omitempty"`
+	// Publish says what this publish, push or sync --to did. It is not
+	// saved.
+	Publish *PublishResult `json:"publish,omitempty"`
 	// Summary and Focus describe what this command did. They are not saved.
 	Summary     []string `json:"summary,omitempty"`
 	Focus       *Focus   `json:"focus,omitempty"`

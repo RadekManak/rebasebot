@@ -1234,7 +1234,11 @@ func (s *session) progress() {
 		if len(r.Results) == 1 {
 			all = "The commit is"
 		}
-		r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.")
+		if r.Publication != nil {
+			r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed yet.")
+		} else {
+			r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.")
+		}
 	default:
 		r.Summary = append(r.Summary, fmt.Sprintf("Every commit is resolved, but the result is %s: %s.", r.Outcome, r.Reason))
 	}
@@ -1244,6 +1248,9 @@ func (s *session) progress() {
 // doneActions are the commands once no carry needs work.
 func doneActions(r *report.Report) []report.Action {
 	as := []report.Action{}
+	if r.Outcome == report.Ready {
+		as = append(as, publishActions(r)...)
+	}
 	if r.Outcome != report.Ready {
 		if a, ok := acceptAll(r, -1); ok {
 			as = append(as, a)
@@ -1253,6 +1260,9 @@ func doneActions(r *report.Report) []report.Action {
 	as = append(as,
 		report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)), Description: "list the local commits, kept at " + r.Session.Ref},
 		report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"})
+	if r.Outcome != report.Ready {
+		as = append(as, publishActions(r)...)
+	}
 	return as
 }
 
@@ -1623,7 +1633,10 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	if r.Head != "" {
 		r.Summary = append(r.Summary, fmt.Sprintf("%d commits replayed: %s. Saved at %s, head %s.", len(r.Results), countLine(r), r.Session.Ref, short(r.Head)))
 	}
-	if n := activeDecisions(r); n > 0 {
+	switch n := activeDecisions(r); {
+	case r.Publication != nil:
+		r.Summary = append(r.Summary, publicationLine(r))
+	case n > 0:
 		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. This build publishes nothing; every decision is local.", capital(plural(n, "decision", "decisions"))))
 	}
 	if k := stopIndex(r); k >= 0 {

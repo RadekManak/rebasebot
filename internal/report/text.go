@@ -17,6 +17,9 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 	case "status", "next", "edit", "show", "continue", "drop", "accept":
 		writeRepair(w, r)
 		return
+	case "publish", "push", "resume":
+		writePublish(w, r)
+		return
 	}
 	switch {
 	case r.Outcome == UpToDate:
@@ -84,11 +87,21 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 	}
 	p("")
 	p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
-	if r.Command != "plan" && r.Command != "audit" {
+	switch {
+	case r.Command == "plan" || r.Command == "audit":
+	case r.Publish != nil:
+		p("%s", repositoryLine(r))
+	default:
 		p("%s Nothing pushed.", repositoryLine(r))
 	}
 	if r.Session != nil && r.Head != "" {
 		p("Saved locally in %s. Head %s is at %s.", r.Session.Dir, short(r.Head), r.Session.Ref)
+	}
+	if r.Publish != nil {
+		for _, l := range r.Summary {
+			p("%s", l)
+		}
+		writePublishDetail(w, r)
 	}
 	if len(r.NextActions) > 0 {
 		p("")

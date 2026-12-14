@@ -1,0 +1,389 @@
+package engine
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/local"
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// ResumeOptions are the choices of resume.
+type ResumeOptions struct {
+	// Onto moves the PR onto a newer upstream and rechecks its decisions.
+	Onto     string
+	ForgeDir string
+}
+
+// maxUnmappedDiff bounds the diff resume shows for each unmapped commit.
+const maxUnmappedDiff = 8 << 10
+
+// Resume rebuilds the local session of a published PR, in any checkout,
+// including a fresh clone with no saved sessions. It fails closed when
+// the published session or any input it pins is missing. A local session
+// for the same sync keeps only the decisions that still apply. The
+// remote head it reads is the lease for the next publish.
+func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	if main, err := mainWorktree(g); err == nil {
+		g.Dir = main
+	}
+	unlock, err := lockSessions(g)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	repo, _, err := local.ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	f, err := local.Open(repo, o.ForgeDir)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := f.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if pr.State != forge.Open {
+		return nil, fmt.Errorf("PR #%d is %s; rebasebot resumes only open PRs and never reopens one", pr.Number, pr.State)
+	}
+	rec, err := forge.ParseRecord(pr.Body)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to resume", pr.Number)
+	}
+	remote, err := remoteFor(g, pr.HeadRepo)
+	if err != nil {
+		return nil, err
+	}
+	branch, base := pr.HeadBranch, pr.BaseBranch
+	refs, err := lsRemote(g, remote, branchRef(branch), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
+	if err != nil {
+		return nil, err
+	}
+	observed, recSHA := refs[branchRef(branch)], refs[recordRef(branch)]
+	if observed == "" {
+		return nil, fmt.Errorf("the PR branch %s is gone from %s; nothing to resume", branch, remote)
+	}
+	if recSHA == "" {
+		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of PR #%d cannot be identified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, pr.Number)
+	}
+	m, err := readManifest(g, remote, recordRef(branch), recSHA)
+	if err != nil {
+		return nil, err
+	}
+	if m.Branch != branch || m.Base != base {
+		return nil, fmt.Errorf("the published session targets %s into %s, but PR #%d is %s into %s; nothing resumed", m.Branch, m.Base, pr.Number, branch, base)
+	}
+	var missing []string
+	for _, ref := range report.SortedKeys(m.Inputs) {
+		if refs[ref] != m.Inputs[ref] {
+			missing = append(missing, ref)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, &AmbiguousError{
+			Msg: fmt.Sprintf("the published session of PR #%d is incomplete: %s %s missing from %s; nothing resumed and nothing passes on incomplete evidence",
+				pr.Number, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote),
+			Choices: []report.Action{
+				{Command: "rebasebot publish", Description: "restore the refs from a checkout that still holds session " + m.SyncID + ", then resume again"},
+				{Command: "git push " + quote(remote) + " " + m.Inputs[missing[0]] + ":" + missing[0], Description: "or push the commit back by hand from a checkout that has it"},
+			}}
+	}
+	specs := []string{"+" + branchRef(branch) + ":" + prRef(pr.Number)}
+	for _, ref := range report.SortedKeys(m.Inputs) {
+		specs = append(specs, "+"+ref+":"+ref)
+	}
+	if refs[notesRef(base)] != "" {
+		specs = append(specs, "+"+notesRef(base)+":"+notesRef(base))
+	}
+	if _, err := g.Run(nil, append([]string{"fetch", "-q", "--no-tags", "--", remote}, specs...)); err != nil {
+		return nil, fmt.Errorf("cannot fetch the published session of PR #%d from %s: %w", pr.Number, remote, err)
+	}
+	r := m.Session
+	var need []string
+	for _, c := range r.Plan.Carries {
+		need = append(need, c.SHA)
+	}
+	need = append(need, r.Head, r.Inputs.DestTip, r.Inputs.Onto)
+	for _, c := range m.Saved {
+		need = append(need, c)
+	}
+	for _, sha := range need {
+		if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
+			return nil, fmt.Errorf("the published session of PR #%d names commit %s, which the fetched inputs do not contain; nothing resumed", pr.Number, short(sha))
+		}
+	}
+	for ref, c := range m.Saved {
+		if _, err := g.Run(nil, []string{"update-ref", ref, c}); err != nil {
+			return nil, err
+		}
+	}
+	r.Command = "resume"
+	r.Publication = &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: repo, ForgeDir: o.ForgeDir, PR: pr.URL, Number: pr.Number,
+		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, Content: contentOf(g, recSHA), ExpectedHead: observed, Shape: m.Shape}
+	r.Published = true
+	g.AttrSource = r.Inputs.DestTip
+	if err := checkSavedPolicy(g, r); err != nil {
+		return nil, err
+	}
+	root, err := sessionsDir(g)
+	if err != nil {
+		return nil, err
+	}
+	r.Session.Dir = filepath.Join(root, r.Session.ID)
+	var summary []string
+	if old, err := read(r.Session.Dir); err == nil {
+		merged, kept := mergeDecisions(r.Decisions, old.Decisions)
+		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
+			r.Repair = old.Repair
+		}
+		a, _ := json.Marshal(merged)
+		b, _ := json.Marshal(r.Decisions)
+		if string(a) != string(b) {
+			r.Decisions = merged
+			if err := replayAll(g, r, r.Results); err != nil {
+				return nil, err
+			}
+		} else if _, err := g.Run(nil, []string{"update-ref", r.Session.Ref, r.Head}); err != nil {
+			return nil, err
+		}
+		if kept > 0 {
+			summary = append(summary, fmt.Sprintf("Reapplied %s from the local session that the PR did not have yet.", plural(kept, "decision", "decisions")))
+		}
+		if n := staleCount(r); n > 0 {
+			summary = append(summary, fmt.Sprintf("%s no longer %s on the new head; status lists %s.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "it", false: "them"}[n == 1]))
+		}
+	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
+		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To resume again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
+	} else if _, err := g.Run(nil, []string{"update-ref", r.Session.Ref, r.Head}); err != nil {
+		return nil, err
+	}
+	if o.Onto != "" {
+		before := r.Inputs.Onto
+		if r, err = moveOnto(g, r, o.Onto); err != nil {
+			return nil, err
+		}
+		if r.Inputs.Onto != before {
+			summary = append(summary, fmt.Sprintf("Moved the session from upstream %s onto %s as session %s. Nothing pushed.", short(before), short(r.Inputs.Onto), r.Session.ID))
+			if n := staleCount(r); n > 0 {
+				summary = append(summary, fmt.Sprintf("%s made on the old upstream no longer %s and need%s a new decision.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "s", false: ""}[n == 1]))
+			}
+		}
+	}
+	us, rewritten, err := findUnmapped(g, r, m.PublishedHead, observed)
+	if err != nil {
+		return nil, err
+	}
+	r.Publication.Unmapped = us
+	if err := save(g, r); err != nil {
+		return nil, err
+	}
+	resumeSummary(r, pr, summary, rewritten)
+	return r, nil
+}
+
+func prRef(n int) string { return fmt.Sprintf("refs/rebasebot/pr/%d/head", n) }
+
+// remoteFor names the remote whose URL is repo, or repo itself.
+func remoteFor(g git.Repo, repo string) (string, error) {
+	names, err := g.Lines("remote")
+	if err != nil {
+		return "", err
+	}
+	top, err := g.Out("rev-parse", "--show-toplevel")
+	if err != nil {
+		top = g.Dir
+	}
+	for _, n := range names {
+		u, err := g.Out("remote", "get-url", n)
+		if err != nil {
+			continue
+		}
+		if p, ok := local.RepoPath(u, top); ok && p == repo {
+			return n, nil
+		}
+	}
+	return repo, nil
+}
+
+// mergeDecisions combines the published decisions with a local
+// session's. When the local list continues the published one, the local
+// list wins, statuses included. Otherwise each local decision the PR
+// lacks is appended with a new ID. It returns how many local decisions
+// it added beyond the published ones.
+func mergeDecisions(pub, mine []report.Decision) ([]report.Decision, int) {
+	same := func(a, b report.Decision) bool {
+		fa, fb := "", ""
+		if a.Flag != nil {
+			fa = a.Flag.ID
+		}
+		if b.Flag != nil {
+			fb = b.Flag.ID
+		}
+		return a.Kind == b.Kind && a.Carry == b.Carry && a.ParentTree == b.ParentTree && a.Tree == b.Tree && fa == fb && a.Reason == b.Reason
+	}
+	prefix := len(mine) >= len(pub)
+	for i := 0; prefix && i < len(pub); i++ {
+		prefix = mine[i].ID == pub[i].ID && same(mine[i], pub[i])
+	}
+	if prefix {
+		return slices.Clone(mine), len(mine) - len(pub)
+	}
+	out := slices.Clone(pub)
+	added := 0
+	for _, d := range mine {
+		if slices.ContainsFunc(out, func(x report.Decision) bool { return same(x, d) }) {
+			continue
+		}
+		d.ID = fmt.Sprintf("d%d", len(out)+1)
+		out = append(out, d)
+		added++
+	}
+	return out, added
+}
+
+func staleCount(r *report.Report) int {
+	n := 0
+	for _, d := range r.Decisions {
+		if d.Status == report.DecisionStale {
+			n++
+		}
+	}
+	return n
+}
+
+// moveOnto replays the session onto a newer upstream as a new session
+// that keeps its decisions and PR. Resolutions whose parent changed and
+// acceptances whose evidence changed go stale.
+func moveOnto(g git.Repo, old *report.Report, onto string) (*report.Report, error) {
+	r, err := start(&g, "resume", old.Inputs.DestTip, onto)
+	if err != nil {
+		return nil, err
+	}
+	if r.Inputs.Onto == old.Inputs.Onto {
+		return old, nil
+	}
+	r.Inputs.ForceRebase = old.Inputs.ForceRebase
+	r.Inputs.ExcludeCommits = old.Inputs.ExcludeCommits
+	if err := buildPlan(g, r); err != nil {
+		return nil, err
+	}
+	r.Session = sessionFor(r, "")
+	root, err := sessionsDir(g)
+	if err != nil {
+		return nil, err
+	}
+	r.Session.Dir = filepath.Join(root, r.Session.ID)
+	r.Decisions = slices.Clone(old.Decisions)
+	if prev, err := read(r.Session.Dir); err == nil {
+		r.Decisions, _ = mergeDecisions(r.Decisions, prev.Decisions)
+		if prev.Repair != nil && exists(prev.Repair.Worktree) {
+			r.Repair = prev.Repair
+		}
+	}
+	pub := *old.Publication
+	r.Publication, r.Published = &pub, true
+	if r.Plan.Reproduction.Result == report.Fail {
+		r.Decide()
+		return r, nil
+	}
+	if err := replayAll(g, r, nil); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// findUnmapped lists the commits on the PR branch that the published
+// session does not account for, oldest first, with the carries that
+// touch the same paths. rewritten is set when the published head is no
+// longer on the branch.
+func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]report.Unmapped, bool, error) {
+	if observed == published {
+		return nil, false, nil
+	}
+	onBranch, err := g.IsAncestor(published, observed)
+	if err != nil {
+		return nil, false, err
+	}
+	shas, err := g.Lines("rev-list", "--reverse", "--topo-order", observed, "^"+published, "^"+r.Inputs.DestTip, "^"+r.Inputs.Onto)
+	if err != nil {
+		return nil, false, err
+	}
+	var out []report.Unmapped
+	for _, sha := range shas {
+		subject, err := g.Out("show", "-s", "--format=%s", sha)
+		if err != nil {
+			return nil, false, err
+		}
+		paths, err := diffPaths(g, sha+"^", sha)
+		if err != nil {
+			return nil, false, err
+		}
+		diff, err := g.Run(nil, []string{"show", "--format=", "--no-color", "--no-ext-diff", "--first-parent", sha})
+		if err != nil {
+			return nil, false, err
+		}
+		if len(diff) > maxUnmappedDiff {
+			diff = append(diff[:maxUnmappedDiff], []byte(fmt.Sprintf("\n... cut; run git show %s\n", short(sha)))...)
+		}
+		u := report.Unmapped{SHA: sha, Subject: subject, Paths: paths, Diff: string(diff), Candidates: []string{}}
+		for i, c := range r.Plan.Carries {
+			if r.Results[i].Outcome == report.Dropped {
+				continue
+			}
+			touched, err := diffPaths(g, c.BaseTree, c.Tree)
+			if err != nil {
+				return nil, false, err
+			}
+			if slices.ContainsFunc(touched, func(p string) bool { return slices.Contains(paths, p) }) {
+				u.Candidates = append(u.Candidates, c.SHA)
+			}
+		}
+		out = append(out, u)
+	}
+	return out, !onBranch, nil
+}
+
+// resumeSummary says what resume rebuilt and what to run next.
+func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten bool) {
+	pub := r.Publication
+	r.Summary = append(r.Summary, fmt.Sprintf("Resumed PR #%d (%s), revision %d. The publish target is %s/%s into %s.", pr.Number, pr.URL, pub.Revision, pub.Remote, pub.Branch, pub.Base))
+	r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), countLine(r)))
+	r.Summary = append(r.Summary, extra...)
+	if rewritten {
+		r.Summary = append(r.Summary, fmt.Sprintf("The PR branch was rewritten: the published head %s is no longer on it.", short(pub.PublishedHead)))
+	}
+	us := openUnmapped(r)
+	for _, u := range us {
+		line := fmt.Sprintf("Someone pushed %s · %s to the PR branch. No carry accounts for it. It changes %s.", short(u.SHA), u.Subject, strings.Join(limit(u.Paths, 5), ", "))
+		if len(u.Candidates) > 0 {
+			line += " Carries touching the same paths: " + shorts(u.Candidates) + "."
+		}
+		r.Summary = append(r.Summary, line)
+	}
+	if len(us) > 0 {
+		r.Summary = append(r.Summary, "The PR head stays as it is until you publish. Publishing waits until each of these is folded into a carry.")
+		r.NextActions = publishActions(r)
+		r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot status", Description: "see saved progress"})
+		return
+	}
+	if k := firstWork(r); k >= 0 {
+		r.Summary = append(r.Summary, "Run rebasebot next to open the first carry that needs work.")
+		r.NextActions = []report.Action{
+			{Command: "rebasebot next", Description: "open " + short(r.Results[k].Carry.SHA) + " · " + r.Results[k].Carry.Subject + " in a repair worktree"},
+			{Command: "rebasebot status", Description: "see saved progress"},
+		}
+		return
+	}
+	r.NextActions = append(publishActions(r), report.Action{Command: "rebasebot status", Description: "see saved progress"})
+}
