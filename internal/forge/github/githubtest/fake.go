@@ -41,14 +41,18 @@ type PR struct {
 
 // CheckRun is one check run posted to the fake.
 type CheckRun struct {
-	ID          int64
-	Repo        string
-	Name        string
-	HeadSHA     string
-	Conclusion  string
-	ExternalID  string
-	Title       string
-	Summary     string
+	ID         int64
+	Repo       string
+	Name       string
+	HeadSHA    string
+	Conclusion string
+	ExternalID string
+	Title      string
+	Summary    string
+	// Status is queued or in_progress for a run still going, and
+	// completed when empty. DetailsURL links the CI's own page.
+	Status      string
+	DetailsURL  string
 	Annotations []map[string]any
 }
 
@@ -79,6 +83,9 @@ type Server struct {
 	// ChecksForbidden refuses to create check runs, as GitHub does for a
 	// personal token.
 	ChecksForbidden bool
+	// ChecksReadForbidden refuses to list check runs, as GitHub does for
+	// a token without Checks read.
+	ChecksReadForbidden bool
 	// AllowMergeCommit is what the repository reports; nil omits it.
 	AllowMergeCommit *bool
 	// PerPage caps every page, to exercise pagination.
@@ -144,6 +151,23 @@ func (s *Server) Checks() []CheckRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.checks)
+}
+
+// AddCheckRun seeds a check run as an external CI system would post it,
+// and returns its ID.
+func (s *Server) AddCheckRun(c CheckRun) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.ID = int64(len(s.checks) + 1)
+	s.checks = append(s.checks, c)
+	return c.ID
+}
+
+// AddStatus seeds a commit status as an external CI system would post it.
+func (s *Server) AddStatus(st Status) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statuses = append(s.statuses, st)
 }
 
 // Statuses returns every commit status posted.
@@ -294,16 +318,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, labels(pr.Labels))
 	case m("GET", reRuns) != nil:
+		if s.ChecksReadForbidden {
+			fail(w, 403, "Resource not accessible by integration")
+			return
+		}
 		mm := m("GET", reRuns)
 		name := r.URL.Query().Get("check_name")
 		runs := []map[string]any{}
 		for _, c := range s.checks {
 			if c.Repo == mm[1] && c.HeadSHA == mm[2] && (name == "" || c.Name == name) {
-				runs = append(runs, map[string]any{"id": c.ID, "name": c.Name, "head_sha": c.HeadSHA, "status": "completed", "conclusion": c.Conclusion,
-					"external_id": c.ExternalID, "output": map[string]any{"title": c.Title, "summary": c.Summary}})
+				status, conclusion := c.Status, any(c.Conclusion)
+				if status == "" {
+					status = "completed"
+				}
+				if status != "completed" {
+					conclusion = nil
+				}
+				runs = append(runs, map[string]any{"id": c.ID, "name": c.Name, "head_sha": c.HeadSHA, "status": status, "conclusion": conclusion,
+					"external_id": c.ExternalID, "details_url": c.DetailsURL, "output": map[string]any{"title": c.Title, "summary": c.Summary}})
 			}
 		}
-		reply(w, 200, map[string]any{"total_count": len(runs), "check_runs": runs})
+		lo, hi := s.page(w, r, len(runs))
+		reply(w, 200, map[string]any{"total_count": len(runs), "check_runs": runs[lo:hi]})
 	case m("POST", rePostRun) != nil:
 		if s.ChecksForbidden {
 			fail(w, 403, "Resource not accessible by personal access token")
@@ -336,12 +372,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				latest[st.Context] = st
 			}
 		}
-		var out []map[string]any
+		out := []map[string]any{}
 		for _, c := range order {
 			st := latest[c]
 			out = append(out, map[string]any{"context": st.Context, "state": st.State, "description": st.Description, "target_url": st.TargetURL})
 		}
-		reply(w, 200, map[string]any{"sha": mm[2], "statuses": out})
+		lo, hi := s.page(w, r, len(out))
+		reply(w, 200, map[string]any{"sha": mm[2], "statuses": out[lo:hi]})
 	case m("POST", reStatus) != nil:
 		mm := m("POST", reStatus)
 		desc := str(in["description"])
@@ -379,25 +416,33 @@ func (s *Server) listPulls(w http.ResponseWriter, r *http.Request, base string) 
 	}
 	// GitHub lists newest first.
 	slices.Reverse(all)
+	lo, hi := s.page(w, r, len(all))
+	out := []map[string]any{}
+	for _, pr := range all[lo:hi] {
+		out = append(out, s.json(pr))
+	}
+	reply(w, 200, out)
+}
+
+// page returns the bounds of the requested page of n items, capped at
+// PerPage, and links the next page when there is one.
+func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (int, int) {
+	q := r.URL.Query()
 	per, _ := strconv.Atoi(q.Get("per_page"))
 	if per <= 0 || per > s.PerPage {
 		per = s.PerPage
 	}
 	page, _ := strconv.Atoi(q.Get("page"))
 	page = max(page, 1)
-	lo, hi := min((page-1)*per, len(all)), min(page*per, len(all))
-	if hi < len(all) {
+	lo, hi := min((page-1)*per, n), min(page*per, n)
+	if hi < n {
 		next := *r.URL
 		nq := next.Query()
 		nq.Set("page", strconv.Itoa(page+1))
 		next.RawQuery = nq.Encode()
 		w.Header().Set("Link", fmt.Sprintf(`<%s%s>; rel="next"`, s.URL, next.RequestURI()))
 	}
-	out := []map[string]any{}
-	for _, pr := range all[lo:hi] {
-		out = append(out, s.json(pr))
-	}
-	reply(w, 200, out)
+	return lo, hi
 }
 
 func (s *Server) graphql(w http.ResponseWriter, in map[string]any) {
