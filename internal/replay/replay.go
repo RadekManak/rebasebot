@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -31,7 +32,9 @@ type Fixer func(i int, parent string) Fix
 // A later carry that touches a path some pending carry left unresolved
 // records that carry, directly or through another blocked carry, in
 // BlockedBy. fix, when not nil, drops carries or applies resolutions.
-func Run(g git.Repo, start string, carries []report.Carry, fix Fixer) ([]report.Result, error) {
+// pol's path rules settle conflicted paths; a carry they settle whole is
+// a Rule result that keeps Git's own tree in GitTree for comparison.
+func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy) ([]report.Result, error) {
 	m, err := startMerger(g)
 	if err != nil {
 		return nil, err
@@ -81,6 +84,22 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer) ([]report.
 		if r.BlockedBy == nil {
 			r.BlockedBy = []string{}
 		}
+		ruled := false
+		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
+			tree, recs, ok, err := settle(g, pol, res.Tree, res.Conflicts)
+			if err != nil {
+				m.close()
+				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+			}
+			r.Rules = recs
+			if ok {
+				ruled = true
+				r.GitTree, r.FinalTree = res.Tree, tree
+				r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
+					policy.File, ruleList(recs), short(res.Tree))
+				res.Tree = tree
+			}
+		}
 		switch {
 		case f.Tree != "":
 			r.Outcome = report.Proposed
@@ -88,8 +107,15 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer) ([]report.
 			r.FinalTree = f.Tree
 			r.Evidence = f.Evidence
 			res.Tree = f.Tree
+		case ruled:
+			// Never Empty, even when the rules leave the parent
+			// unchanged: intent-preserved must judge that.
+			r.Outcome = report.Rule
 		case !res.Clean:
 			r.Outcome = report.Pending
+			if why := regeneration(r.Rules); why != "" {
+				r.Evidence = why
+			}
 			tree, paths, err := keepFork(g, res.Tree, res.Conflicts)
 			if err != nil {
 				m.close()
@@ -99,8 +125,8 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer) ([]report.
 				r.GitTree = res.Tree
 				r.FinalTree = tree
 				res.Tree = tree
-				r.Evidence = fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
-					strings.Join(paths, ", "), short(r.GitTree))
+				r.Evidence = join(r.Evidence, fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
+					strings.Join(paths, ", "), short(r.GitTree)))
 			}
 			for _, cf := range res.Conflicts {
 				unresolved[cf.Path] = appendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
@@ -167,6 +193,36 @@ func short(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+// ruleList names each applied rule and its path.
+func ruleList(recs []report.PathRule) string {
+	var out []string
+	for _, r := range recs {
+		out = append(out, fmt.Sprintf("%s %s, line %d", r.Rule, r.Path, r.Line))
+	}
+	return strings.Join(out, "; ")
+}
+
+// regeneration says which generated paths need regeneration, or "".
+func regeneration(recs []report.PathRule) string {
+	var paths []string
+	for _, r := range recs {
+		if r.Rule == policy.RuleGenerated {
+			paths = append(paths, r.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	return "regeneration required for generated " + strings.Join(paths, ", ") + "; no regenerate command covers them in this build, so the carry's changes stay in the conflict for repair"
+}
+
+func join(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
 }
 
 func appendNew(xs []string, ys ...string) []string {
@@ -237,8 +293,8 @@ type Chain struct {
 	Message   string
 }
 
-// Write writes the synthetic merge and a commit for each Clean, Pending
-// or Proposed result through one fast-import stream, and points Chain.Ref at the
+// Write writes the synthetic merge and a commit for each Clean, Pending,
+// Rule or Proposed result through one fast-import stream, and points Chain.Ref at the
 // head. It fills ReplayedSHA and returns the synthetic merge and head.
 func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result) (string, string, error) {
 	var s bytes.Buffer
@@ -248,7 +304,7 @@ func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result
 	written := []int{}
 	mark := 1
 	for i, r := range results {
-		if r.Outcome != report.Clean && r.Outcome != report.Pending && r.Outcome != report.Proposed {
+		if r.Outcome != report.Clean && r.Outcome != report.Pending && r.Outcome != report.Proposed && r.Outcome != report.Rule {
 			continue
 		}
 		author, msg, err := metadata(g, carries[i])

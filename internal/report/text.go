@@ -134,7 +134,7 @@ func writePlan(w io.Writer, r *Report, explain bool) {
 
 func writeFindings(w io.Writer, r *Report) {
 	for _, res := range r.Results {
-		bad := res.Outcome == Pending || res.Outcome == Dropped || len(res.BlockedBy) > 0 || Worst(res.Checks) == Flag || Worst(res.Checks) == Fail
+		bad := res.Outcome == Pending || res.Outcome == Dropped || res.Outcome == Rule || len(res.BlockedBy) > 0 || Worst(res.Checks) == Flag || Worst(res.Checks) == Fail
 		if !bad {
 			continue
 		}
@@ -147,6 +147,9 @@ func writeFindings(w io.Writer, r *Report) {
 		}
 		if res.Evidence != "" {
 			fmt.Fprintf(w, "  %s\n", res.Evidence)
+		}
+		for _, pr := range res.Rules {
+			fmt.Fprintf(w, "  rule %s (line %d) on %s: %s\n", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
 		writeChecks(w, res.Checks)
 	}

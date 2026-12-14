@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -38,6 +39,11 @@ type Verifier struct {
 	obj *objects
 	// sizes caches each path's conflict-marker-size.
 	sizes map[string]int
+	// Rules are the destination policy's path rules. Upstream's changes
+	// lost or restored on a path whose first matching rule is owned are
+	// notes, not flags, so they stay visible without needing a decision.
+	// Every other rule's output is checked like any resolution.
+	Rules []policy.Rule
 }
 
 // Open starts a verifier.
@@ -429,9 +435,17 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	}
 	var found []report.Check
 	for _, c := range cs {
-		if !marked[c.Path] {
-			found = append(found, upstreamPreserved(c.Path, s.files[c.Path])...)
+		if marked[c.Path] {
+			continue
 		}
+		fs := upstreamPreserved(c.Path, s.files[c.Path])
+		if rule, ok := (policy.Policy{Rules: s.v.Rules}).Owned(c.Path); ok {
+			for i := range fs {
+				fs[i].Result = report.Note
+				fs[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, fs[i].Evidence)
+			}
+		}
+		found = append(found, fs...)
 	}
 	return orPass(found, CheckUpstream, skipped(passEvidence, marked)), nil
 }

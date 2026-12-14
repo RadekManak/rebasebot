@@ -182,6 +182,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 		return nil, err
 	}
 	defer v.Close()
+	v.Rules = r.Inputs.Policy.Rules
 	pairs, _ := pair(r.Plan.Carries, landed)
 	byLanded := map[string]int{}
 	for i, l := range pairs {
@@ -380,7 +381,9 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 	if err != nil {
 		return ck, err
 	}
-	results, err := replay.Run(g, oldTree, p.Carries, nil)
+	// Plain Git, with no rules: the carries applied on the old upstream
+	// once, so a conflict here means the inventory is wrong.
+	results, err := replay.Run(g, oldTree, p.Carries, nil, policy.Policy{})
 	if err != nil {
 		return ck, err
 	}
@@ -471,7 +474,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	fix, applied := fixer(r)
-	results, err := replay.Run(g, ontoTree, r.Plan.Carries, fix)
+	results, err := replay.Run(g, ontoTree, r.Plan.Carries, fix, r.Inputs.Policy)
 	if err != nil {
 		return err
 	}
@@ -538,6 +541,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	defer v.Close()
+	v.Rules = r.Inputs.Policy.Rules
 	key := func(res report.Result) string {
 		return strings.Join([]string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}, " ")
 	}
@@ -545,7 +549,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" {
+			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" {
 				continue
 			}
 			c.ID, c.Accepted = "", nil
@@ -600,6 +604,11 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		if c.Tag == policy.TagUpstreamPR {
 			res.Checks = append(res.Checks, report.Check{Name: "classify", Result: report.Note,
 				Evidence: fmt.Sprintf("tagged %s by %s; it stays in the replay because this build has no absorbed PR map to show upstream merged it", c.Label(), c.Classified)})
+		}
+		for _, pr := range res.Rules {
+			if pr.Rule == policy.RuleGenerated && !pr.Applied {
+				res.Checks = append(res.Checks, report.Check{Name: "regeneration-required", Result: report.Fail, Path: pr.Path, Evidence: pr.Evidence})
+			}
 		}
 		if c.Kind == report.KindRecovered {
 			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -222,5 +223,56 @@ func TestMarkerLinesWithHugeSize(t *testing.T) {
 	}
 	if n, _ := markerLines([]string{"<<< a", "===", ">>>"}, 3); n != 3 {
 		t.Fatalf("size 3 block: %d markers, want 3", n)
+	}
+}
+
+// Upstream's change lost on a path whose first matching rule is owned is
+// a note that keeps the lines; every other rule's path still flags. A
+// rule listed earlier wins, so a catch-all owned rule after prefer-fork
+// does not exempt the prefer-fork path.
+func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
+	b := map[string]string{"OWNERS": "alice\n", "Makefile": "all: a\n"}
+	c := map[string]string{"OWNERS": "carol\n", "Makefile": "all: fork\n"}
+	p := map[string]string{"OWNERS": "bob\n", "Makefile": "all: upstream\n"}
+	g, ts := trees(t, b, c, p, c)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.Rules = []policy.Rule{{Paths: []string{"Makefile"}, As: policy.RulePreferFork, Line: 2}, {Paths: []string{"**"}, As: policy.RuleOwned, Line: 3}}
+	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owned, makefile []report.Check
+	for _, c := range checks {
+		switch {
+		case c.Name == CheckUpstream && c.Path == "OWNERS":
+			owned = append(owned, c)
+		case c.Name == CheckUpstream && c.Path == "Makefile":
+			makefile = append(makefile, c)
+		}
+	}
+	if len(owned) != 1 || owned[0].Result != report.Note || owned[0].Kind != "lost" || !slices.Equal(owned[0].Lines, []string{"bob"}) ||
+		!strings.Contains(owned[0].Evidence, "owned (line 3)") {
+		t.Fatalf("owned path: %+v", owned)
+	}
+	if len(makefile) != 1 || makefile[0].Result != report.Flag || !slices.Equal(makefile[0].Lines, []string{"all: upstream"}) {
+		t.Fatalf("prefer-fork path: %+v", makefile)
+	}
+
+	v.Rules = nil
+	checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); !slices.Contains(got, "upstream-preserved lost OWNERS") {
+		t.Fatalf("without rules OWNERS must flag: %v", got)
+	}
+	for _, c := range checks {
+		if c.Result == report.Note {
+			t.Fatalf("a note without rules: %+v", c)
+		}
 	}
 }

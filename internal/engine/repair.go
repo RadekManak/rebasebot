@@ -1665,7 +1665,7 @@ func activeDecisions(r *report.Report) int {
 func countLine(r *report.Report) string {
 	c := r.Counts()
 	var parts []string
-	for _, o := range []report.CarryOutcome{report.Clean, report.Proposed, report.Pending, report.Empty, report.Dropped} {
+	for _, o := range []report.CarryOutcome{report.Clean, report.Rule, report.Proposed, report.Pending, report.Empty, report.Dropped} {
 		if c[o] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
 		}

@@ -297,10 +297,28 @@ type Result struct {
 	BlockedBy   []string     `json:"blocked_by"`
 	Checks      []Check      `json:"checks"`
 	Evidence    string       `json:"evidence,omitempty"`
+	// Rules lists the policy rules matched on conflicted paths.
+	Rules []PathRule `json:"rules,omitempty"`
 	// Diff is the omitted change of a carry classify dropped, cut at a
 	// size limit.
 	Diff   string  `json:"diff,omitempty"`
 	Landed *Landed `json:"landed,omitempty"`
+}
+
+// PathRule is one policy rule applied, or found inapplicable, on one
+// conflicted path.
+type PathRule struct {
+	Path string `json:"path"`
+	Rule string `json:"rule"`
+	// Line is the rule's line in the policy file.
+	Line int `json:"line"`
+	// Applied is false when the rule matched but could not settle the
+	// path, which stays a conflict.
+	Applied  bool   `json:"applied"`
+	Evidence string `json:"evidence"`
+	// UpstreamDelta is what upstream and earlier carries changed on an
+	// owned path, which the fork's version replaces, cut at a size limit.
+	UpstreamDelta string `json:"upstream_delta,omitempty"`
 }
 
 // Committer is the pinned identity for commits the tool writes.
