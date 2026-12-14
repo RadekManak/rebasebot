@@ -97,6 +97,9 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 				r.GitTree, r.FinalTree = res.Tree, tree
 				r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
 					policy.File, ruleList(recs), short(res.Tree))
+				if handed := handedToRegenerate(recs); len(handed) > 0 {
+					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
+				}
 				res.Tree = tree
 			}
 		}
@@ -113,7 +116,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			r.Outcome = report.Rule
 		case !res.Clean:
 			r.Outcome = report.Pending
-			if why := regeneration(r.Rules); why != "" {
+			if why := regeneration(pol, r.Rules); why != "" {
 				r.Evidence = why
 			}
 			tree, paths, err := keepFork(g, res.Tree, res.Conflicts)
@@ -204,18 +207,35 @@ func ruleList(recs []report.PathRule) string {
 	return strings.Join(out, "; ")
 }
 
-// regeneration says which generated paths need regeneration, or "".
-func regeneration(recs []report.PathRule) string {
+// regeneration says which generated paths need regeneration that no
+// regenerate command covers, or "".
+func regeneration(pol policy.Policy, recs []report.PathRule) string {
 	var paths []string
 	for _, r := range recs {
-		if r.Rule == policy.RuleGenerated {
+		if r.Rule == policy.RuleGenerated && !pol.CoversGenerated(r.Path) {
 			paths = append(paths, r.Path)
 		}
 	}
 	if len(paths) == 0 {
 		return ""
 	}
-	return "regeneration required for generated " + strings.Join(paths, ", ") + "; no regenerate command covers them in this build, so the carry's changes stay in the conflict for repair"
+	why := "the policy sets no regenerate command"
+	if pol.Regenerate != nil {
+		why = "regenerate's outputs do not cover them"
+	}
+	return "regeneration required for generated " + strings.Join(paths, ", ") + "; " + why + ", so the carry's changes stay in the conflict for repair"
+}
+
+// handedToRegenerate lists the generated paths a rule settled by taking
+// upstream's version for regenerate to rebuild.
+func handedToRegenerate(recs []report.PathRule) []string {
+	var paths []string
+	for _, r := range recs {
+		if r.Rule == policy.RuleGenerated && r.Applied {
+			paths = append(paths, r.Path)
+		}
+	}
+	return paths
 }
 
 func join(a, b string) string {

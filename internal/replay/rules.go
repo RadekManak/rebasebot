@@ -39,7 +39,7 @@ func settle(g git.Repo, pol policy.Policy, gitTree string, conflicts []report.Co
 			continue
 		}
 		rec := report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}
-		entry, why, err := apply(g, rule.As, c, &rec)
+		entry, why, err := apply(g, pol, rule.As, c, &rec)
 		if err != nil {
 			return "", nil, false, err
 		}
@@ -67,13 +67,13 @@ func settle(g git.Repo, pol policy.Policy, gitTree string, conflicts []report.Co
 
 // apply works out one rule's index entry for one conflicted path, or why
 // the rule cannot settle it.
-func apply(g git.Repo, kind string, c report.Conflict, rec *report.PathRule) (string, string, error) {
+func apply(g git.Repo, pol policy.Policy, kind string, c report.Conflict, rec *report.PathRule) (string, string, error) {
 	st := map[int]report.Stage{}
 	for _, s := range c.Stages {
 		st[s.Stage] = s
 	}
 	if kind == policy.RuleGenerated {
-		return "", "regeneration required: the path is generated, and this build runs no regenerate command to rebuild it, so the carry's change is kept in the conflict for repair", nil
+		return generated(pol, c, st, rec)
 	}
 	allowed := textTypes
 	if kind == policy.RuleOwned {
@@ -136,6 +136,38 @@ func apply(g git.Repo, kind string, c report.Conflict, rec *report.PathRule) (st
 	}
 	rec.Evidence = what + "; the result is checked like any other resolution"
 	return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(string(out)), c.Path), "", nil
+}
+
+// generated hands a generated path to regenerate: it takes upstream's
+// entry, which regenerate rebuilds after replay, when regenerate's outputs
+// cover the path. Otherwise the carry's change stays in the conflict.
+func generated(pol policy.Policy, c report.Conflict, st map[int]report.Stage, rec *report.PathRule) (string, string, error) {
+	if !pol.CoversGenerated(c.Path) {
+		return "", RegenerationRequired(pol, c.Path), nil
+	}
+	for _, t := range c.Types {
+		if !slices.Contains(ownedTypes, t) {
+			return "", fmt.Sprintf("a generated rule cannot settle %s; it needs a resolver", t), nil
+		}
+	}
+	line := pol.Regenerate.Line
+	up, ok := st[2]
+	if !ok {
+		rec.Evidence = fmt.Sprintf("deleted the path as upstream did, pending regeneration: regenerate (line %d) lists it in its outputs and rebuilds it after replay, so the carry's change here must come back from regeneration", line)
+		return remove(c.Path, cmp.Or(st[1].OID, st[3].OID)), "", nil
+	}
+	rec.Evidence = fmt.Sprintf("kept upstream's version pending regeneration: regenerate (line %d) lists the path in its outputs and rebuilds it after replay, so the carry's change here must come back from regeneration", line)
+	return fmt.Sprintf("%s %s\t%s\x00", up.Mode, up.OID, c.Path), "", nil
+}
+
+// RegenerationRequired says why a generated path that regenerate does not
+// cover keeps the carry's change in the conflict.
+func RegenerationRequired(pol policy.Policy, path string) string {
+	why := "the policy sets no regenerate command to rebuild it"
+	if pol.Regenerate != nil {
+		why = fmt.Sprintf("regenerate's outputs (line %d) do not cover it", pol.Regenerate.Line)
+	}
+	return "regeneration required: the path is generated, and " + why + ", so the carry's change is kept in the conflict for repair"
 }
 
 func regular(mode string) bool { return mode == "100644" || mode == "100755" }
