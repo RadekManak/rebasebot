@@ -667,19 +667,20 @@ func upstreamPreserved(path string, q *quad) []report.Check {
 
 // editsPresent checks that the original's additions and deletions show up
 // in the result, allowing for upstream having made the same change, and
-// that each added block still sits next to its original context.
+// that each added block sits where the original put it.
 func editsPresent(path string, q *quad) []report.Check {
 	if q.same {
 		return nil
 	}
 	orig := diff(q.b, q.c)
 	rep := diff(q.p, q.r)
+	at := placement{diff(q.b, q.p), rep}
 	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
 	repAdd, repDel := addedLines(q.r, rep), removedLines(q.p, rep)
 	cb, cp := counts(q.b), counts(q.p)
 	var missingAdd, missingDel []string
 	for _, s := range slices.Sorted(maps.Keys(origAdd)) {
-		if origAdd[s] > repAdd[s]+max(0, cp[s]-cb[s]) && !(origDel[s] > 0 && movedInto(s, q.c, orig, q.r)) {
+		if origAdd[s] > repAdd[s]+max(0, cp[s]-cb[s]) && !(origDel[s] > 0 && movedInto(s, q, orig, at)) {
 			missingAdd = append(missingAdd, s)
 		}
 	}
@@ -699,10 +700,10 @@ func editsPresent(path string, q *quad) []report.Check {
 	}
 	if len(missingAdd) == 0 {
 		for _, h := range orig {
-			if !anchored(q.c, h, q.r) {
+			if !at.placed(q.c, h, q.r) {
 				block := q.c[h.NewStart:h.NewEnd]
 				cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "moved-edit", Line: h.NewStart + 1, Lines: block,
-					Evidence: "lines the original carry added are present, but not next to any of their original surrounding lines"})
+					Evidence: "lines the original carry added are present, but not where the original put them"})
 			}
 		}
 	}
@@ -711,18 +712,12 @@ func editsPresent(path string, q *quad) []report.Check {
 
 // A line the original both deleted and added moved within the file, and
 // counts cannot tell where it sits, so these two decide by position. The
-// move is in the result when every block that added s appears next to its
-// nearest original neighbour.
-func movedInto(s string, c []string, hs []hunk, r []string) bool {
+// move is in the result when every block that added s is placed where
+// the original put it.
+func movedInto(s string, q *quad, hs []hunk, at placement) bool {
 	for _, h := range hs {
-		block := c[h.NewStart:h.NewEnd]
-		if slices.Contains(block, s) {
-			before, after := nearest(c, h.NewStart-1, -1), nearest(c, h.NewEnd, 1)
-			if !slices.ContainsFunc(occurrences(block, r), func(i int) bool {
-				return nearest(r, i-1, -1) == before || nearest(r, i+len(block), 1) == after
-			}) {
-				return false
-			}
+		if slices.Contains(q.c[h.NewStart:h.NewEnd], s) && !at.placed(q.c, h, q.r) {
+			return false
 		}
 	}
 	return true
@@ -764,36 +759,50 @@ func nearest(ls []string, from, step int) string {
 	return ""
 }
 
-// anchored reports whether the block h added to c appears in r next to at
-// least one of its three nearest non-blank neighbours on either side.
-func anchored(c []string, h hunk, r []string) bool {
+// placement carries positions in the original base through upstream's
+// changes (base to parent) and then the replay's (parent to result).
+type placement struct{ upstream, replay []hunk }
+
+// placed reports whether the block hunk h added to c appears in r inside
+// the range its spot in the base maps to. A hunk that touches the spot
+// widens the range to cover it, so a resolution may rewrite the lines
+// around the block, but a copy of the block elsewhere does not count,
+// however alike its neighbours look.
+func (at placement) placed(c []string, h hunk, r []string) bool {
 	block := c[h.NewStart:h.NewEnd]
-	nonBlank := false
-	for _, s := range block {
-		if !blank(s) {
-			nonBlank = true
-		}
-	}
-	if !nonBlank {
+	if !slices.ContainsFunc(block, func(s string) bool { return !blank(s) }) {
 		return true
 	}
-	before := neighbours(c, h.NewStart-1, -1)
-	after := neighbours(c, h.NewEnd, 1)
-	for i := 0; i+len(block) <= len(r); i++ {
-		if !slices.Equal(r[i:i+len(block)], block) {
+	lo := mapPos(mapPos(h.OldStart, at.upstream, false), at.replay, false)
+	hi := mapPos(mapPos(h.OldEnd, at.upstream, true), at.replay, true)
+	return slices.ContainsFunc(occurrences(block, r), func(i int) bool { return lo <= i && i+len(block) <= hi })
+}
+
+// mapPos maps gap x, between lines x-1 and x of a diff's old side, to its
+// new side. A hunk that touches x maps it to the hunk's new start, or its
+// new end when end is set; otherwise x shifts by the hunks before it.
+func mapPos(x int, hs []hunk, end bool) int {
+	shift := 0
+	for i, h := range hs {
+		if h.OldEnd < x {
+			shift += (h.NewEnd - h.NewStart) - (h.OldEnd - h.OldStart)
 			continue
 		}
-		if h.NewStart == 0 && i == 0 || h.NewEnd == len(c) && i+len(block) == len(r) {
-			return true
+		if h.OldStart > x {
+			break
 		}
-		if rb := neighbours(r, i-1, -1); len(rb) > 0 && slices.Contains(before, rb[0]) {
-			return true
+		if !end {
+			return h.NewStart
 		}
-		if ra := neighbours(r, i+len(block), 1); len(ra) > 0 && slices.Contains(after, ra[0]) {
-			return true
+		for _, n := range hs[i+1:] {
+			if n.OldStart > x {
+				break
+			}
+			h = n
 		}
+		return h.NewEnd
 	}
-	return false
+	return x + shift
 }
 
 func neighbours(ls []string, from, step int) []string {

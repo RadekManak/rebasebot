@@ -193,3 +193,20 @@ func TestAbsentListsChangesTheParentLacks(t *testing.T) {
 		t.Fatalf("absent %v, want gone.txt and lack.txt", got)
 	}
 }
+
+// Upstream's conflicting rewrite of the first line adds lines above the
+// carry's other edit and shifts where it belongs. The added X is placed
+// when it follows the second d, and misplaced after the first.
+func TestPlacementFollowsUpstreamShifts(t *testing.T) {
+	b := map[string]string{"f.txt": "a\nd\ne\nd\nf\n"}
+	c := map[string]string{"f.txt": "A\nd\ne\nd\nX\nf\n"}
+	p := map[string]string{"f.txt": "u1\nu2\nu3\nB\nd\ne\nd\nf\n"}
+	right := map[string]string{"f.txt": "u1\nu2\nu3\nB\nA\nd\ne\nd\nX\nf\n"}
+	wrong := map[string]string{"f.txt": "u1\nu2\nu3\nB\nA\nd\nX\ne\nd\nf\n"}
+	if got := flagsOn(carry(t, b, c, p, right), "f.txt"); len(got) != 0 {
+		t.Errorf("right place flagged %v", got)
+	}
+	if got := flagsOn(carry(t, b, c, p, wrong), "f.txt"); !slices.Contains(got, "intent-preserved moved-edit f.txt") {
+		t.Errorf("wrong place: flags %v, want moved-edit", got)
+	}
+}

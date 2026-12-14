@@ -385,3 +385,49 @@ func TestAuditFlagsAnEditMovedToAnotherFunction(t *testing.T) {
 		t.Fatalf("exit %d intent kinds %v checks %+v", code, kinds, res.Checks)
 	}
 }
+
+// Both functions end in run(), so the misplaced line still sits next to
+// one of its original neighbours. Placement, not a shared neighbour,
+// decides: the line in the wrong function is flagged, and the same
+// resolution with the line in the right function is ready.
+func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
+	base := lines("func left() {", "\tstart()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
+	carry := lines("func left() {", "\tstart()", "\tlog()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
+	up := lines("func left() {", "\tstart(ctx)", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
+	for name, landed := range map[string]string{
+		"wrong": lines("func left() {", "\tstart(ctx)", "\trun()", "}", "", "func right() {", "\tother()", "\tlog()", "\trun()", "}"),
+		"right": lines("func left() {", "\tstart(ctx)", "\tlog()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			r.commit("base", map[string]string{"x.go": base})
+			r.git("branch", "upstream")
+			orig := r.commit("carry: log in left", map[string]string{"x.go": carry})
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: start takes ctx", map[string]string{"x.go": up})
+			r.git("checkout", "-q", "main")
+			m := r.syncMerge("main", "upstream")
+			r.git("checkout", "-q", "-b", "sync", m)
+			head := r.commit("carry: log in left", map[string]string{"x.go": landed})
+			r.git("checkout", "-q", "main")
+
+			rep, code := r.json("audit", "--sync", m, "--landed", head)
+			var kinds []string
+			for _, c := range checksNamed(resultFor(t, rep, orig).Checks, "intent-preserved") {
+				if c.Result == report.Flag {
+					kinds = append(kinds, c.Kind)
+				}
+			}
+			switch name {
+			case "wrong":
+				if code != 3 || !slices.Contains(kinds, "moved-edit") {
+					t.Fatalf("exit %d outcome %s flags %v, want moved-edit", code, rep.Outcome, kinds)
+				}
+			case "right":
+				if code != 0 || rep.Outcome != report.Ready {
+					t.Fatalf("exit %d outcome %s (%s) flags %v, want ready", code, rep.Outcome, rep.Reason, kinds)
+				}
+			}
+		})
+	}
+}
