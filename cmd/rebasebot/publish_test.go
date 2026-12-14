@@ -1,0 +1,445 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/local"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// publishFork is the repair fork with a bare remote that holds main and
+// upstream, as a CI job and a resolver would both see it.
+type publishFork struct {
+	*repairFork
+	remote string
+	url    string
+}
+
+func newPublishFork(t *testing.T) *publishFork {
+	f := &publishFork{repairFork: newRepairFork(t)}
+	f.remote = filepath.Join(t.TempDir(), "fork.git")
+	f.git("init", "-q", "--bare", f.remote)
+	f.remote, _ = filepath.EvalSymlinks(f.remote)
+	f.git("remote", "add", "origin", f.remote)
+	f.git("push", "-q", "origin", "main", "upstream")
+	f.url = local.URL(f.remote, 1)
+	return f
+}
+
+// clone is a fresh checkout of the remote with no saved sessions.
+func (f *publishFork) clone() *repo {
+	f.t.Helper()
+	c := &repo{t: f.t, dir: f.t.TempDir(), home: f.t.TempDir(), tick: 100}
+	c.git("clone", "-q", f.remote, ".")
+	return c
+}
+
+// advanceUpstream adds an upstream commit that conflicts with nothing,
+// on the remote and on the local upstream branch.
+func (f *publishFork) advanceUpstream() string {
+	f.t.Helper()
+	c := f.clone()
+	c.git("checkout", "-q", "-b", "up", "origin/upstream")
+	sha := c.commit("Document the service", map[string]string{"README": lines("service")})
+	c.git("push", "-q", "origin", "up:upstream")
+	f.git("fetch", "-q", "origin", "upstream:upstream")
+	return sha
+}
+
+// bare runs git in the remote.
+func (f *publishFork) bare(args ...string) string {
+	f.t.Helper()
+	return f.git(append([]string{"--git-dir", f.remote}, args...)...)
+}
+
+// remoteState is every ref on the remote and every file of its forge.
+func (f *publishFork) remoteState() string {
+	f.t.Helper()
+	var b strings.Builder
+	b.WriteString(f.bare("for-each-ref", "--format=%(objectname) %(refname)"))
+	filepath.WalkDir(filepath.Join(f.remote, local.DirName), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			data, _ := os.ReadFile(p)
+			sum := sha256.Sum256(data)
+			b.WriteString("\n" + p + " " + hex.EncodeToString(sum[:]))
+		}
+		return nil
+	})
+	return b.String()
+}
+
+func (f *publishFork) pr(n int) forge.PR {
+	f.t.Helper()
+	lf, err := local.Open(f.remote, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	pr, err := lf.Get(local.URL(f.remote, n))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return *pr
+}
+
+func (f *publishFork) check(head string) *forge.CheckRun {
+	f.t.Helper()
+	lf, _ := local.Open(f.remote, "")
+	c, err := lf.Check(head, forge.CheckName)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return c
+}
+
+func record(t *testing.T, pr forge.PR) forge.Record {
+	t.Helper()
+	rec, err := forge.ParseRecord(pr.Body)
+	if err != nil || rec == nil {
+		t.Fatalf("PR #%d has no record: %v\n%s", pr.Number, err, pr.Body)
+	}
+	return *rec
+}
+
+// failure decodes the one JSON object an operational error prints.
+func failure(t *testing.T, res result) (string, []report.Action) {
+	t.Helper()
+	var out struct {
+		Outcome     report.Outcome  `json:"outcome"`
+		Reason      string          `json:"reason"`
+		NextActions []report.Action `json:"next_actions"`
+	}
+	if err := json.Unmarshal([]byte(res.stdout), &out); err != nil || res.code != 1 || out.Outcome != report.Error {
+		t.Fatalf("want an error report, got exit %d: %v\n%s\n%s", res.code, err, res.stdout, res.stderr)
+	}
+	return out.Reason, out.NextActions
+}
+
+func savedFile(r *repo, rep report.Report) string {
+	r.t.Helper()
+	return r.read(filepath.Join(rep.Session.Dir, "report.json"))
+}
+
+// Stage 1 publishes a conflicted sync as a draft PR with a failing
+// check. A fresh clone resumes it with no saved session, repairs it,
+// previews and publishes, and the PR becomes ready with a passing check.
+// Repeating either stage changes nothing. A reviewer's push makes the
+// next publish refuse its stale lease; resume then shows the fix-up and
+// publication waits until it is folded into a carry.
+func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
+	f := newPublishFork(t)
+
+	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || a.Outcome != report.NeedsResolver || a.Publish == nil || a.Publish.Action != "pushed" || a.Publish.PR == nil ||
+		a.Publish.PR.Number != 1 || a.Publish.PR.Action != "created" || !a.Publish.PR.Draft || a.Publish.Check.Conclusion != "fail" {
+		t.Fatalf("stage 1: exit %d outcome %s publish %+v", code, a.Outcome, a.Publish)
+	}
+	if got := f.bare("rev-parse", "refs/heads/rebase-main"); got != a.Head {
+		t.Fatalf("remote branch %s, want %s", got, a.Head)
+	}
+	id := a.Session.ID
+	for _, ref := range []string{"refs/rebasebot/heads/rebase-main", "refs/notes/rebasebot/main", "refs/rebasebot/sync/" + id + "/rev-1",
+		"refs/rebasebot/sync/" + id + "/inputs/dest", "refs/rebasebot/sync/" + id + "/inputs/onto"} {
+		f.bare("rev-parse", "--verify", ref)
+	}
+	if note := f.bare("notes", "--ref", "rebasebot/main", "show", a.Results[0].ReplayedSHA); !strings.Contains(note, "conflict: "+settings) {
+		t.Fatalf("review note lacks the conflict:\n%s", note)
+	}
+	pr := f.pr(1)
+	if !pr.Draft || pr.HeadSHA != a.Head || !strings.Contains(pr.Body, "rebasebot resume "+f.url) || record(t, pr).HasResolverWork {
+		t.Fatalf("PR after stage 1: %+v", pr)
+	}
+	if c := f.check(a.Head); c == nil || c.Conclusion != forge.Fail || len(c.Annotations) == 0 {
+		t.Fatalf("check after stage 1: %+v", c)
+	}
+
+	before := f.remoteState()
+	again, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || again.Publish.Action != "unchanged" || again.Publish.PR.Action != "unchanged" || f.remoteState() != before {
+		t.Fatalf("stage 1 again: exit %d publish %+v", code, again.Publish)
+	}
+
+	b := f.clone()
+	if _, err := os.Stat(filepath.Join(b.dir, ".git", "rebasebot")); !os.IsNotExist(err) {
+		t.Fatal("the fresh clone already has sessions")
+	}
+	res, code := b.json("resume", f.url)
+	if code != 0 || res.Outcome != report.NeedsResolver || res.Publication == nil || res.Publication.PR != f.url ||
+		res.Publication.ExpectedHead != a.Head || res.Session.ID != id || res.NextActions[0].Command != "rebasebot next" {
+		t.Fatalf("resume: exit %d (%s) publication %+v actions %v", code, res.Reason, res.Publication, res.NextActions)
+	}
+	if res.Head != a.Head || b.git("rev-parse", res.Session.Ref) != a.Head {
+		t.Fatal("resume did not restore the published head")
+	}
+	if st := b.cli("status").stdout; !strings.Contains(st, "PR #1 ("+f.url+"), revision 1") || !strings.Contains(st, "Every local decision is published") {
+		t.Fatalf("status after resume:\n%s", st)
+	}
+
+	opened, _ := b.json("next")
+	wt := opened.Repair.Worktree
+	b.write(filepath.Join(wt, settings), settingsCorrect)
+	done, code := b.json("continue")
+	if code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	if !hasAction(done.NextActions, "rebasebot publish --dry-run") {
+		t.Fatalf("continue does not offer to publish: %v", done.NextActions)
+	}
+	if _, code := b.json("drop", f.third[:10], "--reason", "Trying without it"); code != 0 {
+		t.Fatalf("drop exit %d", code)
+	}
+	if back, code := b.json("drop", "--undo", f.third[:10]); code != 0 || back.Outcome != report.Ready {
+		t.Fatalf("undo exit %d (%s)", code, back.Reason)
+	}
+	st, _ := b.json("status")
+	if !strings.Contains(strings.Join(st.Summary, " "), "Unpublished: local work differs from revision 1 on PR #1") ||
+		!hasAction(st.NextActions, "rebasebot publish --dry-run") {
+		t.Fatalf("status does not show unpublished work: %q %v", st.Summary, st.NextActions)
+	}
+
+	saved := savedFile(b, st)
+	preview, code := b.json("publish", "--dry-run")
+	if code != 0 || !preview.Publish.DryRun || preview.Publish.PR.Action != "updated" || preview.Publish.PR.Draft ||
+		preview.Publish.Check.Conclusion != "pass" || len(preview.Publish.Pushed) == 0 {
+		t.Fatalf("publish --dry-run: exit %d publish %+v", code, preview.Publish)
+	}
+	if f.remoteState() != before || savedFile(b, st) != saved {
+		t.Fatal("the dry run changed the remote, the forge or the session")
+	}
+
+	pub, code := b.json("publish")
+	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.Revision != 2 || pub.Publish.PR.Action != "updated" || pub.Publish.PR.Draft {
+		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
+	}
+	pr = f.pr(1)
+	if pr.Draft || pr.HeadSHA != done.Head || f.bare("rev-parse", "refs/heads/rebase-main") != done.Head || !record(t, pr).HasResolverWork {
+		t.Fatalf("PR after publish: %+v", pr)
+	}
+	if c := f.check(done.Head); c == nil || c.Conclusion != forge.Pass {
+		t.Fatalf("check after publish: %+v", c)
+	}
+	if pub.Publication.ExpectedHead != done.Head || pub.Publication.Revision != 2 || !pub.Published {
+		t.Fatalf("saved publication %+v", pub.Publication)
+	}
+
+	published := f.remoteState()
+	same, code := b.json("publish")
+	if code != 0 || same.Publish.Action != "unchanged" || f.remoteState() != published || !strings.Contains(strings.Join(same.Summary, " "), "Up to date") {
+		t.Fatalf("publish again: exit %d publish %+v summary %q", code, same.Publish, same.Summary)
+	}
+	stage1, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || stage1.Publish.Action != "left-alone" || f.remoteState() != published ||
+		!strings.Contains(strings.Join(stage1.Summary, " "), "holds resolver work") {
+		t.Fatalf("stage 1 over resolver work: exit %d publish %+v summary %q", code, stage1.Publish, stage1.Summary)
+	}
+
+	// A reviewer pushes a fix-up to the PR branch.
+	c := f.clone()
+	c.git("checkout", "-q", "-b", "fix", "origin/rebase-main")
+	fixed := strings.Replace(settingsCorrect, "port=80", "port=8080", 1) + "debug=on\n"
+	fix := c.commit("Turn on debugging", map[string]string{settings: fixed})
+	c.git("push", "-q", "origin", "fix:rebase-main")
+
+	local1, _ := b.json("drop", f.third[:10], "--reason", "Ship it separately")
+	hold := savedFile(b, local1)
+	remote := f.remoteState()
+	reason, actions := failure(t, b.cli("publish", "--json"))
+	if !strings.Contains(reason, "PR #1 changed since this session last read it") || !strings.Contains(reason, "Local edits are saved") ||
+		len(actions) != 1 || actions[0].Command != "rebasebot resume "+f.url {
+		t.Fatalf("stale publish: %s %v", reason, actions)
+	}
+	if text := b.cli("publish"); !strings.Contains(text.stderr, "rebasebot resume "+f.url) {
+		t.Fatalf("stale publish text lacks the resume command:\n%s", text.stderr)
+	}
+	if f.remoteState() != remote || f.bare("rev-parse", "refs/heads/rebase-main") != fix || savedFile(b, local1) != hold {
+		t.Fatal("the refused publish changed the remote or the local session")
+	}
+
+	re, code := b.json("resume", f.url)
+	if code != 0 || re.Publication.ExpectedHead != fix || len(re.Publication.Unmapped) != 1 || re.Publication.Unmapped[0].SHA != fix ||
+		!slices.Contains(re.Publication.Unmapped[0].Candidates, f.second) || !strings.Contains(re.Publication.Unmapped[0].Diff, "+debug=on") {
+		t.Fatalf("resume after the push: exit %d (%s) publication %+v", code, re.Reason, re.Publication)
+	}
+	if d := decisionFor(re, report.DecisionDrop, f.third); d == nil || d.Status != report.DecisionActive {
+		t.Fatalf("resume lost the local drop: %+v", re.Decisions)
+	}
+	foldCmd := "rebasebot edit " + f.second[:12] + " --fold-in " + fix[:12]
+	if !hasAction(re.NextActions, foldCmd) {
+		t.Fatalf("resume does not offer %q: %v", foldCmd, re.NextActions)
+	}
+	reason, actions = failure(t, b.cli("publish", "--json"))
+	if !strings.Contains(reason, "not part of any carry") || !hasAction(actions, foldCmd) || f.remoteState() != remote {
+		t.Fatalf("publish with an unmapped commit: %s %v", reason, actions)
+	}
+
+	b.json(strings.Fields(foldCmd)[1:]...)
+	folded, code := b.json("continue")
+	if code == 3 {
+		for _, a := range folded.NextActions {
+			if strings.HasPrefix(a.Command, "rebasebot accept") {
+				args := strings.Fields(strings.TrimSuffix(a.Command, ` --reason "explain why"`))[1:]
+				folded, code = b.json(append(args, "--reason", "The reviewer asked for debugging")...)
+			}
+		}
+	}
+	if code != 0 || folded.Outcome != report.Ready {
+		t.Fatalf("fold-in: exit %d (%s)", code, folded.Reason)
+	}
+	final, code := b.json("publish")
+	if code != 0 || final.Publish.Action != "pushed" || final.Publish.Revision != 3 || final.Publish.PR.Draft {
+		t.Fatalf("publish after the fold: exit %d publish %+v", code, final.Publish)
+	}
+	head := f.bare("rev-parse", "refs/heads/rebase-main")
+	if head != folded.Head || !strings.Contains(f.bare("show", head+":"+settings), "debug=on") ||
+		f.check(head) == nil || f.check(head).Conclusion != forge.Pass {
+		t.Fatalf("remote after the fold: head %s, want %s", head, folded.Head)
+	}
+	if _, err := os.Stat(filepath.Join(f.remote, local.DirName, "pulls", "2.json")); !os.IsNotExist(err) {
+		t.Fatal("a second PR was opened")
+	}
+}
+
+// Removing a pinned input makes a fresh resume fail closed, naming the
+// missing ref, with nothing saved.
+func TestResumeFailsClosedOnAMissingInput(t *testing.T) {
+	f := newPublishFork(t)
+	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 {
+		t.Fatalf("sync exit %d (%s)", code, a.Reason)
+	}
+	ref := "refs/rebasebot/sync/" + a.Session.ID + "/inputs/onto"
+	f.bare("update-ref", "-d", ref)
+	d := f.clone()
+	reason, actions := failure(t, d.cli("resume", f.url, "--json"))
+	if !strings.Contains(reason, ref) || !strings.Contains(reason, "nothing passes on incomplete evidence") || !hasAction(actions, "rebasebot publish") {
+		t.Fatalf("resume with a missing input: %s %v", reason, actions)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(d.dir, ".git", "rebasebot")); slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.IsDir() }) {
+		t.Fatal("the failed resume saved a session")
+	}
+}
+
+// A closed PR stays closed. An unchanged sync is up to date; new
+// upstream commits open a new PR that links the closed one.
+func TestSyncNeverReopensAClosedPR(t *testing.T) {
+	f := newPublishFork(t)
+	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish.PR.Number != 1 {
+		t.Fatalf("sync exit %d (%s)", code, a.Reason)
+	}
+	lf, _ := local.Open(f.remote, "")
+	if err := lf.SetState(1, forge.Closed); err != nil {
+		t.Fatal(err)
+	}
+	before := f.remoteState()
+	up, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || up.Outcome != report.UpToDate || up.Publish.Action != "up-to-date" || f.remoteState() != before || f.pr(1).State != forge.Closed {
+		t.Fatalf("sync over a closed PR: exit %d outcome %s publish %+v", code, up.Outcome, up.Publish)
+	}
+
+	f.advanceUpstream()
+	next, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || next.Publish.PR == nil || next.Publish.PR.Number != 2 || next.Publish.PR.Replaces != f.url {
+		t.Fatalf("sync with new upstream: exit %d publish %+v", code, next.Publish)
+	}
+	if pr := f.pr(2); !strings.Contains(pr.Body, "replaces #1") || pr.HeadSHA != next.Head || f.pr(1).State != forge.Closed {
+		t.Fatalf("new PR %+v", pr)
+	}
+}
+
+// A dry run of sync --to saves no session and touches no ref, remote or
+// forge.
+func TestSyncToDryRunTouchesNothing(t *testing.T) {
+	f := newPublishFork(t)
+	refs := f.git("for-each-ref", "--format=%(objectname) %(refname)")
+	before := f.remoteState()
+	rep, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--dry-run")
+	if code != 0 || rep.Publish == nil || !rep.Publish.DryRun || rep.Publish.PR.Action != "created" {
+		t.Fatalf("dry run: exit %d publish %+v", code, rep.Publish)
+	}
+	if f.remoteState() != before || f.git("for-each-ref", "--format=%(objectname) %(refname)") != refs {
+		t.Fatal("the dry run changed a ref, the remote or the forge")
+	}
+	if _, err := os.Stat(rep.Session.Dir); !os.IsNotExist(err) {
+		t.Fatal("the dry run saved a session")
+	}
+	if res := f.cli("sync", "--onto", "upstream"); res.code != 1 || !strings.Contains(res.stderr, "--to <remote>/<branch>") {
+		t.Fatalf("sync without --to or --no-publish: %d %s", res.code, res.stderr)
+	}
+}
+
+// push --shape linear puts the carries straight on upstream, with the
+// same trees, and opens no PR.
+func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
+	f := newPublishFork(t)
+	s, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	rep, code := f.json("push", "--to", "origin/rebase-linear", "--shape", "linear")
+	if code != 0 || rep.Publish.Action != "pushed" || rep.Publish.PR != nil || rep.Publish.Shape != "linear" {
+		t.Fatalf("push: exit %d publish %+v", code, rep.Publish)
+	}
+	head := f.bare("rev-parse", "refs/heads/rebase-linear")
+	onto := f.git("rev-parse", "upstream")
+	if merges := f.bare("rev-list", "--merges", onto+".."+head); merges != "" {
+		t.Fatalf("linear push has merges: %s", merges)
+	}
+	if n := f.bare("rev-list", "--count", onto+".."+head); n != "3" || f.bare("rev-parse", head+"^{tree}") != f.git("rev-parse", s.Head+"^{tree}") {
+		t.Fatalf("linear push has %s commits or another tree", n)
+	}
+	if _, err := os.Stat(filepath.Join(f.remote, local.DirName)); !os.IsNotExist(err) {
+		t.Fatal("push opened a PR")
+	}
+	if again, _ := f.json("push"); again.Publish.Action != "unchanged" {
+		t.Fatalf("push again: %+v", again.Publish)
+	}
+}
+
+// resume --onto moves a published PR onto newer upstream in a fresh
+// clone. A resolution made on the old parent goes stale and its carry
+// needs work again.
+func TestResumeOntoNewerUpstream(t *testing.T) {
+	f := newPublishFork(t)
+	f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	b := f.clone()
+	b.json("resume", f.url)
+	opened, _ := b.json("next")
+	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue exit %d (%s)", code, done.Reason)
+	}
+	if pub, code := b.json("publish"); code != 0 || pub.Publish.PR.Draft {
+		t.Fatalf("publish exit %d", code)
+	}
+
+	newer := f.advanceUpstream()
+
+	d := f.clone()
+	moved, code := d.json("resume", f.url, "--onto", "origin/upstream")
+	if code != 0 || moved.Inputs.Onto != newer || moved.Session.ID == opened.Session.ID || moved.Outcome != report.NeedsResolver {
+		t.Fatalf("resume --onto: exit %d (%s) onto %s", code, moved.Reason, moved.Inputs.Onto)
+	}
+	if dec := decisionFor(moved, report.DecisionResolve, f.first); dec == nil || dec.Status != report.DecisionStale {
+		t.Fatalf("the old resolution is not stale: %+v", dec)
+	}
+	if !strings.Contains(strings.Join(moved.Summary, " "), "Moved the session from upstream") || moved.NextActions[0].Command != "rebasebot next" {
+		t.Fatalf("summary %q actions %v", moved.Summary, moved.NextActions)
+	}
+	again, _ := d.json("next")
+	d.write(filepath.Join(again.Repair.Worktree, settings), settingsCorrect)
+	if done, code := d.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue on the new upstream: exit %d (%s)", code, done.Reason)
+	}
+	pub, code := d.json("publish")
+	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Number != 1 || record(t, f.pr(1)).Onto != newer {
+		t.Fatalf("publish on the new upstream: exit %d publish %+v", code, pub.Publish)
+	}
+	if !strings.Contains(f.bare("show", "refs/heads/rebase-main:README"), "service") {
+		t.Fatal("the PR does not carry the newer upstream")
+	}
+}
