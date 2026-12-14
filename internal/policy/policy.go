@@ -47,6 +47,11 @@ type Policy struct {
 	Onto     string   `json:"onto,omitempty"`
 	Verify   []string `json:"verify,omitempty"`
 	Scripts  []Script `json:"scripts,omitempty"`
+	// Classify tags carries, Rules settle conflicted paths, and Subjects
+	// name the commits the tool writes. Each entry records its line.
+	Classify []Classify `json:"classify,omitempty"`
+	Rules    []Rule     `json:"rules,omitempty"`
+	Subjects *Subjects  `json:"subjects,omitempty"`
 }
 
 // Script is a local file a verify command runs directly, with every tree
@@ -84,8 +89,8 @@ func (e *Error) Error() string {
 // supported settings, and settings the design defines that this build
 // cannot apply yet. Both lists are closed: anything else is unknown.
 var (
-	supported   = []string{"verify", "strategy", "upstream", "onto"}
-	unsupported = []string{"extends", "classify", "include-prs", "rules", "regenerate", "refresh", "analyze", "triage", "subjects", "pr"}
+	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects"}
+	unsupported = []string{"extends", "include-prs", "regenerate", "refresh", "analyze", "triage", "pr"}
 )
 
 // Parse reads a policy strictly. Unknown keys, unsupported settings,
@@ -115,6 +120,7 @@ func Parse(data []byte) (Policy, error) {
 		return p, &Error{Line: root.Line, Msg: "must be a mapping of settings such as verify:"}
 	}
 	seen := map[string]int{}
+	var subjectLines map[string]int
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		k, v := root.Content[i], root.Content[i+1]
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
@@ -136,6 +142,12 @@ func Parse(data []byte) (Policy, error) {
 			p.Upstream, err = text(k.Value, v)
 		case "onto":
 			p.Onto, err = text(k.Value, v)
+		case "classify":
+			p.Classify, err = classifyEntries(v)
+		case "rules":
+			p.Rules, err = ruleEntries(v)
+		case "subjects":
+			p.Subjects, subjectLines, err = subjectEntries(v)
 		default:
 			msg := fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))
 			if slices.Contains(unsupported, k.Value) {
@@ -147,7 +159,7 @@ func Parse(data []byte) (Policy, error) {
 			return p, err
 		}
 	}
-	return p, nil
+	return p, p.checkSubjects(subjectLines)
 }
 
 func text(name string, v *yaml.Node) (string, error) {

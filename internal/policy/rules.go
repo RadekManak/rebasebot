@@ -1,0 +1,372 @@
+package policy
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"text/template"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/openshift-eng/rebasebot/internal/pathmatch"
+)
+
+// Carry tags classify gives a planned commit.
+const (
+	TagCarry      = "carry"
+	TagDrop       = "drop"
+	TagUpstreamPR = "upstream-pr"
+	TagUntagged   = "untagged"
+)
+
+// Path rule kinds.
+const (
+	RuleOwned      = "owned"
+	RulePreferFork = "prefer-fork"
+	RuleUnion      = "union"
+	RuleGenerated  = "generated"
+)
+
+// Classify is one classify entry. The first entry whose Subject matches
+// a commit's subject tags it.
+type Classify struct {
+	Subject string `json:"subject"`
+	As      string `json:"as"`
+	// PR expands to the PR numbers of an upstream-pr commit, as in $1.
+	PR   string `json:"pr,omitempty"`
+	Line int    `json:"line"`
+}
+
+// Rule is one rules entry. The first entry with a pattern that matches a
+// conflicted path settles it.
+type Rule struct {
+	Paths []string `json:"paths"`
+	As    string   `json:"as"`
+	Line  int      `json:"line"`
+}
+
+// Subjects are the templates for subjects of commits the tool writes.
+type Subjects struct {
+	Regenerate string `json:"regenerate,omitempty"`
+	Refresh    string `json:"refresh,omitempty"`
+	Recovered  string `json:"recovered,omitempty"`
+}
+
+// Tagged is how classify tags one subject. Entry is the 1-based classify
+// entry that matched, or 0 when none did.
+type Tagged struct {
+	Tag   string
+	PRs   []int
+	Entry int
+	Line  int
+}
+
+// Tag classifies a commit subject: the first matching entry wins, and an
+// unmatched subject is untagged.
+func (p Policy) Tag(subject string) Tagged {
+	for i, c := range p.Classify {
+		re, err := regexp.Compile(c.Subject)
+		if err != nil {
+			continue
+		}
+		m := re.FindStringSubmatchIndex(subject)
+		if m == nil {
+			continue
+		}
+		t := Tagged{Tag: c.As, Entry: i + 1, Line: c.Line}
+		if c.As == TagUpstreamPR {
+			expanded := re.ExpandString(nil, c.PR, subject, m)
+			for _, n := range regexp.MustCompile(`\d+`).FindAllString(string(expanded), -1) {
+				if v, err := strconv.Atoi(n); err == nil && !slices.Contains(t.PRs, v) {
+					t.PRs = append(t.PRs, v)
+				}
+			}
+		}
+		return t
+	}
+	return Tagged{Tag: TagUntagged}
+}
+
+// RuleFor returns the first rule with a pattern that matches path.
+func (p Policy) RuleFor(path string) (Rule, bool) {
+	for _, r := range p.Rules {
+		if pathmatch.Any(r.Paths, path) {
+			return r, true
+		}
+	}
+	return Rule{}, false
+}
+
+// Owned reports whether path's first matching rule is owned.
+func (p Policy) Owned(path string) (Rule, bool) {
+	r, ok := p.RuleFor(path)
+	return r, ok && r.As == RuleOwned
+}
+
+// Ref names a commit in a subject template.
+type Ref struct {
+	SHA   string
+	Short string
+}
+
+// SubjectData is what a subjects template can use.
+type SubjectData struct {
+	Merge, Onto, Dest Ref
+}
+
+// RecoveredSubject renders subjects.recovered for a merge, or returns ""
+// when the policy sets none.
+func (p Policy) RecoveredSubject(merge string) (string, error) {
+	if p.Subjects == nil || p.Subjects.Recovered == "" {
+		return "", nil
+	}
+	return render(p.Subjects.Recovered, SubjectData{Merge: ref(merge)})
+}
+
+func ref(sha string) Ref {
+	s := sha
+	if len(s) > 12 {
+		s = s[:12]
+	}
+	return Ref{SHA: sha, Short: s}
+}
+
+func render(text string, data SubjectData) (string, error) {
+	t, err := template.New("subject").Option("missingkey=error").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if err := t.Execute(&b, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// entries reads a mapping's keys strictly: each key once, a plain string
+// and one of allowed. unsupported keys get their own message.
+func entries(v *yaml.Node, what string, allowed []string, unsupported map[string]string) (map[string]*yaml.Node, error) {
+	if v.Kind != yaml.MappingNode {
+		return nil, &Error{Line: v.Line, Msg: fmt.Sprintf("each %s must be a mapping with %s", what, strings.Join(allowed, ", "))}
+	}
+	out := map[string]*yaml.Node{}
+	for i := 0; i+1 < len(v.Content); i += 2 {
+		k, val := v.Content[i], v.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
+			return nil, &Error{Line: k.Line, Msg: fmt.Sprintf("%s keys must be plain strings", what)}
+		}
+		if _, dup := out[k.Value]; dup {
+			return nil, &Error{Line: k.Line, Msg: fmt.Sprintf("%s sets %s twice", what, k.Value)}
+		}
+		if msg, ok := unsupported[k.Value]; ok {
+			return nil, &Error{Line: k.Line, Msg: msg}
+		}
+		if !slices.Contains(allowed, k.Value) {
+			return nil, &Error{Line: k.Line, Msg: fmt.Sprintf("unknown key %s in %s; this build reads %s", k.Value, what, strings.Join(allowed, ", "))}
+		}
+		out[k.Value] = val
+	}
+	return out, nil
+}
+
+func list(v *yaml.Node, name string) ([]*yaml.Node, error) {
+	if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
+		return nil, &Error{Line: v.Line, Msg: name + " must list at least one entry"}
+	}
+	return v.Content, nil
+}
+
+func classifyEntries(v *yaml.Node) ([]Classify, error) {
+	items, err := list(v, "classify")
+	if err != nil {
+		return nil, err
+	}
+	var out []Classify
+	for _, it := range items {
+		f, err := entries(it, "classify entry", []string{"subject", "as", "pr"}, nil)
+		if err != nil {
+			return nil, err
+		}
+		c := Classify{Line: it.Line}
+		sv, ok := f["subject"]
+		if !ok {
+			return nil, &Error{Line: it.Line, Msg: "a classify entry needs subject: <regular expression>"}
+		}
+		if c.Subject, err = text("subject", sv); err != nil {
+			return nil, err
+		}
+		re, rerr := regexp.Compile(c.Subject)
+		if rerr != nil {
+			return nil, &Error{Line: sv.Line, Msg: fmt.Sprintf("subject %q is not a valid regular expression: %v", c.Subject, rerr)}
+		}
+		av, ok := f["as"]
+		if !ok {
+			return nil, &Error{Line: it.Line, Msg: "a classify entry needs as: carry, drop or upstream-pr"}
+		}
+		if c.As, err = text("as", av); err != nil {
+			return nil, err
+		}
+		if c.As != TagCarry && c.As != TagDrop && c.As != TagUpstreamPR {
+			return nil, &Error{Line: av.Line, Msg: fmt.Sprintf("classify as %q is not one of carry, drop, upstream-pr", c.As)}
+		}
+		pv, hasPR := f["pr"]
+		switch {
+		case c.As == TagUpstreamPR && !hasPR:
+			return nil, &Error{Line: it.Line, Msg: "an upstream-pr entry needs pr: naming the group that holds the PR numbers, such as pr: $1"}
+		case c.As != TagUpstreamPR && hasPR:
+			return nil, &Error{Line: pv.Line, Msg: "pr applies only to as: upstream-pr"}
+		case hasPR:
+			if c.PR, err = text("pr", pv); err != nil {
+				return nil, err
+			}
+			if err := groups(re, c.PR); err != nil {
+				return nil, &Error{Line: pv.Line, Msg: err.Error()}
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+var groupRef = regexp.MustCompile(`\$(\$|\{([^}]*)\}|([A-Za-z0-9_]+))`)
+
+// groups checks that template refers only to groups re has, and to at
+// least one, so an upstream-pr tag always names where its numbers are.
+func groups(re *regexp.Regexp, template string) error {
+	n := 0
+	for _, m := range groupRef.FindAllStringSubmatch(template, -1) {
+		if m[1] == "$" {
+			continue
+		}
+		name := m[2] + m[3]
+		if i, err := strconv.Atoi(name); err == nil {
+			if i < 1 || i > re.NumSubexp() {
+				return fmt.Errorf("pr %q refers to group %d, but the subject has %d groups", template, i, re.NumSubexp())
+			}
+		} else if re.SubexpIndex(name) < 0 {
+			return fmt.Errorf("pr %q refers to group %q, which the subject does not name", template, name)
+		}
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("pr %q names no group of the subject; use $1 or ${name}", template)
+	}
+	return nil
+}
+
+func ruleEntries(v *yaml.Node) ([]Rule, error) {
+	items, err := list(v, "rules")
+	if err != nil {
+		return nil, err
+	}
+	unsupported := map[string]string{"driver": "driver is not supported by this build, so the policy cannot be applied; remove the rule or use a build that runs merge drivers"}
+	var out []Rule
+	for _, it := range items {
+		f, err := entries(it, "rule", []string{"paths", "as"}, unsupported)
+		if err != nil {
+			return nil, err
+		}
+		r := Rule{Line: it.Line}
+		pv, ok := f["paths"]
+		if !ok {
+			return nil, &Error{Line: it.Line, Msg: "a rule needs paths: [<pattern>, ...]"}
+		}
+		if pv.Kind != yaml.SequenceNode || len(pv.Content) == 0 {
+			return nil, &Error{Line: pv.Line, Msg: "paths must list at least one path pattern"}
+		}
+		for _, p := range pv.Content {
+			if p.Kind != yaml.ScalarNode || p.Tag != "!!str" {
+				return nil, &Error{Line: p.Line, Msg: "each path pattern must be a string; quote it if YAML reads it as another type"}
+			}
+			if err := pathmatch.Validate(p.Value); err != nil {
+				return nil, &Error{Line: p.Line, Msg: err.Error()}
+			}
+			r.Paths = append(r.Paths, p.Value)
+		}
+		av, ok := f["as"]
+		if !ok {
+			return nil, &Error{Line: it.Line, Msg: "a rule needs as: owned, prefer-fork, union or generated"}
+		}
+		if r.As, err = text("as", av); err != nil {
+			return nil, err
+		}
+		switch r.As {
+		case RuleOwned, RulePreferFork, RuleUnion, RuleGenerated:
+		case "driver":
+			return nil, &Error{Line: av.Line, Msg: "rule kind driver is not supported by this build, so the policy cannot be applied; remove the rule or use a build that runs merge drivers"}
+		default:
+			return nil, &Error{Line: av.Line, Msg: fmt.Sprintf("rule as %q is not one of owned, prefer-fork, union, generated", r.As)}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func subjectEntries(v *yaml.Node) (*Subjects, map[string]int, error) {
+	f, err := entries(v, "subjects", []string{"regenerate", "refresh", "recovered"}, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &Subjects{}
+	lines := map[string]int{}
+	for name, val := range f {
+		t, err := text("subjects."+name, val)
+		if err != nil {
+			return nil, nil, err
+		}
+		if strings.ContainsAny(t, "\n\x00") {
+			return nil, nil, &Error{Line: val.Line, Msg: "subjects." + name + " must be one line"}
+		}
+		if _, err := render(t, sample); err != nil {
+			return nil, nil, &Error{Line: val.Line, Msg: fmt.Sprintf("subjects.%s is not a valid template: %v; it can use .Merge, .Onto and .Dest with .SHA and .Short", name, err)}
+		}
+		lines[name] = val.Line
+		switch name {
+		case "regenerate":
+			s.Regenerate = t
+		case "refresh":
+			s.Refresh = t
+		case "recovered":
+			s.Recovered = t
+		}
+	}
+	return s, lines, nil
+}
+
+var sample = SubjectData{Merge: ref(strings.Repeat("a", 40)), Onto: ref(strings.Repeat("b", 40)), Dest: ref(strings.Repeat("c", 40))}
+
+// checkSubjects refuses subject templates the plan would misclassify:
+// regenerate and refresh commits must be drops and recovered merge
+// changes must stay carries.
+func (p Policy) checkSubjects(lines map[string]int) error {
+	if p.Subjects == nil {
+		return nil
+	}
+	for _, s := range []struct {
+		name, text string
+		drop       bool
+	}{
+		{"regenerate", p.Subjects.Regenerate, true},
+		{"refresh", p.Subjects.Refresh, true},
+		{"recovered", p.Subjects.Recovered, false},
+	} {
+		if s.text == "" {
+			continue
+		}
+		subject, _ := render(s.text, sample)
+		t := p.Tag(subject)
+		where := "no classify entry matches it"
+		if t.Entry > 0 {
+			where = fmt.Sprintf("the classify entry on line %d tags it %s", t.Line, t.Tag)
+		}
+		switch {
+		case s.drop && t.Tag != TagDrop:
+			return &Error{Line: lines[s.name], Msg: fmt.Sprintf("subjects.%s renders as %q, and %s; add a classify entry that tags it drop so the plan never replays these commits", s.name, subject, where)}
+		case !s.drop && (t.Tag == TagDrop || t.Tag == TagUpstreamPR):
+			return &Error{Line: lines[s.name], Msg: fmt.Sprintf("subjects.recovered renders as %q, and %s; recovered merge changes must stay carries", subject, where)}
+		}
+	}
+	return nil
+}
