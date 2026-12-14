@@ -110,14 +110,10 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := filepath.Glob(filepath.Join(root, "*", recordFile))
+	dirs, err := sessionDirs(root)
 	if err != nil {
 		return nil, err
 	}
-	for i := range dirs {
-		dirs[i] = filepath.Dir(dirs[i])
-	}
-	slices.Sort(dirs)
 	switch len(dirs) {
 	case 0:
 		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first")
@@ -148,6 +144,28 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 		})
 	}
 	return nil, amb
+}
+
+// sessionDirs lists the session directories under root, sorted. It reads
+// the directory instead of globbing, because root is a real path that may
+// hold pattern characters such as [ and *.
+func sessionDirs(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		d := filepath.Join(root, e.Name())
+		if _, err := os.Stat(filepath.Join(d, recordFile)); e.IsDir() && err == nil {
+			dirs = append(dirs, d)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs, nil
 }
 
 func describe(dir string) string {

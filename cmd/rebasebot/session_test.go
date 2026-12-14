@@ -176,3 +176,28 @@ func (r *repo) sh(line string) result {
 	}
 	return result{out.String(), errb.String(), code}
 }
+
+// A repository path with glob characters still finds its session.
+func TestSessionsFoundUnderAPatternLikePath(t *testing.T) {
+	r := &repo{t: t, dir: filepath.Join(t.TempDir(), "[demo] fork*"), home: t.TempDir()}
+	if err := os.Mkdir(r.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.git("init", "-q", "-b", "main")
+	r.commit("base", map[string]string{"x": lines("hi")})
+	r.git("branch", "upstream")
+	r.commit("carry", map[string]string{"f": lines("hello")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"u": lines("upstream")})
+	r.git("checkout", "-q", "main")
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || rep.Session == nil {
+		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
+	}
+	for _, cmd := range []string{"report", "verify"} {
+		got, code := r.json(cmd)
+		if code != 0 || got.Session == nil || got.Session.ID != rep.Session.ID {
+			t.Fatalf("%s: exit %d outcome %s (%s)", cmd, code, got.Outcome, got.Reason)
+		}
+	}
+}
