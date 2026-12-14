@@ -48,7 +48,7 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 		c := r.Counts()
 		p("Replayed %d carries onto %s: %s.", len(r.Results), short(r.Inputs.Onto), counts(c))
 		if len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot next") {
-			p("Run rebasebot next to %s.", r.NextActions[0].Description)
+			p("Run %s to %s.", r.NextActions[0].Command, r.NextActions[0].Description)
 		}
 		writeFindings(w, r)
 		if r.Comparison != nil {

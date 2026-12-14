@@ -230,6 +230,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
+	engine.ScopeActions(r)
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -237,8 +238,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(stdout, stderr, cmd, false, err)
 		}
 	} else {
-		// JSON returns the saved record verbatim. The terminal report
-		// always shows the whole session, even after a focused edit.
+		// The terminal report always shows the whole session, even
+		// after a focused edit.
 		if cmd == "report" {
 			r.Command = cmd
 		}

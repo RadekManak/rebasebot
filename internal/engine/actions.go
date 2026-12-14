@@ -2,10 +2,35 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
+
+// ScopeActions keeps follow-up commands on the selected session when
+// another session exists. The repair worktree may disappear between
+// commands, so its current directory is not enough to identify a session.
+func ScopeActions(r *report.Report) {
+	if r.Session == nil || r.Session.Dir == "" {
+		return
+	}
+	dirs, err := sessionDirs(filepath.Dir(r.Session.Dir))
+	if err == nil && len(dirs) == 1 && samePath(dirs[0], r.Session.Dir) {
+		return
+	}
+	for i, a := range r.NextActions {
+		rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
+		if !ok || strings.Contains(rest, " --state-dir ") {
+			continue
+		}
+		verb, _, _ := strings.Cut(rest, " ")
+		switch verb {
+		case "status", "next", "edit", "show", "continue", "drop", "accept", "report", "verify":
+			r.NextActions[i].Command += " --state-dir " + quote(r.Session.Dir)
+		}
+	}
+}
 
 // syncActions lists commands that work now for a local session. Nothing
 // here publishes, because this build has no publishing.

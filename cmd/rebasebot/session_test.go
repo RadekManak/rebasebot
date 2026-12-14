@@ -201,3 +201,40 @@ func TestSessionsFoundUnderAPatternLikePath(t *testing.T) {
 		}
 	}
 }
+
+// Follow the exact commands shown to a maintainer who has two syncs
+// from the same destination. The second choice must survive each step.
+func TestSuggestedCommandsKeepTheChosenSession(t *testing.T) {
+	r, carry := conflictingFork(t, nil)
+	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	r.git("checkout", "-q", "upstream")
+	r.commit("another upstream edit", map[string]string{"x": lines("next upstream")})
+	r.git("checkout", "-q", "main")
+	second, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	follow := func(rep report.Report, verb string) report.Report {
+		t.Helper()
+		for _, action := range rep.NextActions {
+			if !strings.HasPrefix(action.Command, "rebasebot "+verb) {
+				continue
+			}
+			out := r.sh(action.Command + " --json")
+			var chosen report.Report
+			if err := json.Unmarshal([]byte(out.stdout), &chosen); err != nil || out.code != 0 || chosen.Session == nil || chosen.Session.ID != second.Session.ID {
+				t.Fatalf("command %q did not choose session %s: %v, %s", action.Command, second.Session.ID, err, out.stderr)
+			}
+			return chosen
+		}
+		t.Fatalf("no %s in %v", verb, rep.NextActions)
+		return report.Report{}
+	}
+	opened := follow(second, "next")
+	if opened.Repair == nil || opened.Repair.Carry != carry {
+		t.Fatalf("opened %+v", opened.Repair)
+	}
+	status := follow(opened, "status")
+	follow(status, "drop")
+	other, _ := r.json("report", "--state-dir", first.Session.Dir)
+	if other.Repair != nil || len(other.Decisions) != 0 {
+		t.Fatal("following the suggestions changed the other session")
+	}
+}
