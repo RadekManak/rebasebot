@@ -1514,11 +1514,21 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 	applyAcceptances(r)
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
-	if rep := r.Repair; rep != nil {
-		if k := s.index(rep.Carry); k >= 0 && !needsWork(r.Results[k]) {
-			if err := s.step(k); err != nil {
+	pickedCarry := map[int]bool{}
+	for _, p := range picked {
+		if p.i >= 0 {
+			pickedCarry[p.i] = true
+		}
+	}
+	if r.Stop != nil && r.Stop.At != "" {
+		if j := s.index(r.Stop.At); j >= 0 && pickedCarry[j] && !needsWork(r.Results[j]) {
+			if err := s.step(j); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if rep := r.Repair; rep != nil {
+		if k := s.index(rep.Carry); k >= 0 && pickedCarry[k] && !needsWork(r.Results[k]) {
 			if err := s.close(); err != nil {
 				return nil, err
 			}

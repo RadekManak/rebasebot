@@ -284,3 +284,50 @@ func TestStopAtDropRunsChecksOnceFinished(t *testing.T) {
 		t.Fatalf("check runs %q, want one on %s", got, rep.Head)
 	}
 }
+
+// Accepting the last flag on the stopped carry advances the stop even when
+// another carry's repair worktree is open, without stepping past or closing
+// that other carry.
+func TestStopAtAcceptAdvancesWhenAnotherRepairIsOpen(t *testing.T) {
+	r, runs, one, two := stopFork(t)
+	rep, code := r.json("replay", "--onto", "upstream", "--stop-at", "all")
+	if code != 2 || rep.Stop == nil || rep.Stop.At != one || rep.Repair == nil {
+		t.Fatalf("replay exit %d stop %+v", code, rep.Stop)
+	}
+	r.write(filepath.Join(rep.Repair.Worktree, "one"), lines("one", "more"))
+	rep, code = r.json("continue")
+	if code != 2 || rep.Stop == nil || rep.Stop.At != one {
+		t.Fatalf("continue exit %d stop %+v", code, rep.Stop)
+	}
+	var flags []string
+	for _, c := range resultFor(t, rep, one).Checks {
+		if c.Open() {
+			flags = append(flags, "--flag", c.ID)
+		}
+	}
+	if len(flags) == 0 {
+		t.Fatal("expected an open flag on carry one")
+	}
+	if switched, code := r.json("next", two[:8], "--reset"); code != 0 || switched.Repair == nil || switched.Repair.Carry != two {
+		t.Fatalf("next two exit %d repair %+v", code, switched.Repair)
+	}
+	args := append([]string{"accept"}, flags...)
+	args = append(args, "--reason", "one needs more")
+	rep, code = r.json(args...)
+	if code != 2 || rep.Stop == nil || rep.Stop.At != two {
+		t.Fatalf("accept exit %d (%s) stop %+v, want stop at %s", code, rep.Reason, rep.Stop, two[:12])
+	}
+	if rep.Repair == nil || rep.Repair.Carry != two || !exists(rep.Repair.Worktree) {
+		t.Fatalf("carry two repair worktree should stay open: %+v", rep.Repair)
+	}
+	if exists(runs) {
+		t.Fatalf("repository checks ran while still stopped at %s", two[:12])
+	}
+	rep, code = r.json("continue")
+	if code != 0 || rep.Stop != nil || rep.Outcome != report.Ready {
+		t.Fatalf("continue on carry two: exit %d (%s) stop %+v", code, rep.Reason, rep.Stop)
+	}
+	if got := r.read(runs); got != lines(rep.Head) {
+		t.Fatalf("check runs %q, want one on %s", got, rep.Head)
+	}
+}
