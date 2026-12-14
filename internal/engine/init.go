@@ -176,8 +176,8 @@ func skeleton(upstream, onto string) (string, error) {
 
 # The upstream repository this fork follows.
 ` + up + `
-# The upstream commit to replay onto: a ref or a commit. This build records
-# it; pass --onto to sync, plan and replay.
+# What sync, plan and replay replay onto when --onto is omitted: a ref, a
+# commit, latest-tag:<glob> or latest-branch:<glob>. --onto overrides it.
 ` + on + `
 # How carries reach the new upstream. This build replays them one by one.
 # strategy: replay

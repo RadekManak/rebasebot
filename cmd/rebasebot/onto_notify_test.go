@@ -138,6 +138,10 @@ func TestOntoInvalidPolicy(t *testing.T) {
 	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, ".rebasebot.yaml line 1") || !strings.Contains(res.stderr, "no selector") {
 		t.Fatalf("exit %d\n%s", res.code, res.stderr)
 	}
+	if res := r.cli("init", "--force", "--onto", "latest-tag"); res.code != 1 || !strings.Contains(res.stderr, "needs a glob") ||
+		!strings.Contains(r.read(filepath.Join(r.dir, ".rebasebot.yaml")), "latest-tags:v*") {
+		t.Fatalf("init wrote an invalid onto: exit %d\n%s", res.code, res.stderr)
+	}
 }
 
 // withBare adds a bare origin holding main, for sync --to.

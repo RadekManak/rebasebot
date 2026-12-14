@@ -99,7 +99,7 @@ func TestInitRefusesToOverwriteWithoutForce(t *testing.T) {
 		t.Fatalf("a dry run must refuse what the real run refuses; exit %d", code)
 	}
 
-	onto := "refs/remotes/upstream/main # not a comment: really"
+	onto := "latest-branch:*-stable"
 	up := "https://example.com/org/repo"
 	preview, res := r.initJSON("--force", "--dry-run", "--upstream", up, "--onto", onto)
 	if res.code != 0 || !preview.Replaced || preview.Written || r.read(path) != "verify:\n  - make test\n" {
