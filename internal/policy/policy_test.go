@@ -55,29 +55,56 @@ func TestParseFailsClosed(t *testing.T) {
 
 func TestReferences(t *testing.T) {
 	for _, c := range []struct {
-		cmd              string
-		paths, ambiguous []string
+		cmd   string
+		paths []string
 	}{
-		{"./check", []string{"check"}, nil},
-		{"python3 -B test.py", []string{"test.py"}, nil},
-		{"make verify && hack/verify-gofmt.sh", []string{"hack/verify-gofmt.sh"}, nil},
-		{"GOFLAGS=-mod=vendor env -i FOO=1 bash -e ./hack/x.sh arg/y", []string{"hack/x.sh"}, nil},
-		{`test "$(cat a)" = fork && test -z "$TOKEN"`, nil, nil},
-		{"go build ./... && go test ./pkg/...", nil, nil},
-		{"timeout 5m ./run.sh", []string{"run.sh"}, nil},
-		{"sh -c 'exit 0'", nil, nil},
-		{"python3 -m pytest tests/", nil, nil},
-		{"/usr/bin/make verify", nil, nil},
-		{"if ./a; then (./b | ./c); fi", []string{"a", "b", "c"}, nil},
-		{"cd hack && ./verify.sh", nil, []string{"./verify.sh"}},
-		{"$ROOT/hack/check.sh", nil, []string{"$ROOT/hack/check.sh"}},
-		{"./hack/verify-*.sh", nil, []string{"./hack/verify-*.sh"}},
-		{"make > out/log.txt", nil, nil},
-		{"./a/../b.sh ../outside.sh", []string{"b.sh"}, nil},
+		{"./check", []string{"check"}},
+		{`sh "check file"`, []string{"check file"}},
+		{`"./check file" --flag`, []string{"check file"}},
+		{`./check\ file`, []string{"check file"}},
+		{"sh -e -o pipefail ./check", []string{"check"}},
+		{"bash -ec './inner; ./other'", []string{"inner", "other"}},
+		{"python3 -B test.py", []string{"test.py"}},
+		{"python3 -W error -u test.py", []string{"test.py"}},
+		{"python3 -m pytest tests/", nil},
+		{"sh < hack/script", []string{"hack/script"}},
+		{". ./lib.sh && run", []string{"lib.sh"}},
+		{"eval ./hack/x", []string{"hack/x"}},
+		{"make verify && hack/verify-gofmt.sh", []string{"hack/verify-gofmt.sh"}},
+		{"GOFLAGS=-mod=vendor env -i FOO=1 bash -e ./hack/x.sh arg/y", []string{"hack/x.sh"}},
+		{`test "$(cat a)" = fork && test -z "$TOKEN"`, nil},
+		{"go build ./... && go test ./pkg/... > out.log 2>&1", nil},
+		{"timeout -s KILL 5m ./run.sh", []string{"run.sh"}},
+		{"sh -c 'exit 0'", nil},
+		{"/usr/bin/make verify", nil},
+		{"if ./a; then (./b | ./c); fi", []string{"a", "b", "c"}},
+		{"echo $(./gen)", []string{"gen"}},
+		{"./a/../b.sh; sh ../outside.sh", []string{"b.sh"}},
+		{"command -v ./x", nil},
 	} {
-		paths, ambiguous := References(c.cmd)
-		if !slices.Equal(paths, c.paths) || !slices.Equal(ambiguous, c.ambiguous) {
-			t.Errorf("%q: got %q %q, want %q %q", c.cmd, paths, ambiguous, c.paths, c.ambiguous)
+		paths, err := References(c.cmd)
+		if err != nil || !slices.Equal(paths, c.paths) {
+			t.Errorf("%q: got %q %v, want %q", c.cmd, paths, err, c.paths)
+		}
+	}
+	for _, c := range []struct{ cmd, why string }{
+		{"cd hack && ./verify.sh", "changes directory"},
+		{"$ROOT/hack/check.sh", "not a fixed word"},
+		{`"$ROOT"/check`, "not a fixed word"},
+		{"./hack/verify-*.sh", "not a fixed word"},
+		{"sh $SCRIPT", "not a fixed word"},
+		{"sh hack/*.sh", "not a fixed word"},
+		{"bash --rcfile x ./check", "option --rcfile is not supported"},
+		{"cat check | sh", "standard input"},
+		{"sh -c \"$CODE\"", "not a fixed word"},
+		{"eval \"$X\"", "not a fixed word"},
+		{"env -C hack ./check", "option -C is not supported"},
+		{"node -r ./hook.js app.js", "options are not supported"},
+		{"sh -c 'cd x && ./y'", "changes directory"},
+		{"sh 'unterminated", "cannot parse"},
+	} {
+		if _, err := References(c.cmd); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%q: got %v, want an error containing %q", c.cmd, err, c.why)
 		}
 	}
 }

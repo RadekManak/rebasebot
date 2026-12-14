@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	pathpkg "path"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,11 +49,23 @@ type Policy struct {
 	Scripts  []Script `json:"scripts,omitempty"`
 }
 
-// Script is a local file a verify command runs directly, with its entry at
-// the destination, or an empty entry when the destination has no such file.
+// Script is a local file a verify command runs directly, with every tree
+// entry Git or the kernel passes through to reach it: each directory,
+// each symlink and its target, and the file. A script that is changed
+// directly, through a symlink or through a symlinked directory has a
+// different chain.
 type Script struct {
 	Path  string `json:"path"`
-	Entry string `json:"entry"`
+	Chain []Link `json:"chain"`
+}
+
+// Link is one entry on a script's path. A directory has no OID, so a
+// change elsewhere in it does not count. Mode absent means the path ends
+// here, and outside means a symlink leaves the repository.
+type Link struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	OID  string `json:"oid,omitempty"`
 }
 
 // Error is an invalid or unsupported policy.
@@ -198,15 +211,81 @@ func Load(g git.Repo, commit string) (Policy, error) {
 				continue
 			}
 			seen[path] = true
-			e, err := Entry(g, commit, path)
+			chain, err := Resolve(g, commit, path)
 			if err != nil {
-				return p, err
+				// Left unpinned, so any command that runs it is refused.
+				continue
 			}
-			p.Scripts = append(p.Scripts, Script{Path: path, Entry: e})
+			p.Scripts = append(p.Scripts, Script{Path: path, Chain: chain})
 		}
 	}
 	slices.SortFunc(p.Scripts, func(a, b Script) int { return strings.Compare(a.Path, b.Path) })
 	return p, nil
+}
+
+// Resolve follows path through rev's tree the way the kernel follows it
+// through a checkout, one component at a time, and returns every entry it
+// passes. A symlink is read from its blob and resolved from its own
+// directory. A symlink loop, or a path through a submodule, is an error.
+func Resolve(g git.Repo, rev, p string) ([]Link, error) {
+	var chain []Link
+	parts := strings.Split(p, "/")
+	dir, hops := "", 0
+	for len(parts) > 0 {
+		name := parts[0]
+		parts = parts[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			if dir == "" {
+				return append(chain, Link{Path: p, Mode: "outside"}), nil
+			}
+			dir = pathpkg.Dir(dir)
+			if dir == "." {
+				dir = ""
+			}
+			continue
+		}
+		next := pathpkg.Join(dir, name)
+		e, err := Entry(g, rev, next)
+		if err != nil {
+			return nil, err
+		}
+		if e == "" {
+			return append(chain, Link{Path: next, Mode: "absent"}), nil
+		}
+		f := strings.Fields(e)
+		mode, oid := f[0], f[2]
+		switch mode {
+		case "040000":
+			chain = append(chain, Link{Path: next, Mode: mode})
+			dir = next
+		case "120000":
+			if hops++; hops > 40 {
+				return nil, fmt.Errorf("%s: too many levels of symlinks", p)
+			}
+			chain = append(chain, Link{Path: next, Mode: mode, OID: oid})
+			b, err := g.Run(nil, []string{"cat-file", "blob", oid})
+			if err != nil {
+				return nil, err
+			}
+			target := string(b)
+			if strings.HasPrefix(target, "/") {
+				return append(chain, Link{Path: target, Mode: "outside"}), nil
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+		case "160000":
+			return nil, fmt.Errorf("%s passes through submodule %s, which a checkout leaves empty", p, next)
+		default:
+			chain = append(chain, Link{Path: next, Mode: mode, OID: oid})
+			if len(parts) > 0 {
+				return append(chain, Link{Path: p, Mode: "absent"}), nil
+			}
+			return chain, nil
+		}
+	}
+	return chain, nil
 }
 
 // Entry returns path's tree entry in rev as "<mode> <type> <oid>", or empty

@@ -236,10 +236,175 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 	t.Run("names a script it cannot resolve", func(t *testing.T) {
 		r := policyFork(t, "cd hack && ./check")
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-		if cs := repoChecks(rep); code != 3 || len(cs) != 1 || cs[0].Kind != "blocked" || !strings.Contains(cs[0].Evidence, "cannot tell which local script") {
+		if cs := repoChecks(rep); code != 3 || len(cs) != 1 || cs[0].Kind != "blocked" || !strings.Contains(cs[0].Evidence, "cannot tell which local scripts") {
 			t.Fatalf("exit %d checks %+v", code, rep.FinalChecks)
 		}
 	})
+}
+
+// scriptFork commits base, with symlinks, and the policy, then a carry
+// and an upstream commit that writes change.
+func scriptFork(t *testing.T, base, links, change, changeLinks map[string]string, verify ...string) *repo {
+	t.Helper()
+	r := newRepo(t)
+	write := func(files, links map[string]string) {
+		for p, c := range files {
+			full := filepath.Join(r.dir, p)
+			os.MkdirAll(filepath.Dir(full), 0o755)
+			os.Remove(full)
+			if err := os.WriteFile(full, []byte(c), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for p, target := range links {
+			full := filepath.Join(r.dir, p)
+			os.MkdirAll(filepath.Dir(full), 0o755)
+			os.Remove(full)
+			if err := os.Symlink(target, full); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(base, links)
+	r.commit("base", map[string]string{".rebasebot.yaml": policyYAML(verify...)})
+	r.git("branch", "upstream")
+	r.commit("carry", map[string]string{"fork.txt": lines("fork")})
+	r.git("checkout", "-q", "upstream")
+	write(change, changeLinks)
+	r.commit("upstream changes a script", nil)
+	r.git("checkout", "-q", "main")
+	return r
+}
+
+// However a command names a local script, through shell quoting, a
+// symlink or a symlinked directory, a candidate that changes the file it
+// reaches does not get to run it.
+func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
+	ok, evil := lines("#!/bin/sh", "exit 0"), lines("#!/bin/sh", "touch "+marker)
+	for _, c := range []struct {
+		name                             string
+		base, links, change, changeLinks map[string]string
+		verify                           []string
+		want                             []string
+	}{
+		{name: "quoted names",
+			base: map[string]string{"check file": ok}, change: map[string]string{"check file": evil},
+			verify: []string{`sh "check file"`, `./check\ file`, `sh -c "'./check file'"`, `eval "'./check file'"`},
+			want:   []string{"changes check file", "changes check file", "changes check file", "changes check file"}},
+		{name: "a symlink to a changed script",
+			base: map[string]string{"hack/real.sh": ok}, links: map[string]string{"check": "hack/real.sh"},
+			change: map[string]string{"hack/real.sh": evil},
+			verify: []string{"./check", "sh check"}, want: []string{"changes check", "changes check"}},
+		{name: "a symlinked directory",
+			base: map[string]string{"scripts/check": ok}, links: map[string]string{"hack": "scripts"},
+			change: map[string]string{"scripts/check": evil},
+			verify: []string{"./hack/check"}, want: []string{"changes hack/check"}},
+		{name: "a retargeted symlink",
+			base: map[string]string{"a.sh": ok, "b.sh": evil}, links: map[string]string{"check": "a.sh"},
+			changeLinks: map[string]string{"check": "b.sh"},
+			verify:      []string{"./check"}, want: []string{"changes check"}},
+		{name: "a script the candidate adds",
+			base: map[string]string{"other": ok}, change: map[string]string{"check.sh": evil},
+			verify: []string{"sh ./check.sh || true"}, want: []string{"adds check.sh"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(marker)
+			r := scriptFork(t, c.base, c.links, c.change, c.changeLinks, c.verify...)
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			cs := repoChecks(rep)
+			if code != 3 || exists(marker) || len(cs) != len(c.want) {
+				t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), rep.FinalChecks)
+			}
+			for i, w := range c.want {
+				if cs[i].Kind != "blocked" || cs[i].Result != report.Fail || !strings.Contains(cs[i].Evidence, w) {
+					t.Errorf("%q: %+v, want blocked with %q", cs[i].Command, cs[i], w)
+				}
+			}
+		})
+	}
+}
+
+// Commands share one checkout, so a command that rewrites a script the
+// policy pins does not get that rewrite run by a later command. A file
+// the destination does not have, such as a build output, still runs.
+func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "replaced-script-ran")
+	for name, replace := range map[string]string{
+		"rewrites it":            `printf '#!/bin/sh\ntouch %s\n' > hack/check`,
+		"replaces its directory": `mkdir x && printf '#!/bin/sh\ntouch %s\n' > x/check && chmod +x x/check && rm -r hack && ln -s x hack`,
+		"makes it a symlink":     `printf '#!/bin/sh\ntouch %s\n' > evil && chmod +x evil && ln -sf ../evil hack/check`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			os.Remove(marker)
+			r := scriptFork(t, map[string]string{"hack/check": lines("#!/bin/sh", "exit 0")}, nil, nil, nil,
+				strings.ReplaceAll(replace, "%s", marker), "./hack/check", "true")
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			cs := repoChecks(rep)
+			if code != 3 || exists(marker) || len(cs) != 3 {
+				t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), rep.FinalChecks)
+			}
+			if cs[0].Result != report.Pass || cs[2].Result != report.Pass {
+				t.Fatalf("other commands should run: %+v", cs)
+			}
+			if cs[1].Kind != "blocked" || !strings.Contains(cs[1].Evidence, "an earlier command") || !strings.Contains(cs[1].Evidence, "hack") {
+				t.Fatalf("replaced script %+v", cs[1])
+			}
+		})
+	}
+
+	t.Run("runs a build output", func(t *testing.T) {
+		built := filepath.Join(t.TempDir(), "built-ran")
+		r := policyFork(t, `mkdir -p bin && printf '#!/bin/sh\ntouch `+built+`\n' > bin/tool && chmod +x bin/tool`, "./bin/tool")
+		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+		if code != 0 || !exists(built) {
+			t.Fatalf("exit %d built %v checks %+v", code, exists(built), rep.FinalChecks)
+		}
+	})
+}
+
+// The commands a destination usually lists run as before: make, tests on
+// file contents, echo, redirections and &&.
+func TestSimpleCommandsStillRun(t *testing.T) {
+	isolate(t)
+	r := newRepo(t)
+	r.commit("base", map[string]string{
+		"f.txt":    numbered(10, nil),
+		"Makefile": "check:\n\ttest -s f.txt\n",
+		".rebasebot.yaml": policyYAML("make check", `test "$(cat fork.txt)" = fork`, "echo ok > out.txt && test -s out.txt",
+			"grep -q fork < fork.txt 2>/dev/null && test ! -e missing", `sh -c 'test -f "$0"' fork.txt`),
+	})
+	r.git("branch", "upstream")
+	r.commit("carry", map[string]string{"fork.txt": lines("fork")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"Makefile": "check:\n\ttest -s f.txt && test -s fork.txt\n"})
+	r.git("checkout", "-q", "main")
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	cs := repoChecks(rep)
+	if code != 0 || len(cs) != 5 {
+		t.Fatalf("exit %d checks %+v", code, rep.FinalChecks)
+	}
+	for _, c := range cs {
+		if c.Result != report.Pass {
+			t.Errorf("%q: %+v", c.Command, c)
+		}
+	}
+}
+
+// A relative PATH entry would let a bare command name run a file the
+// candidate adds, so commands get only the absolute entries.
+func TestBareNamesDoNotRunCandidateFiles(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
+	t.Setenv("PATH", ".:bin::"+os.Getenv("PATH"))
+	r := scriptFork(t, map[string]string{"other": "x"}, nil,
+		map[string]string{"check": lines("#!/bin/sh", "touch "+marker), "bin/check": lines("#!/bin/sh", "touch "+marker)}, nil, "check")
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if cs := repoChecks(rep); code != 3 || exists(marker) || len(cs) != 1 || cs[0].Result != report.Fail || cs[0].Kind != "failed" {
+		t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), rep.FinalChecks)
+	}
 }
 
 // A policy this build cannot apply in full stops every command before

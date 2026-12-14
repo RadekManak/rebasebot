@@ -2,6 +2,9 @@ package policy
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +45,9 @@ const (
 	Passed   Status = "passed"
 	Failed   Status = "failed"
 	TimedOut Status = "timed-out"
+	// Blocked means the command did not run because a script it names
+	// changed in the checkout.
+	Blocked Status = "blocked"
 	// Broken means the command could not run at all.
 	Broken Status = "error"
 )
@@ -74,26 +80,41 @@ const (
 	lineBytes   = 400
 )
 
+// Step is one verify command and the scripts it runs directly, as the
+// destination pins them.
+type Step struct {
+	Command string
+	Scripts []Script
+}
+
 // Run checks out commit fresh into a temporary directory outside the
-// repository and runs each command there in order with sh -c, each under
-// timeout. The checkout and everything the commands leave in it are
-// removed before Run returns.
-func Run(g git.Repo, commit string, commands []string, timeout time.Duration) ([]Result, error) {
+// repository and runs each step there in order with sh -c, each under
+// timeout. Commands share the checkout, so before each one Run checks
+// that its scripts on disk still match their pinned chains, and refuses
+// to run a script an earlier command replaced. The checkout and
+// everything the commands leave in it are removed before Run returns.
+func Run(g git.Repo, commit string, steps []Step, timeout time.Duration) ([]Result, error) {
 	root, err := os.MkdirTemp("", "rebasebot-verify-")
 	if err != nil {
-		return broken(commands, "cannot create a temporary directory: "+err.Error()), nil
+		return broken(steps, "cannot create a temporary directory: "+err.Error()), nil
 	}
 	defer removeAll(root)
 	src, tmp := filepath.Join(root, "src"), filepath.Join(root, "tmp")
 	if err := os.Mkdir(tmp, 0o700); err != nil {
-		return broken(commands, err.Error()), nil
+		return broken(steps, err.Error()), nil
 	}
 	if err := checkout(g, commit, src); err != nil {
-		return broken(commands, "cannot check out "+commit+" in isolation: "+err.Error()), nil
+		return broken(steps, "cannot check out "+commit+" in isolation: "+err.Error()), nil
 	}
 	var out []Result
-	for _, c := range commands {
-		res, err := run(c, src, filepath.Join(root, "output"), tmp, timeout)
+	for _, st := range steps {
+		if why, err := onDisk(g, src, st.Scripts); err != nil {
+			return nil, err
+		} else if why != "" {
+			out = append(out, Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why})
+			continue
+		}
+		res, err := run(st.Command, src, filepath.Join(root, "output"), tmp, timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -102,12 +123,70 @@ func Run(g git.Repo, commit string, commands []string, timeout time.Duration) ([
 	return out, nil
 }
 
-func broken(commands []string, detail string) []Result {
+func broken(steps []Step, detail string) []Result {
 	var out []Result
-	for _, c := range commands {
-		out = append(out, Result{Command: c, Status: Broken, ExitCode: -1, Detail: detail})
+	for _, st := range steps {
+		out = append(out, Result{Command: st.Command, Status: Broken, ExitCode: -1, Detail: detail})
 	}
 	return out
+}
+
+// onDisk explains how the checkout no longer matches a script's pinned
+// chain, or returns empty. A path the tree does not have may be created
+// by an earlier command, such as a binary make builds.
+func onDisk(g git.Repo, src string, scripts []Script) (string, error) {
+	for _, sc := range scripts {
+		for _, l := range sc.Chain {
+			if l.Mode == "absent" || l.Mode == "outside" {
+				break
+			}
+			full := filepath.Join(src, filepath.FromSlash(l.Path))
+			fi, err := os.Lstat(full)
+			changed := "an earlier command replaced " + l.Path + ", which this command runs through " + sc.Path
+			if err != nil {
+				return "an earlier command removed " + l.Path + ", which this command runs through " + sc.Path, nil
+			}
+			switch l.Mode {
+			case "040000":
+				if !fi.IsDir() {
+					return changed, nil
+				}
+			case "120000":
+				want, err := g.Run(nil, []string{"cat-file", "blob", l.OID})
+				if err != nil {
+					return "", err
+				}
+				if got, err := os.Readlink(full); err != nil || got != string(want) {
+					return changed, nil
+				}
+			default:
+				if !fi.Mode().IsRegular() || (fi.Mode()&0o100 != 0) != (l.Mode == "100755") {
+					return changed, nil
+				}
+				b, err := os.ReadFile(full)
+				if err != nil || blobID(b, len(l.OID)) != l.OID {
+					return changed, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// blobID hashes content as a Git blob with the repository's hash, which
+// the length of its object IDs names.
+func blobID(b []byte, hexLen int) string {
+	header := fmt.Sprintf("blob %d\x00", len(b))
+	if hexLen == 64 {
+		h := sha256.New()
+		h.Write([]byte(header))
+		h.Write(b)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	h := sha1.New()
+	h.Write([]byte(header))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // checkout makes dst a new repository that borrows the caller's objects
@@ -158,6 +237,9 @@ func run(command, dir, outPath, tmp string, timeout time.Duration) (Result, erro
 	cmd.Env = []string{"TMPDIR=" + tmp, "GIT_TERMINAL_PROMPT=0"}
 	for _, k := range env {
 		if v, ok := os.LookupEnv(k); ok {
+			if k == "PATH" {
+				v = absolutePath(v)
+			}
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
@@ -232,4 +314,17 @@ func removeAll(dir string) {
 		return nil
 	})
 	os.RemoveAll(dir)
+}
+
+// absolutePath drops empty and relative PATH entries, which would let a
+// bare command name such as check run a file from the candidate's
+// checkout that no pin covers.
+func absolutePath(v string) string {
+	var keep []string
+	for _, d := range filepath.SplitList(v) {
+		if filepath.IsAbs(d) {
+			keep = append(keep, d)
+		}
+	}
+	return strings.Join(keep, string(filepath.ListSeparator))
 }

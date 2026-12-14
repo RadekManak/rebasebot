@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -87,19 +88,21 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	if n := incomplete(r); n > 0 {
 		return notRun(report.Fail, fmt.Sprintf("%d carries are unresolved or wait on unresolved carries, so the candidate is incomplete", n)), nil
 	}
-	scripts := map[string]string{}
+	pinned := map[string]policy.Script{}
 	for _, s := range p.Scripts {
-		scripts[s.Path] = s.Entry
+		pinned[s.Path] = s
 	}
-	var runnable []string
+	var runnable []policy.Step
 	blocked := map[string]report.Check{}
 	for _, c := range p.Verify {
-		if why, err := blockedBy(g, r.FinalTree, c, scripts); err != nil {
+		step, why, err := stepFor(g, r.FinalTree, c, pinned)
+		if err != nil {
 			return nil, err
-		} else if why != "" {
+		}
+		if why != "" {
 			blocked[c] = report.Check{Name: "repository-check", Command: c, Kind: "blocked", Result: report.Fail, Evidence: "not run: " + why}
 		} else {
-			runnable = append(runnable, c)
+			runnable = append(runnable, step)
 		}
 	}
 	var results []policy.Result
@@ -123,28 +126,50 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	return checks, nil
 }
 
-// blockedBy explains why the candidate may not run command: it changes,
-// adds or removes a script the command names, or the command names one
-// that cannot be resolved.
-func blockedBy(g git.Repo, tree, command string, dest map[string]string) (string, error) {
-	paths, ambiguous := policy.References(command)
-	if len(ambiguous) > 0 {
-		return "cannot tell which local script " + strings.Join(ambiguous, ", ") + " names, so the candidate could change what runs", nil
+// stepFor pairs command with the pinned scripts it runs, or explains why
+// the candidate may not run it: the command names a script that cannot be
+// resolved, or the candidate changes, adds or removes one, directly or
+// through a symlink.
+func stepFor(g git.Repo, tree, command string, pinned map[string]policy.Script) (policy.Step, string, error) {
+	step := policy.Step{Command: command}
+	paths, err := policy.References(command)
+	if err != nil {
+		return step, "cannot tell which local scripts it runs, so the candidate could change them: " + err.Error(), nil
 	}
 	var changed []string
 	for _, p := range paths {
-		got, err := policy.Entry(g, tree, p)
+		want, ok := pinned[p]
+		if !ok {
+			return step, "cannot resolve " + p + " in the destination", nil
+		}
+		got, err := policy.Resolve(g, tree, p)
 		if err != nil {
-			return "", err
+			return step, "cannot resolve " + p + " in the candidate: " + err.Error(), nil
 		}
-		if want := dest[p]; got != want {
-			changed = append(changed, change(want, got)+" "+p)
+		if !slices.Equal(got, want.Chain) {
+			changed = append(changed, changeChain(want.Chain, got)+" "+p)
 		}
+		step.Scripts = append(step.Scripts, want)
 	}
-	if len(changed) == 0 {
-		return "", nil
+	if len(changed) > 0 {
+		return step, "the candidate " + strings.Join(changed, " and ") + ", which this command runs; the destination's version governs this sync, and the change takes effect only after it lands", nil
 	}
-	return "the candidate " + strings.Join(changed, " and ") + ", which this command runs; the destination's version governs this sync, and the change takes effect only after it lands", nil
+	return step, "", nil
+}
+
+// changeChain names what the candidate did to a script's chain.
+func changeChain(was, now []policy.Link) string {
+	switch {
+	case !present(was):
+		return "adds"
+	case !present(now):
+		return "removes"
+	}
+	return "changes"
+}
+
+func present(chain []policy.Link) bool {
+	return len(chain) > 0 && chain[len(chain)-1].Mode != "absent"
 }
 
 func change(was, now string) string {
@@ -181,6 +206,9 @@ func resultCheck(res policy.Result, head string) report.Check {
 		} else {
 			c.Evidence = fmt.Sprintf("%s after %s%s", res.Detail, res.Duration, where)
 		}
+	case policy.Blocked:
+		c.Kind = "blocked"
+		c.Evidence = "not run: " + res.Detail
 	case policy.TimedOut:
 		c.Evidence = res.Detail + where + "; set REBASEBOT_VERIFY_TIMEOUT to allow longer"
 	default:

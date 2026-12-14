@@ -1,127 +1,292 @@
 package policy
 
 import (
+	"errors"
+	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // References returns the repository paths a shell command runs directly:
-// a command word with a slash, such as ./hack/verify.sh, and the script an
-// interpreter such as sh or python3 is given. It errs toward finding too
-// much, because a quote does not group words here and an operator inside
-// one still separates commands. ambiguous lists words that name a local
-// script this cannot resolve, such as one with $ or a glob, or any after
-// cd. Files a script reads, or a Makefile behind make, are not direct
+// a command word with a slash, such as ./hack/verify.sh, the script an
+// interpreter such as sh or python3 is given, and the file a script is
+// sourced from. It parses the command as POSIX sh, the shell that runs it,
+// and looks inside sh -c and eval strings. Files a script reads, a
+// Makefile behind make and modules a program imports are not direct
 // references; they come from the candidate.
-func References(command string) (paths, ambiguous []string) {
-	pos, interp, skip, moved := true, false, 0, false
-	add := func(w string) {
-		switch {
-		case strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~"):
-		case strings.ContainsAny(w, "$*?[]{}") || moved:
-			ambiguous = append(ambiguous, w)
-		default:
-			p := path.Clean(w)
-			if p != "." && p != ".." && !strings.HasPrefix(p, "../") && !slices.Contains(paths, p) {
-				paths = append(paths, p)
+//
+// It fails closed: an error means the command may run a local script this
+// cannot name, such as one built from $VAR, a glob or command output, one
+// run after cd, an interpreter given options this does not know or a
+// script on standard input.
+func References(command string) ([]string, error) {
+	var refs refScan
+	refs.code(command, 0)
+	return refs.paths, errors.Join(refs.errs...)
+}
+
+type refScan struct {
+	paths []string
+	errs  []error
+}
+
+func (s *refScan) fail(format string, a ...any) {
+	s.errs = append(s.errs, fmt.Errorf(format, a...))
+}
+
+// code scans a shell program, such as the command itself or an sh -c
+// string.
+func (s *refScan) code(src string, depth int) {
+	if depth > 4 {
+		s.fail("shell code is nested too deeply to scan")
+		return
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		s.fail("cannot parse %q as POSIX sh: %v", src, err)
+		return
+	}
+	moved := false
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if st, ok := n.(*syntax.Stmt); ok {
+			if call, ok := st.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+				if w, ok := literal(call.Args[0]); ok && slices.Contains([]string{"cd", "pushd", "popd"}, w) {
+					moved = true
+				}
+				s.call(call.Args, st.Redirs, depth)
 			}
 		}
+		return true
+	})
+	if moved && len(s.paths) > 0 {
+		s.fail("it changes directory, so %s may name other files", strings.Join(s.paths, ", "))
 	}
-	words := tokens(command)
-	for i := 0; i < len(words); i++ {
-		w := words[i]
-		switch {
-		case isOperator(w):
-			pos, interp, skip = true, false, 0
-			if w == "<" || w == ">" {
-				i++
-			}
-		case interp:
-			if w == "-c" || w == "-m" {
-				interp = false
-			} else if !strings.HasPrefix(w, "-") {
-				add(w)
-				interp = false
-			}
-		case !pos:
-		case skip > 0 && !strings.HasPrefix(w, "-"):
-			skip--
-		case strings.HasPrefix(w, "-") || isAssignment(w) || slices.Contains(keywords, w):
-		case slices.Contains(wrappers, w):
-			if w == "timeout" {
-				skip = 1
-			}
-		default:
-			pos = false
-			if w == "cd" || w == "pushd" {
-				moved = true
-			}
-			if strings.Contains(w, "/") {
-				add(w)
-			}
-			interp = slices.Contains(interpreters, path.Base(w))
-		}
+}
+
+func (s *refScan) add(word string) {
+	if strings.HasPrefix(word, "/") {
+		return
 	}
-	return paths, ambiguous
+	p := path.Clean(word)
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return
+	}
+	if !slices.Contains(s.paths, p) {
+		s.paths = append(s.paths, p)
+	}
+}
+
+// wrappers run the rest of their arguments as a command. Each lists the
+// options it may take, with a trailing = for one that takes a value, and
+// how many operands come before the command.
+var wrappers = map[string]struct {
+	opts     []string
+	operands int
+}{
+	"env":     {opts: []string{"-i", "--ignore-environment", "-"}},
+	"exec":    {},
+	"command": {opts: []string{"-p"}},
+	"builtin": {},
+	"nohup":   {},
+	"nice":    {opts: []string{"-n="}},
+	"time":    {opts: []string{"-p"}},
+	"xargs":   {},
+	"timeout": {opts: []string{"--foreground", "--preserve-status", "-v", "--verbose", "-s=", "--signal=", "-k=", "--kill-after="}, operands: 1},
 }
 
 var (
-	keywords     = []string{"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
-	wrappers     = []string{"env", "exec", "command", "builtin", "nice", "nohup", "timeout", "xargs"}
-	interpreters = []string{"sh", "bash", "dash", "zsh", "ksh", "python", "python2", "python3", "perl", "ruby", "node", "source", "."}
+	shells = []string{"sh", "bash", "dash", "zsh", "ksh", "mksh"}
+	python = regexp.MustCompile(`^python[0-9.]*$`)
+	// Single-letter flags that take no value.
+	shellFlags  = regexp.MustCompile(`^[-+][abefhkmnpuvxBCEHPT]+$`)
+	shellCode   = regexp.MustCompile(`^-[abefhkmnpuvxBCEHPT]*c[abefhkmnpuvxBCEHPT]*$`)
+	pythonFlags = regexp.MustCompile(`^-[bBdEiIOPqRsSuv]+$`)
 )
 
-func isOperator(w string) bool {
-	return slices.Contains([]string{";", "&", "|", "(", ")", "`", "$(", "\n", "<", ">"}, w)
-}
-
-func isAssignment(w string) bool {
-	name, _, ok := strings.Cut(w, "=")
-	if !ok || name == "" {
-		return false
+// call scans one simple command.
+func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int) {
+	words := make([]string, len(args))
+	known := make([]bool, len(args))
+	for i, a := range args {
+		words[i], known[i] = literal(a)
 	}
-	for i, c := range name {
-		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9') {
-			return false
+	i := 0
+	for i < len(words) {
+		if !known[i] {
+			s.fail("its command name %s is not a fixed word", source(args[i]))
+			return
 		}
-	}
-	return true
-}
-
-// tokens splits a command into words and operators. Quotes are removed
-// without grouping, and a backslash escapes the next character.
-func tokens(s string) []string {
-	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
+		w, ok := wrappers[words[i]]
+		if !ok {
+			break
 		}
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '\\' && i+1 < len(s):
-			i++
-			if s[i] != '\n' {
-				cur.WriteByte(s[i])
+		name := words[i]
+		i++
+		for i < len(words) && known[i] && (strings.HasPrefix(words[i], "-") || name == "env" && strings.Contains(words[i], "=")) {
+			if words[i] == "--" {
+				i++
+				break
 			}
-		case c == '\'' || c == '"':
-		case c == ' ' || c == '\t' || c == '\r':
-			flush()
-		case c == '$' && i+1 < len(s) && s[i+1] == '(':
-			flush()
-			out = append(out, "$(")
+			switch {
+			case name == "env" && !strings.HasPrefix(words[i], "-"):
+			case slices.Contains(w.opts, words[i]):
+			case slices.Contains(w.opts, words[i]+"="):
+				i++
+			case name == "command" && (words[i] == "-v" || words[i] == "-V"):
+				return
+			default:
+				s.fail("%s option %s is not supported", name, words[i])
+				return
+			}
 			i++
-		case strings.IndexByte(";&|()`<>\n", c) >= 0:
-			flush()
-			out = append(out, string(c))
-		default:
-			cur.WriteByte(c)
+		}
+		i += w.operands
+	}
+	if i >= len(words) {
+		return
+	}
+	if !known[i] {
+		s.fail("its command name %s is not a fixed word", source(args[i]))
+		return
+	}
+	cmd, rest := words[i], i+1
+	if strings.Contains(cmd, "/") {
+		s.add(cmd)
+	}
+	base := path.Base(cmd)
+	switch {
+	case cmd == "eval":
+		for j := rest; j < len(words); j++ {
+			if !known[j] {
+				s.fail("eval runs %s, which is not a fixed word", source(args[j]))
+				return
+			}
+		}
+		s.code(strings.Join(words[rest:], " "), depth+1)
+	case cmd == "." || cmd == "source":
+		s.script(args, words, known, rest, redirs, "source")
+	case slices.Contains(shells, base):
+		for j := rest; j < len(words); j++ {
+			switch {
+			case !known[j]:
+				s.fail("%s is given %s, which is not a fixed word", cmd, source(args[j]))
+				return
+			case shellCode.MatchString(words[j]):
+				if j+1 >= len(words) {
+					s.fail("%s -c has no code", cmd)
+					return
+				}
+				if !known[j+1] {
+					s.fail("%s -c runs %s, which is not a fixed word", cmd, source(args[j+1]))
+					return
+				}
+				s.code(words[j+1], depth+1)
+				return
+			case words[j] == "-o" || words[j] == "+o":
+				j++
+			case words[j] == "--":
+				s.script(args, words, known, j+1, redirs, cmd)
+				return
+			case words[j] == "-s" || !strings.HasPrefix(words[j], "-") && !strings.HasPrefix(words[j], "+"):
+				s.script(args, words, known, j, redirs, cmd)
+				return
+			case !shellFlags.MatchString(words[j]):
+				s.fail("%s option %s is not supported", cmd, words[j])
+				return
+			}
+		}
+		s.script(args, words, known, len(words), redirs, cmd)
+	case python.MatchString(base):
+		for j := rest; j < len(words); j++ {
+			switch {
+			case !known[j]:
+				s.fail("%s is given %s, which is not a fixed word", cmd, source(args[j]))
+				return
+			case words[j] == "-c" || words[j] == "-m":
+				return
+			case words[j] == "-W" || words[j] == "-X":
+				j++
+			case !strings.HasPrefix(words[j], "-") || words[j] == "-":
+				s.script(args, words, known, j, redirs, cmd)
+				return
+			case !pythonFlags.MatchString(words[j]):
+				s.fail("%s option %s is not supported", cmd, words[j])
+				return
+			}
+		}
+		s.script(args, words, known, len(words), redirs, cmd)
+	case slices.Contains([]string{"perl", "ruby", "node"}, base):
+		if rest < len(words) && known[rest] && strings.HasPrefix(words[rest], "-") {
+			s.fail("%s options are not supported", cmd)
+			return
+		}
+		s.script(args, words, known, rest, redirs, cmd)
+	}
+}
+
+// script records the script an interpreter runs: the word at j, or a file
+// redirected to its standard input. A script piped in cannot be named.
+func (s *refScan) script(args []*syntax.Word, words []string, known []bool, j int, redirs []*syntax.Redirect, interp string) {
+	if j < len(words) && words[j] != "-s" && words[j] != "-" {
+		if !known[j] {
+			s.fail("%s runs %s, which is not a fixed word", interp, source(args[j]))
+			return
+		}
+		s.add(words[j])
+		return
+	}
+	for _, r := range redirs {
+		if r.Op == syntax.RdrIn && (r.N == nil || r.N.Value == "0") {
+			if w, ok := literal(r.Word); ok {
+				s.add(w)
+				return
+			}
+			s.fail("%s reads a script from %s, which is not a fixed word", interp, source(r.Word))
+			return
 		}
 	}
-	flush()
-	return out
+	s.fail("%s reads its script from standard input", interp)
+}
+
+// literal returns a word's value when it is fixed: only literal text and
+// quotes, with no expansion, glob, brace or tilde.
+func literal(w *syntax.Word) (string, bool) {
+	for _, p := range w.Parts {
+		switch p := p.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "*?[{~") {
+				return "", false
+			}
+		case *syntax.SglQuoted:
+			if p.Dollar {
+				return "", false
+			}
+		case *syntax.DblQuoted:
+			for _, q := range p.Parts {
+				if _, ok := q.(*syntax.Lit); !ok || p.Dollar {
+					return "", false
+				}
+			}
+		default:
+			return "", false
+		}
+	}
+	// Fields does quote removal, including backslashes; with no expansion
+	// or glob it yields the word as sh would pass it.
+	v, err := expand.Fields(&expand.Config{}, w)
+	if err != nil || len(v) != 1 {
+		return "", false
+	}
+	return v[0], true
+}
+
+func source(w *syntax.Word) string {
+	var b strings.Builder
+	syntax.NewPrinter().Print(&b, w)
+	return b.String()
 }
