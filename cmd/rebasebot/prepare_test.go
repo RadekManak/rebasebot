@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -389,6 +392,59 @@ func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {
 	if !strings.Contains(text.stdout, "\nFinal checks\n") || strings.Contains(text.stdout, "Final tree") || !strings.Contains(text.stdout, "broken") {
 		t.Fatalf("text:\n%s", text.stdout)
 	}
+}
+
+// Interrupting verify --regenerate while it reruns regenerate leaves the
+// session as saved: the ref still names the saved head, so a later verify
+// prepares the candidate and moves both together.
+func TestInterruptedRegenerateRerunKeepsTheSession(t *testing.T) {
+	tmp := isolate(t)
+	dir := t.TempDir()
+	count, started, block := filepath.Join(dir, "count"), filepath.Join(dir, "started"), filepath.Join(dir, "block")
+	os.WriteFile(block, nil, 0o644)
+	policy := lines(
+		"regenerate:",
+		"  run: 'if test -e "+count+" && test -e "+block+"; then touch "+started+"; sleep 60; fi; touch "+count+"; mkdir -p vendor && echo gen > vendor/out'",
+		"  outputs: ['vendor/**']",
+	)
+	r, _ := prepFork(t, policy, map[string]string{"f.txt": lines("f")},
+		map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
+	rep, _ := r.json("replay", "--onto", "upstream")
+	if rep.RegenCommit != "" || exists(count) {
+		t.Fatalf("replay ran regenerate")
+	}
+
+	cmd := exec.Command(binary, "verify", "--regenerate")
+	cmd.Dir, cmd.Env = r.dir, r.env()
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); !exists(started); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			t.Fatal("the rerun never started")
+		}
+	}
+	cmd.Process.Signal(syscall.SIGINT)
+	err := cmd.Wait()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(errb.String(), "interrupted") {
+		t.Fatalf("exit %v: %s", err, errb.String())
+	}
+	if ref := r.git("rev-parse", rep.Session.Ref); ref != rep.Head {
+		t.Fatalf("the session ref moved to %s, but the saved head is %s", ref, rep.Head)
+	}
+	if staged := r.git("for-each-ref", "refs/rebasebot/in-progress/"); staged != "" {
+		t.Fatalf("staging refs remain: %s", staged)
+	}
+
+	os.Remove(block)
+	v, code := r.json("verify")
+	if code != 0 || v.RegenCommit == "" || v.Head != v.RegenCommit || r.git("rev-parse", rep.Session.Ref) != v.Head {
+		t.Fatalf("verify after the interrupt: exit %d (%s) regen %q head %s", code, v.Reason, v.RegenCommit, v.Head)
+	}
+	assertEmptyDir(t, tmp)
 }
 
 // Scripts named by regenerate and refresh are pinned to the destination,

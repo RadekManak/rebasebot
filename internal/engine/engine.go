@@ -553,12 +553,21 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	return nil
 }
 
-// verifyAll reruns the checks from the written commits, reusing a check
+// verifyAll runs checkAll and moves the session ref to the verified head.
+func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
+	if err := checkAll(g, r, prev); err != nil {
+		return err
+	}
+	return promote(g, r)
+}
+
+// checkAll reruns the checks from the written commits, reusing a check
 // list from prev only for an identical carry, outcome, parent and tree.
 // Once the candidate is complete it runs regenerate and refresh, then the
-// final checks on the prepared head. It then names each flag, applies
-// recorded acceptances and moves the session ref to the verified head.
-func verifyAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
+// final checks on the prepared head. It then names each flag and applies
+// recorded acceptances. The staging ref holds any commit it writes until
+// the caller promotes the head; on an error it drops that ref.
+func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	defer func() {
 		if err != nil {
 			dropStaging(g, r)
@@ -661,7 +670,7 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		return err
 	}
 	applyAcceptances(r)
-	return promote(g, r)
+	return nil
 }
 
 // finalChecks checks the final, prepared tree against upstream and the
@@ -743,12 +752,16 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 		return nil, err
 	}
 	r.Outcome, r.Reason = "", ""
-	if err := verifyAll(g, r, nil); err != nil {
+	// The session ref moves only once every check, the rerun of
+	// regenerate included, has a verdict, right before the record that
+	// names the new head is saved.
+	if err := checkAll(g, r, nil); err != nil {
 		return nil, err
 	}
 	if regenerate {
 		c, err := reproduceRegen(g, r)
 		if err != nil {
+			dropStaging(g, r)
 			return nil, err
 		}
 		r.FinalChecks = append(r.FinalChecks, c)
@@ -756,6 +769,10 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 	}
 	r.Decide()
 	r.NextActions = syncActions(r)
+	if err := promote(g, r); err != nil {
+		dropStaging(g, r)
+		return nil, err
+	}
 	return r, save(g, r)
 }
 
