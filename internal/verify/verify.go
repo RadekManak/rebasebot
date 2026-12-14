@@ -36,6 +36,8 @@ type Change struct {
 type Verifier struct {
 	g   git.Repo
 	obj *objects
+	// sizes caches each path's conflict-marker-size.
+	sizes map[string]int
 }
 
 // Open starts a verifier.
@@ -44,7 +46,7 @@ func Open(g git.Repo) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{g: g, obj: o}, nil
+	return &Verifier{g: g, obj: o, sizes: map[string]int{}}, nil
 }
 
 // Close stops the verifier's git process.
@@ -374,6 +376,13 @@ func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.
 	if err := s.prepare(cs); err != nil {
 		return nil, nil, err
 	}
+	paths := make([]string, len(cs))
+	for i, c := range cs {
+		paths[i] = c.Path
+	}
+	if err := s.v.markerSizes(paths); err != nil {
+		return nil, nil, err
+	}
 	var found []report.Check
 	marked := map[string]bool{}
 	for _, c := range cs {
@@ -382,7 +391,8 @@ func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.
 		if err != nil {
 			return nil, nil, err
 		}
-		n, first := markerLines(r)
+		size := s.v.sizes[c.Path]
+		n, first := markerLines(r, size)
 		if n == 0 {
 			continue
 		}
@@ -394,8 +404,8 @@ func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.
 		if err != nil {
 			return nil, nil, err
 		}
-		inParent, _ := markerLines(p)
-		inOrig, _ := markerLines(o)
+		inParent, _ := markerLines(p, size)
+		inOrig, _ := markerLines(o, size)
 		allowed, than := inParent, "the parent"
 		if final {
 			allowed, than = max(inParent, inOrig), "upstream and the destination"
@@ -560,22 +570,67 @@ func addedLines(b []string, hs []hunk) bag {
 
 func hasMarker(s, m string) bool { return s == m || strings.HasPrefix(s, m+" ") }
 
+// markerSizes looks up conflict-marker-size for every path not yet known,
+// in one git check-attr run. Attributes come from the pinned source
+// commit, never the working tree. An unset or invalid size is Git's 7.
+func (v *Verifier) markerSizes(paths []string) error {
+	var in bytes.Buffer
+	for _, p := range paths {
+		if _, ok := v.sizes[p]; !ok {
+			in.WriteString(p + "\x00")
+			v.sizes[p] = 7
+		}
+	}
+	if in.Len() == 0 {
+		return nil
+	}
+	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size"})
+	if err != nil {
+		return err
+	}
+	f := strings.Split(string(out), "\x00")
+	for i := 0; i+2 < len(f); i += 3 {
+		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 {
+			v.sizes[f[i]] = n
+		}
+	}
+	return nil
+}
+
 // markerLines counts conflict marker lines and returns the first one's
-// line number. A "=======" line counts only between an opening and a
-// closing marker, so a Markdown heading underline is not a marker.
-func markerLines(ls []string) (int, int) {
+// line number. Markers are Git's default 7 characters long or the path's
+// configured size. A separator line counts only between an opening and
+// a closing marker, so a Markdown heading underline is not a marker.
+func markerLines(ls []string, size int) (int, int) {
+	sizes := []int{7}
+	if size != 7 {
+		sizes = append(sizes, size)
+	}
+	type marks struct{ open, close, base, sep string }
+	ms := make([]marks, len(sizes))
+	for i, z := range sizes {
+		ms[i] = marks{strings.Repeat("<", z), strings.Repeat(">", z), strings.Repeat("|", z), strings.Repeat("=", z)}
+	}
 	n, first, open := 0, 0, false
 	for i, s := range ls {
-		var hit bool
-		switch {
-		case hasMarker(s, "<<<<<<<"):
-			hit, open = true, true
-		case hasMarker(s, ">>>>>>>"):
-			hit, open = true, false
-		case hasMarker(s, "|||||||"):
-			hit = true
-		case s == "=======":
-			hit = open
+		if s == "" || !strings.ContainsRune("<>|=", rune(s[0])) {
+			continue
+		}
+		hit := false
+		for _, m := range ms {
+			switch {
+			case hasMarker(s, m.open):
+				hit, open = true, true
+			case hasMarker(s, m.close):
+				hit, open = true, false
+			case hasMarker(s, m.base):
+				hit = true
+			case s == m.sep:
+				hit = open
+			}
+			if hit {
+				break
+			}
 		}
 		if hit {
 			n++
