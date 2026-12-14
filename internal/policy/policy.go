@@ -1,0 +1,226 @@
+// Package policy reads the repository policy, .rebasebot.yaml, from a
+// pinned destination commit and runs its required verify commands on a
+// candidate.
+//
+// Trust boundary. The policy and every local script a command names
+// directly come from the destination before the sync, never from the
+// candidate, a carry or the caller's working tree. Running a command is
+// local code execution with the caller's privileges, not a sandbox: the
+// command can read any file the caller can. What this package guarantees
+// is narrower. Commands run in a fresh checkout outside the caller's
+// repository, get an allowlisted environment with no credentials, cannot
+// outlive their timeout with their process group, and never run when the
+// candidate changes a script they name.
+package policy
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+)
+
+// File is the policy's path in the destination tree.
+const File = ".rebasebot.yaml"
+
+// maxSize bounds the policy file this build reads.
+const maxSize = 1 << 20
+
+// Policy is the parsed policy of one destination commit. It is part of a
+// sync's pinned inputs, so it records the exact blob and every script
+// revision the verify commands name.
+type Policy struct {
+	File string `json:"file"`
+	// Entry is the policy's tree entry, "<mode> <type> <oid>", or empty
+	// when the destination has no policy.
+	Entry    string   `json:"entry,omitempty"`
+	Strategy string   `json:"strategy,omitempty"`
+	Upstream string   `json:"upstream,omitempty"`
+	Onto     string   `json:"onto,omitempty"`
+	Verify   []string `json:"verify,omitempty"`
+	Scripts  []Script `json:"scripts,omitempty"`
+}
+
+// Script is a local file a verify command runs directly, with its entry at
+// the destination, or an empty entry when the destination has no such file.
+type Script struct {
+	Path  string `json:"path"`
+	Entry string `json:"entry"`
+}
+
+// Error is an invalid or unsupported policy.
+type Error struct {
+	Line int
+	Msg  string
+}
+
+func (e *Error) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("%s line %d: %s", File, e.Line, e.Msg)
+	}
+	return File + ": " + e.Msg
+}
+
+// supported settings, and settings the design defines that this build
+// cannot apply yet. Both lists are closed: anything else is unknown.
+var (
+	supported   = []string{"verify", "strategy", "upstream", "onto"}
+	unsupported = []string{"extends", "classify", "include-prs", "rules", "regenerate", "refresh", "analyze", "triage", "subjects", "pr"}
+)
+
+// Parse reads a policy strictly. Unknown keys, unsupported settings,
+// duplicate keys, aliases and values of the wrong type are errors, so no
+// requirement is silently dropped.
+func Parse(data []byte) (Policy, error) {
+	p := Policy{File: File}
+	if len(data) > maxSize {
+		return p, &Error{Msg: fmt.Sprintf("is %d bytes; this build reads at most %d", len(data), maxSize)}
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return p, nil
+	} else if err != nil {
+		return p, &Error{Msg: strings.TrimPrefix(err.Error(), "yaml: ")}
+	}
+	var more yaml.Node
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return p, &Error{Line: more.Line, Msg: "holds more than one YAML document"}
+	}
+	root := doc.Content[0]
+	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
+		return p, nil
+	}
+	if root.Kind != yaml.MappingNode {
+		return p, &Error{Line: root.Line, Msg: "must be a mapping of settings such as verify:"}
+	}
+	seen := map[string]int{}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k, v := root.Content[i], root.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
+			return p, &Error{Line: k.Line, Msg: "setting names must be plain strings"}
+		}
+		if first, dup := seen[k.Value]; dup {
+			return p, &Error{Line: k.Line, Msg: fmt.Sprintf("%s is set twice; it is first set on line %d", k.Value, first)}
+		}
+		seen[k.Value] = k.Line
+		var err error
+		switch k.Value {
+		case "verify":
+			p.Verify, err = commands(v)
+		case "strategy":
+			if p.Strategy, err = text(k.Value, v); err == nil && p.Strategy != "replay" {
+				err = &Error{Line: v.Line, Msg: fmt.Sprintf("strategy %q is not supported by this build; it replays carries (strategy: replay)", p.Strategy)}
+			}
+		case "upstream":
+			p.Upstream, err = text(k.Value, v)
+		case "onto":
+			p.Onto, err = text(k.Value, v)
+		default:
+			msg := fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))
+			if slices.Contains(unsupported, k.Value) {
+				msg = fmt.Sprintf("%s is not supported by this build, so the policy cannot be applied; remove it or use a build that applies it", k.Value)
+			}
+			err = &Error{Line: k.Line, Msg: msg}
+		}
+		if err != nil {
+			return p, err
+		}
+	}
+	return p, nil
+}
+
+func text(name string, v *yaml.Node) (string, error) {
+	if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || strings.TrimSpace(v.Value) == "" {
+		return "", &Error{Line: v.Line, Msg: name + " must be a nonempty string"}
+	}
+	return v.Value, nil
+}
+
+func commands(v *yaml.Node) ([]string, error) {
+	if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
+		return nil, &Error{Line: v.Line, Msg: "verify must list at least one shell command"}
+	}
+	var cmds []string
+	for _, c := range v.Content {
+		if c.Kind != yaml.ScalarNode || c.Tag != "!!str" || strings.TrimSpace(c.Value) == "" {
+			return nil, &Error{Line: c.Line, Msg: "each verify entry must be a nonempty string; quote it if YAML reads it as another type"}
+		}
+		if strings.ContainsRune(c.Value, 0) {
+			return nil, &Error{Line: c.Line, Msg: "a verify entry contains a NUL byte"}
+		}
+		cmds = append(cmds, c.Value)
+	}
+	return cmds, nil
+}
+
+// Load reads and parses the policy at commit, and records the entry of
+// every script its verify commands name. A commit without the file has an
+// empty policy.
+func Load(g git.Repo, commit string) (Policy, error) {
+	entry, err := Entry(g, commit, File)
+	if err != nil || entry == "" {
+		return Policy{File: File}, err
+	}
+	mode, rest, _ := strings.Cut(entry, " ")
+	typ, oid, _ := strings.Cut(rest, " ")
+	if typ != "blob" || (mode != "100644" && mode != "100755") {
+		return Policy{File: File}, &Error{Msg: fmt.Sprintf("is not a regular file (mode %s %s)", mode, typ)}
+	}
+	size, err := g.Out("cat-file", "-s", oid)
+	if err != nil {
+		return Policy{File: File}, err
+	}
+	if n, _ := strconv.Atoi(size); n > maxSize {
+		return Policy{File: File}, &Error{Msg: fmt.Sprintf("is %d bytes; this build reads at most %d", n, maxSize)}
+	}
+	data, err := g.Run(nil, []string{"cat-file", "blob", oid})
+	if err != nil {
+		return Policy{File: File}, err
+	}
+	p, err := Parse(data)
+	if err != nil {
+		return p, err
+	}
+	p.Entry = entry
+	seen := map[string]bool{}
+	for _, c := range p.Verify {
+		paths, _ := References(c)
+		for _, path := range paths {
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			e, err := Entry(g, commit, path)
+			if err != nil {
+				return p, err
+			}
+			p.Scripts = append(p.Scripts, Script{Path: path, Entry: e})
+		}
+	}
+	slices.SortFunc(p.Scripts, func(a, b Script) int { return strings.Compare(a.Path, b.Path) })
+	return p, nil
+}
+
+// Entry returns path's tree entry in rev as "<mode> <type> <oid>", or empty
+// when rev has no such path. A path below a symlink has no entry.
+func Entry(g git.Repo, rev, path string) (string, error) {
+	out, err := g.Run(nil, []string{"ls-tree", "-z", "--full-tree", rev, "--", path})
+	if err != nil {
+		return "", err
+	}
+	for _, rec := range strings.Split(string(out), "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if ok && name == path {
+			return meta, nil
+		}
+	}
+	return "", nil
+}
