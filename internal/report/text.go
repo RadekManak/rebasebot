@@ -10,14 +10,12 @@ import (
 // and ends with the commands that work next.
 func WriteText(w io.Writer, r *Report, explain bool) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
-	if r.Outcome == UpToDate {
-		p("Up to date. %s %s is already part of %s.", "Upstream", short(r.Inputs.Onto), short(r.Inputs.DestTip))
-		return
-	}
-	switch r.Command {
-	case "plan":
+	switch {
+	case r.Outcome == UpToDate:
+		p("Up to date. Upstream %s is already part of %s.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
+	case r.Command == "plan":
 		writePlan(w, r, explain)
-	case "audit":
+	case r.Command == "audit":
 		p("Audited %d landed commits after sync merge %s against their original carries.", len(r.Results), short(r.SyncMerge))
 		writeFindings(w, r)
 	default:

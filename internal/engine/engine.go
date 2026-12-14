@@ -25,7 +25,10 @@ const PolicyFile = ".rebasebot.yaml"
 func Plan(dir, onto string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
 	r, err := start(&g, "plan", "HEAD", onto)
-	if err != nil || r.Outcome == report.UpToDate {
+	if err != nil {
+		return nil, err
+	}
+	if done, err := upToDate(g, r, false); err != nil || done {
 		return r, err
 	}
 	if err := buildPlan(g, r); err != nil {
@@ -40,11 +43,16 @@ func Plan(dir, onto string) (*report.Report, error) {
 }
 
 // Sync replays HEAD's carries onto onto, verifies the result and saves a
-// local session. It never publishes.
-func Sync(dir, onto, command string) (*report.Report, error) {
+// local session. It never publishes. force replays even when dest already
+// contains onto.
+func Sync(dir, onto, command string, force bool) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
 	r, err := start(&g, command, "HEAD", onto)
-	if err != nil || r.Outcome == report.UpToDate {
+	if err != nil {
+		return nil, err
+	}
+	r.Inputs.ForceRebase = force
+	if done, err := upToDate(g, r, force); err != nil || done {
 		return r, err
 	}
 	if err := run(g, r, ""); err != nil {
@@ -209,8 +217,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	return r, nil
 }
 
-// start pins the inputs and handles the up-to-date case. It pins g's
-// attributes to the destination tip, so every later merge reads
+// start pins the inputs. It pins g's attributes to the destination tip, so every later merge reads
 // .gitattributes from that commit and never from a working tree.
 func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
 	if ontoRev == "" {
@@ -233,15 +240,29 @@ func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error
 	r := &report.Report{Version: report.Version, Command: command, Inputs: in, Results: []report.Result{},
 		FinalChecks: []report.Check{}, NextActions: []report.Action{},
 		Plan: report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}}
-	up, err := g.IsAncestor(onto, dest)
-	if err != nil {
-		return nil, err
-	}
-	if up {
-		r.Outcome = report.UpToDate
-		r.Reason = "onto is already part of the destination branch"
-	}
 	return r, nil
+}
+
+// upToDate decides, for plan and sync only, that there is nothing to do
+// because dest already contains onto. A historical replay or audit always
+// does its work and gets its verdict from Decide. force asks for a replay
+// anyway.
+func upToDate(g git.Repo, r *report.Report, force bool) (bool, error) {
+	up, err := g.IsAncestor(r.Inputs.Onto, r.Inputs.DestTip)
+	if err != nil || !up {
+		return false, err
+	}
+	if force {
+		r.Plan.Explain = append(r.Plan.Explain, "The destination already contains onto; --force-rebase replays the carries anyway.")
+		return false, nil
+	}
+	r.Outcome = report.UpToDate
+	r.Reason = "the destination already contains onto"
+	if r.Command == "sync" {
+		r.NextActions = []report.Action{{Command: "rebasebot sync --force-rebase --onto " + quote(r.Inputs.Onto) + " --no-publish",
+			Description: "replay the carries onto it anyway"}}
+	}
+	return true, nil
 }
 
 func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {

@@ -56,9 +56,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	var onto, syncRev, landed, stateDir *string
-	var noPublish, exitCode, explain *bool
+	var noPublish, exitCode, explain, force *bool
 	examples := map[string]string{
-		"sync":   "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json",
+		"sync":   "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
 		"plan":   "  rebasebot plan --onto upstream/main --explain",
 		"replay": "  rebasebot replay --onto upstream/main\n  rebasebot replay --sync <synthetic-merge> --json",
 		"audit":  "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
@@ -80,6 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		onto = fs.String("onto", "", "upstream commit or ref to replay onto (required)")
 		noPublish = fs.Bool("no-publish", false, "keep the result local (required: this build cannot publish)")
 		exitCode = fs.Bool("exit-code", false, "exit 2 when a resolver is needed and 3 when verification fails")
+		force = fs.Bool("force-rebase", false, "replay even when the destination already contains --onto")
 	case "plan":
 		onto = fs.String("onto", "", "upstream commit or ref to plan onto (required)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
@@ -117,7 +118,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(stdout, stderr, cmd, *asJSON, errors.New("this build cannot publish; rerun with --no-publish to keep the result local"))
 		}
 		codes = *exitCode
-		r, err = engine.Sync(dir, *onto, "sync")
+		r, err = engine.Sync(dir, *onto, "sync", *force)
 	case "plan":
 		r, err = engine.Plan(dir, *onto)
 	case "replay":
@@ -127,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case *syncRev != "":
 			r, err = engine.ReplaySync(dir, *syncRev, *landed)
 		default:
-			r, err = engine.Sync(dir, *onto, "replay")
+			r, err = engine.Sync(dir, *onto, "replay", false)
 		}
 	case "audit":
 		if *syncRev == "" {

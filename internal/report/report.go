@@ -162,6 +162,7 @@ type Inputs struct {
 	MergeOptions []string  `json:"merge_options"`
 	GitVersion   string    `json:"git_version"`
 	Policy       string    `json:"policy"`
+	ForceRebase  bool      `json:"force_rebase,omitempty"`
 }
 
 // Comparison summarizes replay --sync against what landed.
@@ -222,7 +223,12 @@ func Worst(checks []Check) Level {
 // only place that turns findings into a verdict, so no caller can report
 // ready while work is pending or a check is not clear.
 func (r *Report) Decide() {
-	if r.Outcome == Error || r.Outcome == UpToDate {
+	if r.Outcome == Error {
+		return
+	}
+	// Up to date means nothing was planned. Once a plan or a replay ran,
+	// only its findings decide.
+	if r.Outcome == UpToDate && r.Plan.Reproduction.Name == "" && len(r.Results) == 0 {
 		return
 	}
 	var pending []string
