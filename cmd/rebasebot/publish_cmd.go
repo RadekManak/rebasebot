@@ -23,6 +23,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
+	colorMode := fs.String("color", "auto", colorUsage)
 	forgeDir := fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
 	var to, base, shape, stateDir, onto *string
 	var dryRun *bool
@@ -54,6 +55,10 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		}
 		pos = append(pos, fs.Arg(0))
 		rest = fs.Args()[1:]
+	}
+	color, err := colorOn(*colorMode, *asJSON, stdout)
+	if err != nil {
+		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
 	want := 0
 	if cmd == "resume" {
@@ -90,6 +95,6 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	report.WriteTextWith(stdout, r, textOptions(dir, r))
+	report.WriteTextWith(stdout, r, textOptions(dir, r, color))
 	return 0
 }

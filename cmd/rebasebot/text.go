@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -9,8 +12,8 @@ import (
 
 // textOptions are the display-only facts the terminal report uses. They
 // never reach the report, so they cannot change a session or its JSON.
-func textOptions(dir string, r *report.Report) report.TextOptions {
-	o := report.TextOptions{Cwd: dir}
+func textOptions(dir string, r *report.Report, color bool) report.TextOptions {
+	o := report.TextOptions{Cwd: dir, Color: color}
 	if r == nil {
 		return o
 	}
@@ -23,6 +26,31 @@ func textOptions(dir string, r *report.Report) report.TextOptions {
 		o.Remote = publishRemote(gitOut(dir, "remote"))
 	}
 	return o
+}
+
+const colorUsage = "color the terminal report: auto (on a terminal unless NO_COLOR is set or TERM is dumb), always or never; --json never has color"
+
+// colorOn decides --color. Auto colors only a terminal, and never when
+// NO_COLOR is set or TERM is dumb. JSON never has color.
+func colorOn(mode string, asJSON bool, stdout io.Writer) (bool, error) {
+	switch mode {
+	case "never":
+		return false, nil
+	case "always":
+		return !asJSON, nil
+	case "auto":
+	default:
+		return false, fmt.Errorf("--color takes auto, always or never, not %q", mode)
+	}
+	if asJSON || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false, nil
+	}
+	f, ok := stdout.(*os.File)
+	if !ok {
+		return false, nil
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0, nil
 }
 
 // publishRemote picks origin, or the only remote, from git remote's

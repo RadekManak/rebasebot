@@ -129,6 +129,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
+	colorMode := fs.String("color", "auto", colorUsage)
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate *bool
 	var exclude, flagIDs listFlag
@@ -214,6 +215,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, fs.Arg(0))
 		rest = fs.Args()[1:]
 	}
+	color, err := colorOn(*colorMode, *asJSON, stdout)
+	if err != nil {
+		return fail(stdout, stderr, cmd, *asJSON, err)
+	}
 	takes := map[string]bool{"next": true, "edit": true, "show": true, "drop": true, "accept": true}
 	if len(pos) > 1 || len(pos) == 1 && !takes[cmd] {
 		fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
@@ -238,7 +243,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stdout, stderr, cmd, *asJSON, err)
 		}
-		return emit(stdout, stderr, cmd, *asJSON, res, func(w io.Writer) { report.WriteInit(w, res, textOptions(dir, nil)) })
+		return emit(stdout, stderr, cmd, *asJSON, res, func(w io.Writer) { report.WriteInit(w, res, textOptions(dir, nil, color)) })
 	}
 	if all != nil && *all {
 		if *stateDir != "" {
@@ -248,7 +253,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stdout, stderr, cmd, *asJSON, err)
 		}
-		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l, textOptions(dir, nil)) })
+		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l, textOptions(dir, nil, color)) })
 	}
 
 	var r *report.Report
@@ -338,7 +343,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if cmd == "report" {
 			r.Command = cmd
 		}
-		o := textOptions(dir, r)
+		o := textOptions(dir, r, color)
 		o.Explain = explain != nil && *explain
 		report.WriteTextWith(stdout, r, o)
 	}
