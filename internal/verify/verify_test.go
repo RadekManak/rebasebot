@@ -210,3 +210,17 @@ func TestPlacementFollowsUpstreamShifts(t *testing.T) {
 		t.Errorf("wrong place: flags %v, want moved-edit", got)
 	}
 }
+
+// Marker lengths are read from each line. A size near the integer limit
+// matches nothing new, costs nothing, and leaves the default markers found.
+func TestMarkerLinesWithHugeSize(t *testing.T) {
+	huge := int(^uint(0) >> 1)
+	ls := []string{"hi", "<<<", "===", "<<<<<<< ours", "x", "=======", "y", ">>>>>>> theirs", "<<<<<<<<"}
+	allocs := testing.AllocsPerRun(10, func() { markerLines(ls, huge) })
+	if n, first := markerLines(ls, huge); n != 3 || first != 4 || allocs != 0 {
+		t.Fatalf("got %d markers, first %d, %v allocations; want 3, 4, 0", n, first, allocs)
+	}
+	if n, _ := markerLines([]string{"<<< a", "===", ">>>"}, 3); n != 3 {
+		t.Fatalf("size 3 block: %d markers, want 3", n)
+	}
+}

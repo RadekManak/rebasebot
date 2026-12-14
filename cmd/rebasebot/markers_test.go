@@ -104,6 +104,21 @@ func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
 	}
 }
 
+// A repository can set any conflict-marker-size. A size of two billion on
+// a short normal file is checked without building a marker that long, and
+// the default size 7 markers are still found.
+func TestHugeMarkerSizeIsCheap(t *testing.T) {
+	const attrs = "f conflict-marker-size=2000000000\n"
+	r := sizedMarkerFork(t, attrs, lines("hello", "==="))
+	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("exit %d outcome %s (%s), want ready", code, rep.Outcome, rep.Reason)
+	}
+	r = sizedMarkerFork(t, attrs, sized(7))
+	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 3 || rep.Outcome != report.VerificationFailed {
+		t.Fatalf("size 7 markers: exit %d outcome %s (%s), want verification-failed", code, rep.Outcome, rep.Reason)
+	}
+}
+
 // Marker sizes come from the destination commit's attributes. An
 // uncommitted .gitattributes in the working tree changes nothing.
 func TestMarkerSizeIgnoresWorkingTreeAttributes(t *testing.T) {

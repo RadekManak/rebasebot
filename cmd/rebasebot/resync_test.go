@@ -77,6 +77,9 @@ func TestForceRebaseReplaysAReachableUpstream(t *testing.T) {
 	if code != 0 || rep.Outcome != report.Ready || rep.Head == "" || !rep.Inputs.ForceRebase {
 		t.Fatalf("exit %d outcome %s (%s) head %q force %v", code, rep.Outcome, rep.Reason, rep.Head, rep.Inputs.ForceRebase)
 	}
+	if !slices.ContainsFunc(rep.Plan.Explain, func(s string) bool { return strings.Contains(s, "--force-rebase replays") }) {
+		t.Fatalf("plan explain %q does not mention --force-rebase", rep.Plan.Explain)
+	}
 	if got := f.git("show", rep.Head+":fork.txt"); got != "v1" {
 		t.Fatalf("replayed fork.txt %q", got)
 	}

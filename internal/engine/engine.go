@@ -253,7 +253,6 @@ func upToDate(g git.Repo, r *report.Report, force bool) (bool, error) {
 		return false, err
 	}
 	if force {
-		r.Plan.Explain = append(r.Plan.Explain, "The destination already contains onto; --force-rebase replays the carries anyway.")
 		return false, nil
 	}
 	r.Outcome = report.UpToDate
@@ -300,6 +299,13 @@ func buildPlan(g git.Repo, r *report.Report) error {
 		return err
 	}
 	r.Plan = p
+	if r.Inputs.ForceRebase {
+		if up, err := g.IsAncestor(r.Inputs.Onto, r.Inputs.DestTip); err != nil {
+			return err
+		} else if up {
+			r.Plan.Explain = append(r.Plan.Explain, "The destination already contains onto; --force-rebase replays the carries anyway.")
+		}
+	}
 	oldTree, err := g.Tree(p.SourceOld)
 	if err != nil {
 		return err

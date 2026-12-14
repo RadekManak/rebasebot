@@ -568,8 +568,6 @@ func addedLines(b []string, hs []hunk) bag {
 	return m
 }
 
-func hasMarker(s, m string) bool { return s == m || strings.HasPrefix(s, m+" ") }
-
 // markerSizes looks up conflict-marker-size for every path not yet known,
 // in one git check-attr run. Attributes come from the pinned source
 // commit, never the working tree. An unset or invalid size is Git's 7.
@@ -598,39 +596,40 @@ func (v *Verifier) markerSizes(paths []string) error {
 }
 
 // markerLines counts conflict marker lines and returns the first one's
-// line number. Markers are Git's default 7 characters long or the path's
-// configured size. A separator line counts only between an opening and
-// a closing marker, so a Markdown heading underline is not a marker.
+// line number. A marker is a run of <, >, | or = exactly Git's default 7
+// or the path's configured size long, then a space or the end of the
+// line, and = takes the end only. Run lengths are read from the line, so
+// a large configured size allocates nothing. A separator line counts
+// only between an opening and a closing marker, so a Markdown heading
+// underline is not a marker.
 func markerLines(ls []string, size int) (int, int) {
-	sizes := []int{7}
-	if size != 7 {
-		sizes = append(sizes, size)
-	}
-	type marks struct{ open, close, base, sep string }
-	ms := make([]marks, len(sizes))
-	for i, z := range sizes {
-		ms[i] = marks{strings.Repeat("<", z), strings.Repeat(">", z), strings.Repeat("|", z), strings.Repeat("=", z)}
-	}
 	n, first, open := 0, 0, false
 	for i, s := range ls {
-		if s == "" || !strings.ContainsRune("<>|=", rune(s[0])) {
+		if s == "" {
 			continue
 		}
-		hit := false
-		for _, m := range ms {
-			switch {
-			case hasMarker(s, m.open):
-				hit, open = true, true
-			case hasMarker(s, m.close):
-				hit, open = true, false
-			case hasMarker(s, m.base):
-				hit = true
-			case s == m.sep:
-				hit = open
-			}
-			if hit {
-				break
-			}
+		c := s[0]
+		if c != '<' && c != '>' && c != '|' && c != '=' {
+			continue
+		}
+		k := 1
+		for k < len(s) && s[k] == c {
+			k++
+		}
+		if k != 7 && k != size {
+			continue
+		}
+		if k < len(s) && (c == '=' || s[k] != ' ') {
+			continue
+		}
+		hit := true
+		switch c {
+		case '<':
+			open = true
+		case '>':
+			open = false
+		case '=':
+			hit = open
 		}
 		if hit {
 			n++
