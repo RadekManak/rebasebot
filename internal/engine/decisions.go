@@ -167,6 +167,15 @@ func classifiedDrop(r *report.Report, i int) bool {
 	return c.Tag == policy.TagDrop && activeDrop(r, c.SHA) == nil
 }
 
+// classifyOmitted explains a carry classify omitted and the one way to
+// keep it. The policy comes from the destination's tip, so neither drop
+// --undo nor another decision changes it.
+func classifyOmitted(r *report.Report, i int) (string, report.Action) {
+	c := r.Plan.Carries[i]
+	return fmt.Sprintf("%s · %s is omitted from this sync by .rebasebot.yaml: %s, which tags it drop. To keep it, change classify in .rebasebot.yaml on the destination branch and sync again", short(c.SHA), c.Subject, c.Classified),
+		report.Action{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see how classify tagged each carry"}
+}
+
 func activeDrop(r *report.Report, sha string) *report.Decision {
 	for k := range r.Decisions {
 		d := &r.Decisions[k]

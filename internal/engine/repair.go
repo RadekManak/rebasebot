@@ -735,6 +735,10 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		return -1, nil
 	}
 	res := r.Results[i]
+	if classifiedDrop(r, i) {
+		msg, a := classifyOmitted(r, i)
+		return -1, &AmbiguousError{Msg: msg + "; nothing changed", Choices: []report.Action{a}}
+	}
 	if res.Outcome == report.Dropped {
 		return -1, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
@@ -1281,6 +1285,15 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	}
 	res := r.Results[i]
 	sha := short(res.Carry.SHA)
+	if classifiedDrop(r, i) {
+		msg, a := classifyOmitted(r, i)
+		if undo {
+			return nil, &AmbiguousError{Msg: msg + "; drop --undo restores only drops recorded in this session, so nothing changed", Choices: []report.Action{a}}
+		}
+		r.Summary = append(r.Summary, msg+". Nothing changed.")
+		r.NextActions = []report.Action{a}
+		return r, nil
+	}
 	if undo {
 		d := activeDrop(r, res.Carry.SHA)
 		if d == nil {
@@ -1578,6 +1591,10 @@ func Show(dir, stateDir, carry string) (out *report.Report, err error) {
 	switch {
 	case r.Repair != nil && r.Repair.Carry == res.Carry.SHA:
 		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits in " + r.Repair.Worktree}}
+	case classifiedDrop(r, i):
+		msg, a := classifyOmitted(r, i)
+		r.Summary = append(r.Summary, msg+".")
+		r.NextActions = []report.Action{a}
 	case res.Outcome == report.Dropped:
 		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
 	case needsWork(res):

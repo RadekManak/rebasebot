@@ -271,3 +271,62 @@ func TestPolicyComesOnlyFromDest(t *testing.T) {
 		t.Fatalf("exit %d result %s rules %+v policy %+v", code, res.Outcome, res.Rules, rep.Inputs.Policy)
 	}
 }
+
+// A carry classify omitted is kept only by changing .rebasebot.yaml on
+// dest, so next, show and drop say that instead of offering drop --undo
+// or recording a second drop.
+func TestClassifyDroppedCarryPointsAtThePolicy(t *testing.T) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{".rebasebot.yaml": classifyPolicy, "a.txt": lines("a")})
+	r.git("branch", "upstream")
+	drop := r.commit("UPSTREAM: <drop>: regenerate bindata", map[string]string{"gen.txt": lines("generated")})
+	r.commit("UPSTREAM: <carry>: keep a fork file", map[string]string{"b.txt": lines("b")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"u.txt": lines("u")})
+	r.git("checkout", "-q", "main")
+	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || resultFor(t, rep, drop).Outcome != report.Dropped {
+		t.Fatalf("sync exit %d %s: %s", code, rep.Outcome, rep.Reason)
+	}
+	const why = "omitted from this sync by .rebasebot.yaml: classify entry 1 (line 2) matches subject /^UPSTREAM: <drop>:/, which tags it drop. To keep it, change classify in .rebasebot.yaml on the destination branch and sync again"
+	explain := "rebasebot plan --onto " + r.git("rev-parse", "upstream") + " --explain"
+	pointsAtPolicy := func(name, reason string, actions []report.Action) {
+		t.Helper()
+		if !strings.Contains(reason, why) || len(actions) != 1 || actions[0].Command != explain {
+			t.Errorf("%s: %q %+v", name, reason, actions)
+		}
+		for _, a := range actions {
+			if strings.Contains(a.Command, "drop") {
+				t.Errorf("%s offers %q", name, a.Command)
+			}
+		}
+	}
+
+	next, code := r.json("next", drop[:10])
+	if code != 1 {
+		t.Fatalf("next exit %d", code)
+	}
+	pointsAtPolicy("next", next.Reason, next.NextActions)
+
+	undo, code := r.json("drop", "--undo", drop[:10])
+	if code != 1 || !strings.Contains(undo.Reason, "drop --undo restores only drops recorded in this session, so nothing changed") {
+		t.Fatalf("drop --undo exit %d: %s", code, undo.Reason)
+	}
+	pointsAtPolicy("drop --undo", undo.Reason, undo.NextActions)
+
+	show, code := r.json("show", drop[:10])
+	if code != 0 {
+		t.Fatalf("show exit %d", code)
+	}
+	pointsAtPolicy("show", strings.Join(show.Summary, " "), show.NextActions)
+
+	for _, args := range [][]string{{"drop", drop[:10]}, {"drop", drop[:10], "--reason", "manual", "--dry-run"}, {"drop", drop[:10], "--reason", "manual"}} {
+		rep, code := r.json(args...)
+		if code != 0 || len(rep.Decisions) != 0 || !strings.Contains(strings.Join(rep.Summary, " "), why+". Nothing changed.") {
+			t.Fatalf("%v exit %d decisions %+v summary %q", args, code, rep.Decisions, rep.Summary)
+		}
+		pointsAtPolicy(strings.Join(args, " "), strings.Join(rep.Summary, " "), rep.NextActions)
+	}
+	if rep, _ := r.json("show", drop[:10]); len(rep.Decisions) != 0 || resultFor(t, rep, drop).Outcome != report.Dropped {
+		t.Fatalf("the session changed: %+v", rep.Decisions)
+	}
+}
