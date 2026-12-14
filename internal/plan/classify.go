@@ -16,7 +16,7 @@ func Classify(p *report.Plan, pol policy.Policy) error {
 	for i := range p.Carries {
 		c := &p.Carries[i]
 		if c.Kind == report.KindRecovered {
-			s, err := pol.RecoveredSubject(c.SHA)
+			s, err := pol.RecoveredSubject(c.SHA, p.SourceNew, p.DestTip)
 			if err != nil {
 				return fmt.Errorf("subjects.recovered for merge %s: %w", short(c.SHA), err)
 			}

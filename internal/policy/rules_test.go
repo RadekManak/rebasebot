@@ -63,10 +63,10 @@ func TestParseClassifyRulesAndSubjects(t *testing.T) {
 			t.Errorf("%s: got %+v %v, want %s", path, r, ok, want)
 		}
 	}
-	if s, err := p.RecoveredSubject("0123456789abcdef0123"); err != nil || s != "UPSTREAM: <carry>: changes made in merge 0123456789ab" {
+	if s, err := p.RecoveredSubject("0123456789abcdef0123", "b", "c"); err != nil || s != "UPSTREAM: <carry>: changes made in merge 0123456789ab" {
 		t.Fatalf("recovered %q %v", s, err)
 	}
-	if s, err := (Policy{}).RecoveredSubject("abc"); s != "" || err != nil {
+	if s, err := (Policy{}).RecoveredSubject("abc", "b", "c"); s != "" || err != nil {
 		t.Fatalf("no template: %q %v", s, err)
 	}
 }

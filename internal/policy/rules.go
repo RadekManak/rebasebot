@@ -116,13 +116,14 @@ type SubjectData struct {
 	Merge, Onto, Dest Ref
 }
 
-// RecoveredSubject renders subjects.recovered for a merge, or returns ""
-// when the policy sets none.
-func (p Policy) RecoveredSubject(merge string) (string, error) {
+// RecoveredSubject renders subjects.recovered for the changes made in
+// merge, on a plan onto onto from dest, or returns "" when the policy
+// sets none.
+func (p Policy) RecoveredSubject(merge, onto, dest string) (string, error) {
 	if p.Subjects == nil || p.Subjects.Recovered == "" {
 		return "", nil
 	}
-	return render(p.Subjects.Recovered, SubjectData{Merge: ref(merge)})
+	return render(p.Subjects.Recovered, SubjectData{Merge: ref(merge), Onto: ref(onto), Dest: ref(dest)})
 }
 
 func ref(sha string) Ref {
