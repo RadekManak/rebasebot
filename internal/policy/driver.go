@@ -126,11 +126,16 @@ func unquotedPlaceholders(command string, letters []byte) error {
 			}
 		}
 	}
+	evalSeen := false
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.CallExpr:
-			for _, a := range n.Args {
-				word(a)
+			if isEval(n.Args) {
+				evalSeen = true
+			} else {
+				for _, a := range n.Args {
+					word(a)
+				}
 			}
 			for _, as := range n.Assigns {
 				word(as.Value)
@@ -157,9 +162,45 @@ func unquotedPlaceholders(command string, letters []byte) error {
 		}
 	}
 	if got != want {
+		if evalSeen {
+			return errors.New("driver passes %O, %A, %B or %P to eval, or uses one inside quotes, a comment, a heredoc or an expansion; eval would evaluate the value again as shell code")
+		}
 		return errors.New("driver names %O, %A, %B or %P inside quotes, a comment, a heredoc or an expansion; write each as plain unquoted text, since rebasebot quotes the value itself")
 	}
 	return nil
+}
+
+// isEval reports whether a simple command invokes eval, directly or
+// through a wrapper such as builtin or command.
+func isEval(args []*syntax.Word) bool {
+	for i := 0; i < len(args); i++ {
+		w, ok := literal(args[i])
+		if !ok {
+			return false
+		}
+		if w == "eval" {
+			return true
+		}
+		wr, ok := wrappers[w]
+		if !ok {
+			return false
+		}
+		for i++; i < len(args); i++ {
+			opt, ok := literal(args[i])
+			if !ok || !strings.HasPrefix(opt, "-") && !(w == "env" && strings.Contains(opt, "=")) {
+				i--
+				break
+			}
+			if opt == "--" {
+				break
+			}
+			if slices.Contains(wr.opts, opt+"=") {
+				i++
+			}
+		}
+		i += wr.operands
+	}
+	return false
 }
 
 // DriverScripts returns the repository scripts a driver command runs

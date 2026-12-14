@@ -66,7 +66,10 @@ func TestParseDriverFailsClosed(t *testing.T) {
 		{rule("$MERGE %O %A %B"), "cannot tell which local scripts the driver runs"},
 		{rule("PATH=. merge %O %A %B"), "setting PATH can redirect"},
 		{rule("cd hack && ./m %O %A %B"), "it changes directory"},
-		{rule("eval $M %A"), "eval runs $M"},
+		{rule("eval ./m %A %P"), "to eval"},
+		{rule("builtin eval ./m %A %P"), "to eval"},
+		{rule("command -- eval ./m %A %P"), "to eval"},
+		{rule("eval $M && ./m %A"), "eval runs $M"},
 	} {
 		_, err := Parse([]byte(c.in))
 		var pe *Error

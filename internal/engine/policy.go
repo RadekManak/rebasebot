@@ -282,7 +282,12 @@ func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
 			}
 			seen[path] = true
 			got, err := policy.Resolve(g, r.FinalTree, path)
-			if err != nil || !slices.Equal(got, want.Chain) {
+			switch {
+			case err != nil:
+				checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Flag, Path: path,
+					Evidence: fmt.Sprintf("cannot resolve %s in the candidate (%v), which the merge driver on %s line %d runs; this sync ran the destination's version, and the change takes effect only after it lands",
+						path, err, policy.File, rule.Line)})
+			case !slices.Equal(got, want.Chain):
 				checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Flag, Path: path,
 					Evidence: fmt.Sprintf("the candidate %s %s, which the merge driver on %s line %d runs; this sync ran the destination's version, and the change takes effect only after it lands",
 						changeChain(want.Chain, got), path, policy.File, rule.Line)})
