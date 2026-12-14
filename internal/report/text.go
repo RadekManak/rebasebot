@@ -181,9 +181,18 @@ func writeFindings(w io.Writer, r *Report) {
 		writeChecks(w, res.Checks)
 	}
 	if Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail {
-		fmt.Fprintf(w, "Final tree %s\n", short(r.FinalTree))
+		fmt.Fprintln(w, finalHeader(r))
 		writeChecks(w, r.FinalChecks)
 	}
+}
+
+// finalHeader heads the final checks with the tree they checked, when
+// there is one.
+func finalHeader(r *Report) string {
+	if r.FinalTree == "" {
+		return "Final checks"
+	}
+	return "Final tree " + short(r.FinalTree)
 }
 
 func writeChecks(w io.Writer, cs []Check) {
@@ -360,7 +369,7 @@ func writeRepair(w io.Writer, r *Report) {
 				p("%s", repositoryLine(r))
 			}
 			if Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail {
-				p("Final tree %s", short(r.FinalTree))
+				p("%s", finalHeader(r))
 				writeChecks(w, r.FinalChecks)
 			}
 		}

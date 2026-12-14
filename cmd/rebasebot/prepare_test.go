@@ -304,6 +304,36 @@ func TestRefreshAloneOnAnUpToDateDestination(t *testing.T) {
 	assertEmptyDir(t, tmp)
 }
 
+// upToDateFork has the policy in its base and one carry, with upstream at
+// the base, so the destination already contains onto.
+func upToDateFork(t *testing.T, policy string) *repo {
+	t.Helper()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"deps.txt": lines("v1"), ".rebasebot.yaml": policy})
+	r.git("branch", "upstream")
+	r.commit("carry: fork", map[string]string{"fork.txt": lines("fork")})
+	return r
+}
+
+func refreshPolicy(run string) string {
+	return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
+}
+
+// A refresh that fails on an up-to-date destination has no prepared tree;
+// the text heads its findings without one.
+func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {
+	isolate(t)
+	r := upToDateFork(t, refreshPolicy("echo broken >&2; exit 1"))
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if ps := prepChecks(rep); code == 0 || rep.Outcome != report.VerificationFailed || rep.Session != nil || len(ps) != 1 || ps[0].Kind != "failed" {
+		t.Fatalf("exit %d outcome %s session %+v checks %+v", code, rep.Outcome, rep.Session, rep.FinalChecks)
+	}
+	text := r.cli("sync", "--onto", "upstream", "--no-publish")
+	if !strings.Contains(text.stdout, "\nFinal checks\n") || strings.Contains(text.stdout, "Final tree") || !strings.Contains(text.stdout, "broken") {
+		t.Fatalf("text:\n%s", text.stdout)
+	}
+}
+
 // Scripts named by regenerate and refresh are pinned to the destination,
 // like verify's: a candidate that changes one, from upstream or from an
 // earlier preparation command, is blocked before it runs.
