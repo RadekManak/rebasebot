@@ -8,8 +8,8 @@ The [design](design/design.md) describes the target. The [work log](work-log.tsv
 - Check that the history runner refuses a work directory nested in a source checkout. Reject duplicate results and require evidence of an upstream loss for each known loss.
 - Check marker lengths without allocating memory in proportion to the configured size. Test renames, mode-only conflicts, symlinks, and submodules.
 - Keep saved decisions and their session ref consistent across concurrent updates and interruptions.
-- Expand the real-history checks beyond the AWS TLS case and the initial t3code samples. Check carry order, replay trees, unresolved paths, and the final result against Git.
-- Audit the landed versions of the [16 known losses](design/research/corpus-replay.md#judged-flags), including the AWS TLS helper. List unmatched carries separately.
+- Rerun the 36 pinned cases with the stricter runner. Match the original commit, landed commit, path, and deleted text for all [16 known losses](design/research/corpus-replay.md#judged-flags). Row 27 currently matches an older copy of the carry. Keep unpaired commits separate.
+- Extend `audit` to trace unresolved losses through later syncs to the branch tip. Verify that the missing TLS helper still appears on the AWS report for `main`.
 - Interrupt a repair, resume it, drop a carry, and undo the drop. Check that changing the parent tree invalidates the saved resolution.
 - Verify that a failing repository test blocks a clean pick.
 - Check repository policy, preparation commits, advisory findings, and merge strategy against the [invariants](design/design.md#invariants-come-before-code). Separate regenerated vendor output from changes that require a decision in the AWS audit.
