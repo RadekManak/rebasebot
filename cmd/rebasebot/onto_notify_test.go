@@ -102,14 +102,27 @@ func TestOntoLatestBranch(t *testing.T) {
 }
 
 // A literal onto: is looked up on the upstream remote first, so main
-// means upstream's main rather than the destination's.
+// means upstream's main rather than the destination's, and never silently
+// falls back to the local destination branch when upstream is missing or
+// ambiguous.
 func TestOntoLiteralRef(t *testing.T) {
 	r, up := ontoFork(t, "upstream: ../up.git\nonto: main\n")
+	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "no remote has the URL of upstream:") {
+		t.Fatalf("missing upstream remote for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
+	}
 	r.git("remote", "add", "up", filepath.Join(r.dir, "..", "up.git"))
+	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "matches no branch on remote up") {
+		t.Fatalf("unfetched upstream remote for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
+	}
 	r.git("update-ref", "refs/remotes/up/main", up)
 	rep, code := r.json("plan")
 	if code != 0 || rep.Inputs.Onto != up || rep.Inputs.OntoArg != "refs/remotes/up/main" {
 		t.Fatalf("plan: exit %d (%s) onto %s arg %q", code, rep.Reason, rep.Inputs.Onto, rep.Inputs.OntoArg)
+	}
+	r.git("remote", "add", "up2", filepath.Join(r.dir, "..", "up.git"))
+	r.git("update-ref", "refs/remotes/up2/main", up)
+	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "matches branches on 2 remotes") {
+		t.Fatalf("ambiguous upstream remotes for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
 	}
 }
 

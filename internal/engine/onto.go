@@ -43,7 +43,7 @@ func ontoFor(g git.Repo, cli, cmdLine string) (string, error) {
 	case policy.LatestBranch:
 		return latestBranch(g, pol, sel, cmdLine)
 	}
-	return literalOnto(g, pol, sel.Ref)
+	return literalOnto(g, pol, sel.Ref, cmdLine)
 }
 
 // latestTag selects the highest local tag the glob matches.
@@ -119,27 +119,78 @@ func latestBranch(g git.Repo, pol policy.Policy, sel policy.Onto, cmdLine string
 }
 
 // literalOnto resolves an onto: that names a ref or commit. When the
-// policy's upstream: names a remote, the ref is looked up on that remote
-// first, so onto: main means upstream's main and not the destination's.
-func literalOnto(g git.Repo, pol policy.Policy, ref string) (string, error) {
-	remotes, err := upstreamRemotes(g, pol.Upstream)
-	if err != nil {
-		return "", err
-	}
-	if pol.Upstream != "" && len(remotes) == 1 {
-		tracking := "refs/remotes/" + remotes[0] + "/" + ref
-		if _, err := g.Commit(tracking); err == nil {
-			return tracking, nil
+// policy's upstream: is set, an unqualified branch name such as main is
+// resolved against the matching upstream remote(s) and never silently
+// falls back to a local branch of the same name.
+func literalOnto(g git.Repo, pol policy.Policy, ref, cmdLine string) (string, error) {
+	if strings.HasPrefix(ref, "refs/") {
+		if _, err := g.Commit(ref); err == nil {
+			return ref, nil
 		}
+		return "", fmt.Errorf("onto: %s in %s names no commit here; fetch upstream (git fetch <remote>) or pass --onto", ref, policy.File)
+	}
+	if pol.Upstream != "" {
+		remotes, err := upstreamRemotes(g, pol.Upstream)
+		if err != nil {
+			return "", err
+		}
+		var found []struct{ remote, full string }
+		for _, rm := range remotes {
+			tracking := "refs/remotes/" + rm + "/" + ref
+			if _, err := g.Commit(tracking); err == nil {
+				found = append(found, struct{ remote, full string }{rm, tracking})
+			}
+		}
+		switch len(found) {
+		case 1:
+			return found[0].full, nil
+		default:
+			if len(found) > 1 {
+				var as []report.Action
+				var on []string
+				for _, f := range found {
+					as = append(as, report.Action{Command: cmdLine + " --onto " + quote(f.full), Description: "replay onto " + f.remote + "'s " + ref})
+					on = append(on, f.remote)
+				}
+				return "", &AmbiguousError{
+					Msg:     fmt.Sprintf("onto: %s matches branches on %d remotes (%s) whose URL is %s; pass --onto to choose", ref, len(found), strings.Join(on, ", "), pol.Upstream),
+					Choices: as,
+				}
+			}
+		}
+		if _, err := g.Commit("refs/remotes/" + ref); err == nil {
+			return "refs/remotes/" + ref, nil
+		}
+		if _, err := g.Commit("refs/tags/" + ref); err == nil {
+			return "refs/tags/" + ref, nil
+		}
+		if isHexCommit(ref) {
+			if _, err := g.Commit(ref); err == nil {
+				return ref, nil
+			}
+		}
+		if len(remotes) == 0 {
+			return "", noUpstreamRemote(g, pol.Upstream)
+		}
+		return "", fmt.Errorf("onto: %s in %s matches no branch on remote %s; fetch upstream (git fetch %s) or pass --onto", ref, policy.File, strings.Join(remotes, ", "), remotes[0])
 	}
 	if _, err := g.Commit(ref); err == nil {
 		return ref, nil
 	}
-	where := ""
-	if pol.Upstream != "" && len(remotes) == 1 {
-		where = " or refs/remotes/" + remotes[0] + "/" + ref
+	return "", fmt.Errorf("onto: %s in %s names no commit here; fetch upstream (git fetch <remote>) or pass --onto", ref, policy.File)
+}
+
+func isHexCommit(s string) bool {
+	if len(s) < 7 || len(s) > 40 {
+		return false
 	}
-	return "", fmt.Errorf("onto: %s in %s names no commit here%s; fetch upstream (git fetch <remote>) or pass --onto", ref, policy.File, where)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // upstreamRemotes lists the remotes that are upstream: those whose
