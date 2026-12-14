@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -188,4 +189,106 @@ func TestUndoDryRunOnlyPreviews(t *testing.T) {
 	if f.savedRecord(dropped) != record || f.git("rev-parse", dropped.Session.Ref) != ref {
 		t.Fatal("the preview changed the session")
 	}
+}
+
+// jsonIn runs the CLI with --json from dir and decodes the report.
+func (r *repo) jsonIn(dir string, args ...string) (report.Report, int) {
+	r.t.Helper()
+	res := r.in(dir, append(args, "--json")...)
+	var rep report.Report
+	if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
+		r.t.Fatalf("rebasebot %v in %s: %v\n%s", args, dir, err, res.stdout)
+	}
+	return rep, res.code
+}
+
+// leaveAction is the command that removes a worktree left in place.
+func leaveAction(t *testing.T, rep report.Report, wt string) string {
+	t.Helper()
+	for _, a := range rep.NextActions {
+		if strings.HasPrefix(a.Command, "cd ") && strings.Contains(a.Command, "git worktree remove --force") && strings.Contains(a.Command, wt) {
+			return a.Command
+		}
+	}
+	t.Fatalf("no command to leave and remove %s: %+v", wt, rep.NextActions)
+	return ""
+}
+
+// A person who cds into the printed worktree can finish there. Commands
+// that end the repair leave the directory they run in alone, keep the
+// session usable and print the command that removes it afterwards.
+func TestRepairFromInsideTheWorktree(t *testing.T) {
+	open := func(t *testing.T) (*repairFork, string) {
+		f := newRepairFork(t)
+		f.json("sync", "--onto", "upstream", "--no-publish")
+		opened, _ := f.json("next")
+		return f, opened.Repair.Worktree
+	}
+	finish := func(t *testing.T, f *repairFork, rep report.Report, wt string) {
+		t.Helper()
+		if !exists(wt) {
+			t.Fatal("the command removed the directory it ran in")
+		}
+		if st := f.in(wt, "status"); st.code != 0 {
+			t.Fatalf("status inside the kept worktree exit %d", st.code)
+		}
+		if res := f.sh(leaveAction(t, rep, wt)); res.code != 0 || exists(wt) {
+			t.Fatalf("the printed clean-up exit %d:\n%s", res.code, res.stderr)
+		}
+		if res := f.cli("verify"); res.code != 0 && res.code != 2 {
+			t.Fatalf("verify after clean-up exit %d:\n%s%s", res.code, res.stdout, res.stderr)
+		}
+	}
+
+	t.Run("continue", func(t *testing.T) {
+		f, wt := open(t)
+		f.write(filepath.Join(wt, settings), settingsCorrect)
+		rep, code := f.jsonIn(wt, "continue")
+		if code != 0 || rep.Outcome != report.Ready || rep.Repair != nil {
+			t.Fatalf("continue inside exit %d outcome %s", code, rep.Outcome)
+		}
+		finish(t, f, rep, wt)
+	})
+
+	t.Run("accept", func(t *testing.T) {
+		f, wt := open(t)
+		f.write(filepath.Join(wt, settings), settingsCarry)
+		wrong, _ := f.jsonIn(wt, "continue")
+		args := []string{"accept"}
+		for _, c := range append(wrong.Results[0].Checks, wrong.FinalChecks...) {
+			if c.Open() {
+				args = append(args, "--flag", c.ID)
+			}
+		}
+		rep, code := f.jsonIn(wt, append(args, "--reason", "keep the short timeout")...)
+		if code != 0 || rep.Repair != nil {
+			t.Fatalf("accept inside exit %d outcome %s", code, rep.Outcome)
+		}
+		finish(t, f, rep, wt)
+	})
+
+	t.Run("drop from a subdirectory", func(t *testing.T) {
+		f, wt := open(t)
+		sub := filepath.Join(wt, "deeper")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rep, code := f.jsonIn(sub, "drop", "--reason", "Handle retries centrally")
+		if code != 0 || rep.Results[0].Outcome != report.Dropped || !exists(sub) {
+			t.Fatalf("drop inside exit %d first %s, subdirectory kept %v", code, rep.Results[0].Outcome, exists(sub))
+		}
+		finish(t, f, rep, wt)
+	})
+
+	t.Run("reset", func(t *testing.T) {
+		f, wt := open(t)
+		f.write(filepath.Join(wt, settings), lines("half done"))
+		res := f.in(wt, "next", "--reset")
+		if res.code != 1 || f.read(filepath.Join(wt, settings)) != lines("half done") {
+			t.Fatalf("reset inside exit %d, want a refusal that keeps the edit", res.code)
+		}
+		if res := f.sh("cd " + f.dir + " && rebasebot next --reset"); res.code != 0 {
+			t.Fatalf("the suggested reset from main exit %d:\n%s", res.code, res.stderr)
+		}
+	})
 }

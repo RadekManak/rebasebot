@@ -20,6 +20,38 @@ type session struct {
 	unlock func()
 	// recover holds the commands that restore what setAside backed up.
 	recover []report.Action
+	// here is the caller's directory. A worktree that contains it is
+	// never removed.
+	here string
+	// leave holds the commands that remove worktrees left in place.
+	leave []report.Action
+}
+
+// extra appends the recovery and clean-up commands collected while the
+// command ran.
+func (s *session) extra(r *report.Report) {
+	if r != nil {
+		r.NextActions = append(r.NextActions, s.recover...)
+		r.NextActions = append(r.NextActions, s.leave...)
+	}
+}
+
+// resolve makes a path absolute with symlinks resolved, so containment
+// checks compare like with like.
+func resolve(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		p = a
+	}
+	if e, err := filepath.EvalSymlinks(p); err == nil {
+		p = e
+	}
+	return p
+}
+
+// inside reports whether the caller runs in path or below it.
+func (s *session) inside(path string) bool {
+	p := resolve(path)
+	return s.here == p || strings.HasPrefix(s.here, p+string(filepath.Separator))
 }
 
 // open loads the session for cmd. write takes the repository's session
@@ -40,6 +72,12 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 		unlock()
 		return nil, err
 	}
+	here := resolve(dir)
+	// Git runs from the main worktree from here on, so removing a repair
+	// worktree the caller started in cannot strand the commands after it.
+	if main, err := mainWorktree(g); err == nil {
+		g.Dir = main
+	}
 	g.AttrSource = r.Inputs.DestTip
 	if write {
 		if err := checkSavedPolicy(g, r); err != nil {
@@ -49,7 +87,7 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 	}
 	r.Command = cmd
 	r.Summary, r.Focus = nil, nil
-	return &session{g: g, r: r, unlock: unlock}, nil
+	return &session{g: g, r: r, unlock: unlock, here: here}, nil
 }
 
 // replayed refuses a session whose plan stopped before any replay.
@@ -525,13 +563,24 @@ func (s *session) nestedError(rep *report.Repair, st wtState) error {
 }
 
 // remove unregisters and deletes this session's repair worktree. Callers
-// first make sure its contents are saved.
+// first make sure its contents are saved. A worktree the caller runs in
+// stays in place, with the command that removes it after leaving.
 func (s *session) remove(rep *report.Repair) error {
 	if !exists(rep.Worktree) {
 		return nil
 	}
 	if err := s.owned(rep); err != nil {
 		return err
+	}
+	if s.inside(rep.Worktree) {
+		main, err := mainWorktree(s.g)
+		if err != nil {
+			return err
+		}
+		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left %s in place because this command runs inside it. The session no longer needs it.", rep.Worktree))
+		s.leave = append(s.leave, report.Action{Command: "cd " + quote(main) + " && git worktree remove --force " + quote(rep.Worktree),
+			Description: "leave the finished repair worktree and remove it"})
+		return nil
 	}
 	_, err := s.g.Run(nil, []string{"worktree", "remove", "--force", rep.Worktree})
 	return err
@@ -635,6 +684,18 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, 
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
 	}
+	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA && exists(rep.Worktree) && s.inside(rep.Worktree) && (reset || rep.ParentTree != res.ParentTree) {
+		main, err := mainWorktree(s.g)
+		if err != nil {
+			return nil, err
+		}
+		again := "rebasebot next"
+		if reset {
+			again += " --reset"
+		}
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
+			Choices: []report.Action{{Command: "cd " + quote(main) + " && " + again, Description: "run it from the main worktree"}}}
+	}
 	reclaim := ""
 	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
 		if rep.Carry != res.Carry.SHA && !reset && exists(rep.Worktree) {
@@ -689,7 +750,7 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, 
 	}
 	out, err := s.focusRepair(i)
 	if err == nil {
-		out.NextActions = append(out.NextActions, s.recover...)
+		s.extra(out)
 	}
 	return out, err
 }
@@ -951,6 +1012,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (*report.Report, error)
 		r.Summary = append(r.Summary, "These commits no longer wait on it and replay cleanly: "+strings.Join(freed, ", ")+".")
 	}
 	s.progress()
+	s.extra(r)
 	return r, nil
 }
 
@@ -1049,7 +1111,11 @@ func (s *session) progress() {
 	}
 	switch r.Outcome {
 	case report.Ready:
-		r.Summary = append(r.Summary, fmt.Sprintf("All %d commits resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.", len(r.Results)))
+		all := fmt.Sprintf("All %d commits", len(r.Results))
+		if len(r.Results) == 1 {
+			all = "The commit is"
+		}
+		r.Summary = append(r.Summary, all+" resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.")
 	default:
 		r.Summary = append(r.Summary, fmt.Sprintf("Every commit is resolved, but the result is %s: %s.", r.Outcome, r.Reason))
 	}
@@ -1196,6 +1262,7 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (*report.Repor
 	r.Summary = append(r.Summary, fmt.Sprintf("Dropped %s · %s locally as decision %s. Replayed and verified the commits after it.", sha, res.Carry.Subject, id))
 	s.progress()
 	r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop --undo " + sha, Description: "undo the drop"})
+	s.extra(r)
 	return r, nil
 }
 
@@ -1339,6 +1406,7 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 	}
 	r.Summary = append(r.Summary, fmt.Sprintf("Accepted %s as %s: %s. The acceptance stays visible in the report.", plural(len(picked), "flag", "flags"), strings.Join(ids, ", "), reason))
 	s.progress()
+	s.extra(r)
 	return r, nil
 }
 
