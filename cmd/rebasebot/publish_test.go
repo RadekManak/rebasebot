@@ -27,7 +27,7 @@ type publishFork struct {
 func newPublishFork(t *testing.T) *publishFork {
 	f := &publishFork{repairFork: newRepairFork(t)}
 	f.remote = filepath.Join(t.TempDir(), "fork.git")
-	f.git("init", "-q", "--bare", f.remote)
+	f.git("init", "-q", "--bare", "-b", "main", f.remote)
 	f.remote, _ = filepath.EvalSymlinks(f.remote)
 	f.git("remote", "add", "origin", f.remote)
 	f.git("push", "-q", "origin", "main", "upstream")
@@ -441,5 +441,44 @@ func TestResumeOntoNewerUpstream(t *testing.T) {
 	}
 	if !strings.Contains(f.bare("show", "refs/heads/rebase-main:README"), "service") {
 		t.Fatal("the PR does not carry the newer upstream")
+	}
+}
+
+// Publication never overwrites a branch rebasebot did not publish, never
+// opens a PR into its own branch, and never overwrites commits pushed by
+// hand after a push, even from a session that never read the branch.
+func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
+	f := newPublishFork(t)
+	before := f.remoteState()
+	reason, _ := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/upstream", "--json"))
+	if !strings.Contains(reason, "rebasebot did not publish it") || f.remoteState() != before {
+		t.Fatalf("sync --to a foreign branch: %s", reason)
+	}
+	reason, actions := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/main", "--json"))
+	if !strings.Contains(reason, "merge main into itself") || !hasAction(actions, "rebasebot publish --to origin/rebase-main") || f.remoteState() != before {
+		t.Fatalf("sync --to the base branch: %s %v", reason, actions)
+	}
+
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	if rep, code := f.json("push", "--to", "origin/pushed"); code != 0 || rep.Publish.Action != "pushed" {
+		t.Fatalf("push: exit %d", code)
+	}
+	c := f.clone()
+	c.git("checkout", "-q", "-b", "hand", "origin/pushed")
+	hand := c.commit("Fix by hand", map[string]string{"hand": lines("fix")})
+	c.git("push", "-q", "origin", "hand:pushed")
+	pushed := f.remoteState()
+
+	b := f.clone()
+	if rep, code := b.json("sync", "--onto", "origin/upstream", "--no-publish"); rep.Session == nil {
+		t.Fatalf("sync in a fresh clone: exit %d (%s)", code, rep.Reason)
+	}
+	reason, _ = failure(t, b.cli("publish", "--to", "origin/pushed", "--json"))
+	if !strings.Contains(reason, "changed since this session last read it") || f.remoteState() != pushed {
+		t.Fatalf("publish over a hand push from a fresh session: %s", reason)
+	}
+	reason, _ = failure(t, f.cli("push", "--json"))
+	if !strings.Contains(reason, "changed since this session last read it") || f.bare("rev-parse", "refs/heads/pushed") != hand {
+		t.Fatalf("push over a hand push: %s", reason)
 	}
 }

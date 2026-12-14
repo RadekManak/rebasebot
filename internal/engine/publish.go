@@ -484,6 +484,13 @@ func unmappedError(us []report.Unmapped) error {
 		plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1]), Choices: as}
 }
 
+// foreignError refuses to overwrite a branch rebasebot never published.
+func foreignError(pub *report.Publication, observed string) error {
+	return &AmbiguousError{Msg: fmt.Sprintf("%s/%s already exists at %s and rebasebot did not publish it (no %s); rebasebot never overwrites it; nothing pushed",
+		pub.Remote, pub.Branch, short(observed), recordRef(pub.Branch)),
+		Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/<another-branch>"), Description: "publish to a branch of its own"}}}
+}
+
 // staleError says the remote branch moved and how to pick it up.
 func staleError(pub *report.Publication, observed, expected string) error {
 	what := "the branch " + pub.Branch
@@ -529,6 +536,10 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return err
 	}
 	pub.Repo = repo
+	if !o.PushOnly && pub.Branch == pub.Base {
+		return &AmbiguousError{Msg: fmt.Sprintf("the PR would merge %s into itself; publish to a branch of its own; nothing pushed", pub.Branch),
+			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
+	}
 	id := r.Session.ID
 	refs, err := lsRemote(g, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*")
 	if err != nil {
@@ -559,6 +570,10 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if stage1 && look.Open != nil && (rec == nil || rec.HasResolverWork || observed != rec.PublishedHead) {
 		return leaveAlone(r, pub, look.Open, rec)
 	}
+	if look.Open != nil && rec == nil {
+		return &AmbiguousError{Msg: fmt.Sprintf("PR #%d (%s) from %s was not opened by rebasebot; rebasebot does not take it over; nothing pushed", look.Open.Number, look.Open.URL, pub.Branch),
+			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/<another-branch>"), Description: "publish to a branch of its own"}}}
+	}
 	if !o.PushOnly {
 		if closed, same := look.ClosedUnchanged(id); same {
 			res.Action = "up-to-date"
@@ -583,13 +598,13 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return err
 	}
 	prev := 0
-	var remoteContent, remoteSync string
+	var remoteContent, remoteSync, remoteHead string
 	if observedRecord != "" {
 		old, err := readManifest(g, pub.Remote, recordRef(pub.Branch), observedRecord)
 		if err != nil {
 			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
 		}
-		prev, remoteSync = old.Revision, old.SyncID
+		prev, remoteSync, remoteHead = old.Revision, old.SyncID, old.PublishedHead
 		remoteContent = contentOf(g, observedRecord)
 	}
 	unchanged := observed == head && observedRecord != "" && remoteSync == id && remoteContent == content
@@ -600,13 +615,21 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = prev, observedRecord, head, head, id, content
 	} else {
 		expected := pub.ExpectedHead
-		switch {
-		case stage1 && rec != nil && observed == rec.PublishedHead:
+		if stage1 && rec != nil && observed == rec.PublishedHead {
 			// The PR record vouches for the head: nobody pushed since.
 			expected = observed
-		case expected == "" && rec != nil && observed != rec.PublishedHead:
-			return staleError(pub, observed, rec.PublishedHead)
-		case expected == "":
+		}
+		if expected == "" && observed != "" {
+			// This session never read the branch. It takes over only a
+			// head rebasebot published, and only if nobody pushed since.
+			switch {
+			case observedRecord == "":
+				return foreignError(pub, observed)
+			case observed != remoteHead:
+				return staleError(pub, observed, remoteHead)
+			case rec != nil && observed != rec.PublishedHead:
+				return staleError(pub, observed, rec.PublishedHead)
+			}
 			expected = observed
 		}
 		if observed != expected {
