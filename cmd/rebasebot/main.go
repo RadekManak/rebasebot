@@ -36,6 +36,8 @@ Repair it, one carry at a time
             (--edit or --mergetool opens it directly; --fold-in <commit> applies a reviewer's fix)
   drop      preview, omit or restore (--undo) a carry in this sync only
   accept    record a reason for accepting specific flags
+  arrange   reorder, squash, fixup and reword the commits the session writes
+            (opens a todo in your editor; --file applies one; --reset undoes it)
   publish   push the session with a lease and update its PR and rebasebot check
   resume    rebuild the session of a published PR in any checkout (--onto <new>)
 
@@ -64,8 +66,8 @@ Exit codes
   2  a carry needs a resolver
   3  a check needs review
   sync returns 2 and 3 only with --exit-code. status, show, next, edit
-  and previews exit 0 once they show a session. continue, drop and
-  accept return the session's outcome code. replay --stop-at returns 2
+  and previews exit 0 once they show a session. continue, drop, accept
+  and arrange return the session's outcome code. replay --stop-at returns 2
   while the replay is stopped at a carry. publish, push and resume exit
   0 once they did their work; a stale lease exits 1.
 
@@ -80,6 +82,7 @@ Examples
   rebasebot next --mergetool
   rebasebot continue
   rebasebot drop --reason "Upstream now handles this case"
+  rebasebot arrange
   rebasebot publish --dry-run
   rebasebot edit <carry> --fold-in <commit> --dry-run
   rebasebot plan --onto upstream/main --explain
@@ -103,6 +106,7 @@ var examples = map[string]string{
 	"show":     "  rebasebot show\n  rebasebot show <carry> --json",
 	"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
 	"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
+	"arrange":  "  rebasebot arrange\n  rebasebot arrange --print > todo\n  rebasebot arrange --file todo --dry-run\n  rebasebot arrange --file todo\n  rebasebot arrange --file - < todo\n  rebasebot arrange --reset --dry-run\n  rebasebot arrange --reset",
 	"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
 	"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	"publish":  "  rebasebot publish --dry-run\n  rebasebot publish\n  rebasebot publish --to origin/rebase-main --json",
@@ -111,7 +115,7 @@ var examples = map[string]string{
 }
 
 // commands lists every command in the order help --all shows them.
-var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push"}
+var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "arrange", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push"}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -133,8 +137,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
 	colorMode := fs.String("color", "auto", colorUsage)
-	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool *string
-	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool *bool
+	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file *string
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo *bool
 	var exclude, flagIDs listFlag
 	ex, ok := examples[cmd]
 	if !ok {
@@ -205,6 +209,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.Var(&flagIDs, "flag", "accept the flag with this ID (repeat for related flags)")
 		reason = fs.String("reason", "", "why the flagged change is right; without it, accept only previews")
 		dryRun = fs.Bool("dry-run", false, "preview only, even with --reason")
+	case "arrange":
+		file = fs.String("file", "", "apply this todo instead of opening one in your editor (- reads stdin)")
+		printTodo = fs.Bool("print", false, "print the arrangement in effect, or plan order, as a todo; change nothing")
+		reset = fs.Bool("reset", false, "undo the active arrangement and write the carries in plan order")
+		dryRun = fs.Bool("dry-run", false, "replay and verify the todo or --reset, and change nothing")
 	}
 	// Flags may follow a carry argument, as in drop <carry> --reason x.
 	var pos []string
@@ -279,6 +288,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var r *report.Report
 	codes := true
 	switch cmd {
+	case "arrange":
+		f := arrangeFlags{stateDir: *stateDir, file: *file, print: *printTodo, reset: *reset, dry: *dryRun}
+		if err := arrangeFlagsErr(f, *asJSON); err != nil {
+			return fail(stdout, stderr, cmd, *asJSON, err)
+		}
+		codes = !*dryRun
+		if r, err = arrange(dir, f, stdout, stderr); err == nil && r == nil {
+			return 0
+		}
 	case "sync":
 		o := engine.SyncOptions{Force: *force, Exclude: exclude, Reason: *reason}
 		switch {
