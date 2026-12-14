@@ -112,7 +112,7 @@ func writeFindings(w io.Writer, r *Report) {
 		for _, c := range res.Conflicts {
 			fmt.Fprintf(w, "  conflict in %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
 		}
-		if res.Evidence != "" && res.Outcome != Pending {
+		if res.Evidence != "" {
 			fmt.Fprintf(w, "  %s\n", res.Evidence)
 		}
 		writeChecks(w, res.Checks)

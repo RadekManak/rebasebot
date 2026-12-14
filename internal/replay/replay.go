@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -62,6 +64,18 @@ func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, err
 		switch {
 		case !res.Clean:
 			r.Outcome = report.Pending
+			tree, paths, err := keepFork(g, res.Tree, res.Conflicts)
+			if err != nil {
+				m.close()
+				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+			}
+			if tree != res.Tree {
+				r.GitTree = res.Tree
+				r.FinalTree = tree
+				res.Tree = tree
+				r.Evidence = fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
+					strings.Join(paths, ", "), short(r.GitTree))
+			}
 			for _, cf := range res.Conflicts {
 				unresolved[cf.Path] = appendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
 			}
@@ -80,6 +94,53 @@ func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, err
 		cur = res.Tree
 	}
 	return results, m.close()
+}
+
+// keepFork puts the carry's blob back at each binary conflict. Git keeps
+// upstream's blob there, which makes the pending commit look like the
+// carry's change was already dropped. Every stage stays in the conflict
+// record.
+func keepFork(g git.Repo, tree string, conflicts []report.Conflict) (string, []string, error) {
+	var info bytes.Buffer
+	var paths []string
+	for _, c := range conflicts {
+		if !slices.Contains(c.Types, "CONFLICT (binary)") {
+			continue
+		}
+		for _, st := range c.Stages {
+			if st.Stage == 3 {
+				fmt.Fprintf(&info, "%s %s\t%s\x00", st.Mode, st.OID, c.Path)
+				paths = append(paths, c.Path)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return tree, nil, nil
+	}
+	dir, err := os.MkdirTemp("", "rebasebot-index-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(dir)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, "index")}
+	if _, err := g.RunEnv(env, nil, []string{"read-tree", tree}); err != nil {
+		return "", nil, err
+	}
+	if _, err := g.RunEnv(env, info.Bytes(), []string{"update-index", "-z", "--index-info"}); err != nil {
+		return "", nil, err
+	}
+	out, err := g.RunEnv(env, nil, []string{"write-tree"})
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(string(out)), paths, nil
+}
+
+func short(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
 }
 
 func appendNew(xs []string, ys ...string) []string {

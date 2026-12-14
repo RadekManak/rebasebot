@@ -138,6 +138,7 @@ type Result struct {
 	ReplayedSHA string       `json:"replayed_sha,omitempty"`
 	ParentTree  string       `json:"parent_tree"`
 	FinalTree   string       `json:"final_tree"`
+	GitTree     string       `json:"git_tree,omitempty"`
 	Conflicts   []Conflict   `json:"conflicts"`
 	BlockedBy   []string     `json:"blocked_by"`
 	Checks      []Check      `json:"checks"`
