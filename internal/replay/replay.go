@@ -15,12 +15,23 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
+// Fix is a recorded decision for one carry on one parent tree. Drop
+// omits the carry. Tree replaces Git's result with a saved resolution.
+type Fix struct {
+	Drop     bool
+	Tree     string
+	Evidence string
+}
+
+// Fixer returns the decision for carry i replayed onto parent, if any.
+type Fixer func(i int, parent string) Fix
+
 // Run replays each carry's change onto start, a tree, in order. A
 // conflicted carry keeps Git's tree with markers and replay continues.
 // A later carry that touches a path some pending carry left unresolved
 // records that carry, directly or through another blocked carry, in
-// BlockedBy.
-func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, error) {
+// BlockedBy. fix, when not nil, drops carries or applies resolutions.
+func Run(g git.Repo, start string, carries []report.Carry, fix Fixer) ([]report.Result, error) {
 	m, err := startMerger(g)
 	if err != nil {
 		return nil, err
@@ -28,7 +39,16 @@ func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, err
 	results := make([]report.Result, 0, len(carries))
 	unresolved := map[string][]string{}
 	cur := start
-	for _, c := range carries {
+	for i, c := range carries {
+		var f Fix
+		if fix != nil {
+			f = fix(i, cur)
+		}
+		if f.Drop {
+			results = append(results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
+				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
+			continue
+		}
 		res, err := m.merge(c.BaseTree, cur, c.Tree)
 		if err != nil {
 			m.close()
@@ -62,6 +82,12 @@ func Run(g git.Repo, start string, carries []report.Carry) ([]report.Result, err
 			r.BlockedBy = []string{}
 		}
 		switch {
+		case f.Tree != "":
+			r.Outcome = report.Proposed
+			r.GitTree = res.Tree
+			r.FinalTree = f.Tree
+			r.Evidence = f.Evidence
+			res.Tree = f.Tree
 		case !res.Clean:
 			r.Outcome = report.Pending
 			tree, paths, err := keepFork(g, res.Tree, res.Conflicts)
@@ -211,8 +237,8 @@ type Chain struct {
 	Message   string
 }
 
-// Write writes the synthetic merge and a commit for each Clean or Pending
-// result through one fast-import stream, and points Chain.Ref at the
+// Write writes the synthetic merge and a commit for each Clean, Pending
+// or Proposed result through one fast-import stream, and points Chain.Ref at the
 // head. It fills ReplayedSHA and returns the synthetic merge and head.
 func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result) (string, string, error) {
 	var s bytes.Buffer
@@ -222,7 +248,7 @@ func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result
 	written := []int{}
 	mark := 1
 	for i, r := range results {
-		if r.Outcome != report.Clean && r.Outcome != report.Pending {
+		if r.Outcome != report.Clean && r.Outcome != report.Pending && r.Outcome != report.Proposed {
 			continue
 		}
 		author, msg, err := metadata(g, carries[i])

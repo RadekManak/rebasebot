@@ -90,18 +90,24 @@ func writeAtomic(path string, data []byte) error {
 	return err
 }
 
-// AmbiguousError lists the sessions a command could mean.
+// AmbiguousError refuses a command that could mean several things and
+// lists the exact choices.
 type AmbiguousError struct {
+	Msg     string
 	Choices []report.Action
 }
 
 func (e *AmbiguousError) Error() string {
+	if e.Msg != "" {
+		return e.Msg
+	}
 	return fmt.Sprintf("%d saved sessions match; choose one with --state-dir", len(e.Choices))
 }
 
 // Load reads a saved session for cmd. Without stateDir it takes the only
-// session, or the only one whose destination is HEAD, and otherwise
-// refuses with the exact choices.
+// session, the one whose open repair is the current worktree, or the only
+// one whose destination is HEAD, and otherwise refuses with the exact
+// choices.
 func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 	if stateDir != "" {
 		return read(stateDir)
@@ -119,6 +125,13 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first")
 	case 1:
 		return read(dirs[0])
+	}
+	if top, err := g.Out("rev-parse", "--show-toplevel"); err == nil {
+		for _, d := range dirs {
+			if r, err := read(d); err == nil && r.Repair != nil && samePath(r.Repair.Worktree, top) {
+				return r, nil
+			}
+		}
 	}
 	head, err := g.Commit("HEAD")
 	if err != nil {

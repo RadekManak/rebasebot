@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -18,26 +19,44 @@ import (
 const usage = `rebasebot keeps a fork equal to upstream plus its carries.
 This build works offline on a local repository. It never pushes.
 
-Commands
-  sync     replay the current branch's carries onto upstream and verify (--no-publish)
-  plan     show which commits replay and in which order (--explain for why)
-  replay   replay without stopping (--sync <merge> replays a past sync and compares)
-  audit    check the carries that landed after a past sync for lost upstream lines
-  verify   rerun every check against the saved local session
-  report   show the saved local session
+Run a sync
+  sync      replay the current branch's carries onto upstream and verify (--no-publish)
+
+Repair it, one carry at a time
+  status    show saved progress, local edits and the next safe command
+  next      open the next carry that needs work in a repair worktree
+  show      inspect a carry, its original diff, checks and decisions
+  continue  save the repair worktree as the resolution and recheck what follows
+  edit      open any carry, even a clean one, in a repair worktree
+  drop      preview, omit or restore (--undo) a carry in this sync only
+  accept    record a reason for accepting specific flags
+
+Inspect
+  plan      show which commits replay and in which order (--explain for why)
+  replay    replay without stopping (--sync <merge> replays a past sync and compares)
+  audit     check the carries that landed after a past sync for lost upstream lines
+  verify    rerun every check against the saved local session
+  report    show the saved local session
 
 Every command accepts --json for one versioned report object on stdout.
+Repair commands accept --state-dir when several sessions exist. Repair
+worktrees live under .rebasebot/wt/ in the main checkout, which stays
+unchanged. Everything stays local; this build never pushes.
 
 Exit codes
   0  ready or up to date
   1  the command could not run
   2  a carry needs a resolver
   3  a check needs review
-  sync returns 2 and 3 only with --exit-code. report exits 0 once it
-  shows a session.
+  sync returns 2 and 3 only with --exit-code. status, show, next, edit
+  and previews exit 0 once they show a session. continue, drop and
+  accept return the session's outcome code.
 
 Examples
   rebasebot sync --onto refs/remotes/upstream/main --no-publish
+  rebasebot next
+  rebasebot continue
+  rebasebot drop --reason "Upstream now handles this case"
   rebasebot plan --onto upstream/main --explain
   rebasebot audit --sync <synthetic-merge> --json
 `
@@ -55,15 +74,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
-	var onto, syncRev, landed, stateDir *string
-	var noPublish, exitCode, explain, force *bool
+	var onto, syncRev, landed, stateDir, reason, check *string
+	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun *bool
+	var exclude, flagIDs listFlag
 	examples := map[string]string{
-		"sync":   "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
-		"plan":   "  rebasebot plan --onto upstream/main --explain",
-		"replay": "  rebasebot replay --onto upstream/main\n  rebasebot replay --sync <synthetic-merge> --json",
-		"audit":  "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
-		"verify": "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
-		"report": "  rebasebot report\n  rebasebot report --json",
+		"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish",
+		"plan":     "  rebasebot plan --onto upstream/main --explain",
+		"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --sync <synthetic-merge> --json",
+		"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
+		"verify":   "  rebasebot verify\n  rebasebot verify --state-dir .git/rebasebot/<id> --json",
+		"report":   "  rebasebot report\n  rebasebot report --json",
+		"status":   "  rebasebot status\n  rebasebot status --json",
+		"next":     "  rebasebot next\n  rebasebot next <carry>\n  rebasebot next --reset",
+		"edit":     "  rebasebot edit <carry>",
+		"show":     "  rebasebot show\n  rebasebot show <carry> --json",
+		"continue": "  rebasebot continue\n  rebasebot continue --allow-unchanged",
+		"drop":     "  rebasebot drop\n  rebasebot drop <carry> --reason \"Upstream now handles this case\"\n  rebasebot drop --undo <carry>",
+		"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	}
 	ex, ok := examples[cmd]
 	if !ok {
@@ -81,6 +108,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		noPublish = fs.Bool("no-publish", false, "keep the result local (required: this build cannot publish)")
 		exitCode = fs.Bool("exit-code", false, "exit 2 when a resolver is needed and 3 when verification fails")
 		force = fs.Bool("force-rebase", false, "replay even when the destination already contains --onto")
+		fs.Var(&exclude, "exclude-commits", "omit these carries from this sync, by SHA or prefix (repeat or separate with commas; needs --reason)")
+		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "plan":
 		onto = fs.String("onto", "", "upstream commit or ref to plan onto (required)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
@@ -88,20 +117,57 @@ func run(args []string, stdout, stderr io.Writer) int {
 		onto = fs.String("onto", "", "upstream commit or ref to replay onto")
 		syncRev = fs.String("sync", "", "replay a past synthetic sync merge and compare with what landed")
 		landed = fs.String("landed", "", "with --sync: the head of the PR that landed the sync, when no branch shows it")
+		fs.Var(&exclude, "exclude-commits", "omit these carries from this replay, by SHA or prefix (repeat or separate with commas; needs --reason)")
+		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "audit":
 		syncRev = fs.String("sync", "", "the past synthetic sync merge to audit (required)")
 		landed = fs.String("landed", "", "the head of the PR that landed the sync, when no branch shows it")
-	case "verify", "report":
-		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, or the only one whose destination is HEAD)")
 	}
-	if err := fs.Parse(rest); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
+	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" {
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
+	}
+	switch cmd {
+	case "next", "edit":
+		reset = fs.Bool("reset", false, "save the open repair worktree to a backup ref, then reopen the carry from the session")
+	case "continue":
+		allowUnchanged = fs.Bool("allow-unchanged", false, "keep the files as next left them on purpose; markers, conflicts and intent are still checked")
+	case "drop":
+		reason = fs.String("reason", "", "why this carry leaves the sync; without it, drop only previews")
+		undo = fs.Bool("undo", false, "restore a dropped carry to its place")
+		dryRun = fs.Bool("dry-run", false, "preview only, even with --reason")
+	case "accept":
+		check = fs.String("check", "", "accept the one open flag of this check on the carry")
+		fs.Var(&flagIDs, "flag", "accept the flag with this ID (repeat for related flags)")
+		reason = fs.String("reason", "", "why the flagged change is right; without it, accept only previews")
+		dryRun = fs.Bool("dry-run", false, "preview only, even with --reason")
+	}
+	// Flags may follow a carry argument, as in drop <carry> --reason x.
+	var pos []string
+	for {
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 1
 		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		rest = fs.Args()[1:]
+	}
+	takes := map[string]bool{"next": true, "edit": true, "show": true, "drop": true, "accept": true}
+	if len(pos) > 1 || len(pos) == 1 && !takes[cmd] {
+		fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
+		fs.Usage()
 		return 1
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
+	carry := ""
+	if len(pos) == 1 {
+		carry = pos[0]
+	}
+	if cmd == "edit" && carry == "" {
+		fmt.Fprintln(stderr, "edit needs the carry to open, as in rebasebot edit <sha>")
 		fs.Usage()
 		return 1
 	}
@@ -118,7 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(stdout, stderr, cmd, *asJSON, errors.New("this build cannot publish; rerun with --no-publish to keep the result local"))
 		}
 		codes = *exitCode
-		r, err = engine.Sync(dir, *onto, "sync", *force)
+		r, err = engine.Sync(dir, *onto, "sync", engine.SyncOptions{Force: *force, Exclude: exclude, Reason: *reason})
 	case "plan":
 		r, err = engine.Plan(dir, *onto)
 	case "replay":
@@ -128,7 +194,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case *syncRev != "":
 			r, err = engine.ReplaySync(dir, *syncRev, *landed)
 		default:
-			r, err = engine.Sync(dir, *onto, "replay", false)
+			r, err = engine.Sync(dir, *onto, "replay", engine.SyncOptions{Exclude: exclude, Reason: *reason})
 		}
 	case "audit":
 		if *syncRev == "" {
@@ -141,6 +207,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "report":
 		codes = false
 		r, err = engine.LoadReport(dir, *stateDir)
+	case "status":
+		codes = false
+		r, err = engine.Status(dir, *stateDir)
+	case "show":
+		codes = false
+		r, err = engine.Show(dir, *stateDir, carry)
+	case "next", "edit":
+		codes = false
+		r, err = engine.Next(dir, *stateDir, carry, *reset, cmd)
+	case "continue":
+		r, err = engine.Continue(dir, *stateDir, *allowUnchanged)
+	case "drop":
+		codes = *undo || *reason != "" && !*dryRun
+		r, err = engine.Drop(dir, *stateDir, carry, *reason, *undo, *dryRun)
+	case "accept":
+		codes = *reason != "" && !*dryRun
+		r, err = engine.Accept(dir, *stateDir, carry, *check, flagIDs, *reason, *dryRun)
 	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
@@ -158,6 +241,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return r.Outcome.ExitCode()
+}
+
+// listFlag collects a repeatable flag whose values may also be comma or
+// space separated.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	for _, f := range strings.FieldsFunc(v, func(c rune) bool { return c == ',' || c == ' ' }) {
+		*l = append(*l, f)
+	}
+	return nil
 }
 
 // fail reports an operational error. With --json, stdout still carries one

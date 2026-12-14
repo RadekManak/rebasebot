@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,20 +44,38 @@ func Plan(dir, onto string) (*report.Report, error) {
 	return r, nil
 }
 
+// SyncOptions are the choices a sync takes beyond its inputs.
+type SyncOptions struct {
+	// Force replays even when dest already contains onto.
+	Force bool
+	// Exclude names carries to omit from this sync, by SHA or prefix,
+	// and Reason says why.
+	Exclude []string
+	Reason  string
+}
+
 // Sync replays HEAD's carries onto onto, verifies the result and saves a
-// local session. It never publishes. force replays even when dest already
-// contains onto.
-func Sync(dir, onto, command string, force bool) (*report.Report, error) {
+// local session. It never publishes. Repeating it with the same inputs
+// keeps the session's decisions and open repair.
+func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
+	if len(o.Exclude) > 0 && strings.TrimSpace(o.Reason) == "" {
+		return nil, fmt.Errorf("--exclude-commits needs --reason \"explain why\"")
+	}
 	g := git.Repo{Dir: dir}
+	unlock, err := lockSessions(g)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	r, err := start(&g, command, "HEAD", onto)
 	if err != nil {
 		return nil, err
 	}
-	r.Inputs.ForceRebase = force
-	if done, err := upToDate(g, r, force); err != nil || done {
+	r.Inputs.ForceRebase = o.Force
+	if done, err := upToDate(g, r, o.Force); err != nil || done {
 		return r, err
 	}
-	if err := run(g, r, ""); err != nil {
+	if err := run(g, r, "", o.Exclude, o.Reason); err != nil {
 		return nil, err
 	}
 	return r, save(g, r)
@@ -73,11 +93,16 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockSessions(g)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	r, err := start(&g, "replay", dest, onto)
 	if err != nil {
 		return nil, err
 	}
-	if err := run(g, r, m); err != nil {
+	if err := run(g, r, m, nil, ""); err != nil {
 		return nil, err
 	}
 	landed, err := landedCommits(g, m, tip)
@@ -342,7 +367,7 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 	if err != nil {
 		return ck, err
 	}
-	results, err := replay.Run(g, oldTree, p.Carries)
+	results, err := replay.Run(g, oldTree, p.Carries, nil)
 	if err != nil {
 		return ck, err
 	}
@@ -368,27 +393,69 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 	return ck, nil
 }
 
-// run plans, replays, writes and verifies. syncMerge is set for replay --sync.
-func run(g git.Repo, r *report.Report, syncMerge string) error {
+// run plans, replays, writes and verifies. syncMerge is set for replay
+// --sync. exclude names carries to drop before replay, for reason. A
+// saved session with the same inputs gives its decisions and open repair
+// to this run, so a retry keeps them.
+func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reason string) error {
 	if err := buildPlan(g, r); err != nil {
 		return err
 	}
+	excluded, err := resolveCarries(r.Plan.Carries, exclude)
+	if err != nil {
+		return err
+	}
+	for _, c := range excluded {
+		r.Inputs.ExcludeCommits = appendNew(r.Inputs.ExcludeCommits, c.SHA)
+	}
+	slices.Sort(r.Inputs.ExcludeCommits)
 	r.Session = sessionFor(r, syncMerge)
 	root, err := sessionsDir(g)
 	if err != nil {
 		return err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
+	var prev []report.Result
+	if old, err := read(r.Session.Dir); err == nil {
+		r.Decisions, r.Repair, prev = old.Decisions, old.Repair, old.Results
+	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
+		return fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To start this session again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
+	}
+	if len(excluded) > 0 {
+		who, err := actor(g)
+		if err != nil {
+			return err
+		}
+		for _, c := range excluded {
+			if activeDrop(r, c.SHA) != nil {
+				continue
+			}
+			diff, err := changeDiff(g, c)
+			if err != nil {
+				return err
+			}
+			r.Decisions = append(r.Decisions, report.Decision{ID: nextDecisionID(r), Kind: report.DecisionDrop, Carry: c.SHA, Subject: c.Subject,
+				Reason: reason, Actor: who, Diff: diff, Status: report.DecisionActive, Note: "excluded with --exclude-commits before replay"})
+		}
+	}
 	if r.Plan.Reproduction.Result == report.Fail {
 		r.Decide()
 		r.NextActions = []report.Action{{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "show how the carries were chosen and where the plan differs from the destination"}}
 		return nil
 	}
+	return replayAll(g, r, prev)
+}
+
+// replayAll replays the plan onto onto with r's decisions, writes the
+// chain to the session ref and verifies it. Checks of a result whose
+// carry, outcome, parent and tree match one in prev are reused.
+func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
 		return err
 	}
-	results, err := replay.Run(g, ontoTree, r.Plan.Carries)
+	fix, applied := fixer(r)
+	results, err := replay.Run(g, ontoTree, r.Plan.Carries, fix)
 	if err != nil {
 		return err
 	}
@@ -403,6 +470,7 @@ func run(g git.Repo, r *report.Report, syncMerge string) error {
 			results[i].Evidence = "upstream commit " + src + " has the same patch ID; " + results[i].Evidence
 		}
 	}
+	markResolutions(r, results, applied)
 	msg := fmt.Sprintf("Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
 	merge, head, err := replay.Write(g, replay.Chain{Ref: r.Session.Ref, Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: msg}, r.Plan.Carries, results)
 	if err != nil {
@@ -412,44 +480,77 @@ func run(g git.Repo, r *report.Report, syncMerge string) error {
 	if r.FinalTree, err = g.Tree(head); err != nil {
 		return err
 	}
-	if err := verifyAll(g, r); err != nil {
+	if err := verifyAll(g, r, prev); err != nil {
 		return err
 	}
+	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
 	return nil
 }
 
-// verifyAll reruns every check from the written commits.
-func verifyAll(g git.Repo, r *report.Report) error {
+// verifyAll reruns the checks from the written commits, reusing a check
+// list from prev only for an identical carry, outcome, parent and tree.
+// It then names each flag and applies recorded acceptances.
+func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	v, err := verify.Open(g)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
+	key := func(res report.Result) string {
+		return strings.Join([]string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}, " ")
+	}
+	cache := map[string][]report.Check{}
+	for _, res := range prev {
+		var keep []report.Check
+		for _, c := range res.Checks {
+			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" {
+				continue
+			}
+			c.ID, c.Accepted = "", nil
+			keep = append(keep, c)
+		}
+		cache[key(res)] = keep
+	}
 	for i := range r.Results {
 		res := &r.Results[i]
-		orig, err := v.Original(res.Carry.SHA)
-		if err != nil {
-			return err
+		if cs, ok := cache[key(*res)]; ok && res.Outcome != report.Dropped {
+			res.Checks = slices.Clone(cs)
+		} else {
+			res.Checks = []report.Check{}
+			switch {
+			case res.Outcome == report.Dropped:
+			case res.ReplayedSHA != "":
+				// Check the written commits, not the record's tree IDs.
+				parent, err := g.Tree(res.ReplayedSHA + "^")
+				if err != nil {
+					return err
+				}
+				tree, err := g.Tree(res.ReplayedSHA)
+				if err != nil {
+					return err
+				}
+				orig, err := v.Original(res.Carry.SHA)
+				if err != nil {
+					return err
+				}
+				if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
+					return err
+				}
+			case res.Outcome == report.Empty:
+				orig, err := v.Original(res.Carry.SHA)
+				if err != nil {
+					return err
+				}
+				if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
+					return err
+				}
+			}
 		}
-		switch {
-		case res.ReplayedSHA != "":
-			parent, err := g.Tree(res.ReplayedSHA + "^")
-			if err != nil {
-				return err
-			}
-			tree, err := g.Tree(res.ReplayedSHA)
-			if err != nil {
-				return err
-			}
-			if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
-				return err
-			}
-		case res.Outcome == report.Empty:
-			if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
-				return err
-			}
+		if res.Outcome == report.Dropped {
+			res.Checks = append(res.Checks, report.Check{Name: "decision", Result: report.Note, Evidence: res.Evidence})
+			continue
 		}
 		if r.Plan.Carries[i].Kind == report.KindRecovered {
 			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
@@ -460,9 +561,11 @@ func verifyAll(g git.Repo, r *report.Report) error {
 				Evidence: "this carry touches paths left unresolved by " + shorts(res.BlockedBy) + "; verify it again after they are resolved"})
 		}
 	}
-	var err2 error
-	r.FinalChecks, err2 = finalChecks(g, v, r)
-	return err2
+	if r.FinalChecks, err = finalChecks(g, v, r); err != nil {
+		return err
+	}
+	applyAcceptances(r)
+	return nil
 }
 
 func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Check, error) {
@@ -470,7 +573,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Che
 	if err != nil {
 		return nil, err
 	}
-	destTree, err := g.Tree(r.Plan.DestTip)
+	destTree, dropped, err := intendedDest(g, r)
 	if err != nil {
 		return nil, err
 	}
@@ -482,6 +585,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Che
 	if err != nil {
 		return nil, err
 	}
+	checks = append(checks, dropped...)
 	if r.Inputs.Policy != "none" {
 		checks = append(checks, report.Check{Name: "repository-policy", Result: report.Fail, Path: PolicyFile,
 			Evidence: PolicyFile + " exists at the destination tip, and this build cannot apply repository policy; none of its requirements ran"})
@@ -494,6 +598,11 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report) ([]report.Che
 // Verify reruns the checks for a saved session from its commits.
 func Verify(dir, stateDir string) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
+	unlock, err := lockSessions(g)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	r, err := Load(g, stateDir, "verify")
 	if err != nil {
 		return nil, err
@@ -518,7 +627,7 @@ func Verify(dir, stateDir string) (*report.Report, error) {
 		return nil, err
 	}
 	r.Outcome, r.Reason = "", ""
-	if err := verifyAll(g, r); err != nil {
+	if err := verifyAll(g, r, nil); err != nil {
 		return nil, err
 	}
 	r.Decide()

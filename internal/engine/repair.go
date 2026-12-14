@@ -1,0 +1,1297 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// session is a loaded session and the lock that guards changes to it.
+type session struct {
+	g      git.Repo
+	r      *report.Report
+	unlock func()
+}
+
+// open loads the session for cmd. write takes the repository's session
+// lock first, so concurrent commands apply one after another to the
+// latest record.
+func open(dir, stateDir, cmd string, write bool) (*session, error) {
+	g := git.Repo{Dir: dir}
+	unlock := func() {}
+	if write {
+		u, err := lockSessions(g)
+		if err != nil {
+			return nil, err
+		}
+		unlock = u
+	}
+	r, err := Load(g, stateDir, cmd)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	g.AttrSource = r.Inputs.DestTip
+	r.Command = cmd
+	r.Summary, r.Focus = nil, nil
+	return &session{g: g, r: r, unlock: unlock}, nil
+}
+
+// replayed refuses a session whose plan stopped before any replay.
+func (s *session) replayed() error {
+	if s.r.Head == "" {
+		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; run rebasebot plan --onto %s --explain", s.r.Session.ID, quote(s.r.Inputs.Onto))
+	}
+	return nil
+}
+
+// pick resolves a carry argument to its result index.
+func (s *session) pick(arg string) (int, error) {
+	c, err := findCarry(s.r.Plan.Carries, arg)
+	if err != nil {
+		return -1, err
+	}
+	return s.index(c.SHA), nil
+}
+
+func (s *session) index(sha string) int {
+	return slices.IndexFunc(s.r.Results, func(res report.Result) bool { return res.Carry.SHA == sha })
+}
+
+// target is the carry a command acts on: the argument, else the open
+// repair, else -1.
+func (s *session) target(arg string) (int, error) {
+	if arg != "" {
+		return s.pick(arg)
+	}
+	if s.r.Repair != nil {
+		if i := s.index(s.r.Repair.Carry); i >= 0 {
+			return i, nil
+		}
+	}
+	return -1, nil
+}
+
+// needsWork reports whether a carry needs its own repair: a pending
+// conflict, or an open finding other than waiting on another carry.
+func needsWork(res report.Result) bool {
+	if res.Outcome == report.Pending {
+		return true
+	}
+	for _, c := range res.Checks {
+		if c.Open() && c.Name != "dependencies-resolved" {
+			return true
+		}
+	}
+	return false
+}
+
+func firstWork(r *report.Report) int {
+	return slices.IndexFunc(r.Results, needsWork)
+}
+
+// parentCommit is the written commit carry i replays onto.
+func parentCommit(r *report.Report, i int) string {
+	for j := i - 1; j >= 0; j-- {
+		if r.Results[j].ReplayedSHA != "" {
+			return r.Results[j].ReplayedSHA
+		}
+	}
+	return r.SyncMerge
+}
+
+// mainWorktree is the repository's main working tree.
+func mainWorktree(g git.Repo) (string, error) {
+	out, err := g.Run(nil, []string{"worktree", "list", "--porcelain", "-z"})
+	if err != nil {
+		return "", err
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if p, ok := strings.CutPrefix(f, "worktree "); ok {
+			return p, nil
+		}
+	}
+	return "", errors.New("git worktree list shows no main worktree")
+}
+
+func registered(g git.Repo, path string) (bool, error) {
+	out, err := g.Run(nil, []string{"worktree", "list", "--porcelain", "-z"})
+	if err != nil {
+		return false, err
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if p, ok := strings.CutPrefix(f, "worktree "); ok && samePath(p, path) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ia, ea := os.Stat(a)
+	ib, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(ia, ib)
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// worktreePath is where carry sha of this session is repaired.
+func (s *session) worktreePath(sha string) (string, error) {
+	main, err := mainWorktree(s.g)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(main, ".rebasebot", "wt", s.r.Session.ID, short(sha)), nil
+}
+
+// exclude adds /.rebasebot/ to the repository's local exclude file
+// unless Git already ignores it, so repair worktrees never show in the
+// main checkout's status.
+func (s *session) exclude(main string) (bool, error) {
+	mg := git.Repo{Dir: main}
+	// check-ignore rejects the literal pathspecs every other command uses.
+	_, err := mg.RunEnv([]string{"GIT_LITERAL_PATHSPECS=0"}, nil, []string{"check-ignore", "-q", "--no-index", ".rebasebot/wt/x"}, 1)
+	if err == nil {
+		return false, nil
+	}
+	if git.ExitCode(err) != 1 {
+		return false, err
+	}
+	p, err := mg.Out("rev-parse", "--git-path", "info/exclude")
+	if err != nil {
+		return false, err
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(main, p)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return false, err
+	}
+	old, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return false, err
+	}
+	line := "/.rebasebot/\n"
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		line = "\n" + line
+	}
+	_, err = f.WriteString(line)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err == nil, err
+}
+
+// openWorktree registers a detached worktree at the carry's replayed
+// parent and fills it with the carry's current tree. For a pending carry
+// the conflicted paths keep Git's markers and get unmerged index entries,
+// as git merge would leave them.
+func (s *session) openWorktree(i int) (*report.Repair, error) {
+	r, res := s.r, s.r.Results[i]
+	path, err := s.worktreePath(res.Carry.SHA)
+	if err != nil {
+		return nil, err
+	}
+	main, err := mainWorktree(s.g)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := registered(s.g, path)
+	if err != nil {
+		return nil, err
+	}
+	if exists(path) {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path),
+			Choices: []report.Action{{Command: "git worktree remove " + quote(path), Description: "remove it if it holds nothing you need, then rerun rebasebot next"}}}
+	}
+	added, err := s.exclude(main)
+	if err != nil {
+		return nil, err
+	}
+	if added {
+		s.r.Summary = append(s.r.Summary, "Added /.rebasebot/ to the repository's info/exclude, so repair worktrees stay out of git status.")
+	}
+	start := parentCommit(r, i)
+	args := []string{"worktree", "add", "--detach", "--no-checkout"}
+	if reg {
+		args = append(args, "--force")
+	}
+	if _, err := s.g.Run(nil, append(args, path, start)); err != nil {
+		return nil, err
+	}
+	wg := git.Repo{Dir: path}
+	if _, err := wg.Run(nil, []string{"read-tree", "--reset", "-u", res.FinalTree}); err != nil {
+		return nil, err
+	}
+	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: start,
+		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
+	if res.Outcome != report.Pending {
+		return rep, nil
+	}
+	var info strings.Builder
+	for _, c := range res.Conflicts {
+		if len(c.Stages) == 0 {
+			continue
+		}
+		fmt.Fprintf(&info, "0 %s\t%s\x00", strings.Repeat("0", len(c.Stages[0].OID)), c.Path)
+		for _, st := range c.Stages {
+			fmt.Fprintf(&info, "%s %s %d\t%s\x00", st.Mode, st.OID, st.Stage, c.Path)
+		}
+		rep.Conflicted = append(rep.Conflicted, c.Path)
+	}
+	if _, err := wg.Run([]byte(info.String()), []string{"update-index", "-z", "--index-info"}); err != nil {
+		return nil, err
+	}
+	return rep, nil
+}
+
+// wtState is what a repair worktree holds now.
+type wtState struct {
+	tree      string   // tracked files, staged or not, plus staged new files
+	all       string   // tree with untracked and ignored files too
+	untracked []string // files continue leaves out
+	unmerged  []string // paths with unmerged index entries
+}
+
+// state reads a repair worktree without changing its index or files. It
+// stages into a copy of the worktree's index.
+func state(rep *report.Repair) (wtState, error) {
+	var st wtState
+	wg := git.Repo{Dir: rep.Worktree}
+	idx, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return st, err
+	}
+	b, err := os.ReadFile(idx)
+	if err != nil {
+		return st, fmt.Errorf("cannot read the index of %s: %w", rep.Worktree, err)
+	}
+	tmp, err := os.CreateTemp("", "rebasebot-index-")
+	if err != nil {
+		return st, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return st, err
+	}
+	env := []string{"GIT_INDEX_FILE=" + tmp.Name()}
+	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
+	if err != nil {
+		return st, err
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if _, p, ok := strings.Cut(f, "\t"); ok && !slices.Contains(st.unmerged, p) {
+			st.unmerged = append(st.unmerged, p)
+		}
+	}
+	if _, err := wg.RunEnv(env, nil, []string{"add", "-u"}); err != nil {
+		return st, err
+	}
+	if t, err := wg.RunEnv(env, nil, []string{"write-tree"}); err != nil {
+		return st, err
+	} else {
+		st.tree = strings.TrimSpace(string(t))
+	}
+	out, err = wg.Run(nil, []string{"ls-files", "-z", "--others"})
+	if err != nil {
+		return st, err
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			st.untracked = append(st.untracked, f)
+		}
+	}
+	st.all = st.tree
+	if len(st.untracked) > 0 {
+		if _, err := wg.RunEnv(env, nil, []string{"add", "-A", "-f", "--", "."}); err != nil {
+			return st, err
+		}
+		t, err := wg.RunEnv(env, nil, []string{"write-tree"})
+		if err != nil {
+			return st, err
+		}
+		st.all = strings.TrimSpace(string(t))
+	}
+	return st, nil
+}
+
+// inProgress names a Git operation left running in a worktree.
+func inProgress(wg git.Repo) (string, error) {
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"} {
+		p, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", name)
+		if err != nil {
+			return "", err
+		}
+		if exists(p) {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// dirty reports whether a worktree holds anything next did not write.
+func (st wtState) dirty(rep *report.Repair) bool {
+	return st.tree != rep.InitialTree || len(st.untracked) > 0
+}
+
+// backup saves everything in a repair worktree, untracked and ignored
+// files included, as a commit under refs/rebasebot/backup, and returns
+// the ref.
+func (s *session) backup(rep *report.Repair, st wtState) (string, error) {
+	n := 1
+	prefix := "refs/rebasebot/backup/" + s.r.Session.ID + "/"
+	if refs, err := s.g.Lines("for-each-ref", "--format=%(refname)", prefix); err == nil {
+		n = len(refs) + 1
+	}
+	ref := prefix + strconv.Itoa(n)
+	msg := fmt.Sprintf("rebasebot backup of %s for %s\n", rep.Worktree, short(rep.Carry))
+	c, err := s.g.Run([]byte(msg), []string{"commit-tree", st.all, "-p", rep.Start})
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.g.Run(nil, []string{"update-ref", ref, strings.TrimSpace(string(c)), ""}); err != nil {
+		return "", err
+	}
+	return ref, nil
+}
+
+// remove unregisters and deletes a repair worktree. Callers first make
+// sure its contents are saved.
+func (s *session) remove(path string) error {
+	if !exists(path) {
+		return nil
+	}
+	_, err := s.g.Run(nil, []string{"worktree", "remove", "--force", path})
+	return err
+}
+
+// setAside backs up a worktree that holds edits, then removes it.
+func (s *session) setAside(rep *report.Repair) error {
+	if exists(rep.Worktree) {
+		st, err := state(rep)
+		if err != nil {
+			return err
+		}
+		if st.dirty(rep) {
+			ref, err := s.backup(rep, st)
+			if err != nil {
+				return err
+			}
+			s.r.Summary = append(s.r.Summary, fmt.Sprintf("Saved the edits in %s to %s before removing it. Compare with git diff %s %s, or restore a file with git checkout %s -- <path>.",
+				rep.Worktree, ref, short(rep.InitialTree), ref, ref))
+		}
+	}
+	return s.remove(rep.Worktree)
+}
+
+// close ends the open repair. It removes the worktree only when a
+// recorded decision holds all of it, and keeps it otherwise.
+func (s *session) close() error {
+	rep := s.r.Repair
+	s.r.Repair = nil
+	if rep == nil || !exists(rep.Worktree) {
+		return nil
+	}
+	st, err := state(rep)
+	if err != nil {
+		return err
+	}
+	saved := st.tree == rep.InitialTree
+	for _, d := range s.r.Decisions {
+		if d.Kind == report.DecisionResolve && d.Carry == rep.Carry && d.Tree == st.tree {
+			saved = true
+		}
+	}
+	if !saved || len(st.untracked) > 0 {
+		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Kept %s because it holds files no decision saved: %s. Remove it with git worktree remove --force %s when you no longer need them.",
+			rep.Worktree, strings.Join(limit(st.untracked, 5), ", "), quote(rep.Worktree)))
+		return nil
+	}
+	return s.remove(rep.Worktree)
+}
+
+// Next opens the next carry that needs work, or carry when given, in a
+// repair worktree. Repeating it returns to the open repair unchanged.
+// reset sets the open repair's edits aside in a backup ref first.
+func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, error) {
+	s, err := open(dir, stateDir, cmd, true)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	r := s.r
+	if err := s.replayed(); err != nil {
+		return nil, err
+	}
+	i, err := s.target(carry)
+	if err != nil {
+		return nil, err
+	}
+	if i < 0 {
+		i = firstWork(r)
+	}
+	if i < 0 {
+		r.Summary = append(r.Summary, "Nothing needs repair. "+capital(r.Reason)+".")
+		r.NextActions = doneActions(r)
+		return r, nil
+	}
+	res := r.Results[i]
+	if res.Outcome == report.Dropped {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
+			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
+	}
+	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
+		if rep.Carry != res.Carry.SHA && !reset && exists(rep.Worktree) {
+			st, err := state(rep)
+			if err != nil {
+				return nil, err
+			}
+			if st.dirty(rep) {
+				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
+					Choices: []report.Action{
+						{Command: "rebasebot continue", Description: "save and verify those edits first"},
+						{Command: "rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "set them aside in a backup ref and open " + short(res.Carry.SHA)},
+					}}
+			}
+		}
+		if err := s.setAside(rep); err != nil {
+			return nil, err
+		}
+		r.Repair = nil
+	}
+	if rep := r.Repair; rep != nil {
+		switch {
+		case !exists(rep.Worktree):
+			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session.")
+			r.Repair = nil
+		case rep.ParentTree != res.ParentTree:
+			st, err := state(rep)
+			if err != nil {
+				return nil, err
+			}
+			if st.dirty(rep) {
+				return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened, and %s has edits on the old parent", short(rep.Carry), rep.Worktree),
+					Choices: []report.Action{{Command: "rebasebot next --reset", Description: "save the edits to a backup ref and reopen it on the new parent"}}}
+			}
+			if err := s.remove(rep.Worktree); err != nil {
+				return nil, err
+			}
+			r.Repair = nil
+		default:
+			r.Summary = append(r.Summary, "Returning to the open repair. Your edits are where you left them.")
+			return s.focusRepair(i)
+		}
+	}
+	rep, err := s.openWorktree(i)
+	if err != nil {
+		return nil, err
+	}
+	r.Repair = rep
+	if err := save(s.g, r); err != nil {
+		return nil, err
+	}
+	return s.focusRepair(i)
+}
+
+// focusRepair describes the open repair of carry i.
+func (s *session) focusRepair(i int) (*report.Report, error) {
+	r, rep := s.r, s.r.Repair
+	f, err := s.focus(i, false)
+	if err != nil {
+		return nil, err
+	}
+	r.Focus = f
+	res := r.Results[i]
+	r.Summary = append([]string{fmt.Sprintf("Commit %d of %d · %s · %s", i+1, len(r.Results), short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
+	switch {
+	case res.Outcome == report.Pending:
+		r.Summary = append(r.Summary, fmt.Sprintf("%s in %s.", capital(plural(len(res.Conflicts), "conflict", "conflicts")), strings.Join(f.Paths, ", ")))
+	case needsWork(res):
+		r.Summary = append(r.Summary, "It replayed, and its findings need a fix or a decision.")
+	default:
+		r.Summary = append(r.Summary, "It replayed cleanly. Edit it if it needs a change.")
+	}
+	if len(f.Upstream) > 0 {
+		r.Summary = append(r.Summary, "Upstream commits in this sync touched these files: "+strings.Join(limit(f.Upstream, 3), "; ")+".")
+	}
+	for _, p := range limit(f.Paths, 5) {
+		r.Summary = append(r.Summary, "Edit "+quote(filepath.Join(rep.Worktree, p)))
+	}
+	r.Summary = append(r.Summary, "Your main checkout is unchanged. Progress is saved locally in "+r.Session.Dir+". Nothing is published.")
+	r.NextActions = []report.Action{
+		{Command: "rebasebot continue", Description: "save and verify your edits once the files are right"},
+		{Command: "rebasebot show", Description: "inspect the original change and its checks"},
+		{Command: "rebasebot drop --dry-run", Description: "preview removing this commit from this sync"},
+		{Command: "rebasebot status", Description: "return to this later"},
+	}
+	return r, nil
+}
+
+// focus collects the evidence about carry i.
+func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
+	r, res, c := s.r, s.r.Results[i], s.r.Plan.Carries[i]
+	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks}
+	if c.Kind == report.KindCommit {
+		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
+		if err != nil {
+			return nil, err
+		}
+		f.Body = body
+	}
+	diff, err := changeDiff(s.g, c)
+	if err != nil {
+		return nil, err
+	}
+	f.OriginalDiff = diff
+	touched, err := s.touched(c)
+	if err != nil {
+		return nil, err
+	}
+	f.Paths = touched
+	if len(res.Conflicts) > 0 {
+		f.Paths = nil
+		for _, cf := range res.Conflicts {
+			f.Paths = append(f.Paths, cf.Path)
+		}
+	}
+	if len(f.Paths) > 0 {
+		args := []string{"log", "--no-merges", "-n", "5", "--format=%h %s", r.Plan.SourceOld + ".." + r.Inputs.Onto, "--"}
+		args = append(args, f.Paths...)
+		if f.Upstream, err = s.g.Lines(args...); err != nil {
+			return nil, err
+		}
+	}
+	if dependents {
+		for j := i + 1; j < len(r.Plan.Carries); j++ {
+			t, err := s.touched(r.Plan.Carries[j])
+			if err != nil {
+				return nil, err
+			}
+			if slices.ContainsFunc(t, func(p string) bool { return slices.Contains(touched, p) }) {
+				f.Dependents = append(f.Dependents, short(r.Plan.Carries[j].SHA)+" "+r.Plan.Carries[j].Subject)
+			}
+		}
+	}
+	for _, d := range r.Decisions {
+		if d.Carry == res.Carry.SHA {
+			d.Diff = ""
+			f.Decisions = append(f.Decisions, d)
+		}
+	}
+	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
+		f.Worktree = rep.Worktree
+		if exists(rep.Worktree) {
+			st, err := state(rep)
+			if err != nil {
+				return nil, err
+			}
+			f.Untracked = st.untracked
+			if st.tree != rep.InitialTree {
+				out, err := s.g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-status", "--no-renames", rep.InitialTree, st.tree})
+				if err != nil {
+					return nil, err
+				}
+				fs := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+				for k := 0; k+1 < len(fs); k += 2 {
+					f.Unsaved = append(f.Unsaved, fs[k]+" "+fs[k+1])
+				}
+			}
+		}
+	}
+	return f, nil
+}
+
+func (s *session) touched(c report.Carry) ([]string, error) {
+	return diffPaths(s.g, c.BaseTree, c.Tree)
+}
+
+// Continue saves the open repair worktree as the carry's resolution on
+// its current parent, replays the carries after it and verifies.
+func Continue(dir, stateDir string, allowUnchanged bool) (*report.Report, error) {
+	s, err := open(dir, stateDir, "continue", true)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	r, rep := s.r, s.r.Repair
+	if rep == nil {
+		return nil, &AmbiguousError{Msg: "no repair is open; nothing changed", Choices: []report.Action{{Command: "rebasebot next", Description: "open the next carry that needs work"}}}
+	}
+	reset := []report.Action{{Command: "rebasebot next --reset", Description: "save the worktree to a backup ref and reopen the carry"}}
+	if !exists(rep.Worktree) {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("the repair worktree %s is gone; saved decisions are kept", rep.Worktree),
+			Choices: []report.Action{{Command: "rebasebot next", Description: "recreate it"}}}
+	}
+	wg := git.Repo{Dir: rep.Worktree}
+	if op, err := inProgress(wg); err != nil {
+		return nil, err
+	} else if op != "" {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("a Git operation (%s) is in progress in %s; finish or abort it there; nothing changed", op, rep.Worktree), Choices: reset}
+	}
+	head, err := wg.Commit("HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if ok, err := s.g.IsAncestor(rep.Start, head); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("HEAD in %s is %s, which does not descend from %s where next left it; nothing changed", rep.Worktree, short(head), short(rep.Start)), Choices: reset}
+	}
+	i := s.index(rep.Carry)
+	if i < 0 {
+		return nil, fmt.Errorf("the open repair names %s, which is not in this session", short(rep.Carry))
+	}
+	if r.Results[i].ParentTree != rep.ParentTree {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened; nothing changed", short(rep.Carry)), Choices: reset}
+	}
+	st, err := state(rep)
+	if err != nil {
+		return nil, err
+	}
+	var unresolved []string
+	for _, p := range rep.Conflicted {
+		if !slices.Contains(st.unmerged, p) {
+			continue
+		}
+		a, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", rep.InitialTree + ":" + p}, 1)
+		b, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", st.tree + ":" + p}, 1)
+		if string(a) == string(b) {
+			unresolved = append(unresolved, p)
+		}
+	}
+	if st.tree == rep.InitialTree && !allowUnchanged {
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("nothing changed in %s since next opened it", rep.Worktree),
+			Choices: []report.Action{
+				{Command: "rebasebot status", Description: "see the files to edit"},
+				{Command: "rebasebot continue --allow-unchanged", Description: "keep the files as they are on purpose; markers, conflicts and intent are still checked"},
+			}}
+	}
+	if len(unresolved) > 0 {
+		var as []report.Action
+		for _, p := range unresolved {
+			as = append(as,
+				report.Action{Command: "git -C " + quote(rep.Worktree) + " add -- " + quote(pathspec(p)), Description: "keep the file as it is now in " + p},
+				report.Action{Command: "git -C " + quote(rep.Worktree) + " rm -- " + quote(pathspec(p)), Description: "delete " + p})
+		}
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s still conflicted and unchanged; edit it, or confirm a side with git add or git rm; nothing changed", plural(len(unresolved), "path is", "paths are")), Choices: as}
+	}
+	latest := ""
+	for _, d := range r.Decisions {
+		if d.Kind == report.DecisionResolve && d.Carry == rep.Carry && d.ParentTree == rep.ParentTree && d.Status != report.DecisionUndone {
+			latest = d.Tree
+		}
+	}
+	if st.tree != latest {
+		who, err := actor(s.g)
+		if err != nil {
+			return nil, err
+		}
+		id := nextDecisionID(r)
+		saved := "refs/rebasebot/saved/" + r.Session.ID + "/" + id
+		msg := fmt.Sprintf("rebasebot resolution %s of %s\n", id, short(rep.Carry))
+		c, err := s.g.Run([]byte(msg), []string{"commit-tree", st.tree, "-p", rep.Start})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.g.Run(nil, []string{"update-ref", saved, strings.TrimSpace(string(c))}); err != nil {
+			return nil, err
+		}
+		diff, err := treeDiff(s.g, rep.ParentTree, st.tree)
+		if err != nil {
+			return nil, err
+		}
+		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,
+			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive})
+	}
+	before := slices.Clone(r.Results)
+	if err := replayAll(s.g, r, before); err != nil {
+		return nil, err
+	}
+	res := r.Results[i]
+	outside, err := s.outside(i, st.tree)
+	if err != nil {
+		return nil, err
+	}
+	if len(st.untracked) > 0 {
+		r.Summary = append(r.Summary, fmt.Sprintf("Left out %s not staged: %s. Stage a file with git -C %s add <file> to include it.",
+			plural(len(st.untracked), "untracked file", "untracked files"), strings.Join(limit(st.untracked, 5), ", "), quote(rep.Worktree)))
+	}
+	if len(outside) > 0 {
+		r.Summary = append(r.Summary, fmt.Sprintf("You also changed files the original commit never touched: %s. If that fix belongs to an earlier commit, open it with rebasebot edit <carry>.", strings.Join(limit(outside, 5), ", ")))
+	}
+	if needsWork(res) {
+		if err := save(s.g, r); err != nil {
+			return nil, err
+		}
+		f, err := s.focus(i, false)
+		if err != nil {
+			return nil, err
+		}
+		r.Focus = f
+		open := openChecks(res.Checks)
+		r.Summary = append([]string{fmt.Sprintf("Saved your edit to %s. %s on it %s review. Nothing pushed.", short(rep.Carry), capital(plural(len(open), "finding", "findings")), needVerb(len(open)))}, r.Summary...)
+		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify again after fixing the files in " + rep.Worktree}}
+		if a, ok := acceptAll(r, i); ok {
+			r.NextActions = append(r.NextActions, a)
+		}
+		r.NextActions = append(r.NextActions,
+			report.Action{Command: "rebasebot show", Description: "inspect the original change and every check"},
+			report.Action{Command: "rebasebot drop --dry-run", Description: "preview removing this commit instead"})
+		return r, nil
+	}
+	if err := s.close(); err != nil {
+		return nil, err
+	}
+	if err := save(s.g, r); err != nil {
+		return nil, err
+	}
+	r.Summary = append([]string{fmt.Sprintf("Verified %s · %s.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
+	if freed := unblocked(before, r.Results); len(freed) > 0 {
+		r.Summary = append(r.Summary, "These commits no longer wait on it and replay cleanly: "+strings.Join(freed, ", ")+".")
+	}
+	s.progress()
+	return r, nil
+}
+
+// outside lists paths tree changes against the carry's parent that the
+// original carry never touched.
+func (s *session) outside(i int, tree string) ([]string, error) {
+	got, err := diffPaths(s.g, s.r.Results[i].ParentTree, tree)
+	if err != nil {
+		return nil, err
+	}
+	orig, err := s.touched(s.r.Plan.Carries[i])
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range got {
+		if !slices.Contains(orig, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// acceptAll is one command accepting every open flag on carry i (or on
+// no carry when i < 0) together with the final tree's open flags, which
+// usually repeat the same finding. It offers nothing while a failure is
+// open there, since acceptance cannot clear one.
+func acceptAll(r *report.Report, i int) (report.Action, bool) {
+	var cs []report.Check
+	if i >= 0 {
+		if r.Results[i].Outcome == report.Pending {
+			return report.Action{}, false
+		}
+		cs = append(cs, r.Results[i].Checks...)
+	}
+	cs = append(cs, r.FinalChecks...)
+	cmd, n := "rebasebot accept", 0
+	for _, c := range openChecks(cs) {
+		switch {
+		case c.Result == report.Fail:
+			return report.Action{}, false
+		case c.Name != "dependencies-resolved" && c.ID != "":
+			cmd += " --flag " + c.ID
+			n++
+		}
+	}
+	if n == 0 {
+		return report.Action{}, false
+	}
+	return report.Action{Command: cmd + ` --reason "explain why"`, Description: fmt.Sprintf("accept %s with one reason if the change is intentional", plural(n, "flag", "flags"))}, true
+}
+
+func openChecks(cs []report.Check) []report.Check {
+	var out []report.Check
+	for _, c := range cs {
+		if c.Open() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func needVerb(n int) string {
+	if n == 1 {
+		return "needs"
+	}
+	return "need"
+}
+
+// unblocked lists carries that waited on a pending carry before and now
+// replay cleanly.
+func unblocked(before, after []report.Result) []string {
+	var out []string
+	for j, res := range after {
+		if j < len(before) && len(before[j].BlockedBy) > 0 && len(res.BlockedBy) == 0 && res.Outcome == report.Clean {
+			out = append(out, short(res.Carry.SHA))
+		}
+	}
+	return out
+}
+
+// progress adds what is left and the next command after a change.
+func (s *session) progress() {
+	r := s.r
+	if k := firstWork(r); k >= 0 {
+		n := 0
+		for _, res := range r.Results {
+			if needsWork(res) {
+				n++
+			}
+		}
+		r.Summary = append(r.Summary, fmt.Sprintf("%s still %s work. Nothing pushed.", capital(plural(n, "commit", "commits")), needVerb(n)))
+		r.NextActions = []report.Action{{Command: "rebasebot next", Description: "open the next one, " + short(r.Results[k].Carry.SHA) + " · " + r.Results[k].Carry.Subject}}
+		r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot status", Description: "see saved progress"})
+		return
+	}
+	switch r.Outcome {
+	case report.Ready:
+		r.Summary = append(r.Summary, fmt.Sprintf("All %d commits resolved. The final tree checks passed. Nothing pushed; this build keeps the result local.", len(r.Results)))
+	default:
+		r.Summary = append(r.Summary, fmt.Sprintf("Every commit is resolved, but the result is %s: %s.", r.Outcome, r.Reason))
+	}
+	r.NextActions = doneActions(r)
+}
+
+// doneActions are the commands once no carry needs work.
+func doneActions(r *report.Report) []report.Action {
+	as := []report.Action{}
+	if r.Outcome != report.Ready {
+		if a, ok := acceptAll(r, -1); ok {
+			as = append(as, a)
+		}
+		as = append(as, report.Action{Command: "rebasebot report", Description: "see the findings on the final tree"})
+	}
+	as = append(as,
+		report.Action{Command: fmt.Sprintf("git log --oneline %s..%s", short(r.Inputs.DestTip), short(r.Head)), Description: "list the local commits, kept at " + r.Session.Ref},
+		report.Action{Command: "rebasebot verify", Description: "rerun every check against the saved commits"})
+	return as
+}
+
+// Drop previews, records or undoes omitting a carry from this sync.
+// Without a reason it only previews.
+func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (*report.Report, error) {
+	write := undo || reason != "" && !dryRun
+	s, err := open(dir, stateDir, "drop", write)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	r := s.r
+	if err := s.replayed(); err != nil {
+		return nil, err
+	}
+	i, err := s.target(carry)
+	if err != nil {
+		return nil, err
+	}
+	if i < 0 {
+		var as []report.Action
+		for _, res := range r.Results {
+			if needsWork(res) {
+				as = append(as, report.Action{Command: "rebasebot drop " + short(res.Carry.SHA), Description: "preview dropping " + res.Carry.Subject})
+			}
+		}
+		return nil, &AmbiguousError{Msg: "no repair is open; name the carry to drop", Choices: as}
+	}
+	res := r.Results[i]
+	sha := short(res.Carry.SHA)
+	if undo {
+		d := activeDrop(r, res.Carry.SHA)
+		if d == nil {
+			return nil, fmt.Errorf("%s is not dropped in this session; nothing changed", sha)
+		}
+		d.Status, d.Note = report.DecisionUndone, "restored with drop --undo"
+		if err := replayAll(s.g, r, slices.Clone(r.Results)); err != nil {
+			return nil, err
+		}
+		if err := save(s.g, r); err != nil {
+			return nil, err
+		}
+		r.Summary = append(r.Summary, fmt.Sprintf("Restored %s · %s to its place in this sync. Replayed and verified the commits after it.", sha, res.Carry.Subject))
+		s.progress()
+		return r, nil
+	}
+	if !write {
+		f, err := s.focus(i, true)
+		if err != nil {
+			return nil, err
+		}
+		r.Focus = f
+		if activeDrop(r, res.Carry.SHA) != nil {
+			r.Summary = append(r.Summary, fmt.Sprintf("%s is already dropped in this sync. Nothing changed.", sha))
+			r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
+			return r, nil
+		}
+		why := reason
+		if why == "" {
+			why = "explain why"
+		}
+		r.Summary = append(r.Summary, fmt.Sprintf("Would omit %s · %s from this sync only. Nothing changed.", sha, res.Carry.Subject))
+		switch n := len(f.Dependents); n {
+		case 0:
+			r.Summary = append(r.Summary, "No later commit touches its files.")
+		default:
+			r.Summary = append(r.Summary, fmt.Sprintf("%s its files and will replay without it: %s.", capital(plural(n, "later commit touches", "later commits touch")), strings.Join(limit(f.Dependents, 5), "; ")))
+		}
+		cmd := "rebasebot drop " + quote(sha) + " --reason " + quote(why)
+		r.NextActions = []report.Action{{Command: cmd, Description: "omit it, keeping your reason in the session"}}
+		if r.Repair != nil && r.Repair.Carry == res.Carry.SHA {
+			r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot continue", Description: "keep it instead, after editing the files in " + r.Repair.Worktree})
+		} else {
+			r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot next " + sha, Description: "keep it and open it in a repair worktree instead"})
+		}
+		return r, nil
+	}
+	if activeDrop(r, res.Carry.SHA) != nil {
+		r.Summary = append(r.Summary, fmt.Sprintf("%s is already dropped in this sync. Nothing changed.", sha))
+		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
+		return r, nil
+	}
+	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
+		if exists(rep.Worktree) {
+			st, err := state(rep)
+			if err != nil {
+				return nil, err
+			}
+			if st.dirty(rep) {
+				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, sha),
+					Choices: []report.Action{
+						{Command: "rebasebot continue", Description: "keep the commit with those edits"},
+						{Command: "rebasebot next --reset", Description: "set the edits aside in a backup ref, then drop it"},
+					}}
+			}
+		}
+		if err := s.remove(rep.Worktree); err != nil {
+			return nil, err
+		}
+		r.Repair = nil
+	}
+	who, err := actor(s.g)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := changeDiff(s.g, r.Plan.Carries[i])
+	if err != nil {
+		return nil, err
+	}
+	id := nextDecisionID(r)
+	r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionDrop, Carry: res.Carry.SHA, Subject: res.Carry.Subject,
+		Reason: reason, Actor: who, Diff: diff, Status: report.DecisionActive})
+	if err := replayAll(s.g, r, slices.Clone(r.Results)); err != nil {
+		return nil, err
+	}
+	if err := save(s.g, r); err != nil {
+		return nil, err
+	}
+	r.Summary = append(r.Summary, fmt.Sprintf("Dropped %s · %s locally as decision %s. Replayed and verified the commits after it.", sha, res.Carry.Subject, id))
+	s.progress()
+	r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop --undo " + sha, Description: "undo the drop"})
+	return r, nil
+}
+
+// Accept records one reason for accepting flags. Without a reason it
+// previews. Failed checks, pending conflicts and unresolved dependencies
+// cannot be accepted.
+func Accept(dir, stateDir, carry, check string, flags []string, reason string, dryRun bool) (*report.Report, error) {
+	write := reason != "" && !dryRun
+	s, err := open(dir, stateDir, "accept", write)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	r := s.r
+	if err := s.replayed(); err != nil {
+		return nil, err
+	}
+	type sel struct {
+		i int // result index, or -1 for the final tree
+		c report.Check
+	}
+	var picked []sel
+	if len(flags) > 0 {
+		for _, id := range flags {
+			found := false
+			for i, res := range r.Results {
+				for _, c := range res.Checks {
+					if c.ID == id {
+						picked, found = append(picked, sel{i, c}), true
+					}
+				}
+			}
+			for _, c := range r.FinalChecks {
+				if c.ID == id {
+					picked, found = append(picked, sel{-1, c}), true
+				}
+			}
+			if !found {
+				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is not a current finding; its evidence, parent or result may have changed; nothing changed", id),
+					Choices: []report.Action{{Command: "rebasebot show", Description: "list the current flags and their IDs"}}}
+			}
+		}
+	} else {
+		if check == "" {
+			return nil, errors.New("name the flag with --flag <id> or --check <name>; rebasebot show lists them")
+		}
+		i, err := s.target(carry)
+		if err != nil {
+			return nil, err
+		}
+		if i < 0 {
+			return nil, &AmbiguousError{Msg: "no repair is open; name the carry or the flag", Choices: []report.Action{{Command: "rebasebot report", Description: "list the flags and their IDs"}}}
+		}
+		for _, c := range r.Results[i].Checks {
+			if c.Name == check && c.Open() {
+				picked = append(picked, sel{i, c})
+			}
+		}
+		if len(picked) == 0 {
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has no open %s flag; nothing changed", short(r.Results[i].Carry.SHA), check),
+				Choices: []report.Action{{Command: "rebasebot show " + short(r.Results[i].Carry.SHA), Description: "list its checks"}}}
+		}
+		if len(picked) > 1 {
+			var as []report.Action
+			all := "rebasebot accept"
+			for _, p := range picked {
+				as = append(as, report.Action{Command: "rebasebot accept --flag " + p.c.ID + " --dry-run", Description: p.c.Path + ": " + p.c.Evidence})
+				all += " --flag " + p.c.ID
+			}
+			as = append(as, report.Action{Command: all + " --dry-run", Description: "preview all of them with one reason"})
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("%d %s flags match; choose by ID; nothing changed", len(picked), check), Choices: as}
+		}
+	}
+	for _, p := range picked {
+		where := "the final tree"
+		if p.i >= 0 {
+			where = short(r.Results[p.i].Carry.SHA)
+		}
+		switch {
+		case p.c.Result == report.Fail:
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s failed %s on %s, and acceptance cannot clear a failed check; fix it and run rebasebot continue; nothing changed", p.c.ID, p.c.Name, where),
+				Choices: []report.Action{{Command: "rebasebot show " + strings.TrimPrefix(where, "the final tree"), Description: "inspect the failure"}}}
+		case p.i >= 0 && r.Results[p.i].Outcome == report.Pending:
+			return nil, fmt.Errorf("%s still has a pending conflict, and acceptance cannot clear it; resolve it with rebasebot next; nothing changed", where)
+		case p.c.Name == "dependencies-resolved":
+			return nil, fmt.Errorf("%s waits on earlier conflicts; resolve those, and this flag clears itself; nothing changed", where)
+		}
+	}
+	if !write {
+		r.Summary = append(r.Summary, fmt.Sprintf("Would accept %s with one reason. Nothing changed.", plural(len(picked), "flag", "flags")))
+		cmd := "rebasebot accept"
+		for _, p := range picked {
+			where := "final tree"
+			if p.i >= 0 {
+				where = short(r.Results[p.i].Carry.SHA)
+			}
+			r.Summary = append(r.Summary, fmt.Sprintf("%s · %s · %s %s: %s", p.c.ID, where, p.c.Name, p.c.Path, p.c.Evidence))
+			for _, l := range limit(p.c.Lines, 6) {
+				r.Summary = append(r.Summary, "    "+l)
+			}
+			cmd += " --flag " + p.c.ID
+		}
+		why := reason
+		if why == "" {
+			why = "explain why"
+		}
+		r.NextActions = []report.Action{{Command: cmd + " --reason " + quote(why), Description: "record the acceptance with your reason"}}
+		return r, nil
+	}
+	who, err := actor(s.g)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, p := range picked {
+		d := report.Decision{ID: nextDecisionID(r), Kind: report.DecisionAccept, Carry: "final", Subject: "final tree", Reason: reason, Actor: who, Status: report.DecisionActive}
+		if p.i >= 0 {
+			res := r.Results[p.i]
+			d.Carry, d.Subject, d.ParentTree, d.Tree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
+		} else {
+			d.ParentTree, d.Tree = r.SyncMerge, r.FinalTree
+		}
+		c := p.c
+		c.Accepted = nil
+		d.Flag = &c
+		r.Decisions = append(r.Decisions, d)
+		ids = append(ids, d.ID)
+	}
+	applyAcceptances(r)
+	r.Outcome, r.Reason = "", ""
+	r.Decide()
+	if rep := r.Repair; rep != nil {
+		if k := s.index(rep.Carry); k >= 0 && !needsWork(r.Results[k]) {
+			if err := s.close(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := save(s.g, r); err != nil {
+		return nil, err
+	}
+	r.Summary = append(r.Summary, fmt.Sprintf("Accepted %s as %s: %s. The acceptance stays visible in the report.", plural(len(picked), "flag", "flags"), strings.Join(ids, ", "), reason))
+	s.progress()
+	return r, nil
+}
+
+// Show describes one carry without changing anything.
+func Show(dir, stateDir, carry string) (*report.Report, error) {
+	s, err := open(dir, stateDir, "show", false)
+	if err != nil {
+		return nil, err
+	}
+	r := s.r
+	if err := s.replayed(); err != nil {
+		return nil, err
+	}
+	i, err := s.target(carry)
+	if err != nil {
+		return nil, err
+	}
+	if i < 0 {
+		i = firstWork(r)
+	}
+	if i < 0 {
+		return nil, &AmbiguousError{Msg: "no repair is open and no carry needs work; name a carry", Choices: []report.Action{{Command: "rebasebot report", Description: "list the carries"}}}
+	}
+	f, err := s.focus(i, false)
+	if err != nil {
+		return nil, err
+	}
+	r.Focus = f
+	res := r.Results[i]
+	r.Summary = append(r.Summary, fmt.Sprintf("Commit %d of %d · %s · %s · %s", i+1, len(r.Results), short(res.Carry.SHA), res.Carry.Subject, res.Outcome))
+	if res.Evidence != "" {
+		r.Summary = append(r.Summary, capital(res.Evidence)+".")
+	}
+	sha := short(res.Carry.SHA)
+	switch {
+	case r.Repair != nil && r.Repair.Carry == res.Carry.SHA:
+		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits in " + r.Repair.Worktree}}
+	case res.Outcome == report.Dropped:
+		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
+	case needsWork(res):
+		r.NextActions = []report.Action{{Command: "rebasebot next " + sha, Description: "open it in a repair worktree"}}
+	default:
+		r.NextActions = []report.Action{{Command: "rebasebot edit " + sha, Description: "change it anyway in a repair worktree"}}
+	}
+	if res.ReplayedSHA != "" {
+		r.NextActions = append(r.NextActions, report.Action{Command: "git show " + short(res.ReplayedSHA), Description: "see the replayed commit"})
+	}
+	if res.Outcome != report.Dropped {
+		r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop " + sha, Description: "preview removing it from this sync"})
+	}
+	return r, nil
+}
+
+// Status shows saved progress, local edits and the next safe command.
+// It changes nothing.
+func Status(dir, stateDir string) (*report.Report, error) {
+	s, err := open(dir, stateDir, "status", false)
+	if err != nil {
+		return nil, err
+	}
+	r := s.r
+	r.Summary = append(r.Summary, fmt.Sprintf("Session %s · sync of %s onto %s · %s: %s.", r.Session.ID, short(r.Inputs.DestTip), short(r.Inputs.Onto), r.Outcome, r.Reason))
+	if r.Head != "" {
+		r.Summary = append(r.Summary, fmt.Sprintf("%d commits replayed: %s. Saved at %s, head %s.", len(r.Results), countLine(r), r.Session.Ref, short(r.Head)))
+	}
+	if n := activeDecisions(r); n > 0 {
+		r.Summary = append(r.Summary, fmt.Sprintf("%s recorded locally. This build publishes nothing; every decision is local.", capital(plural(n, "decision", "decisions"))))
+	}
+	rep := r.Repair
+	if rep == nil {
+		if err := s.replayed(); err != nil {
+			r.NextActions = []report.Action{{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see why the plan does not reproduce the destination"}}
+			return r, nil
+		}
+		s.progress()
+		r.Summary = r.Summary[:len(r.Summary)-1]
+		return r, nil
+	}
+	i := s.index(rep.Carry)
+	if i < 0 {
+		return nil, fmt.Errorf("the open repair names %s, which is not in this session", short(rep.Carry))
+	}
+	f, err := s.focus(i, false)
+	if err != nil {
+		return nil, err
+	}
+	r.Focus = f
+	r.Summary = append(r.Summary, fmt.Sprintf("Open repair · %s · %s in %s", short(rep.Carry), rep.Subject, rep.Worktree))
+	switch {
+	case !exists(rep.Worktree):
+		r.Summary = append(r.Summary, "The repair worktree is gone. The session and its decisions are saved.")
+		r.NextActions = []report.Action{{Command: "rebasebot next", Description: "recreate the worktree for " + short(rep.Carry)}}
+	case len(f.Unsaved) > 0 || len(f.Untracked) > 0:
+		r.Summary = append(r.Summary, fmt.Sprintf("%s in the worktree not yet saved to the session.", capital(plural(len(f.Unsaved), "changed file", "changed files"))))
+		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits when the files are right"}}
+	default:
+		r.Summary = append(r.Summary, "No edits yet.")
+		for _, p := range limit(f.Paths, 5) {
+			r.Summary = append(r.Summary, "Edit "+quote(filepath.Join(rep.Worktree, p)))
+		}
+		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits after editing those files"}}
+	}
+	r.NextActions = append(r.NextActions,
+		report.Action{Command: "rebasebot show", Description: "inspect the original change and its checks"},
+		report.Action{Command: "rebasebot drop --dry-run", Description: "preview removing this commit"})
+	return r, nil
+}
+
+func activeDecisions(r *report.Report) int {
+	n := 0
+	for _, d := range r.Decisions {
+		if d.Status == report.DecisionActive {
+			n++
+		}
+	}
+	return n
+}
+
+func countLine(r *report.Report) string {
+	c := r.Counts()
+	var parts []string
+	for _, o := range []report.CarryOutcome{report.Clean, report.Proposed, report.Pending, report.Empty, report.Dropped} {
+		if c[o] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}

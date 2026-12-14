@@ -48,6 +48,9 @@ const (
 	Proposed CarryOutcome = "Proposed"
 )
 
+// Open reports whether a check still needs a fix or a decision.
+func (c Check) Open() bool { return c.Result == Fail || c.Result == Flag && c.Accepted == nil }
+
 // Level is a check verdict. Only pass and note allow a ready result.
 type Level string
 
@@ -68,6 +71,100 @@ type Check struct {
 	Lines    []string `json:"lines,omitempty"`
 	// Kind refines the name, such as lost or resurrected for upstream-preserved.
 	Kind string `json:"kind,omitempty"`
+	// ID names a flag or failure by its exact evidence, carry, parent
+	// tree and result tree, so any change gives it a new ID.
+	ID string `json:"id,omitempty"`
+	// Accepted is set when a recorded decision accepts this flag.
+	Accepted *Acceptance `json:"accepted,omitempty"`
+}
+
+// Acceptance says which decision accepted a flag, by whom and why.
+type Acceptance struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+	Actor    Actor  `json:"actor"`
+}
+
+// Actor is who recorded a decision. Kind is person or agent.
+type Actor struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Kind  string `json:"kind"`
+}
+
+// Decision kinds.
+const (
+	DecisionDrop    = "drop"
+	DecisionResolve = "resolve"
+	DecisionAccept  = "accept"
+)
+
+// Decision statuses. Only an active decision affects the result.
+const (
+	DecisionActive     = "active"
+	DecisionStale      = "stale"
+	DecisionSuperseded = "superseded"
+	DecisionUndone     = "undone"
+)
+
+// Decision is one recorded choice about an original carry. A resolution
+// applies only on the parent tree it was made on, and an acceptance only
+// to the flag ID it names. Both go stale when that input changes.
+type Decision struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Carry   string `json:"carry"`
+	Subject string `json:"subject"`
+	// ParentTree is the replayed parent the decision was made on.
+	ParentTree string `json:"parent_tree,omitempty"`
+	// Tree is the saved resolution, or the result tree an acceptance saw.
+	Tree string `json:"tree,omitempty"`
+	// Saved is the ref that keeps Tree from garbage collection.
+	Saved  string `json:"saved,omitempty"`
+	Flag   *Check `json:"flag,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Actor  Actor  `json:"actor"`
+	// Diff is the change the decision keeps or omits, cut at a size limit.
+	Diff   string `json:"diff,omitempty"`
+	Status string `json:"status"`
+	// Note says why a decision is stale or superseded.
+	Note string `json:"note,omitempty"`
+}
+
+// Repair is the carry open in a repair worktree.
+type Repair struct {
+	Carry   string `json:"carry"`
+	Subject string `json:"subject"`
+	// Worktree is the absolute path of the registered Git worktree.
+	Worktree string `json:"worktree"`
+	// Start is the commit its HEAD started at, the replayed parent.
+	Start      string `json:"start"`
+	ParentTree string `json:"parent_tree"`
+	// InitialTree is what next wrote there, conflict markers included.
+	InitialTree string `json:"initial_tree"`
+	// Conflicted are the paths next left as unmerged index entries.
+	Conflicted []string `json:"conflicted,omitempty"`
+}
+
+// Focus is the evidence about one carry that next, show, drop and
+// status print. It is not saved.
+type Focus struct {
+	Carry        string       `json:"carry"`
+	Subject      string       `json:"subject"`
+	Body         string       `json:"body,omitempty"`
+	Position     int          `json:"position"`
+	Outcome      CarryOutcome `json:"outcome"`
+	Worktree     string       `json:"worktree,omitempty"`
+	Paths        []string     `json:"paths,omitempty"`
+	OriginalDiff string       `json:"original_diff"`
+	Upstream     []string     `json:"upstream_commits,omitempty"`
+	Dependents   []string     `json:"dependents,omitempty"`
+	Checks       []Check      `json:"checks"`
+	Decisions    []Decision   `json:"decisions,omitempty"`
+	// Unsaved lists worktree changes since next, as git status shows them.
+	Unsaved []string `json:"unsaved,omitempty"`
+	// Untracked lists files continue leaves out until they are staged.
+	Untracked []string `json:"untracked,omitempty"`
 }
 
 // Kind of a planned carry.
@@ -164,6 +261,8 @@ type Inputs struct {
 	GitVersion   string    `json:"git_version"`
 	Policy       string    `json:"policy"`
 	ForceRebase  bool      `json:"force_rebase,omitempty"`
+	// ExcludeCommits are carries the sync command omitted before replay.
+	ExcludeCommits []string `json:"exclude_commits,omitempty"`
 }
 
 // Comparison summarizes replay --sync against what landed.
@@ -205,7 +304,12 @@ type Report struct {
 	Comparison  *Comparison `json:"comparison,omitempty"`
 	Session     *Session    `json:"session,omitempty"`
 	Published   bool        `json:"published"`
-	NextActions []Action    `json:"next_actions"`
+	Decisions   []Decision  `json:"decisions,omitempty"`
+	Repair      *Repair     `json:"repair,omitempty"`
+	// Summary and Focus describe what this command did. They are not saved.
+	Summary     []string `json:"summary,omitempty"`
+	Focus       *Focus   `json:"focus,omitempty"`
+	NextActions []Action `json:"next_actions"`
 }
 
 // Worst returns the most severe level in checks.
@@ -237,7 +341,7 @@ func (r *Report) Decide() {
 	tally := func(cs []Check) bool {
 		n := 0
 		for _, c := range cs {
-			if c.Result == Flag || c.Result == Fail {
+			if c.Open() {
 				n++
 			}
 		}

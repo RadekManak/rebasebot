@@ -1,0 +1,410 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+const settings = "service settings.ini"
+
+var (
+	settingsBase     = lines("timeout=5", "log=on", "port=80")
+	settingsCarry    = lines("timeout=5", "retries=3", "log=on", "port=80")
+	settingsUpstream = lines("timeout=10", "log=on", "port=80")
+	settingsCorrect  = lines("timeout=10", "retries=3", "log=on", "port=80")
+)
+
+// repairFork is the guided trial: a carry that conflicts with upstream's
+// longer timeout, a later carry on the same file, an independent carry,
+// and a main checkout with an unstaged edit and an untracked file.
+type repairFork struct {
+	*repo
+	first, second, third string
+}
+
+func newRepairFork(t *testing.T) *repairFork {
+	r := newRepo(t)
+	f := &repairFork{repo: r}
+	r.commit("base", map[string]string{settings: settingsBase, "notes": lines("first draft")})
+	r.git("branch", "upstream")
+	f.first = r.commit("Retry slow requests", map[string]string{settings: settingsCarry})
+	f.second = r.commit("Use an unprivileged port", map[string]string{settings: strings.Replace(settingsCarry, "port=80", "port=8080", 1)})
+	f.third = r.commit("Keep the independent file", map[string]string{"unrelated": lines("ok")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("Give slow requests ten seconds", map[string]string{settings: settingsUpstream})
+	r.git("checkout", "-q", "main")
+	r.write("notes", lines("local edit before sync"))
+	r.write("local", lines("untracked"))
+	return f
+}
+
+func (r *repo) write(path, content string) {
+	r.t.Helper()
+	full := path
+	if !filepath.IsAbs(path) {
+		full = filepath.Join(r.dir, path)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *repo) read(path string) string {
+	r.t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// snapshot is everything about the main checkout a repair must not touch.
+func (r *repo) snapshot() string {
+	r.t.Helper()
+	return strings.Join([]string{
+		r.git("rev-parse", "HEAD"), r.git("write-tree"), r.git("status", "--porcelain", "-z"), r.git("diff", "--binary"),
+		r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"), r.read(filepath.Join(r.dir, "local")),
+	}, "\x00")
+}
+
+// in runs the CLI from another directory, such as a repair worktree.
+func (r *repo) in(dir string, args ...string) result {
+	r.t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Env = r.env()
+	out, err := cmd.Output()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		r.t.Fatal(err)
+	}
+	return result{stdout: string(out), code: code}
+}
+
+func (r *repo) savedRecord(rep report.Report) string {
+	r.t.Helper()
+	return r.read(filepath.Join(rep.Session.Dir, "report.json"))
+}
+
+func decisionFor(rep report.Report, kind, carry string) *report.Decision {
+	for i := len(rep.Decisions) - 1; i >= 0; i-- {
+		if d := rep.Decisions[i]; d.Kind == kind && d.Carry == carry {
+			return &rep.Decisions[i]
+		}
+	}
+	return nil
+}
+
+// A person finishes a conflicted sync from the CLI's own output: open the
+// conflict, inspect it, preview and undo a drop, stop and come back, get a
+// wrong resolution flagged, correct it, and see the dependent carry
+// replay. The main checkout, its unstaged edit and its untracked file
+// stay exactly as they were throughout.
+func TestGuidedRepairFromADirtyCheckout(t *testing.T) {
+	f := newRepairFork(t)
+	before := f.snapshot()
+	same := func(step string) {
+		t.Helper()
+		if got := f.snapshot(); got != before {
+			t.Fatalf("%s changed the main checkout", step)
+		}
+	}
+
+	out := f.cli("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if out.code != 2 || !strings.Contains(out.stdout, "Run rebasebot next") {
+		t.Fatalf("sync exit %d, want 2 and a pointer to next:\n%s", out.code, out.stdout)
+	}
+	same("sync")
+
+	text := f.cli("next")
+	if text.code != 0 || !strings.Contains(text.stdout, settings) || !strings.Contains(text.stdout, "rebasebot continue") {
+		t.Fatalf("next exit %d:\n%s", text.code, text.stdout)
+	}
+	open, _ := f.json("status")
+	wt := open.Repair.Worktree
+	if !strings.Contains(f.read(filepath.Join(wt, settings)), "<<<<<<<") || f.git("-C", wt, "ls-files", "-u") == "" {
+		t.Fatalf("worktree %s has no markers or unmerged entries", wt)
+	}
+	if n := strings.Count(f.git("worktree", "list", "--porcelain"), "worktree "); n != 2 {
+		t.Fatalf("%d worktrees, want the main one and the repair", n)
+	}
+	same("next")
+
+	if show := f.cli("show"); !strings.Contains(show.stdout, "+retries=3") {
+		t.Fatalf("show lacks the original change:\n%s", show.stdout)
+	}
+	record := f.savedRecord(open)
+	if preview := f.cli("drop"); preview.code != 0 || !strings.Contains(preview.stdout, "--reason") || f.savedRecord(open) != record {
+		t.Fatalf("drop preview exit %d changed the session or lacks the command:\n%s", preview.code, preview.stdout)
+	}
+
+	dropped, code := f.json("drop", "--reason", "Handle retries centrally")
+	if code != 0 || dropped.Outcome != report.Ready || dropped.Results[0].Outcome != report.Dropped {
+		t.Fatalf("drop exit %d outcome %s (%s)", code, dropped.Outcome, dropped.Reason)
+	}
+	if strings.Contains(f.git("show", dropped.Head+":"+settings), "retries") {
+		t.Fatal("the dropped change is still in the head")
+	}
+	if d := decisionFor(dropped, report.DecisionDrop, f.first); d == nil || d.Reason != "Handle retries centrally" || d.Actor.Email != "bot@example.com" || !strings.Contains(d.Diff, "+retries=3") {
+		t.Fatalf("drop decision %+v", d)
+	}
+	same("drop")
+
+	undone, code := f.json("drop", "--undo", f.first[:10])
+	if code != 2 || undone.Results[0].Outcome != report.Pending {
+		t.Fatalf("undo exit %d first %s", code, undone.Results[0].Outcome)
+	}
+
+	f.cli("next")
+	f.write(filepath.Join(wt, settings), settingsCarry)
+	if st := f.in(wt, "status"); !strings.Contains(st.stdout, "rebasebot continue") || !strings.Contains(st.stdout, "unsaved M "+settings) {
+		t.Fatalf("status from the worktree:\n%s", st.stdout)
+	}
+	f.cli("next")
+	if f.read(filepath.Join(wt, settings)) != settingsCarry {
+		t.Fatal("next replaced an unsaved edit")
+	}
+
+	wrong, code := f.json("continue")
+	if code != 3 || wrong.Repair == nil || !slices.ContainsFunc(wrong.Results[0].Checks, func(c report.Check) bool {
+		return c.Name == "upstream-preserved" && c.Open() && slices.Contains(c.Lines, "timeout=10")
+	}) {
+		t.Fatalf("wrong resolution: exit %d outcome %s, want the lost timeout flagged", code, wrong.Outcome)
+	}
+
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	done, code := f.json("continue")
+	if code != 0 || done.Outcome != report.Ready || done.Repair != nil {
+		t.Fatalf("continue exit %d outcome %s (%s) repair %v", code, done.Outcome, done.Reason, done.Repair)
+	}
+	if got, want := f.git("show", done.Head+":"+settings), strings.TrimSpace(strings.Replace(settingsCorrect, "port=80", "port=8080", 1)); got != want {
+		t.Fatalf("final settings:\n%s\nwant:\n%s", got, want)
+	}
+	if f.git("show", done.Head+":unrelated") != "ok" || exists(wt) {
+		t.Fatalf("independent carry missing or worktree %s left behind", wt)
+	}
+	if v, code := f.json("verify"); code != 0 || v.FinalTree != done.FinalTree {
+		t.Fatalf("verify exit %d tree %s, want %s", code, v.FinalTree, done.FinalTree)
+	}
+	same("continue")
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// Repeating the sync keeps every decision: the drop stays, the session
+// and its head stay the same, and nothing becomes an unexplained loss.
+func TestDecisionsSurviveASyncRetry(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	dropped, _ := f.json("drop", f.first[:8], "--reason", "Handle retries centrally")
+	again, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || again.Head != dropped.Head || again.Results[0].Outcome != report.Dropped || len(again.Decisions) != 1 {
+		t.Fatalf("retry exit %d head %s want %s, first %s, %d decisions", code, again.Head, dropped.Head, again.Results[0].Outcome, len(again.Decisions))
+	}
+	for _, c := range again.FinalChecks {
+		if c.Open() {
+			t.Fatalf("final check %s %s flags the drop: %s", c.Name, c.Result, c.Evidence)
+		}
+	}
+}
+
+// twoConflicts has two carries that each conflict with upstream on their
+// own file, so resolving the first changes the second's parent.
+func twoConflicts(t *testing.T) (*repo, string, string) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"a": lines("a"), "b": lines("b")})
+	r.git("branch", "upstream")
+	a := r.commit("carry: a", map[string]string{"a": lines("fork a")})
+	b := r.commit("carry: b", map[string]string{"b": lines("fork b")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: a and b", map[string]string{"a": lines("up a"), "b": lines("up b")})
+	r.git("checkout", "-q", "main")
+	return r, a, b
+}
+
+// A resolution applies only on the parent it was made on. Resolving an
+// earlier carry afterwards changes that parent, so the later resolution
+// goes stale and its carry is pending again.
+func TestResolutionGoesStaleWhenItsParentChanges(t *testing.T) {
+	r, a, b := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next", b[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("up b", "fork b"))
+	rep, _ := r.json("continue")
+	if rep.Results[1].Outcome != report.Proposed || rep.Results[0].Outcome != report.Pending {
+		t.Fatalf("after resolving b: %s %s", rep.Results[0].Outcome, rep.Results[1].Outcome)
+	}
+	opened, _ = r.json("next")
+	if opened.Repair.Carry != a {
+		t.Fatalf("next opened %s, want %s", opened.Repair.Carry, a)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
+	rep, code := r.json("continue")
+	if code != 2 || rep.Results[1].Outcome != report.Pending {
+		t.Fatalf("exit %d, b is %s, want pending again", code, rep.Results[1].Outcome)
+	}
+	if d := decisionFor(rep, report.DecisionResolve, b); d == nil || d.Status != report.DecisionStale {
+		t.Fatalf("b's resolution %+v, want stale", d)
+	}
+	if got := r.git("cat-file", "-t", decisionFor(rep, report.DecisionResolve, b).Saved); got != "commit" {
+		t.Fatalf("stale resolution is not kept: %s", got)
+	}
+}
+
+// Acceptance clears only flags. A pending conflict or a failed marker
+// check is refused, several matching flags must be chosen by ID, a
+// preview changes nothing, and an accepted flag records actor and reason.
+func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	if res := f.cli("accept", "--check", "no-new-markers", "--reason", "fine"); res.code != 1 {
+		t.Fatalf("accepting a pending conflict's marker failure exit %d", res.code)
+	}
+	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCarry)
+	wrong, _ := f.json("continue")
+	var ids []string
+	for _, c := range append(wrong.Results[0].Checks, wrong.FinalChecks...) {
+		if c.Open() {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) != 4 {
+		t.Fatalf("open flags %v, want lost and resurrected on the carry and the final tree", ids)
+	}
+	// continue offers one command that accepts every open flag.
+	offered := slices.ContainsFunc(wrong.NextActions, func(a report.Action) bool {
+		return strings.HasPrefix(a.Command, "rebasebot accept --flag "+strings.Join(ids, " --flag ")+" ")
+	})
+	if !offered {
+		t.Fatalf("continue does not offer accepting %v: %+v", ids, wrong.NextActions)
+	}
+	if res := f.cli("accept", "--check", "upstream-preserved", "--reason", "fine"); res.code != 1 {
+		t.Fatalf("ambiguous --check exit %d", res.code)
+	}
+	record := f.savedRecord(wrong)
+	if res := f.cli("accept", "--flag", ids[0], "--flag", ids[1], "--flag", ids[2], "--flag", ids[3]); res.code != 0 || f.savedRecord(wrong) != record || !strings.Contains(res.stdout, "--reason") {
+		t.Fatalf("preview exit %d changed the session:\n%s", res.code, res.stdout)
+	}
+	part, code := f.json("accept", "--flag", ids[0], "--flag", ids[1], "--reason", "This fork keeps the short timeout")
+	if code != 3 || part.Repair != nil || !slices.ContainsFunc(part.NextActions, func(a report.Action) bool {
+		return strings.HasPrefix(a.Command, "rebasebot accept --flag "+ids[2]+" --flag "+ids[3]+" ")
+	}) {
+		t.Fatalf("partial accept exit %d, want the final tree's flags offered next: %+v", code, part.NextActions)
+	}
+	got, code := f.json("accept", "--flag", ids[2], "--flag", ids[3], "--reason", "This fork keeps the short timeout")
+	if code != 0 || got.Outcome != report.Ready {
+		t.Fatalf("accept exit %d outcome %s (%s)", code, got.Outcome, got.Reason)
+	}
+	for _, c := range append(got.Results[0].Checks, got.FinalChecks...) {
+		if c.Result == report.Flag && (c.Accepted == nil || c.Accepted.Reason != "This fork keeps the short timeout" || c.Accepted.Actor.Kind != "person") {
+			t.Fatalf("flag %s not accepted with actor and reason: %+v", c.ID, c.Accepted)
+		}
+	}
+}
+
+// --exclude-commits records a drop with its reason before replay. An
+// unknown carry or a missing reason is refused.
+func TestExcludeCommitsRecordsADrop(t *testing.T) {
+	f := newRepairFork(t)
+	if res := f.cli("sync", "--onto", "upstream", "--no-publish", "--exclude-commits", f.first[:8]); res.code != 1 {
+		t.Fatalf("exclusion without a reason exit %d", res.code)
+	}
+	if rep, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exclude-commits", "deadbeef", "--reason", "x"); code != 1 || len(rep.NextActions) == 0 {
+		t.Fatalf("unknown exclusion exit %d, want a refusal listing carries", code)
+	}
+	rep, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exit-code", "--exclude-commits", f.first[:8], "--reason", "Replaced upstream")
+	if code != 0 || rep.Results[0].Outcome != report.Dropped || !slices.Equal(rep.Inputs.ExcludeCommits, []string{f.first}) {
+		t.Fatalf("exit %d first %s excluded %v", code, rep.Results[0].Outcome, rep.Inputs.ExcludeCommits)
+	}
+	if d := decisionFor(rep, report.DecisionDrop, f.first); d == nil || d.Reason != "Replaced upstream" {
+		t.Fatalf("decision %+v", d)
+	}
+}
+
+// continue never takes or loses work silently. An unchanged worktree is
+// refused, an untracked file is left out and kept, a deleted worktree
+// is recreated by next, and next --reset saves edits to a backup ref.
+func TestContinueAndResetKeepWork(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	if res := f.cli("continue"); res.code != 1 {
+		t.Fatalf("unchanged continue exit %d", res.code)
+	}
+
+	f.write(filepath.Join(wt, settings), lines("my half-done edit"))
+	f.write(filepath.Join(wt, "scratch.txt"), lines("keep me"))
+	reset, code := f.json("next", "--reset")
+	if code != 0 || len(reset.Summary) == 0 {
+		t.Fatalf("reset exit %d", code)
+	}
+	backup := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+	if backup == "" || f.git("show", backup+":scratch.txt") != "keep me" || f.git("show", backup+":"+settings) != "my half-done edit" {
+		t.Fatalf("backup %q lacks the edits", backup)
+	}
+	if strings.Contains(f.read(filepath.Join(wt, settings)), "half-done") || exists(filepath.Join(wt, "scratch.txt")) {
+		t.Fatal("reset did not reopen the carry from the session")
+	}
+
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.cli("continue"); res.code != 1 {
+		t.Fatalf("continue without a worktree exit %d", res.code)
+	}
+	f.cli("next")
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	f.write(filepath.Join(wt, "scratch.txt"), lines("keep me"))
+	done, code := f.json("continue")
+	if code != 0 || done.Repair != nil || !exists(filepath.Join(wt, "scratch.txt")) {
+		t.Fatalf("continue exit %d, untracked file kept %v", code, exists(filepath.Join(wt, "scratch.txt")))
+	}
+	if _, err := exec.Command("git", "-C", f.dir, "cat-file", "-e", done.Head+":scratch.txt").Output(); err == nil {
+		t.Fatal("an untracked file reached the result")
+	}
+}
+
+// Concurrent drops of one carry apply one after another: one decision,
+// and the saved record and session ref agree.
+func TestConcurrentDropsRecordOneDecision(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.cli("drop", f.first[:8], "--reason", "Handle retries centrally")
+		}()
+	}
+	wg.Wait()
+	rep, _ := f.json("report")
+	n := 0
+	for _, d := range rep.Decisions {
+		if d.Kind == report.DecisionDrop && d.Status == report.DecisionActive {
+			n++
+		}
+	}
+	if n != 1 || f.git("rev-parse", rep.Session.Ref) != rep.Head {
+		t.Fatalf("%d active drops, ref %s head %s", n, f.git("rev-parse", rep.Session.Ref), rep.Head)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(f.savedRecord(rep)), &raw); err != nil || raw["summary"] != nil || raw["focus"] != nil {
+		t.Fatalf("saved record keeps per-command output: %v", err)
+	}
+}

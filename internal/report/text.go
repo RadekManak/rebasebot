@@ -10,6 +10,11 @@ import (
 // and ends with the commands that work next.
 func WriteText(w io.Writer, r *Report, explain bool) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	switch r.Command {
+	case "status", "next", "edit", "show", "continue", "drop", "accept":
+		writeRepair(w, r)
+		return
+	}
 	switch {
 	case r.Outcome == UpToDate:
 		p("Up to date. Upstream %s is already part of %s.", short(r.Inputs.Onto), short(r.Inputs.DestTip))
@@ -41,6 +46,9 @@ func WriteText(w io.Writer, r *Report, explain bool) {
 		}
 		c := r.Counts()
 		p("Replayed %d carries onto %s: %s.", len(r.Results), short(r.Inputs.Onto), counts(c))
+		if len(r.NextActions) > 0 && strings.HasPrefix(r.NextActions[0].Command, "rebasebot next") {
+			p("Run rebasebot next to %s.", r.NextActions[0].Description)
+		}
 		writeFindings(w, r)
 		if r.Comparison != nil {
 			cmp := r.Comparison
@@ -158,7 +166,17 @@ func writeChecks(w io.Writer, cs []Check) {
 		if loc != "" {
 			loc = " " + loc
 		}
-		fmt.Fprintf(w, "  %s %s%s: %s\n", c.Result, kind, loc, c.Evidence)
+		label := string(c.Result)
+		if c.ID != "" {
+			label += " " + c.ID
+		}
+		if c.Accepted != nil {
+			label = "accepted " + c.ID
+		}
+		fmt.Fprintf(w, "  %s %s%s: %s\n", label, kind, loc, c.Evidence)
+		if a := c.Accepted; a != nil {
+			fmt.Fprintf(w, "    accepted by %s <%s> (%s, decision %s): %s\n", a.Actor.Name, a.Actor.Email, a.Actor.Kind, a.Decision, a.Reason)
+		}
 		for _, l := range limit(c.Lines, 3) {
 			fmt.Fprintf(w, "    | %s\n", strings.TrimSpace(l))
 		}
@@ -211,4 +229,105 @@ func capitalize(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// writeRepair renders the repair commands. It says what happened, then
+// the recommended command, then the evidence, then the alternatives.
+func writeRepair(w io.Writer, r *Report) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	for _, l := range r.Summary {
+		p("%s", l)
+	}
+	if len(r.NextActions) > 0 {
+		a := r.NextActions[0]
+		p("")
+		p("Next, to %s, run", a.Description)
+		p("  %s", a.Command)
+	}
+	if f := r.Focus; f != nil {
+		p("")
+		writeFocus(w, r, f)
+	}
+	if r.Command == "status" {
+		writeDecisions(w, r.Decisions)
+	}
+	switch r.Command {
+	case "continue", "drop", "accept", "status":
+		if r.Outcome != "" {
+			p("")
+			p("Outcome: %s. %s.", r.Outcome, capitalize(r.Reason))
+			if r.Command != "status" && (Worst(r.FinalChecks) == Flag || Worst(r.FinalChecks) == Fail) {
+				p("Final tree %s", short(r.FinalTree))
+				writeChecks(w, r.FinalChecks)
+			}
+		}
+	}
+	if len(r.NextActions) > 1 {
+		p("")
+		for _, a := range r.NextActions[1:] {
+			p("To %s, run %s", a.Description, a.Command)
+		}
+	}
+}
+
+func writeFocus(w io.Writer, r *Report, f *Focus) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	if f.Worktree != "" {
+		p("Repair worktree %s", f.Worktree)
+		for _, u := range limit(f.Unsaved, 10) {
+			p("  unsaved %s", u)
+		}
+		for _, u := range limit(f.Untracked, 10) {
+			p("  untracked %s (continue leaves it out until you git add it)", u)
+		}
+	}
+	if len(f.Checks) > 0 && (Worst(f.Checks) == Flag || Worst(f.Checks) == Fail) {
+		p("Findings on %s:", short(f.Carry))
+		writeChecks(w, f.Checks)
+	}
+	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
+		return
+	}
+	if len(f.Decisions) > 0 {
+		writeDecisions(w, f.Decisions)
+	}
+	if f.Body != "" {
+		p("")
+		for _, l := range strings.Split(f.Body, "\n") {
+			p("    %s", l)
+		}
+	}
+	if f.OriginalDiff != "" {
+		p("")
+		p("Original change %s:", short(f.Carry))
+		ls := strings.Split(strings.TrimRight(f.OriginalDiff, "\n"), "\n")
+		for _, l := range limit(ls, 60) {
+			p("%s", l)
+		}
+		if len(ls) > 60 {
+			p("... %d more lines; run git show %s", len(ls)-60, short(f.Carry))
+		}
+	}
+}
+
+func writeDecisions(w io.Writer, ds []Decision) {
+	if len(ds) == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Decisions, all local:")
+	for _, d := range ds {
+		what := d.Kind
+		if d.Flag != nil {
+			what += " " + d.Flag.Name + " " + d.Flag.ID
+		}
+		line := fmt.Sprintf("  %s %s %s · %s · %s by %s", d.ID, what, short(d.Carry), d.Subject, d.Status, d.Actor.Name)
+		if d.Reason != "" {
+			line += ": " + d.Reason
+		}
+		fmt.Fprintln(w, line)
+		if d.Note != "" {
+			fmt.Fprintf(w, "    %s\n", d.Note)
+		}
+	}
 }
