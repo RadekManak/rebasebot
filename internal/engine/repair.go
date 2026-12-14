@@ -245,6 +245,37 @@ func (s *session) exclude(main string) (bool, error) {
 	return err == nil, err
 }
 
+// scopeErr keeps refusal choices tied to this session when other
+// sessions exist in the repository.
+func (s *session) scopeErr(err error) error {
+	var amb *AmbiguousError
+	if errors.As(err, &amb) {
+		scopeActionList(s.r, amb.Choices)
+	}
+	return err
+}
+
+// checkWorktreeSlot verifies that path can be opened as a repair
+// worktree before any existing repair worktree is set aside.
+func (s *session) checkWorktreeSlot(path, reclaim string) (bool, error) {
+	reg, err := registered(s.g, path)
+	if err != nil {
+		return false, err
+	}
+	if exists(path) {
+		return false, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path),
+			Choices: []report.Action{{Command: "git worktree remove " + quote(path), Description: "remove it if it holds nothing you need, then rerun rebasebot next"}}}
+	}
+	if reg && (reclaim == "" || !samePath(reclaim, path)) {
+		return false, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
+			Choices: []report.Action{
+				{Command: "git worktree list", Description: "see the worktrees of this repository"},
+				{Command: "git worktree prune --dry-run", Description: "check whether it is a stale registration Git can forget"},
+			}}
+	}
+	return reg, nil
+}
+
 // openWorktree registers a detached worktree at the carry's replayed
 // parent and fills it with the carry's current tree. For a pending carry
 // the conflicted paths keep Git's markers and get unmerged index entries,
@@ -259,20 +290,9 @@ func (s *session) openWorktree(i int, reclaim string) (*report.Repair, error) {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := registered(s.g, path)
+	reg, err := s.checkWorktreeSlot(path, reclaim)
 	if err != nil {
 		return nil, err
-	}
-	if exists(path) {
-		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path),
-			Choices: []report.Action{{Command: "git worktree remove " + quote(path), Description: "remove it if it holds nothing you need, then rerun rebasebot next"}}}
-	}
-	if reg && (reclaim == "" || !samePath(reclaim, path)) {
-		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
-			Choices: []report.Action{
-				{Command: "git worktree list", Description: "see the worktrees of this repository"},
-				{Command: "git worktree prune --dry-run", Description: "check whether it is a stale registration Git can forget"},
-			}}
 	}
 	added, err := s.exclude(main)
 	if err != nil {
@@ -606,7 +626,11 @@ func (s *session) setAside(rep *report.Repair) error {
 			if err != nil {
 				return err
 			}
-			line := fmt.Sprintf("Saved the edits in %s to %s before removing it.", rep.Worktree, ref)
+			when := " before removing it."
+			if s.inside(rep.Worktree) {
+				when = "."
+			}
+			line := fmt.Sprintf("Saved the edits in %s to %s%s", rep.Worktree, ref, when)
 			if len(st.staged) > 0 {
 				line += fmt.Sprintf(" The staged versions of %s are in %s^2.", strings.Join(limit(st.staged, 5), ", "), ref)
 			}
@@ -657,12 +681,13 @@ func (s *session) close() error {
 // Next opens the next carry that needs work, or carry when given, in a
 // repair worktree. Repeating it returns to the open repair unchanged.
 // reset sets the open repair's edits aside in a backup ref first.
-func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, error) {
+func Next(dir, stateDir, carry string, reset bool, cmd string) (out *report.Report, err error) {
 	s, err := open(dir, stateDir, cmd, true)
 	if err != nil {
 		return nil, err
 	}
 	defer s.unlock()
+	defer func() { err = s.scopeErr(err) }()
 	r := s.r
 	if err := s.replayed(); err != nil {
 		return nil, err
@@ -698,17 +723,26 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, 
 	}
 	reclaim := ""
 	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
-		if rep.Carry != res.Carry.SHA && !reset && exists(rep.Worktree) {
-			st, err := state(rep)
+		if rep.Carry != res.Carry.SHA {
+			if !reset && exists(rep.Worktree) {
+				st, err := state(rep)
+				if err != nil {
+					return nil, err
+				}
+				if st.dirty(rep) {
+					return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
+						Choices: []report.Action{
+							{Command: "rebasebot continue", Description: "save and verify those edits first"},
+							{Command: "rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "set them aside in a backup ref and open " + short(res.Carry.SHA)},
+						}}
+				}
+			}
+			dst, err := s.worktreePath(res.Carry.SHA)
 			if err != nil {
 				return nil, err
 			}
-			if st.dirty(rep) {
-				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
-					Choices: []report.Action{
-						{Command: "rebasebot continue", Description: "save and verify those edits first"},
-						{Command: "rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "set them aside in a backup ref and open " + short(res.Carry.SHA)},
-					}}
+			if _, err := s.checkWorktreeSlot(dst, ""); err != nil {
+				return nil, err
 			}
 		}
 		if err := s.setAside(rep); err != nil {
@@ -748,7 +782,7 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (*report.Report, 
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
-	out, err := s.focusRepair(i)
+	out, err = s.focusRepair(i)
 	if err == nil {
 		s.extra(out)
 	}
@@ -869,12 +903,13 @@ func (s *session) touched(c report.Carry) ([]string, error) {
 
 // Continue saves the open repair worktree as the carry's resolution on
 // its current parent, replays the carries after it and verifies.
-func Continue(dir, stateDir string, allowUnchanged bool) (*report.Report, error) {
+func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, err error) {
 	s, err := open(dir, stateDir, "continue", true)
 	if err != nil {
 		return nil, err
 	}
 	defer s.unlock()
+	defer func() { err = s.scopeErr(err) }()
 	r, rep := s.r, s.r.Repair
 	if rep == nil {
 		return nil, &AmbiguousError{Msg: "no repair is open; nothing changed", Choices: []report.Action{{Command: "rebasebot next", Description: "open the next carry that needs work"}}}
@@ -1139,13 +1174,14 @@ func doneActions(r *report.Report) []report.Action {
 
 // Drop previews, records or undoes omitting a carry from this sync.
 // Without a reason it only previews.
-func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (*report.Report, error) {
+func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.Report, err error) {
 	write := (undo || reason != "") && !dryRun
 	s, err := open(dir, stateDir, "drop", write)
 	if err != nil {
 		return nil, err
 	}
 	defer s.unlock()
+	defer func() { err = s.scopeErr(err) }()
 	r := s.r
 	if err := s.replayed(); err != nil {
 		return nil, err
@@ -1269,13 +1305,14 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (*report.Repor
 // Accept records one reason for accepting flags. Without a reason it
 // previews. Failed checks, pending conflicts and unresolved dependencies
 // cannot be accepted.
-func Accept(dir, stateDir, carry, check string, flags []string, reason string, dryRun bool) (*report.Report, error) {
+func Accept(dir, stateDir, carry, check string, flags []string, reason string, dryRun bool) (out *report.Report, err error) {
 	write := reason != "" && !dryRun
 	s, err := open(dir, stateDir, "accept", write)
 	if err != nil {
 		return nil, err
 	}
 	defer s.unlock()
+	defer func() { err = s.scopeErr(err) }()
 	r := s.r
 	if err := s.replayed(); err != nil {
 		return nil, err
@@ -1411,11 +1448,12 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 }
 
 // Show describes one carry without changing anything.
-func Show(dir, stateDir, carry string) (*report.Report, error) {
+func Show(dir, stateDir, carry string) (out *report.Report, err error) {
 	s, err := open(dir, stateDir, "show", false)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { err = s.scopeErr(err) }()
 	r := s.r
 	if err := s.replayed(); err != nil {
 		return nil, err

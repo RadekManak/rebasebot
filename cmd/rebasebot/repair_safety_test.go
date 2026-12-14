@@ -292,3 +292,60 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 		}
 	})
 }
+
+// Switching to a carry whose target path is a stale registered worktree
+// must refuse before backing up or removing the currently open worktree.
+func TestNextRefusesStaleTargetBeforeSettingAside(t *testing.T) {
+	f := newRepairFork(t)
+	synced, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wtA := opened.Repair.Worktree
+	f.write(filepath.Join(wtA, settings), lines("keep me in place"))
+
+	second := synced.Results[1].Carry.SHA
+	wtB := filepath.Join(filepath.Dir(wtA), second[:12])
+	f.git("worktree", "add", "--detach", wtB, "HEAD")
+	if err := os.RemoveAll(wtB); err != nil {
+		t.Fatal(err)
+	}
+
+	res := f.cli("next", second, "--reset")
+	if res.code != 1 || !strings.Contains(res.stderr, "nothing changed") {
+		t.Fatalf("next stale target exit %d:\n%s\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !exists(wtA) || f.read(filepath.Join(wtA, settings)) != lines("keep me in place") {
+		t.Fatal("failed switch removed or altered the open repair worktree")
+	}
+	if refs := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"); refs != "" {
+		t.Fatalf("failed switch created a backup ref: %s", refs)
+	}
+}
+
+// With multiple sessions, refusal choices (including cd <main> && rebasebot ...)
+// keep --state-dir pinned to the active session.
+func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
+	f := newRepairFork(t)
+	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	// Start a second session in the same repo against an extra upstream commit.
+	f.git("checkout", "-q", "upstream")
+	f.commit("upstream extra", map[string]string{"extra": "1\n"})
+	f.git("checkout", "-q", "main")
+	s2, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	if s1.Session.Dir == s2.Session.Dir {
+		t.Fatal("expected two distinct sessions")
+	}
+	opened, _ := f.json("next", "--state-dir", s1.Session.Dir)
+	wt := opened.Repair.Worktree
+	f.write(filepath.Join(wt, settings), lines("session one edit"))
+
+	rep, code := f.jsonIn(wt, "next", "--reset")
+	if code != 1 || len(rep.NextActions) != 1 || !strings.Contains(rep.NextActions[0].Command, "--state-dir") || !strings.Contains(rep.NextActions[0].Command, s1.Session.Dir) {
+		t.Fatalf("expected scoped refusal choice for %s, got code=%d actions=%+v", s1.Session.Dir, code, rep.NextActions)
+	}
+	if res := f.sh(rep.NextActions[0].Command); res.code != 0 {
+		t.Fatalf("scoped refusal command failed exit %d:\n%s\n%s", res.code, res.stdout, res.stderr)
+	}
+	if s2Check, _ := f.json("report", "--state-dir", s2.Session.Dir); s2Check.Repair != nil {
+		t.Fatalf("reset touched the wrong session: %+v", s2Check.Repair)
+	}
+}

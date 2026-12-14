@@ -12,22 +12,30 @@ import (
 // another session exists. The repair worktree may disappear between
 // commands, so its current directory is not enough to identify a session.
 func ScopeActions(r *report.Report) {
-	if r.Session == nil || r.Session.Dir == "" {
+	scopeActionList(r, r.NextActions)
+}
+
+func scopeActionList(r *report.Report, actions []report.Action) {
+	if r == nil || r.Session == nil || r.Session.Dir == "" {
 		return
 	}
 	dirs, err := sessionDirs(filepath.Dir(r.Session.Dir))
 	if err == nil && len(dirs) == 1 && samePath(dirs[0], r.Session.Dir) {
 		return
 	}
-	for i, a := range r.NextActions {
-		rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
+	for i, a := range actions {
+		var rest string
+		var ok bool
+		if rest, ok = strings.CutPrefix(a.Command, "rebasebot "); !ok {
+			_, rest, ok = strings.Cut(a.Command, " && rebasebot ")
+		}
 		if !ok || strings.Contains(rest, " --state-dir ") {
 			continue
 		}
 		verb, _, _ := strings.Cut(rest, " ")
 		switch verb {
 		case "status", "next", "edit", "show", "continue", "drop", "accept", "report", "verify":
-			r.NextActions[i].Command += " --state-dir " + quote(r.Session.Dir)
+			actions[i].Command += " --state-dir " + quote(r.Session.Dir)
 		}
 	}
 }
