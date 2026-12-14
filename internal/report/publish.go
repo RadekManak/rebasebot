@@ -107,6 +107,9 @@ func (p *printer) publish() {
 	for _, l := range r.Summary {
 		p.line("%s", l)
 	}
+	if r.Command == "resume" {
+		p.graph()
+	}
 	p.publishDetail()
 	if r.Outcome != "" {
 		p.gap()

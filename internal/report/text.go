@@ -65,7 +65,8 @@ func (p *printer) sync() {
 			}
 			break
 		}
-		p.line("Replayed %d carries onto %s: %s.", len(r.Results), abbrev(r.Inputs.Onto), counts(r.Counts()))
+		p.graph()
+		p.gap()
 		if r.Command == "replay" {
 			// replay --stop-at says where it stopped and what it opened.
 			for _, l := range r.Summary {
@@ -255,7 +256,7 @@ func (p *printer) findings() {
 	r := p.r
 	for _, res := range r.Results {
 		bad := res.Outcome == Pending || res.Outcome == Dropped || res.Outcome == Rule || len(res.BlockedBy) > 0 || Worst(res.Checks) == Flag || Worst(res.Checks) == Fail
-		if !bad {
+		if !bad || onlyBlocked(res) && r.Command != "audit" {
 			continue
 		}
 		p.line("%s %s · %s", res.Outcome, abbrev(res.Carry.SHA), res.Carry.Subject)
@@ -274,6 +275,20 @@ func (p *printer) findings() {
 		p.checks(res.Checks)
 	}
 	p.finalChecks()
+}
+
+// onlyBlocked reports whether a carry's one open finding is that it waits
+// on an earlier conflict, which the graph already shows.
+func onlyBlocked(res Result) bool {
+	if len(res.BlockedBy) == 0 || res.Outcome == Pending || res.Evidence != "" || len(res.Rules) > 0 {
+		return false
+	}
+	for _, c := range res.Checks {
+		if c.Open() && c.Name != "dependencies-resolved" {
+			return false
+		}
+	}
+	return true
 }
 
 // finalChecks writes the final tree's open findings once no carry is
@@ -386,19 +401,6 @@ func repositoryLine(r *Report) string {
 	return "Repository checks: " + strings.Join(parts, ", ") + "."
 }
 
-func counts(c map[CarryOutcome]int) string {
-	var parts []string
-	for _, o := range []CarryOutcome{Clean, Pending, Empty, Rule, Proposed, Dropped} {
-		if c[o] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
-		}
-	}
-	if len(parts) == 0 {
-		return "nothing to replay"
-	}
-	return strings.Join(parts, ", ")
-}
-
 // short is the twelve-character commit name that saved reasons and
 // --stop-at values use.
 func short(s string) string {
@@ -439,6 +441,9 @@ func (p *printer) repair() {
 	r := p.r
 	for _, l := range r.Summary {
 		p.line("%s", l)
+	}
+	if r.Command == "status" || r.Command == "continue" {
+		p.graph()
 	}
 	if (r.Command == "next" || r.Command == "edit") && r.Focus != nil && r.Focus.Outcome == Pending {
 		for _, c := range r.Focus.Checks {

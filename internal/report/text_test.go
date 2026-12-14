@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,43 @@ func TestRelLeavesPathsThatDoNotStartAWord(t *testing.T) {
 	}
 	if got := newPrinter(nil, nil, TextOptions{Cwd: "/"}).rel("/etc/x"); got != "/etc/x" {
 		t.Errorf("cwd / rewrote %q", got)
+	}
+}
+
+func sha(i int) string { return fmt.Sprintf("%07x%033d", 0xc0ffee0+i, 0) }
+
+// A long stack folds runs of plain clean carries into one line, and still
+// shows the first and last carry and every carry with something to say.
+func TestGraphFoldsLongCleanRuns(t *testing.T) {
+	r := &Report{Command: "sync", Inputs: Inputs{DestTip: destSHA, Onto: ontoSHA, OntoArg: "refs/remotes/upstream/main"}}
+	for i := 0; i < 20; i++ {
+		r.Results = append(r.Results, Result{Carry: CarryRef{SHA: sha(i), Subject: fmt.Sprintf("carry %d", i)}, Outcome: Clean})
+	}
+	r.Results[5].Outcome = Pending
+	r.Results[5].Conflicts = []Conflict{{Path: "a.go"}, {Path: "b.go"}, {Path: "c.go"}}
+	r.Results[6].BlockedBy = []string{sha(5)}
+	r.Results[9].Outcome = Dropped
+	r.Results[12].Checks = []Check{{Name: "upstream-preserved", Result: Flag}}
+	r.Results[14].Outcome = Rule
+	r.Repair = &Repair{Carry: sha(5)}
+	out := render(r, TextOptions{DestRef: "main"})
+	for _, want := range []string{
+		"main (a4d9218) → onto upstream/main (3e0c04f)  [20 carries: 16 clean, 1 open, 1 flagged, 1 blocked, 1 dropped]\n",
+		"  ✓ " + sha(0)[:7] + " carry 0\n",
+		"    … 4 clean carries …\n",
+		"  ▶ " + sha(5)[:7] + " carry 5  [open in a repair worktree; conflict: a.go, b.go +1 more]\n",
+		"  · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n",
+		"  · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n    … 2 clean carries …\n  − ",
+		"  − " + sha(9)[:7] + " carry 9  [dropped]\n",
+		"  ! " + sha(12)[:7] + " carry 12  [1 finding]\n",
+		"  ✓ " + sha(14)[:7] + " carry 14  [settled by a rule]\n",
+		"    … 4 clean carries …\n  ✓ " + sha(19)[:7] + " carry 19\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("graph lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("color is off, yet the output has escapes:\n%s", out)
 	}
 }
