@@ -91,10 +91,10 @@ func Token(repo Repo, creds Credentials) (string, error) {
 func installationToken(repo Repo, creds Credentials) (string, error) {
 	tokens.Lock()
 	defer tokens.Unlock()
-	instKey := repo.Host + "\x00" + creds.AppID + "\x00" + strings.ToLower(repo.FullName())
+	rest, _ := apiURLs(repo.Host)
+	instKey := rest + "\x00" + creds.AppID + "\x00" + strings.ToLower(repo.FullName())
 	id, ok := tokens.inst[instKey]
 	jwt := ""
-	rest, _ := apiURLs(repo.Host)
 	if !ok {
 		var err error
 		if jwt, err = appJWT(creds, time.Now()); err != nil {
@@ -109,7 +109,7 @@ func installationToken(repo Repo, creds Credentials) (string, error) {
 		id = inst.ID
 		tokens.inst[instKey] = id
 	}
-	tokKey := repo.Host + "\x00" + creds.AppID + "\x00" + strconv.FormatInt(id, 10)
+	tokKey := rest + "\x00" + creds.AppID + "\x00" + strconv.FormatInt(id, 10)
 	if t, ok := tokens.app[tokKey]; ok && time.Until(t.expires) > 5*time.Minute {
 		return t.token, nil
 	}
@@ -208,11 +208,17 @@ func GitEnv(remoteURL string, repo Repo, creds Credentials) ([]string, error) {
 		n = 0
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	i := strconv.Itoa(n)
+	key := "http.https://" + strings.ToLower(host) + "/.extraheader"
+	// Reset any inherited extraheader (such as actions/checkout's in
+	// .git/config) before setting ours, so git never sends two
+	// Authorization headers.
+	i, j := strconv.Itoa(n), strconv.Itoa(n+1)
 	return []string{
-		"GIT_CONFIG_COUNT=" + strconv.Itoa(n+1),
-		"GIT_CONFIG_KEY_" + i + "=http.https://" + strings.ToLower(host) + "/.extraheader",
-		"GIT_CONFIG_VALUE_" + i + "=AUTHORIZATION: basic " + auth,
+		"GIT_CONFIG_COUNT=" + strconv.Itoa(n+2),
+		"GIT_CONFIG_KEY_" + i + "=" + key,
+		"GIT_CONFIG_VALUE_" + i + "=",
+		"GIT_CONFIG_KEY_" + j + "=" + key,
+		"GIT_CONFIG_VALUE_" + j + "=AUTHORIZATION: basic " + auth,
 		"GIT_TERMINAL_PROMPT=0",
 	}, nil
 }

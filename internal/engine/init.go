@@ -246,6 +246,16 @@ func skeleton(upstream, onto string) (string, error) {
 #   recovered: "UPSTREAM: <carry>: changes made in merge {{.Merge.Short}}"
 #   regenerate: "UPSTREAM: <drop>: regenerate"
 #   refresh: "UPSTREAM: <drop>: refresh"
+
+# Pull request settings. pr.title can use .Onto (.SHA, .Short, .Ref) and
+# .Dest (.SHA, .Short, .Branch). Pause labels stop sync --to (unless
+# --ignore-pause is passed), while resume and publish always go ahead.
+# pr:
+#   title: "Sync upstream {{.Onto.Short}} into {{.Dest.Branch}}"
+#   pause-labels: ["hold"]
+#   needs-resolver: [draft, labels]
+#   needs-resolver-labels: ["needs-resolver"]
+#   rebuild-when-dest-moves: true
 `, nil
 }
 

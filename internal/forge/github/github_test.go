@@ -343,11 +343,19 @@ func TestGitEnvScopesTheTokenToOneProcess(t *testing.T) {
 	repo := Repo{Host: "github.com", Owner: "a", Name: "b"}
 	env, err := GitEnv("https://github.com/a/b.git", repo, Credentials{})
 	header := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+secret))
-	if err != nil || !slices.Equal(env, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0=" + header, "GIT_TERMINAL_PROMPT=0"}) {
+	want := []string{
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_1=" + header,
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	if err != nil || !slices.Equal(env, want) {
 		t.Fatalf("%q %v", env, err)
 	}
 	t.Setenv("GIT_CONFIG_COUNT", "2")
-	if env, _ := GitEnv("https://user@github.com/a/b", repo, Credentials{}); env[0] != "GIT_CONFIG_COUNT=3" || env[1] != "GIT_CONFIG_KEY_2=http.https://github.com/.extraheader" {
+	if env, _ := GitEnv("https://user@github.com/a/b", repo, Credentials{}); env[0] != "GIT_CONFIG_COUNT=4" || env[1] != "GIT_CONFIG_KEY_2=http.https://github.com/.extraheader" || env[2] != "GIT_CONFIG_VALUE_2=" || env[3] != "GIT_CONFIG_KEY_3=http.https://github.com/.extraheader" {
 		t.Fatalf("%q", env)
 	}
 	for _, u := range []string{"git@github.com:a/b.git", "ssh://git@github.com/a/b", "/srv/b.git"} {

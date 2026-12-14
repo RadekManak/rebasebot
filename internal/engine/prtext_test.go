@@ -49,6 +49,9 @@ func TestPRTextFitsGitHubsLimit(t *testing.T) {
 			if !utf8.ValidString(text) {
 				t.Error("PR text is not valid UTF-8")
 			}
+			if c.pending && strings.Contains(text, "| Carry | Outcome | Replayed |\n| --- | --- | --- |\n\n") {
+				t.Error("PR text emitted a dangling empty carry table header")
+			}
 			rec := forge.Record{SyncID: "s1", Revision: 3, PublishedHead: sha(1), DestTip: strings.Repeat("b", 40), Onto: strings.Repeat("a", 40), HasResolverWork: true}
 			body := forge.Body("Context a reviewer wrote.", text, rec)
 			if n := utf8.RuneCountInString(body); n >= 65536 {

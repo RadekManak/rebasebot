@@ -279,6 +279,9 @@ func TestPRPolicyTitleAndResolverLabels(t *testing.T) {
 	if want := "Rebase main onto upstream at " + a.Inputs.Onto[:12]; pr.Title != want || pr.Draft || !slices.Equal(pr.Labels, []string{"needs-rebase-help"}) {
 		t.Fatalf("PR after stage 1: title %q draft %v labels %v", pr.Title, pr.Draft, pr.Labels)
 	}
+	if sum := strings.Join(a.Summary, " "); !strings.Contains(sum, "marked as needing a resolver (labels: needs-rebase-help)") || strings.Contains(sum, "ready for review") {
+		t.Fatalf("summary misreports label-marked PR readiness: %q", a.Summary)
+	}
 
 	f.label(1, "team/backend")
 	opened, _ := f.json("next")

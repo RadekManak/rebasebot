@@ -931,9 +931,20 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 	if res.PR != nil && res.PR.URL != "" {
 		where = res.PR.URL
 	}
-	readiness := "marked as needing a resolver (draft)"
-	if res.PR != nil && !res.PR.Draft {
-		readiness = "ready for review"
+	readiness := "ready for review"
+	if r.Outcome != report.Ready || len(openUnmapped(r)) > 0 {
+		var marks []string
+		if res.PR != nil && res.PR.Draft {
+			marks = append(marks, "draft")
+		}
+		if ls := r.Inputs.Policy.ResolverLabels(); len(ls) > 0 {
+			marks = append(marks, "labels: "+strings.Join(ls, ", "))
+		}
+		if len(marks) > 0 {
+			readiness = "marked as needing a resolver (" + strings.Join(marks, "; ") + ")"
+		} else {
+			readiness = "marked as needing a resolver"
+		}
 	}
 	switch {
 	case res.Action == "unchanged" && res.PR != nil && res.PR.Action == "unchanged" && (res.Check == nil || !res.Check.Posted):
@@ -1096,7 +1107,8 @@ func prText(r *report.Report, url string) string {
 	b.Reset()
 	b.WriteString(head)
 	if len(r.Results) > 0 {
-		b.WriteString("| Carry | Outcome | Replayed |\n| --- | --- | --- |\n")
+		const tableHeader = "| Carry | Outcome | Replayed |\n| --- | --- | --- |\n"
+		headerWritten := false
 		for i, res := range r.Results {
 			outcome := string(res.Outcome)
 			switch {
@@ -1106,13 +1118,21 @@ func prText(r *report.Report, url string) string {
 				outcome += " · reworded: " + res.RewordedSubject
 			}
 			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(res.Carry.Subject, "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), short(res.ReplayedSHA))
-			if b.Len()+len(row) > maxPRText-maxOmitted {
+			add := len(row)
+			if !headerWritten {
+				add += len(tableHeader)
+			}
+			if b.Len()+add > maxPRText-maxOmitted {
 				more := "rebasebot report lists them all"
 				if url != "" {
 					more = "rebasebot resume " + url + " and then rebasebot report list them all"
 				}
 				fmt.Fprintf(&b, "\n%s not shown to keep the PR description under GitHub's limit; %s.\n", capital(plural(len(r.Results)-i, "more carry is", "more carries are")), more)
 				break
+			}
+			if !headerWritten {
+				b.WriteString(tableHeader)
+				headerWritten = true
 			}
 			b.WriteString(row)
 		}
