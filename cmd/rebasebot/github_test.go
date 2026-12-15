@@ -48,7 +48,8 @@ func newGitHubFork(t *testing.T) *githubFork {
 		}
 	})
 	for k, v := range map[string]string{"GH_HOST": "github.test", "REBASEBOT_GITHUB_API_URL": gh.URL, "GITHUB_TOKEN": ghToken,
-		"GH_TOKEN": "", "GITHUB_SERVER_URL": "", "GITHUB_API_URL": "", "REBASEBOT_GITHUB_APP_ID": "", "REBASEBOT_GITHUB_APP_KEY": ""} {
+		"GH_TOKEN": "", "GITHUB_SERVER_URL": "", "GITHUB_API_URL": "", "REBASEBOT_GITHUB_APP_ID": "", "REBASEBOT_GITHUB_APP_KEY": "",
+		"GITHUB_RUN_ID": "", "GITHUB_REPOSITORY": ""} {
 		t.Setenv(k, v)
 	}
 	f.git("remote", "set-url", "origin", ghRemote)
@@ -186,6 +187,98 @@ func TestGitHubCommitStatusAndMergeCommitWarning(t *testing.T) {
 	writes := f.gh.Writes()
 	if again, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || again.Publish.Action != "unchanged" || f.gh.Writes() != writes {
 		t.Fatalf("sync again: exit %d publish %+v, %d writes", code, again.Publish, f.gh.Writes()-writes)
+	}
+}
+
+// publish --dry-run on a head the remote does not hold yet previews the
+// PR and the check without asking GitHub about that head, which GitHub
+// would refuse with 422, and writes nothing.
+func TestGitHubPublishDryRunUnpushedHead(t *testing.T) {
+	f := newGitHubFork(t)
+	remote := f.remote
+	onRemote := func(sha string) bool {
+		return exec.Command("git", "--git-dir", remote, "cat-file", "-e", sha+"^{commit}").Run() == nil
+	}
+	f.gh.Set(func(s *githubtest.Server) {
+		s.KnownCommit = func(repo, sha string) bool { return onRemote(sha) }
+	})
+	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish == nil || a.Publish.Action != "pushed" {
+		t.Fatalf("stage 1: exit %d (%s) publish %+v", code, a.Reason, a.Publish)
+	}
+	opened, _ := f.json("next")
+	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	done, code := f.json("continue")
+	if code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	if onRemote(done.Head) {
+		t.Fatal("the remote already holds the repaired head")
+	}
+
+	writes, before := f.gh.Writes(), len(f.gh.Requests())
+	preview, code := f.json("publish", "--dry-run")
+	if p := preview.Publish; code != 0 || p == nil || !p.DryRun || p.Action != "pushed" || p.PR == nil || p.PR.Action != "updated" ||
+		p.Check == nil || !p.Check.Posted || p.Check.HeadSHA != done.Head || p.Check.Conclusion != "pass" {
+		t.Fatalf("publish --dry-run: exit %d (%s) publish %+v", code, preview.Reason, preview.Publish)
+	}
+	if f.gh.Writes() != writes {
+		t.Fatalf("publish --dry-run wrote %d times", f.gh.Writes()-writes)
+	}
+	for _, req := range f.gh.Requests()[before:] {
+		if strings.Contains(req.Path, done.Head) {
+			t.Fatalf("publish --dry-run asked GitHub about the unpushed head: %s %s", req.Method, req.Path)
+		}
+	}
+	if onRemote(done.Head) {
+		t.Fatal("publish --dry-run pushed the head")
+	}
+
+	if pub, code := f.json("publish"); code != 0 || pub.Publish.Check == nil || !pub.Publish.Check.Posted {
+		t.Fatalf("publish: exit %d (%s) publish %+v", code, pub.Reason, pub.Publish)
+	}
+	if again, code := f.json("publish", "--dry-run"); code != 0 || again.Publish.Check == nil || again.Publish.Check.Posted {
+		t.Fatalf("publish --dry-run on the pushed head: exit %d (%s) publish %+v", code, again.Reason, again.Publish)
+	}
+}
+
+// The check links the PR, or the GitHub Actions run that posts it. A
+// new run of the same check posts nothing, so only content changes
+// churn the check.
+func TestGitHubCheckDetailsURL(t *testing.T) {
+	f := newGitHubFork(t)
+	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || a.Publish == nil {
+		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)
+	}
+	if checks := f.gh.Checks(); len(checks) != 1 || checks[0].DetailsURL != ghPR {
+		t.Fatalf("checks after stage 1: %+v", checks)
+	}
+	if req := f.gh.Requests(); !slices.ContainsFunc(req, func(r githubtest.Request) bool {
+		return r.Method == "POST" && strings.HasSuffix(r.Path, "/check-runs") && strings.Contains(r.Body, `"details_url":"`+ghPR+`"`)
+	}) {
+		t.Fatal("no check run POST carried details_url")
+	}
+
+	t.Setenv("GITHUB_SERVER_URL", "https://github.test/")
+	t.Setenv("GITHUB_REPOSITORY", "acme/fork")
+	t.Setenv("GITHUB_RUN_ID", "42")
+	writes := f.gh.Writes()
+	if again, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || again.Publish.Check == nil || again.Publish.Check.Posted || f.gh.Writes() != writes {
+		t.Fatalf("rerun in Actions: exit %d publish %+v, %d writes", code, again.Publish, f.gh.Writes()-writes)
+	}
+
+	opened, _ := f.json("next")
+	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	if done, code := f.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	pub, code := f.json("publish")
+	if code != 0 {
+		t.Fatalf("publish: exit %d (%s)", code, pub.Reason)
+	}
+	i := slices.IndexFunc(f.gh.Checks(), func(c githubtest.CheckRun) bool { return c.HeadSHA == pub.Head })
+	if want := "https://github.test/acme/fork/actions/runs/42"; i < 0 || f.gh.Checks()[i].DetailsURL != want {
+		t.Fatalf("checks after publish in Actions, want details %s: %+v", want, f.gh.Checks())
 	}
 }
 

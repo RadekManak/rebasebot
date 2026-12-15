@@ -233,7 +233,8 @@ type Focus struct {
 	Checks       []Check      `json:"checks"`
 	Rules        []PathRule   `json:"rules,omitempty"`
 	Decisions    []Decision   `json:"decisions,omitempty"`
-	// Unsaved lists worktree changes since next, as git status shows them.
+	// Unsaved lists worktree changes the session has not saved yet, since
+	// next or the last continue, as git status shows them.
 	Unsaved []string `json:"unsaved,omitempty"`
 	// Untracked lists files continue leaves out until they are staged.
 	Untracked []string `json:"untracked,omitempty"`

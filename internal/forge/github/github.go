@@ -311,6 +311,9 @@ func (f *Forge) PostCheck(c forge.CheckRun) error {
 		}
 		body := map[string]any{"name": c.Name, "head_sha": c.HeadSHA, "status": "completed", "conclusion": conclusion, "external_id": digest,
 			"output": map[string]any{"title": "rebasebot: " + string(c.Conclusion), "summary": cut(summary, maxSummary), "annotations": anns}}
+		if c.DetailsURL != "" {
+			body["details_url"] = c.DetailsURL
+		}
 		err := f.c.do("POST", f.path("/check-runs"), body, nil)
 		if status(err) != 403 {
 			return err

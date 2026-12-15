@@ -349,3 +349,83 @@ func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
 		t.Fatalf("reset touched the wrong session: %+v", s2Check.Repair)
 	}
 }
+
+// Edits continue saved stay saved while flags on them are open: status
+// reports the flags, not unsaved edits, and switching to another carry
+// neither refuses nor backs anything up.
+func TestSavedEditWithOpenFlagsIsNotUnsaved(t *testing.T) {
+	for _, verb := range []string{"next", "edit"} {
+		t.Run(verb, func(t *testing.T) {
+			f := newRepairFork(t)
+			f.json("sync", "--onto", "upstream", "--no-publish")
+			opened, _ := f.json("next")
+			f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCarry)
+			saved, code := f.json("continue")
+			if code != 3 || saved.Repair == nil || saved.Focus == nil || len(saved.Focus.Unsaved) != 0 {
+				t.Fatalf("continue exit %d, want the repair open with nothing unsaved: repair %+v focus %+v", code, saved.Repair, saved.Focus)
+			}
+
+			st, code := f.json("status")
+			if code != 0 || st.Focus == nil || len(st.Focus.Unsaved) != 0 {
+				t.Fatalf("status exit %d, focus %+v", code, st.Focus)
+			}
+			if !slices.Contains(st.Summary, "Edits saved; 2 flags unaccepted.") {
+				t.Fatalf("status does not report the open flags: %q", st.Summary)
+			}
+			if !hasAction(st.NextActions, "rebasebot accept --flag ") {
+				t.Fatalf("status does not offer accepting the flags: %+v", st.NextActions)
+			}
+			text := f.cli("status")
+			if strings.Contains(text.stdout, "Pre-edit findings") || strings.Contains(text.stdout, "not yet saved") || !strings.Contains(text.stdout, "2 flags unaccepted") {
+				t.Fatalf("status text hides the flags behind unsaved edits:\n%s", text.stdout)
+			}
+
+			other, code := f.json(verb, f.third[:8])
+			if code != 0 || other.Repair == nil || other.Repair.Carry != f.third {
+				t.Fatalf("%s %s exit %d (%s)", verb, f.third[:8], code, other.Reason)
+			}
+			if refs := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"); refs != "" {
+				t.Fatalf("switching backed up saved edits: %s", refs)
+			}
+			if exists(opened.Repair.Worktree) {
+				t.Fatal("the saved repair worktree was kept")
+			}
+		})
+	}
+}
+
+// close keeps a finished repair worktree that holds an untracked file.
+// Opening the carry again names --reset, which backs the worktree up and
+// reopens the carry in a fresh one.
+func TestResetReclaimsALeftoverWorktree(t *testing.T) {
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	f.write(filepath.Join(wt, "scratch"), lines("only copy"))
+	if done, code := f.json("continue"); code != 0 || done.Repair != nil || !exists(filepath.Join(wt, "scratch")) {
+		t.Fatalf("continue exit %d, want the worktree kept with its untracked file", code)
+	}
+
+	refused, code := f.json("edit", f.first[:8])
+	if code != 1 || !hasAction(refused.NextActions, "rebasebot edit "+f.first[:12]+" --reset") ||
+		!hasAction(refused.NextActions, "git worktree remove --force ") {
+		t.Fatalf("edit over the leftover exit %d, want --reset offered: %s %+v", code, refused.Reason, refused.NextActions)
+	}
+
+	reopened, code := f.json("edit", f.first[:8], "--reset")
+	if code != 0 || reopened.Repair == nil || reopened.Repair.Worktree != wt {
+		t.Fatalf("edit --reset exit %d (%s)", code, reopened.Reason)
+	}
+	if exists(filepath.Join(wt, "scratch")) {
+		t.Fatal("the reopened worktree still holds the leftover file")
+	}
+	ref := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+	if ref == "" || f.git("show", ref+":scratch") != strings.TrimSpace(lines("only copy")) {
+		t.Fatalf("the leftover was not backed up: %q", ref)
+	}
+	if !hasAction(reopened.NextActions, "git diff ") {
+		t.Fatalf("edit --reset does not say how to recover the backup: %+v", reopened.NextActions)
+	}
+}

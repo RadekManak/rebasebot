@@ -429,7 +429,7 @@ func Arrange(dir, stateDir string, o ArrangeOptions) (out *report.Report, err er
 		if err != nil {
 			return nil, err
 		}
-		if st.dirty(rep) {
+		if s.unsaved(rep, st) {
 			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s, and arranging replays every carry; nothing changed", rep.Worktree, short(rep.Carry)),
 				Choices: []report.Action{
 					{Command: "rebasebot continue", Description: "save and verify those edits first, then arrange"},

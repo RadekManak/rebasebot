@@ -195,3 +195,26 @@ func TestSyncMergeMessage(t *testing.T) {
 		t.Fatalf("message without GitHub or decisions:\n%s", got)
 	}
 }
+
+// The check links the GitHub Actions run posting it, else the PR.
+func TestCheckDetailsURL(t *testing.T) {
+	const pr = "https://github.com/acme/fork/pull/7"
+	r := &report.Report{Outcome: report.Ready, Publication: &report.Publication{PR: pr}}
+	for _, tc := range []struct {
+		env         map[string]string
+		prURL, want string
+	}{
+		{map[string]string{}, pr, pr},
+		{map[string]string{}, "", pr},
+		{map[string]string{"GITHUB_RUN_ID": "42"}, pr, pr},
+		{map[string]string{"GITHUB_RUN_ID": "42", "GITHUB_REPOSITORY": "acme/fork"}, pr, "https://github.com/acme/fork/actions/runs/42"},
+		{map[string]string{"GITHUB_RUN_ID": " 42 ", "GITHUB_REPOSITORY": "acme/fork", "GITHUB_SERVER_URL": "https://ghe.example/"}, "", "https://ghe.example/acme/fork/actions/runs/42"},
+	} {
+		for _, k := range []string{"GITHUB_RUN_ID", "GITHUB_REPOSITORY", "GITHUB_SERVER_URL"} {
+			t.Setenv(k, tc.env[k])
+		}
+		if got := checkRun(r, "abc", tc.prURL).DetailsURL; got != tc.want {
+			t.Errorf("env %v, PR %q: details %q, want %q", tc.env, tc.prURL, got, tc.want)
+		}
+	}
+}

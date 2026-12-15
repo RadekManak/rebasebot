@@ -49,6 +49,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Usage of rebasebot %s:\n", cmd)
 		fs.PrintDefaults()
 		fmt.Fprintf(stderr, "\nExamples\n%s\n", examples[cmd])
+		fmt.Fprintf(stderr, "\nExit codes\n  %s\n", exitNotes[cmd])
 	}
 	var pos []string
 	for {

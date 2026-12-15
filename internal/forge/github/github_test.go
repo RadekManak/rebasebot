@@ -223,6 +223,23 @@ func TestCheckRunPostedOnceWithAnnotations(t *testing.T) {
 	}
 }
 
+// A check run links its details URL, and a new URL alone posts nothing.
+func TestCheckRunDetailsURL(t *testing.T) {
+	s := fake(t)
+	f := open(t, "acme/fork")
+	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: "aaa111", Conclusion: forge.Pass, Summary: "ready", DetailsURL: "https://github.com/acme/fork/actions/runs/1"}
+	if _, err := forge.Post(f, c, false); err != nil {
+		t.Fatal(err)
+	}
+	c.DetailsURL = "https://github.com/acme/fork/actions/runs/2"
+	if wrote, err := forge.Post(f, c, false); wrote || err != nil {
+		t.Fatalf("a new details URL posted again: %v %v", wrote, err)
+	}
+	if runs := s.Checks(); len(runs) != 1 || runs[0].DetailsURL != "https://github.com/acme/fork/actions/runs/1" {
+		t.Fatalf("%+v", runs)
+	}
+}
+
 // Without Checks write, the check becomes a commit status whose
 // description fits GitHub's 140 characters, posted once.
 func TestCommitStatusWithoutChecksWrite(t *testing.T) {

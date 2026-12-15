@@ -163,3 +163,28 @@ func TestPostCapsAnnotationsAndSkipsRepeats(t *testing.T) {
 		t.Fatal("the same check was written twice")
 	}
 }
+
+// DetailsURL links where a check came from, not what it says: a new CI
+// run with an unchanged check neither changes the digest nor posts.
+func TestDetailsURLIsNotCheckContent(t *testing.T) {
+	c := CheckRun{Name: CheckName, HeadSHA: "abc", Conclusion: Pass, Summary: "ready", Annotations: []Annotation{}, DetailsURL: "https://ci/runs/1"}
+	moved := c
+	moved.DetailsURL = "https://ci/runs/2"
+	if Digest(c) != Digest(moved) {
+		t.Fatal("the digest changed with the details URL")
+	}
+	m := &memory{}
+	if wrote, err := Post(m, c, false); !wrote || err != nil {
+		t.Fatal(wrote, err)
+	}
+	if got, _ := m.Check("abc", CheckName); got.DetailsURL != c.DetailsURL {
+		t.Fatalf("stored details %q", got.DetailsURL)
+	}
+	if wrote, _ := Post(m, moved, false); wrote || m.writes != 1 {
+		t.Fatal("a new details URL alone posted the check again")
+	}
+	moved.Summary = "changed"
+	if Digest(c) == Digest(moved) {
+		t.Fatal("the digest ignores the summary")
+	}
+}

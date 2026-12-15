@@ -92,6 +92,10 @@ type Server struct {
 	PerPage int
 	// HeadSHA returns what a branch of repo points to now.
 	HeadSHA func(repo, branch string) string
+	// KnownCommit reports whether repo holds sha. When set, the check
+	// and status endpoints refuse an unknown commit with 422, as GitHub
+	// does for a commit that was never pushed.
+	KnownCommit func(repo, sha string) bool
 
 	mu       sync.Mutex
 	prs      []*PR
@@ -241,6 +245,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var in map[string]any
 	json.Unmarshal(body, &in)
+	if repo, sha := s.commitOf(r.Method, p, in); sha != "" && s.KnownCommit != nil && !s.KnownCommit(repo, sha) {
+		fail(w, 422, "No commit found for SHA: "+sha)
+		return
+	}
 	switch m := match(r.Method, p); {
 	case m("GET", reRepo) != nil:
 		out := map[string]any{"full_name": m("GET", reRepo)[1]}
@@ -347,7 +355,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		out, _ := in["output"].(map[string]any)
 		c := CheckRun{ID: int64(len(s.checks) + 1), Repo: m("POST", rePostRun)[1], Name: str(in["name"]), HeadSHA: str(in["head_sha"]),
-			Conclusion: str(in["conclusion"]), ExternalID: str(in["external_id"]), Title: str(out["title"]), Summary: str(out["summary"])}
+			Conclusion: str(in["conclusion"]), ExternalID: str(in["external_id"]), DetailsURL: str(in["details_url"]), Title: str(out["title"]), Summary: str(out["summary"])}
 		if anns, ok := out["annotations"].([]any); ok {
 			if len(anns) > 50 {
 				fail(w, 422, "too many annotations")
@@ -393,6 +401,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, 404, "Not Found")
 	}
+}
+
+// commitOf names the repository and commit a check or status request
+// is about, or returns an empty sha for any other request.
+func (s *Server) commitOf(method, path string, in map[string]any) (repo, sha string) {
+	m := match(method, path)
+	switch {
+	case m("GET", reRuns) != nil:
+		mm := m("GET", reRuns)
+		return mm[1], mm[2]
+	case m("GET", reCombined) != nil:
+		mm := m("GET", reCombined)
+		return mm[1], mm[2]
+	case m("POST", reStatus) != nil:
+		mm := m("POST", reStatus)
+		return mm[1], mm[2]
+	case m("POST", rePostRun) != nil:
+		return m("POST", rePostRun)[1], str(in["head_sha"])
+	}
+	return "", ""
 }
 
 func (s *Server) listPulls(w http.ResponseWriter, r *http.Request, base string) {

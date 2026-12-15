@@ -23,6 +23,12 @@ func TestHelpListsEveryCommand(t *testing.T) {
 		if !strings.Contains(usage, "\n  "+c+" ") {
 			t.Errorf("the overview does not describe %s", c)
 		}
+		if exitNotes[c] == "" {
+			t.Errorf("%s has no exit code note", c)
+		}
+	}
+	if len(exitNotes) != len(commands) {
+		t.Errorf("exit code notes cover %d commands, help lists %d", len(exitNotes), len(commands))
 	}
 }
 
@@ -42,6 +48,9 @@ func TestHelpAll(t *testing.T) {
 		}
 		if !strings.Contains(res.stdout, examples[c]) {
 			t.Errorf("help --all lacks the %s examples", c)
+		}
+		if !strings.Contains(res.stdout, "\nExit codes\n  "+exitNotes[c]+"\n") {
+			t.Errorf("help --all lacks the %s exit codes", c)
 		}
 	}
 	for _, want := range []string{
@@ -64,7 +73,7 @@ func TestHelpForOneCommand(t *testing.T) {
 	if res.code != 0 || res.stderr != "" {
 		t.Fatalf("help edit = %d, stderr %q", res.code, res.stderr)
 	}
-	for _, want := range []string{"Usage of rebasebot edit:", "-fold-in", "-dry-run", examples["edit"]} {
+	for _, want := range []string{"Usage of rebasebot edit:", "-fold-in", "-dry-run", examples["edit"], "\nExit codes\n  " + exitNotes["edit"]} {
 		if !strings.Contains(res.stdout, want) {
 			t.Errorf("help edit lacks %q:\n%s", want, res.stdout)
 		}
@@ -108,5 +117,24 @@ func TestHelpWritesToStdout(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Usage of rebasebot init:") || !strings.Contains(out.String(), "-upstream") {
 		t.Fatalf("help init printed:\n%s", out.String())
+	}
+}
+
+// help <cmd> says what the command's exit codes mean, for the session
+// commands and for the publishing ones alike.
+func TestHelpExitCodes(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"continue": "Exit 2 or 3 means the command succeeded and the session still needs work.",
+		"sync":     "0 unless --exit-code is set",
+		"publish":  "1 on error or stale lease",
+		"status":   "0 once it prints the session",
+	} {
+		var out, errb bytes.Buffer
+		if code := run([]string{"help", cmd}, &out, &errb); code != 0 || errb.Len() != 0 {
+			t.Fatalf("help %s = %d, stderr %q", cmd, code, errb.String())
+		}
+		if !strings.Contains(out.String(), "\nExit codes\n  ") || !strings.Contains(out.String(), want) {
+			t.Errorf("help %s lacks the exit code note %q:\n%s", cmd, want, out.String())
+		}
 	}
 }

@@ -144,7 +144,7 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	cr := checkRun(r, observed)
+	cr := checkRun(r, observed, pr.URL)
 	posted, err := forge.Post(f, cr, o.DryRun)
 	if err != nil {
 		return nil, fmt.Errorf("the checks ran, but posting the %s check failed; rerun the same command: %w", forge.CheckName, err)

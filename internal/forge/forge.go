@@ -92,12 +92,16 @@ type CheckRun struct {
 	// Digest is set by a forge that cannot return a whole check. It is
 	// the Digest of the check that was posted.
 	Digest string `json:"digest,omitempty"`
+	// DetailsURL links the page behind the check, such as the CI run
+	// that posted it. It is not content: Digest ignores it, so a new run
+	// of the same check does not post it again.
+	DetailsURL string `json:"details_url,omitempty"`
 }
 
 // Digest identifies a check's content, for a forge that stores only
 // part of it.
 func Digest(c CheckRun) string {
-	c.Digest = ""
+	c.Digest, c.DetailsURL = "", ""
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -379,14 +383,12 @@ func Post(f Forge, c CheckRun, dryRun bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if old != nil && old.Digest != "" {
-		if old.Digest == Digest(c) {
-			return false, nil
+	if old != nil {
+		have := old.Digest
+		if have == "" {
+			have = Digest(*old)
 		}
-	} else if old != nil {
-		a, _ := json.Marshal(old)
-		b, _ := json.Marshal(c)
-		if string(a) == string(b) {
+		if have == Digest(c) {
 			return false, nil
 		}
 	}

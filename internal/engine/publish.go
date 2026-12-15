@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -860,6 +861,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 	ch, err := forge.Apply(f, look, d, o.DryRun)
 	if err != nil {
+		if o.DryRun {
+			return fmt.Errorf("previewing the PR update failed; nothing was pushed or changed: %w", err)
+		}
 		return fmt.Errorf("the branch is pushed, but updating the PR failed; rerun rebasebot publish to reconcile it: %w", err)
 	}
 	res.PR = &report.PRState{URL: ch.PR.URL, Number: ch.PR.Number, Action: ch.Action, State: string(ch.PR.State), Draft: ch.PR.Draft, Title: ch.PR.Title, Fields: ch.Fields, Kept: ch.Kept}
@@ -878,10 +882,17 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return fmt.Errorf("the forge still reports %s as the head of %s, not the pushed %s; rerun rebasebot publish", short(ch.PR.HeadSHA), ch.PR.URL, short(head))
 		}
 	}
-	cr := checkRun(r, head)
-	posted, err := forge.Post(f, cr, o.DryRun)
-	if err != nil {
-		return fmt.Errorf("the PR is updated, but posting the %s check failed; rerun rebasebot publish: %w", forge.CheckName, err)
+	cr := checkRun(r, head, ch.PR.URL)
+	// A dry run has not pushed head, so the forge does not know it yet
+	// and holds no check on it: a real run would post one.
+	posted := true
+	if !o.DryRun || observed == head {
+		if posted, err = forge.Post(f, cr, o.DryRun); err != nil {
+			if o.DryRun {
+				return fmt.Errorf("previewing the %s check failed; nothing was pushed or changed: %w", forge.CheckName, err)
+			}
+			return fmt.Errorf("the PR is updated, but posting the %s check failed; rerun rebasebot publish: %w", forge.CheckName, err)
+		}
 	}
 	res.Check = &report.CheckState{Name: cr.Name, HeadSHA: cr.HeadSHA, Conclusion: string(cr.Conclusion), Posted: posted}
 	if !o.DryRun && (pub.PR != ch.PR.URL || pub.Number != ch.PR.Number) {
@@ -1366,10 +1377,13 @@ func fitText(text string, n int) string {
 	return cut + fmt.Sprintf("\n%d more characters are not shown to keep the PR description under GitHub's limit; rebasebot report shows everything.\n\n", len(text)-len(cut))
 }
 
-// checkRun is the rebasebot check for head. It passes only when the
-// session is ready and no unmapped commit waits.
-func checkRun(r *report.Report, head string) forge.CheckRun {
-	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: head, Conclusion: forge.Fail, Annotations: []forge.Annotation{}}
+// checkRun is the rebasebot check for head on the PR at prURL. It
+// passes only when the session is ready and no unmapped commit waits.
+func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
+	if prURL == "" && r.Publication != nil {
+		prURL = r.Publication.PR
+	}
+	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: head, Conclusion: forge.Fail, Annotations: []forge.Annotation{}, DetailsURL: checkDetailsURL(prURL)}
 	us := openUnmapped(r)
 	if r.Outcome == report.Ready && len(us) == 0 {
 		c.Conclusion = forge.Pass
@@ -1432,4 +1446,18 @@ func checkRun(r *report.Report, head string) forge.CheckRun {
 	}
 	c.Summary = b.String()
 	return c
+}
+
+// checkDetailsURL is the page a check links: the GitHub Actions run
+// posting it when there is one, else the PR.
+func checkDetailsURL(prURL string) string {
+	id, repo := strings.TrimSpace(os.Getenv("GITHUB_RUN_ID")), strings.TrimSpace(os.Getenv("GITHUB_REPOSITORY"))
+	if id == "" || repo == "" {
+		return prURL
+	}
+	server := strings.TrimRight(strings.TrimSpace(os.Getenv("GITHUB_SERVER_URL")), "/")
+	if server == "" {
+		server = "https://github.com"
+	}
+	return server + "/" + repo + "/actions/runs/" + id
 }

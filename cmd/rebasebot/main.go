@@ -133,6 +133,29 @@ var examples = map[string]string{
 	"pr":       "  rebasebot push --to origin/rebase-main && rebasebot pr --dry-run\n  rebasebot pr\n  rebasebot pr --to origin/rebase-main --base main --json",
 }
 
+// exitNotes says what each command's exit code means, for help <cmd>.
+var exitNotes = map[string]string{
+	"sync":     "0 unless --exit-code is set (then 2 resolver needed, 3 check needs review), 1 on error.",
+	"status":   "0 once it prints the session, 1 on error.",
+	"next":     "0 once it opens or prints the session, 1 on error.",
+	"show":     "0 once it prints the session, 1 on error.",
+	"continue": "returns the session outcome code: 0 ready, 1 command error, 2 resolver needed, 3 check needs review. Exit 2 or 3 means the command succeeded and the session still needs work.",
+	"edit":     "0 once it opens the carry or previews --fold-in, 1 on error.",
+	"drop":     "with --reason or --undo, returns the session outcome code: 0 ready, 1 command error, 2 resolver needed, 3 check needs review. Exit 2 or 3 means the command succeeded and the session still needs work. A preview exits 0.",
+	"accept":   "with --reason, returns the session outcome code: 0 ready, 1 command error, 2 resolver needed, 3 check needs review. Exit 2 or 3 means the command succeeded and the session still needs work. A preview exits 0.",
+	"arrange":  "returns the session outcome code: 0 ready, 1 command error, 2 resolver needed, 3 check needs review. Exit 2 or 3 means the command succeeded and the session still needs work. --print and --dry-run exit 0.",
+	"publish":  "0 once it finished, 1 on error or stale lease.",
+	"resume":   "0 once it finished, 1 on error.",
+	"init":     "0 once it writes or previews the policy, 1 on error.",
+	"plan":     "returns the planned outcome code: 0 ready or up to date, 1 error, 2 a carry would need a resolver, 3 a check would need review.",
+	"replay":   "returns the replay's outcome code: 0 ready or up to date, 1 error, 2 resolver needed or stopped at a carry with --stop-at, 3 check needs review.",
+	"audit":    "returns the audit's outcome code: 0 ready, 1 error, 2 resolver needed, 3 check needs review.",
+	"verify":   "returns the session or PR outcome code: 0 ready, 1 error, 2 resolver needed, 3 check needs review.",
+	"report":   "0 once it prints the session, 1 on error.",
+	"push":     "0 once it finished, 1 on error or stale lease.",
+	"pr":       "0 once it finished, 1 on error.",
+}
+
 // commands lists every command in the order help --all shows them.
 var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "arrange", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push", "pr"}
 
@@ -169,6 +192,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Usage of rebasebot %s:\n", cmd)
 		fs.PrintDefaults()
 		fmt.Fprintf(stderr, "\nExamples\n%s\n", ex)
+		fmt.Fprintf(stderr, "\nExit codes\n  %s\n", exitNotes[cmd])
 	}
 	switch cmd {
 	case "sync":
