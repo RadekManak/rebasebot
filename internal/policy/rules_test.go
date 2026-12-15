@@ -101,6 +101,14 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"classify:\n  - {subject: '\\d+', as: upstream-pr, pr: 'none'}\n", "names no group"},
 		{"classify:\n  - {subject: x, as: drop, pr: $1}\n", "pr applies only to as: upstream-pr"},
 		{"classify:\n  - {as: drop}\n", "needs subject"},
+		{"classify:\n  - {as: drop}\n", "a classify entry needs subject: <regular expression> or trailer: <key>"},
+		{"classify:\n  - {subject: x, trailer: Upstream-PR, as: drop}\n", "line 2: a classify entry may set subject or trailer, not both"},
+		{"classify:\n  - {trailer: 'Upstream PR', as: drop}\n", `trailer "Upstream PR" is not a Git trailer key`},
+		{"classify:\n  - {trailer: 'Upstream-PR:', as: drop}\n", `trailer "Upstream-PR:" is not a Git trailer key`},
+		{"classify:\n  - {trailer: '', as: drop}\n", "trailer must be a nonempty string"},
+		{"classify:\n  - {trailer: 7, as: drop}\n", "trailer must be a nonempty string"},
+		{"classify:\n  - {trailer: Upstream-PR, as: upstream-pr, pr: $1}\n", "line 2: pr applies only to subject: entries with as: upstream-pr; trailer: reads PR numbers from the trailer value"},
+		{"classify:\n  - {trailer: Upstream-PR}\n", "a classify entry needs as"},
 		{"classify:\n  - {subject: x, as: drop, author: y}\n", "unknown key author in classify entry"},
 		{"subjects:\n  regenerate: 'rebasebot: regenerate'\n", "line 2: subjects.regenerate renders as \"rebasebot: regenerate\", and no classify entry matches it"},
 		{"classify:\n  - {subject: '^x', as: drop}\n  - {subject: refresh, as: carry}\nsubjects:\n  refresh: 'y: refresh'\n", "line 5: subjects.refresh renders as \"y: refresh\", and the classify entry on line 3 tags it carry"},
@@ -129,5 +137,88 @@ func TestSubjectsCheckedAgainstTheWholeClassifyList(t *testing.T) {
 	in := "subjects:\n  regenerate: 'rebasebot: regenerate'\nclassify:\n  - {subject: '^rebasebot: ', as: drop}\n"
 	if _, err := Parse([]byte(in)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParseTrailerClassifyEntries(t *testing.T) {
+	t.Parallel()
+	in := `classify:
+  - {subject: '^UPSTREAM: <drop>:', as: drop}
+  - {trailer: Upstream-PR, as: upstream-pr}
+  - {trailer: Rebasebot-Drop, as: drop}
+  - {trailer: Fork-Carry, as: carry}
+  - {subject: '^UPSTREAM: ([\d|]+):', as: upstream-pr, pr: $1}
+`
+	p, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Classify[1]; c.Trailer != "Upstream-PR" || c.Subject != "" || c.As != TagUpstreamPR || c.PR != "" || c.Line != 3 {
+		t.Fatalf("upstream-pr trailer entry %+v", c)
+	}
+	if c := p.Classify[2]; c.Trailer != "Rebasebot-Drop" || c.As != TagDrop {
+		t.Fatalf("drop trailer entry %+v", c)
+	}
+	if c := p.Classify[3]; c.Trailer != "Fork-Carry" || c.As != TagCarry {
+		t.Fatalf("carry trailer entry %+v", c)
+	}
+	tr := func(kv ...string) []Trailer {
+		var out []Trailer
+		for i := 0; i < len(kv); i += 2 {
+			out = append(out, Trailer{Key: kv[i], Value: kv[i+1]})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name     string
+		subject  string
+		trailers []Trailer
+		tag      string
+		prs      []int
+		entry    int
+	}{
+		{"bare number", "fork: add sidebar filter", tr("Upstream-PR", "25069"), TagUpstreamPR, []int{25069}, 2},
+		{"key case", "fork: x", tr("upstream-pr", "#25069"), TagUpstreamPR, []int{25069}, 2},
+		{"several numbers", "fork: x", tr("Upstream-PR", "123, 456, #123"), TagUpstreamPR, []int{123, 456}, 2},
+		{"several lines", "fork: x", tr("Upstream-PR", "123", "Signed-off-by", "A <a@b>", "UPSTREAM-PR", "456"), TagUpstreamPR, []int{123, 456}, 2},
+		{"zero is no PR", "fork: x", tr("Upstream-PR", "0"), TagUntagged, nil, 0},
+		{"no number falls through", "fork: x", tr("Upstream-PR", "none", "Fork-Carry", "yes"), TagCarry, nil, 4},
+		{"empty value falls through", "fork: x", tr("Upstream-PR", ""), TagUntagged, nil, 0},
+		{"drop trailer", "fork: x", tr("Rebasebot-Drop", ""), TagDrop, nil, 3},
+		{"carry trailer ignores numbers", "fork: x", tr("Fork-Carry", "12"), TagCarry, nil, 4},
+		{"subject wins when first", "UPSTREAM: <drop>: x", tr("Upstream-PR", "25069"), TagDrop, nil, 1},
+		{"trailer wins when first", "UPSTREAM: 77: x", tr("Upstream-PR", "25069"), TagUpstreamPR, []int{25069}, 2},
+		{"subject after trailers", "UPSTREAM: 77: x", nil, TagUpstreamPR, []int{77}, 5},
+		{"other key", "fork: x", tr("Upstream-PRs", "25069"), TagUntagged, nil, 0},
+	} {
+		got := p.TagCommit(c.subject, c.trailers)
+		if got.Tag != c.tag || !slices.Equal(got.PRs, c.prs) || got.Entry != c.entry {
+			t.Errorf("%s: got %+v, want %s %v entry %d", c.name, got, c.tag, c.prs, c.entry)
+		}
+	}
+	// Tag reads the subject alone, so trailer entries never match.
+	if got := p.Tag("fork: x"); got.Tag != TagUntagged {
+		t.Fatalf("Tag matched a trailer entry: %+v", got)
+	}
+}
+
+func TestParseTrailers(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		raw  string
+		want []Trailer
+	}{
+		{"", nil},
+		{"\n\n", nil},
+		{"Upstream-PR: 25069\n", []Trailer{{"Upstream-PR", "25069"}}},
+		{"Upstream-PR: 1\r\nSigned-off-by: A <a@b>\n\nUpstream-PR:2\n", []Trailer{{"Upstream-PR", "1"}, {"Signed-off-by", "A <a@b>"}, {"Upstream-PR", "2"}}},
+		// %(trailers:unfold) joins a folded value onto one line.
+		{"Upstream-PR: 123 456\n", []Trailer{{"Upstream-PR", "123 456"}}},
+		{"Link: https://example.com/pr/1\n", []Trailer{{"Link", "https://example.com/pr/1"}}},
+		{"not a trailer\nKey:\n", []Trailer{{"Key", ""}}},
+	} {
+		if got := ParseTrailers(c.raw); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %+v, want %+v", c.raw, got, c.want)
+		}
 	}
 }

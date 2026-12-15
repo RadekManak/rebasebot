@@ -302,7 +302,7 @@ func destFork(g git.Repo, r *report.Report) (string, []report.Check, error) {
 	if p.Reproduction.Result == report.Fail {
 		return dest, nil, nil
 	}
-	if err := plan.Classify(&p, r.Inputs.Policy); err != nil {
+	if err := plan.Classify(g, &p, r.Inputs.Policy); err != nil {
 		return "", nil, err
 	}
 	planned := *r

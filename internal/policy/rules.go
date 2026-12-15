@@ -31,11 +31,16 @@ const (
 )
 
 // Classify is one classify entry. The first entry whose Subject matches
-// a commit's subject tags it.
+// a commit's subject, or whose Trailer key a commit's message carries,
+// tags it. Exactly one of Subject and Trailer is set.
 type Classify struct {
-	Subject string `json:"subject"`
+	Subject string `json:"subject,omitempty"`
+	// Trailer is a Git trailer key, matched without regard to case. An
+	// upstream-pr entry reads its PR numbers from the trailer's values.
+	Trailer string `json:"trailer,omitempty"`
 	As      string `json:"as"`
-	// PR expands to the PR numbers of an upstream-pr commit, as in $1.
+	// PR expands to the PR numbers of an upstream-pr subject entry, as in
+	// $1.
 	PR   string `json:"pr,omitempty"`
 	Line int    `json:"line"`
 	// Default marks an entry the policy did not write: the drop entry
@@ -70,10 +75,61 @@ type Tagged struct {
 	Line  int
 }
 
-// Tag classifies a commit subject: the first matching entry wins, and an
-// unmatched subject is untagged.
+// Trailer is one Git trailer of a commit message.
+type Trailer struct {
+	Key, Value string
+}
+
+// ParseTrailers reads trailer lines as git log's %(trailers:only,unfold)
+// prints them, one Key: value per line. Lines without a colon are
+// skipped.
+func ParseTrailers(raw string) []Trailer {
+	var out []Trailer
+	for _, l := range strings.Split(raw, "\n") {
+		l = strings.TrimRight(l, "\r")
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(l, ":")
+		if !ok {
+			continue
+		}
+		out = append(out, Trailer{Key: strings.TrimSpace(k), Value: strings.TrimSpace(v)})
+	}
+	return out
+}
+
+// Tag classifies a commit subject alone; trailer entries never match.
 func (p Policy) Tag(subject string) Tagged {
+	return p.TagCommit(subject, nil)
+}
+
+var number = regexp.MustCompile(`\d+`)
+
+// TagCommit classifies a commit by its subject and trailers: the first
+// matching entry wins, and an unmatched commit is untagged. An
+// upstream-pr trailer entry matches only when the trailer names at least
+// one PR number.
+func (p Policy) TagCommit(subject string, trailers []Trailer) Tagged {
 	for i, c := range p.Classify {
+		t := Tagged{Tag: c.As, Entry: i + 1, Line: c.Line}
+		if c.Trailer != "" {
+			matched := false
+			for _, tr := range trailers {
+				if !strings.EqualFold(tr.Key, c.Trailer) {
+					continue
+				}
+				matched = true
+				t.PRs = appendPRs(t.PRs, tr.Value)
+			}
+			if !matched || c.As == TagUpstreamPR && len(t.PRs) == 0 {
+				continue
+			}
+			if c.As != TagUpstreamPR {
+				t.PRs = nil
+			}
+			return t
+		}
 		re, err := regexp.Compile(c.Subject)
 		if err != nil {
 			continue
@@ -82,18 +138,22 @@ func (p Policy) Tag(subject string) Tagged {
 		if m == nil {
 			continue
 		}
-		t := Tagged{Tag: c.As, Entry: i + 1, Line: c.Line}
 		if c.As == TagUpstreamPR {
-			expanded := re.ExpandString(nil, c.PR, subject, m)
-			for _, n := range regexp.MustCompile(`\d+`).FindAllString(string(expanded), -1) {
-				if v, err := strconv.Atoi(n); err == nil && !slices.Contains(t.PRs, v) {
-					t.PRs = append(t.PRs, v)
-				}
-			}
+			t.PRs = appendPRs(t.PRs, string(re.ExpandString(nil, c.PR, subject, m)))
 		}
 		return t
 	}
 	return Tagged{Tag: TagUntagged}
+}
+
+// appendPRs appends the positive numbers in s that prs lacks, in order.
+func appendPRs(prs []int, s string) []int {
+	for _, n := range number.FindAllString(s, -1) {
+		if v, err := strconv.Atoi(n); err == nil && v > 0 && !slices.Contains(prs, v) {
+			prs = append(prs, v)
+		}
+	}
+	return prs
 }
 
 // RuleFor returns the first rule with a pattern that matches path.
@@ -199,21 +259,35 @@ func classifyEntries(v *yaml.Node) ([]Classify, error) {
 	}
 	var out []Classify
 	for _, it := range items {
-		f, err := entries(it, "classify entry", []string{"subject", "as", "pr"}, nil)
+		f, err := entries(it, "classify entry", []string{"subject", "trailer", "as", "pr"}, nil)
 		if err != nil {
 			return nil, err
 		}
 		c := Classify{Line: it.Line}
-		sv, ok := f["subject"]
-		if !ok {
-			return nil, &Error{Line: it.Line, Msg: "a classify entry needs subject: <regular expression>"}
+		sv, hasSubject := f["subject"]
+		tv, hasTrailer := f["trailer"]
+		switch {
+		case !hasSubject && !hasTrailer:
+			return nil, &Error{Line: it.Line, Msg: "a classify entry needs subject: <regular expression> or trailer: <key>"}
+		case hasSubject && hasTrailer:
+			return nil, &Error{Line: tv.Line, Msg: "a classify entry may set subject or trailer, not both"}
 		}
-		if c.Subject, err = text("subject", sv); err != nil {
-			return nil, err
-		}
-		re, rerr := regexp.Compile(c.Subject)
-		if rerr != nil {
-			return nil, &Error{Line: sv.Line, Msg: fmt.Sprintf("subject %q is not a valid regular expression: %v", c.Subject, rerr)}
+		var re *regexp.Regexp
+		if hasSubject {
+			if c.Subject, err = text("subject", sv); err != nil {
+				return nil, err
+			}
+			var rerr error
+			if re, rerr = regexp.Compile(c.Subject); rerr != nil {
+				return nil, &Error{Line: sv.Line, Msg: fmt.Sprintf("subject %q is not a valid regular expression: %v", c.Subject, rerr)}
+			}
+		} else {
+			if c.Trailer, err = text("trailer", tv); err != nil {
+				return nil, err
+			}
+			if !trailerKey.MatchString(c.Trailer) {
+				return nil, &Error{Line: tv.Line, Msg: fmt.Sprintf("trailer %q is not a Git trailer key; use letters, digits and hyphens, such as trailer: Upstream-PR", c.Trailer)}
+			}
 		}
 		av, ok := f["as"]
 		if !ok {
@@ -227,6 +301,9 @@ func classifyEntries(v *yaml.Node) ([]Classify, error) {
 		}
 		pv, hasPR := f["pr"]
 		switch {
+		case hasTrailer && hasPR:
+			return nil, &Error{Line: pv.Line, Msg: "pr applies only to subject: entries with as: upstream-pr; trailer: reads PR numbers from the trailer value"}
+		case hasTrailer:
 		case c.As == TagUpstreamPR && !hasPR:
 			return nil, &Error{Line: it.Line, Msg: "an upstream-pr entry needs pr: naming the group that holds the PR numbers, such as pr: $1"}
 		case c.As != TagUpstreamPR && hasPR:
@@ -243,6 +320,9 @@ func classifyEntries(v *yaml.Node) ([]Classify, error) {
 	}
 	return out, nil
 }
+
+// trailerKey is what Git accepts as a trailer key.
+var trailerKey = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 var groupRef = regexp.MustCompile(`\$(\$|\{([^}]*)\}|([A-Za-z0-9_]+))`)
 

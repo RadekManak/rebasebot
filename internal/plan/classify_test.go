@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -20,7 +21,7 @@ func TestClassifyRendersRecoveredSubjectsWithEveryRef(t *testing.T) {
 		{SHA: merge, Subject: "changes made in merge", Kind: report.KindRecovered},
 		{SHA: strings.Repeat("4", 40), Subject: "Fork tweak"},
 	}}
-	if err := Classify(&p, pol); err != nil {
+	if err := Classify(git.Repo{}, &p, pol); err != nil {
 		t.Fatal(err)
 	}
 	want := "UPSTREAM: <carry>: recover 111111111111 onto 222222222222 (" + onto + ") from 333333333333"

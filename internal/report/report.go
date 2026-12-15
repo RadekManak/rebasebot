@@ -267,7 +267,15 @@ type Carry struct {
 	PRs []int `json:"prs,omitempty"`
 	// Classified says which classify entry decided Tag.
 	Classified string `json:"classified,omitempty"`
+	// AbsorbedPR is the first of an upstream-pr carry's PRs that onto
+	// merged, and AbsorbedBy the commit in onto that merged it.
+	AbsorbedPR int    `json:"absorbed_pr,omitempty"`
+	AbsorbedBy string `json:"absorbed_by,omitempty"`
 }
+
+// Absorbed reports whether upstream merged a PR this upstream-pr carry
+// adapts, so the sync omits it after the reproduction check.
+func (c Carry) Absorbed() bool { return c.Tag == policy.TagUpstreamPR && c.AbsorbedBy != "" }
 
 // Label renders a carry's tag for people, as in upstream-pr(#12, #34).
 func (c Carry) Label() string {
@@ -293,6 +301,9 @@ type Plan struct {
 	Carries      []Carry  `json:"carries"`
 	Reproduction Check    `json:"reproduction"`
 	Explain      []string `json:"explain,omitempty"`
+	// Absorbed maps each PR an upstream-pr carry names to the commit in
+	// SourceNew that merged it, for the PRs onto merged.
+	Absorbed map[int]string `json:"absorbed,omitempty"`
 }
 
 // Conflict is one conflicted path from Git's replay.

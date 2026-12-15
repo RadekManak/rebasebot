@@ -191,9 +191,11 @@ func skeleton(upstream, onto string) (string, error) {
 #   - make verify
 #   - go test ./...
 
-# Commit subject classification, first match wins. Unmatched commits stay
-# untagged carries. drop carries still replay in the plan reproduction check,
-# then are omitted with their diff in the report.
+# Commit classification by subject or trailer, first match wins. Unmatched
+# commits stay untagged carries. drop carries still replay in the plan
+# reproduction check, then are omitted with their diff in the report. An
+# upstream-pr carry is omitted the same way once onto's history merges one of
+# its PRs, as a squash merge ending in (#N) or a "Merge pull request #N" merge.
 # classify:
 #   - subject: "^UPSTREAM: <carry>:"
 #     as: carry
@@ -202,6 +204,8 @@ func skeleton(upstream, onto string) (string, error) {
 #   - subject: "^UPSTREAM: ([0-9]+):"
 #     as: upstream-pr
 #     pr: "$1"
+#   - trailer: Upstream-PR
+#     as: upstream-pr
 
 # Path rules for conflicted paths, first match wins. Git's unmodified merge
 # is always kept for comparison.

@@ -452,7 +452,7 @@ func buildPlan(g git.Repo, r *report.Report) error {
 			p = bp
 		}
 	}
-	if err := plan.Classify(&p, r.Inputs.Policy); err != nil {
+	if err := plan.Classify(g, &p, r.Inputs.Policy); err != nil {
 		return err
 	}
 	r.Plan = p
@@ -846,7 +846,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		}
 		if c.Tag == policy.TagUpstreamPR {
 			res.Checks = append(res.Checks, report.Check{Name: "classify", Result: report.Note,
-				Evidence: fmt.Sprintf("tagged %s by %s; it stays in the replay because this build has no absorbed PR map to show upstream merged it", c.Label(), c.Classified)})
+				Evidence: fmt.Sprintf("tagged %s by %s; none of its PRs is merged in %s, so it stays in the replay", c.Label(), c.Classified, short(r.Inputs.Onto))})
 		}
 		for _, pr := range res.Rules {
 			if pr.Rule == policy.RuleGenerated && !pr.Applied && !r.Inputs.Policy.CoversGenerated(pr.Path) {

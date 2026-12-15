@@ -57,6 +57,9 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 		if c.Tag == policy.TagDrop {
 			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("tagged drop by %s in %s; omitted from this sync after the plan reproduced the destination with it", c.Classified, policy.File)}
 		}
+		if c.Absorbed() {
+			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("tagged %s by %s in %s; upstream merged #%d in %s, so it is omitted from this sync after the plan reproduced the destination with it", c.Label(), c.Classified, policy.File, c.AbsorbedPR, short(c.AbsorbedBy))}
+		}
 		var newest *report.Decision
 		for k := len(r.Decisions) - 1; k >= 0; k-- {
 			d := &r.Decisions[k]
@@ -362,15 +365,20 @@ func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) 
 }
 
 // classifiedDrop reports whether carry c is omitted because classify
-// tagged it drop, rather than by a recorded decision.
+// tagged it drop, or tagged it upstream-pr and onto merged its PR,
+// rather than by a recorded decision.
 func classifiedDrop(r *report.Report, c report.Carry) bool {
-	return c.Tag == policy.TagDrop && activeDrop(r, c.SHA) == nil
+	return (c.Tag == policy.TagDrop || c.Absorbed()) && activeDrop(r, c.SHA) == nil
 }
 
 // classifyOmitted explains a carry classify omitted and the one way to
 // keep it. The policy comes from the destination's tip, so neither drop
 // --undo nor another decision changes it.
 func classifyOmitted(r *report.Report, c report.Carry) (string, report.Action) {
+	if c.Absorbed() {
+		return fmt.Sprintf("%s · %s is omitted from this sync by .rebasebot.yaml: %s, which tags it %s, and upstream merged #%d in %s. To keep it, change classify in .rebasebot.yaml on the destination branch and sync again", short(c.SHA), c.Subject, c.Classified, c.Label(), c.AbsorbedPR, short(c.AbsorbedBy)),
+			report.Action{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see how classify tagged each carry"}
+	}
 	return fmt.Sprintf("%s · %s is omitted from this sync by .rebasebot.yaml: %s, which tags it drop. To keep it, change classify in .rebasebot.yaml on the destination branch and sync again", short(c.SHA), c.Subject, c.Classified),
 		report.Action{Command: "rebasebot plan --onto " + quote(r.Inputs.Onto) + " --explain", Description: "see how classify tagged each carry"}
 }

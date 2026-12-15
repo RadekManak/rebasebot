@@ -261,13 +261,20 @@ func (p *printer) plan() {
 		case policy.TagDrop:
 			s += " [drop: omitted after reproduction]"
 		case policy.TagUpstreamPR:
-			s += " [" + c.Label() + "]"
+			if c.Absorbed() {
+				s += fmt.Sprintf(" [%s: merged in %s, omitted after reproduction]", c.Label(), abbrev(c.AbsorbedBy))
+			} else {
+				s += fmt.Sprintf(" [%s]", c.Label())
+			}
 		}
 		p.line("%s", s)
 		if p.o.Explain {
 			p.line("     phase %d, first-parent %d, topo %d: %s", c.Phase, c.FirstParentIndex+1, c.TopoIndex+1, c.Reason)
 			if len(r.Inputs.Policy.Classify) > 0 {
 				p.line("     tagged %s: %s", c.Label(), c.Classified)
+				if c.Absorbed() {
+					p.line("     upstream merged #%d in %s, so the sync omits it after reproduction", c.AbsorbedPR, abbrev(c.AbsorbedBy))
+				}
 			}
 		}
 	}

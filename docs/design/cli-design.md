@@ -305,6 +305,8 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 
 Recurring policy lives in `.rebasebot.yaml` on dest. This OpenShift example can inherit shared conventions through `extends`. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Listing a semantic file in `outputs` preserves its normal checks. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run in an isolated checkout without credentials or copied refs/tags, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
 
+A `classify` entry matches a commit by `subject:` (a regular expression) or by `trailer:` (a Git trailer key, matched without regard to case), never both. An `upstream-pr` entry names the PRs a carry adapts: a `subject:` entry through `pr:` groups, a `trailer:` entry through the numbers in the trailer's values; a trailer without a number does not match. The plan finds, offline in `onto`'s history, the PRs upstream merged: a commit whose subject ends in `(#N)`, or a merge commit with two or more parents whose subject starts `Merge pull request #N from`. An `upstream-pr` carry with any listed PR merged there replays in the reproduction check, then is omitted from the sync with its diff and the merging commit in the report; the others stay in the replay with a note.
+
 ```yaml
 extends: git:https://example.com/shared-config.git@main:openshift.yaml   # shared policy, pinned per run
 upstream: https://github.com/kubernetes/cloud-provider-aws
@@ -313,6 +315,7 @@ strategy: replay                       # or merge
 classify:                              # first match wins; unmatched commits are carries
   - {subject: '^UPSTREAM: <drop>:', as: drop}
   - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
+  - {trailer: Upstream-PR, as: upstream-pr}   # PR numbers from the trailer value, as in Upstream-PR: 25069
 include-prs:                           # open PRs replayed as carries
   - author: openshift-bot
     title: '^Updating .* images to be consistent with ART'
