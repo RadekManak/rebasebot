@@ -191,10 +191,10 @@ func TestUndoDryRunOnlyPreviews(t *testing.T) {
 	}
 }
 
-// jsonIn runs the CLI with --json from dir and decodes the report.
+// jsonIn runs the CLI with --json --full from dir and decodes the report.
 func (r *repo) jsonIn(dir string, args ...string) (report.Report, int) {
 	r.t.Helper()
-	res := r.in(dir, append(args, "--json")...)
+	res := r.in(dir, append(args, "--json", "--full")...)
 	var rep report.Report
 	if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
 		r.t.Fatalf("rebasebot %v in %s: %v\n%s", args, dir, err, res.stdout)

@@ -10,7 +10,7 @@ The Python CLI has 29 flags, no subcommands and no structured output. Both a con
 
 The Git layer works offline on a local repo and pinned inputs. The forge layer fetches those inputs and publishes results to GitHub or the [local forge](design.md#5-a-fresh-general-purpose-rebasebot-in-go). Both use the same saved session.
 
-`rebasebot` shows common commands and examples. `rebasebot help --all` also lists the lower-level commands. Output defaults to readable text. Every command accepts `--json` for a versioned response with the same findings, next actions and exit status. Normal use requires no interactive prompts.
+`rebasebot` shows common commands and examples. `rebasebot help --all` also lists the lower-level commands. Output defaults to readable text. Every command accepts `--json` for a compact, versioned response with the outcome, carry counts, open checks, session, repair, focus and next actions, and the same exit status. `--json --full` adds the plan, every result, final check and decision. `plan --json` keeps the plan, since the plan is its result. Normal use requires no interactive prompts.
 
 ```text
 Porcelain
@@ -119,7 +119,7 @@ rebasebot sync --onto "$actual" --to rebase/main --json
 
 A sync writes its report and runs configured notifications even on exit 1. Notification failure is logged and leaves the exit code unchanged. Read-only inspection and dry runs send no notifications. A dry run also leaves the saved session, repair worktree and remote refs unchanged. Use `sync --no-publish` to keep a local result for later publication.
 
-Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. A sender can be tested by hand on a saved report.
+Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin, full as `--notify` sends it or compact as `--json` prints it, and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. A sender can be tested by hand on a saved report.
 
 ### A human going through one carry at a time
 
@@ -222,7 +222,7 @@ cdc0df2 · Do the cost and models slots survive the new outline layout?
 Inspect the evidence with rebasebot show cdc0df2
 ```
 
-`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json` includes every note and its [line provenance](design.md#advisory-checks-on-clean-picks). `show` and `next` display advisory notes grouped by carry, and `next --json` includes the findings and cited ranges for the carry it opens. Advisory notes include analyzer notes as well as line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule (and `owned` or covered `generated` paths); `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
+`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json --full` includes every note and its [line provenance](design.md#advisory-checks-on-clean-picks). `show` and `next` display advisory notes grouped by carry, and `next --json` includes the findings and cited ranges for the carry it opens. Advisory notes include analyzer notes as well as line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule (and `owned` or covered `generated` paths); `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
 
 ### What `continue` accepts
 

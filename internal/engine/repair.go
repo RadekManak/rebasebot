@@ -1209,12 +1209,8 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if _, err := s.g.Run(nil, []string{"update-ref", saved, strings.TrimSpace(string(c))}); err != nil {
 			return nil, err
 		}
-		diff, err := treeDiff(s.g, rep.ParentTree, st.tree)
-		if err != nil {
-			return nil, err
-		}
 		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,
-			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Diff: diff, Status: report.DecisionActive, FoldedIn: rep.FoldedIn,
+			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Status: report.DecisionActive, FoldedIn: rep.FoldedIn,
 			Rules: preservedRules(s.g, r.Results[i], st.tree)})
 	}
 	before := slices.Clone(r.Results)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,7 +22,7 @@ func publishing(cmd string) bool {
 func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
+	asJSON, full := jsonFlags(fs)
 	colorMode := fs.String("color", "auto", colorUsage)
 	forgeDir := fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
 	appID, appKey := githubAppFlags(fs)
@@ -65,6 +64,9 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		pos = append(pos, fs.Arg(0))
 		rest = fs.Args()[1:]
 	}
+	if *full && !*asJSON {
+		return fail(stdout, stderr, cmd, false, errFullNeedsJSON)
+	}
 	color, err := colorOn(*colorMode, *asJSON, stdout)
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
@@ -98,9 +100,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	}
 	engine.ScopeActions(r)
 	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(r); err != nil {
+		if err := writeReport(stdout, r, *full); err != nil {
 			return fail(stdout, stderr, cmd, false, err)
 		}
 		return 0

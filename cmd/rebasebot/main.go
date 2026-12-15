@@ -29,7 +29,7 @@ Run a sync
             publish with --to <remote>/<branch> or keep it local with --no-publish
             (upstream is --onto, else what .rebasebot.yaml's onto: selects:
             latest-branch:<glob>, latest-tag:<glob> or a ref)
-            (--notify <command> gets the JSON report on stdin, even after an error)
+            (--notify <command> gets the full JSON report on stdin, even after an error)
             (an open PR with a pr.pause-labels label stays as it is; --ignore-pause)
 
 Repair it, one carry at a time
@@ -71,7 +71,10 @@ They reach git only through the environment of each fetch and push, and
 repository commands never see them. GitHub Enterprise hosts other than
 *.ghe.com need GH_HOST; REBASEBOT_GITHUB_API_URL overrides the API URL.
 
-Every command accepts --json for one versioned report object on stdout.
+Every command accepts --json for one compact, versioned report object on
+stdout: the outcome, counts, open checks, session, repair, focus and next
+actions. Add --full for the whole report with the plan, every result,
+check and decision.
 Repair commands accept --state-dir when several sessions exist. Repair
 worktrees live under .rebasebot/wt/ in the main checkout, which stays
 unchanged. Nothing leaves the checkout until sync --to, publish or push.
@@ -106,6 +109,7 @@ Examples
   rebasebot plan --onto upstream/main --explain
   rebasebot replay --onto upstream/main --stop-at conflicts
   rebasebot audit --sync <synthetic-merge> --json
+  rebasebot report --json --full > report.json
 
 rebasebot help <command> shows a command's flags and examples;
 rebasebot help --all shows them for every command.
@@ -117,7 +121,7 @@ var examples = map[string]string{
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
 	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json\n  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run\n  rebasebot verify --pr local:///srv/fork.git/pull/1 --json",
-	"report":   "  rebasebot report\n  rebasebot report --json",
+	"report":   "  rebasebot report\n  rebasebot report --json\n  rebasebot report --json --full",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
 	"next":     "  rebasebot next\n  rebasebot next --edit\n  rebasebot next --mergetool\n  rebasebot next --mergetool --tool=vimdiff\n  rebasebot next <carry>\n  rebasebot next --reset",
 	"edit":     "  rebasebot edit <carry>\n  rebasebot edit <carry> --edit\n  rebasebot edit <carry> --mergetool\n  rebasebot edit <carry> --fold-in <commit> --dry-run\n  rebasebot edit <carry> --fold-in <commit>",
@@ -177,7 +181,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	asJSON := fs.Bool("json", false, "print one JSON report on stdout")
+	asJSON, full := jsonFlags(fs)
 	colorMode := fs.String("color", "auto", colorUsage)
 	var onto, syncRev, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey, prURL *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo, ignorePause *bool
@@ -208,7 +212,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		force = fs.Bool("force-rebase", false, "replay even when the destination already contains --onto")
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this sync, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
-		fs.Var(&notifyCmds, "notify", "after the sync, even one that fails, run this shell command with the JSON report on stdin (repeat for more; REBASEBOT_NOTIFY_TIMEOUT bounds each, default 30s; a failure is a warning; --dry-run sends none)")
+		fs.Var(&notifyCmds, "notify", "after the sync, even one that fails, run this shell command with the full JSON report on stdin (repeat for more; REBASEBOT_NOTIFY_TIMEOUT bounds each, default 30s; a failure is a warning; --dry-run sends none)")
 	case "plan":
 		onto = fs.String("onto", "", "upstream commit or ref to plan onto (default: what the destination's onto: selects)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
@@ -280,6 +284,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		pos = append(pos, fs.Arg(0))
 		rest = fs.Args()[1:]
+	}
+	if *full && !*asJSON {
+		return fail(stdout, stderr, cmd, false, errFullNeedsJSON)
 	}
 	color, err := colorOn(*colorMode, *asJSON, stdout)
 	if err != nil {
@@ -450,9 +457,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return mergetoolRepair(dir, cmd, *tool, r, textOptions(dir, r, color), stdout, stderr)
 	}
 	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(r); err != nil {
+		if err := writeReport(stdout, r, *full); err != nil {
 			return fail(stdout, stderr, cmd, false, err)
 		}
 	} else {
@@ -525,6 +530,26 @@ func capitalize(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+var errFullNeedsJSON = errors.New("--full requires --json")
+
+// jsonFlags adds --json and --full. --json prints the compact report;
+// --full adds the plan, results, checks and decisions.
+func jsonFlags(fs *flag.FlagSet) (asJSON, full *bool) {
+	asJSON = fs.Bool("json", false, "print a compact JSON report on stdout (add --full for plan, results, checks and decisions)")
+	full = fs.Bool("full", false, "with --json: print the full report including plan, results, checks and decisions")
+	return asJSON, full
+}
+
+// writeReport encodes r, or its compact form unless full is set.
+func writeReport(w io.Writer, r *report.Report, full bool) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if full {
+		return enc.Encode(r)
+	}
+	return enc.Encode(report.Compact(r))
 }
 
 // emit prints a result that is not a session report: one JSON object

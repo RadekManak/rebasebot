@@ -157,12 +157,20 @@ func readWebhook(path string) (string, error) {
 	return hook, nil
 }
 
-func readReport(stdin io.Reader) (*report.Report, error) {
+// slackReport is a full or a compact report. A compact one has no
+// results or final checks, only their counts and open checks.
+type slackReport struct {
+	report.Report
+	CompactCounts     map[report.CarryOutcome]int `json:"counts"`
+	CompactOpenChecks int                         `json:"open_checks"`
+}
+
+func readReport(stdin io.Reader) (*slackReport, error) {
 	b, err := io.ReadAll(io.LimitReader(stdin, 64<<20))
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the report on stdin: %w", err)
 	}
-	var r report.Report
+	var r slackReport
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("stdin is not a rebasebot JSON report: %w", err)
 	}
@@ -175,21 +183,21 @@ func readReport(stdin io.Reader) (*report.Report, error) {
 // message is the Slack text: the verdict, the reason, where it
 // published, what the carries and checks need, and the command that
 // picks the work up.
-func message(r *report.Report) string {
+func message(r *slackReport) string {
 	cmd := r.Command
 	if cmd == "" {
 		cmd = "sync"
 	}
 	var ls []string
 	head := fmt.Sprintf("*rebasebot %s: %s*", esc(cmd), esc(string(r.Outcome)))
-	if t := target(r); t != "" {
+	if t := target(&r.Report); t != "" {
 		head += " for " + esc(t)
 	}
 	ls = append(ls, head)
 	if r.Reason != "" {
 		ls = append(ls, esc(capitalize(r.Reason))+".")
 	}
-	pr := prURL(r)
+	pr := prURL(&r.Report)
 	if pr != "" {
 		ls = append(ls, "PR: <"+linkEsc(pr)+">")
 	}
@@ -228,8 +236,11 @@ func prURL(r *report.Report) string {
 	return ""
 }
 
-func counts(r *report.Report) string {
+func counts(r *slackReport) string {
 	c := r.Counts()
+	if len(r.Results) == 0 && len(r.CompactCounts) > 0 {
+		c = r.CompactCounts
+	}
 	var parts []string
 	for _, o := range []report.CarryOutcome{report.Clean, report.Rule, report.Proposed, report.Pending, report.Empty, report.Dropped} {
 		if c[o] > 0 {
@@ -240,20 +251,11 @@ func counts(r *report.Report) string {
 }
 
 // openChecks counts failed checks and flags nobody accepted.
-func openChecks(r *report.Report) int {
-	n := 0
-	count := func(cs []report.Check) {
-		for _, c := range cs {
-			if c.Result == report.Fail || c.Result == report.Flag && c.Accepted == nil {
-				n++
-			}
-		}
+func openChecks(r *slackReport) int {
+	if len(r.Results) == 0 && len(r.FinalChecks) == 0 && r.CompactOpenChecks > 0 {
+		return r.CompactOpenChecks
 	}
-	for _, res := range r.Results {
-		count(res.Checks)
-	}
-	count(r.FinalChecks)
-	return n
+	return r.OpenChecks()
 }
 
 func capitalize(s string) string {

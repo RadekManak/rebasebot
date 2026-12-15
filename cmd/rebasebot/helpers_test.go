@@ -123,20 +123,48 @@ func (r *repo) cli(args ...string) result {
 	return result{out.String(), errb.String(), code}
 }
 
-// json runs the CLI with --json and decodes the single report on stdout.
+// json runs the CLI with --json --full and decodes the single full
+// report on stdout.
 func (r *repo) json(args ...string) (report.Report, int) {
 	r.t.Helper()
-	res := r.cli(append(args, "--json")...)
 	var rep report.Report
+	res := r.cli(append(args, "--json", "--full")...)
+	decodeOne(r.t, args, res, &rep)
+	return rep, res.code
+}
+
+// compactJSON runs the CLI with --json alone and decodes the single
+// compact report on stdout.
+func (r *repo) compactJSON(args ...string) (report.CompactReport, int) {
+	r.t.Helper()
+	c, _, code := r.compactRaw(args...)
+	return c, code
+}
+
+// compactRaw is compactJSON that also returns the report's top-level
+// JSON object, so a test can see which keys it holds.
+func (r *repo) compactRaw(args ...string) (report.CompactReport, map[string]json.RawMessage, int) {
+	r.t.Helper()
+	var c report.CompactReport
+	var raw map[string]json.RawMessage
+	res := r.cli(append(args, "--json")...)
+	decodeOne(r.t, args, res, &c)
+	decodeOne(r.t, args, res, &raw)
+	return c, raw, res.code
+}
+
+// decodeOne decodes stdout as exactly one JSON value with no unknown
+// fields.
+func decodeOne(t *testing.T, args []string, res result, v any) {
+	t.Helper()
 	dec := json.NewDecoder(strings.NewReader(res.stdout))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rep); err != nil {
-		r.t.Fatalf("rebasebot %v: stdout is not one report: %v\nstdout:\n%s\nstderr:\n%s", args, err, res.stdout, res.stderr)
+	if err := dec.Decode(v); err != nil {
+		t.Fatalf("rebasebot %v: stdout is not one report: %v\nstdout:\n%s\nstderr:\n%s", args, err, res.stdout, res.stderr)
 	}
 	if dec.More() {
-		r.t.Fatalf("rebasebot %v: more than one JSON value on stdout", args)
+		t.Fatalf("rebasebot %v: more than one JSON value on stdout", args)
 	}
-	return rep, res.code
 }
 
 func lines(ls ...string) string { return strings.Join(ls, "\n") + "\n" }

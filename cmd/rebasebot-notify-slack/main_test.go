@@ -72,7 +72,12 @@ func (h *hook) file(t *testing.T) string {
 }
 
 func needsResolver() string {
-	r := report.Report{Version: report.Version, Command: "sync", Outcome: report.NeedsResolver, Reason: "1 carry needs a resolver <pkg/a.go>",
+	b, _ := json.Marshal(needsResolverReport())
+	return string(b)
+}
+
+func needsResolverReport() report.Report {
+	return report.Report{Version: report.Version, Command: "sync", Outcome: report.NeedsResolver, Reason: "1 carry needs a resolver <pkg/a.go>",
 		Results: []report.Result{
 			{Outcome: report.Clean, Checks: []report.Check{{Name: "upstream-preserved", Result: report.Pass}}},
 			{Outcome: report.Clean, Checks: []report.Check{{Name: "upstream-preserved", Result: report.Flag, Accepted: &report.Acceptance{Reason: "fine"}}}},
@@ -80,8 +85,6 @@ func needsResolver() string {
 		},
 		Publish: &report.PublishResult{Target: "rebase/main", PR: &report.PRState{URL: "https://github.com/org/repo/pull/123", Action: "created"}},
 	}
-	b, _ := json.Marshal(r)
-	return string(b)
 }
 
 type out struct {
@@ -124,6 +127,31 @@ func TestPostsMatchingOutcome(t *testing.T) {
 	}, "\n")
 	if p["text"] != want {
 		t.Fatalf("text =\n%s\nwant\n%s", p["text"], want)
+	}
+}
+
+// The compact report rebasebot --json prints gives the same message as
+// the full report sync --notify sends, from its counts and open checks.
+func TestCompactReportGivesTheSameMessage(t *testing.T) {
+	r := needsResolverReport()
+	r.FinalChecks = []report.Check{{Name: "verify", Result: report.Fail}, {Name: "regenerate", Result: report.Pass}}
+	r.Plan.Reproduction = report.Check{Name: "reproduction", Result: report.Flag}
+	full, _ := json.Marshal(r)
+	compact, _ := json.Marshal(report.Compact(&r))
+	if strings.Contains(string(compact), `"results"`) || strings.Contains(string(compact), `"final_checks"`) {
+		t.Fatalf("compact report carries results or final checks: %s", compact)
+	}
+	var texts []string
+	for _, in := range []string{string(full), string(compact)} {
+		o := cli(in, "--dry-run")
+		var p map[string]string
+		if err := json.Unmarshal([]byte(o.stdout), &p); o.code != 0 || err != nil {
+			t.Fatalf("exit %d: %v\n%s%s", o.code, err, o.stdout, o.stderr)
+		}
+		texts = append(texts, p["text"])
+	}
+	if texts[0] != texts[1] || !strings.Contains(texts[0], "Carries: 2 clean, 1 pending\n") || !strings.Contains(texts[0], "Checks needing attention: 4\n") {
+		t.Fatalf("full report text:\n%s\ncompact report text:\n%s", texts[0], texts[1])
 	}
 }
 

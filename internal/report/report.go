@@ -157,7 +157,8 @@ type Decision struct {
 	Flag   *Check `json:"flag,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Actor  Actor  `json:"actor"`
-	// Diff is the change the decision keeps or omits, cut at a size limit.
+	// Diff is the change a drop omits, cut at a size limit. A resolution
+	// keeps its change in Saved instead.
 	Diff   string `json:"diff,omitempty"`
 	Status string `json:"status"`
 	// Note says why a decision is stale or superseded.

@@ -38,7 +38,7 @@ If the destination already contains the upstream commit, a routine sync stops wi
 
 Run `rebasebot status` for the next step, `rebasebot report` for the saved result and `rebasebot verify` to check the candidate again. If several sessions match, use one of the printed `--state-dir` commands.
 
-For automation, add `--json --exit-code` to `sync`. Exit 0 means ready or already up to date. Exit 1 means the command could not run, 2 means a resolver is needed, and 3 means a check needs attention. Without `--exit-code`, a completed sync returns 0 even when it needs attention.
+For automation, add `--json --exit-code` to `sync`. `--json` prints a compact report with the outcome, carry counts, open checks, session and next actions; add `--full` for the plan, every result, check and decision. `--notify` commands always get the full report. Exit 0 means ready or already up to date. Exit 1 means the command could not run, 2 means a resolver is needed, and 3 means a check needs attention. Without `--exit-code`, a completed sync returns 0 even when it needs attention.
 
 ## Repair a sync
 
