@@ -107,6 +107,9 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		need = append(need, c.SHA)
 	}
 	need = append(need, r.Head, r.Inputs.DestTip, r.Inputs.Onto)
+	if r.Plan.SourceOld != "" {
+		need = append(need, r.Plan.SourceOld)
+	}
 	for _, pr := range r.Preparation {
 		if pr.Parent != "" {
 			need = append(need, pr.Parent)

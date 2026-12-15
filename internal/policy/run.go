@@ -87,14 +87,70 @@ type Step struct {
 	Scripts []Script
 }
 
+// Inputs are the sync's pinned commit SHAs passed to verify, regenerate
+// and refresh commands in the environment. Empty fields are omitted.
+// Each non-empty value must be a full commit SHA that resolves in the
+// isolated checkout.
+type Inputs struct {
+	// Onto is the pinned upstream commit (REBASEBOT_ONTO).
+	Onto string
+	// Dest is the pinned destination tip (REBASEBOT_DEST).
+	Dest string
+	// Base is the previous upstream commit the plan reproduced on
+	// (REBASEBOT_BASE).
+	Base string
+}
+
+func (in Inputs) vars() [][2]string {
+	var out [][2]string
+	for _, kv := range [][2]string{
+		{"REBASEBOT_ONTO", in.Onto},
+		{"REBASEBOT_DEST", in.Dest},
+		{"REBASEBOT_BASE", in.Base},
+	} {
+		if kv[1] != "" {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func (in Inputs) env() []string {
+	vars := in.vars()
+	if len(vars) == 0 {
+		return nil
+	}
+	out := make([]string, len(vars))
+	for i, kv := range vars {
+		out[i] = kv[0] + "=" + kv[1]
+	}
+	return out
+}
+
+func isCommitSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // Run checks out commit fresh into a temporary directory outside the
 // repository and runs each step there in order with sh -c, each under
-// timeout. Commands share the checkout, so before each one Run checks
-// that its scripts on disk still match their pinned chains, and refuses
-// to run a script an earlier command replaced. The checkout and
-// everything the commands leave in it are removed before Run returns.
-func Run(g git.Repo, commit string, steps []Step, timeout time.Duration) ([]Result, error) {
-	box, why := isolate(g, commit)
+// timeout. Non-empty fields of in are passed as REBASEBOT_ONTO,
+// REBASEBOT_DEST and REBASEBOT_BASE after verifying each resolves as a
+// commit in the isolated checkout. Commands share the checkout, so
+// before each one Run checks that its scripts on disk still match their
+// pinned chains, and refuses to run a script an earlier command
+// replaced. The checkout and everything the commands leave in it are
+// removed before Run returns.
+func Run(g git.Repo, commit string, steps []Step, in Inputs, timeout time.Duration) ([]Result, error) {
+	box, why := isolate(g, commit, in)
 	defer box.remove()
 	if why != "" {
 		return broken(steps, why), nil
@@ -115,8 +171,8 @@ func Run(g git.Repo, commit string, steps []Step, timeout time.Duration) ([]Resu
 // every file the command leaves as a tree in g's object store. It returns
 // the tree only when the command passed. The checkout is removed before
 // Prepare returns.
-func Prepare(g git.Repo, commit string, st Step, timeout time.Duration) (Result, string, error) {
-	box, why := isolate(g, commit)
+func Prepare(g git.Repo, commit string, st Step, in Inputs, timeout time.Duration) (Result, string, error) {
+	box, why := isolate(g, commit, in)
 	defer box.remove()
 	if why != "" {
 		return broken([]Step{st}, why)[0], "", nil
@@ -134,24 +190,31 @@ func Prepare(g git.Repo, commit string, st Step, timeout time.Duration) (Result,
 	return res, tree, nil
 }
 
-// sandbox is one isolated checkout: src holds the files and tmp is the
-// commands' TMPDIR.
+// sandbox is one isolated checkout: src holds the files, tmp is the
+// commands' TMPDIR, and extra holds the pinned input environment
+// variables.
 type sandbox struct {
 	root, src, tmp string
+	extra          []string
 }
 
 // isolate makes a sandbox with a fresh checkout of commit, or explains
 // why it cannot.
-func isolate(g git.Repo, commit string) (sandbox, string) {
+func isolate(g git.Repo, commit string, in Inputs) (sandbox, string) {
+	for _, kv := range in.vars() {
+		if !isCommitSHA(kv[1]) {
+			return sandbox{}, fmt.Sprintf("%s=%q is not a full commit SHA", kv[0], kv[1])
+		}
+	}
 	root, err := os.MkdirTemp("", "rebasebot-verify-")
 	if err != nil {
 		return sandbox{}, "cannot create a temporary directory: " + err.Error()
 	}
-	box := sandbox{root: root, src: filepath.Join(root, "src"), tmp: filepath.Join(root, "tmp")}
+	box := sandbox{root: root, src: filepath.Join(root, "src"), tmp: filepath.Join(root, "tmp"), extra: in.env()}
 	if err := os.Mkdir(box.tmp, 0o700); err != nil {
 		return box, err.Error()
 	}
-	if err := checkout(g, commit, box.src); err != nil {
+	if err := checkout(g, commit, box.src, in); err != nil {
 		return box, "cannot check out " + commit + " in isolation: " + err.Error()
 	}
 	return box, ""
@@ -171,7 +234,7 @@ func (b sandbox) run(g git.Repo, st Step, timeout time.Duration) (Result, error)
 	} else if why != "" {
 		return Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why}, nil
 	}
-	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, timeout)
+	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, b.extra, timeout)
 }
 
 // snapshot writes the checkout's files as a tree into g's own object
@@ -277,9 +340,10 @@ func blobID(b []byte, hexLen int) string {
 // through alternates, detaches HEAD at commit and writes its files. The
 // global and system config are off and attributes come from the empty
 // tree, so no filter, hook or line-ending conversion runs and the files
-// are the committed bytes. The commands can use Git, but none of its refs
-// or config belong to the caller.
-func checkout(g git.Repo, commit, dst string) error {
+// are the committed bytes. The commands can use Git and resolve the
+// pinned input commits in in by SHA, while none of the caller's refs,
+// tags or config are copied in.
+func checkout(g git.Repo, commit, dst string, in Inputs) error {
 	objects, err := g.Out("rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
 		return err
@@ -296,6 +360,11 @@ func checkout(g git.Repo, commit, dst string) error {
 		return err
 	}
 	co := git.Repo{Dir: dst, AttrSource: empty}
+	for _, kv := range in.vars() {
+		if _, err := co.RunEnv(quiet, nil, []string{"cat-file", "-e", kv[1] + "^{commit}"}); err != nil {
+			return fmt.Errorf("%s=%s does not resolve as a commit in the isolated checkout: %w", kv[0], kv[1], err)
+		}
+	}
 	if _, err := co.RunEnv(quiet, nil, []string{"update-ref", "--no-deref", "HEAD", commit}); err != nil {
 		return err
 	}
@@ -303,7 +372,7 @@ func checkout(g git.Repo, commit, dst string) error {
 	return err
 }
 
-func run(command, dir, outPath, tmp string, timeout time.Duration) (Result, error) {
+func run(command, dir, outPath, tmp string, extra []string, timeout time.Duration) (Result, error) {
 	res := Result{Command: command, ExitCode: -1}
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -327,6 +396,7 @@ func run(command, dir, outPath, tmp string, timeout time.Duration) (Result, erro
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
+	cmd.Env = append(cmd.Env, extra...)
 	group(cmd)
 	start := time.Now()
 	err = cmd.Start()

@@ -185,6 +185,8 @@ func skeleton(upstream, onto string) (string, error) {
 # Commands that must pass on the replayed result before it is ready. Each
 # runs in a temporary checkout of the result, with your permissions and
 # without credentials. Scripts they name are taken from the destination.
+# REBASEBOT_ONTO, REBASEBOT_DEST and REBASEBOT_BASE hold the sync's pinned
+# commit SHAs when present.
 # verify:
 #   - make verify
 #   - go test ./...

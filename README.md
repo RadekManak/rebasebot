@@ -61,6 +61,8 @@ Rebasebot reads this file from the destination commit at the start of the sync. 
 
 A complete sync, a repair that rebuilds the candidate and `verify` run the commands in a temporary checkout. A failed, blocked or timed-out command prevents readiness. Each command has a 30-minute limit. Set `REBASEBOT_VERIFY_TIMEOUT` to a duration such as `45m` to change it. `replay --onto` defers these commands to `verify`. Historical sessions never run them.
 
+`verify`, `regenerate` and `refresh` commands receive the sync's pinned commit SHAs in the environment when each input exists: `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on; omitted when nothing was replayed). Those commits resolve in the temporary checkout's object store, while no refs, tags or credentials enter the checkout or environment.
+
 The checkout isolates file changes, but a check can still read your home directory and use the network. The candidate supplies build files, imports and test code. Treat the whole candidate as executable code.
 
 ## Investigate a past sync

@@ -161,6 +161,8 @@ Credentials are configured only in the job's flags or environment, for the forge
 
 A command may name a script in another repo, `git:<url>@<ref>:<path>`. The ref, like the `extends` commit, resolves once per run and is recorded, so a new script commit is an input change the report names.
 
+`verify`, `regenerate` and `refresh` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. No credentials enter the environment.
+
 Commits the tool writes take their subjects from `subjects` templates. The defaults are neutral (`rebasebot: regenerate`), with matching `classify` entries after the repo's. The plan must classify regenerate and refresh commits as drops and recovered merge changes as carries, so `plan` refuses templates that would not.
 
 `linguist-generated` in `.gitattributes` and configured header patterns can identify generated files. For example, Go uses `// Code generated ... DO NOT EDIT.`. Treat these as hints. Only paths covered by the repo's generation policy and a matching output declaration can rely on regeneration.
@@ -211,7 +213,7 @@ The core knows no ecosystem, forge convention or company. Anything specific to G
 
 **Git.** The image pins a Git version. Use fully qualified refs and NUL-delimited plumbing for paths and records. Explicitly fetch the notes and [session refs](#published-sessions) that Git's default refspec skips. Use full history and blobs for the required refs. Merge bases and phase 1 need history back to the previous sync. A [blob-less clone](research/engine-measurements.md#blob-less-clone) would need credentials during replay. CI can reuse an existing clone.
 
-**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Repo commands never get credentials, and credentials stay scoped per remote (#82). The job picks the separation, with the same commands:
+**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Repo commands never get credentials, and credentials stay scoped per remote (#82). `verify`, `regenerate` and `refresh` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags. The job picks the separation, with the same commands:
 - One container with every credential.
 - `sync --no-publish` with no secrets, then `publish` with forge credentials and no repo commands. A stage-2 agent step holds only the model key.
 - In Prow, where steps cannot hand a replayed tree on, an earlier step that runs no repo code mints two one-hour tokens. One pushes only to the rebase repo, and one is limited to dest's PRs and checks.

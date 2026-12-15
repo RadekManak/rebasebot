@@ -637,3 +637,82 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 		}
 	})
 }
+
+// regenerate and refresh receive the sync's pinned commit SHAs in the
+// environment. In a refresh-only sync where nothing is replayed,
+// REBASEBOT_BASE is omitted rather than leaking an ambient value.
+func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
+	t.Run("replay with regenerate, refresh and verify --regenerate", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("REBASEBOT_ONTO", "ambient-onto")
+		t.Setenv("REBASEBOT_DEST", "ambient-dest")
+		t.Setenv("REBASEBOT_BASE", "ambient-base")
+
+		r := newRepo(t)
+		base := r.commit("base", map[string]string{
+			"f.txt": numbered(10, nil),
+			".rebasebot.yaml": lines(
+				"regenerate:",
+				`  run: 'git merge-base --is-ancestor "$REBASEBOT_BASE" "$REBASEBOT_ONTO" && printf "%s %s %s\n" "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "$REBASEBOT_BASE" > gen.txt'`,
+				"  outputs: [gen.txt]",
+				"refresh:",
+				`  run: 'printf "%s %s %s\n" "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "$REBASEBOT_BASE" > ref.txt'`,
+				"  outputs: [ref.txt]",
+				"verify:",
+				`  - 'git log --oneline "$REBASEBOT_ONTO..HEAD" && test "$(cat gen.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE" && test "$(cat ref.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE"'`,
+			),
+		})
+		r.git("branch", "upstream")
+		r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
+		dest := r.git("rev-parse", "HEAD")
+		r.git("checkout", "-q", "upstream")
+		onto := r.commit("upstream: add u", map[string]string{"u.txt": lines("u")})
+		r.git("checkout", "-q", "main")
+
+		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+		if code != 0 || rep.Outcome != report.Ready {
+			t.Fatalf("sync: exit %d outcome %s (%s): %+v", code, rep.Outcome, rep.Reason, failing(rep))
+		}
+		want := onto + " " + dest + " " + base
+		if got := r.git("show", rep.Head+":gen.txt"); got != want {
+			t.Fatalf("gen.txt = %q, want %q", got, want)
+		}
+		if got := r.git("show", rep.Head+":ref.txt"); got != want {
+			t.Fatalf("ref.txt = %q, want %q", got, want)
+		}
+		v, code := r.json("verify", "--regenerate")
+		if code != 0 || v.Outcome != report.Ready {
+			t.Fatalf("verify --regenerate: exit %d outcome %s (%s): %+v", code, v.Outcome, v.Reason, failing(v))
+		}
+	})
+
+	t.Run("refresh-only omits REBASEBOT_BASE", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("REBASEBOT_BASE", "ambient-base")
+
+		r := newRepo(t)
+		onto := r.commit("base", map[string]string{
+			"f.txt": numbered(10, nil),
+			".rebasebot.yaml": lines(
+				"refresh:",
+				`  run: 'test "${REBASEBOT_BASE+set}" != set && printf "%s %s\n" "$REBASEBOT_ONTO" "$REBASEBOT_DEST" > ref.txt'`,
+				"  outputs: [ref.txt]",
+				"verify:",
+				`  - 'test "${REBASEBOT_BASE+set}" != set && test "$(cat ref.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST"'`,
+			),
+		})
+		r.git("branch", "upstream")
+		dest := r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
+
+		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+		if code != 0 || rep.Outcome != report.Ready {
+			t.Fatalf("refresh-only sync: exit %d outcome %s (%s): %+v", code, rep.Outcome, rep.Reason, failing(rep))
+		}
+		if got, want := r.git("show", rep.Head+":ref.txt"), onto+" "+dest; got != want {
+			t.Fatalf("ref.txt = %q, want %q", got, want)
+		}
+		if v, code := r.json("verify"); code != 0 || v.Outcome != report.Ready {
+			t.Fatalf("refresh-only verify: exit %d outcome %s (%s): %+v", code, v.Outcome, v.Reason, failing(v))
+		}
+	})
+}

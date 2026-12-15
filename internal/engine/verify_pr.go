@@ -164,6 +164,9 @@ func sessionCommits(r *report.Report, m *manifest) []string {
 		need = append(need, c.SHA)
 	}
 	need = append(need, r.Head, r.Inputs.DestTip, r.Inputs.Onto, m.PublishedHead)
+	if r.Plan.SourceOld != "" {
+		need = append(need, r.Plan.SourceOld)
+	}
 	for _, p := range r.Preparation {
 		if p.Parent != "" {
 			need = append(need, p.Parent)

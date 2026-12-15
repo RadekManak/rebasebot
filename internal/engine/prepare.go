@@ -78,7 +78,7 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 		if why != "" {
 			pr.Status, pr.Evidence = string(policy.Blocked), "not run: "+why
 		} else {
-			res, out, err := policy.Prepare(g, head, step, timeout)
+			res, out, err := policy.Prepare(g, head, step, commandInputs(r), timeout)
 			if err != nil {
 				return err
 			}
@@ -349,7 +349,7 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	if err != nil {
 		return c, err
 	}
-	res, got, err := policy.Prepare(g, pr.Parent, step, timeout)
+	res, got, err := policy.Prepare(g, pr.Parent, step, commandInputs(r), timeout)
 	if err != nil {
 		return c, err
 	}

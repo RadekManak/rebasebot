@@ -623,3 +623,55 @@ func TestDotDotThroughReplacedDirectoryIsBlocked(t *testing.T) {
 		t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), cs)
 	}
 }
+
+// verify commands receive the sync's pinned commit SHAs in REBASEBOT_ONTO,
+// REBASEBOT_DEST and REBASEBOT_BASE, and those commits resolve in the
+// isolated checkout even though no tags or refs are copied into it.
+func TestVerifyCommandsReceivePinnedInputs(t *testing.T) {
+	isolate(t)
+	t.Setenv("REBASEBOT_ONTO", "ambient-onto")
+	t.Setenv("REBASEBOT_DEST", "ambient-dest")
+	t.Setenv("REBASEBOT_BASE", "ambient-base")
+	t.Setenv("GITHUB_TOKEN", "fixture-secret")
+
+	recorded := filepath.Join(t.TempDir(), "recorded")
+	r := newRepo(t)
+	base := r.commit("base", map[string]string{
+		"f.txt": numbered(10, nil),
+		".rebasebot.yaml": policyYAML(
+			`git log --oneline "$REBASEBOT_ONTO..HEAD" && git merge-base --is-ancestor "$REBASEBOT_BASE" "$REBASEBOT_ONTO"`,
+			`test -z "$(git for-each-ref)" && test -z "$(git tag -l)" && test -z "$GITHUB_TOKEN" && printf '%s\n%s\n%s\n%s\n' "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "$REBASEBOT_BASE" "$(git log --no-merges --format=%s HEAD --not "$REBASEBOT_ONTO" "$REBASEBOT_DEST")" > `+recorded,
+		),
+	})
+	r.git("branch", "upstream")
+	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
+	dest := r.git("rev-parse", "HEAD")
+	r.git("checkout", "-q", "upstream")
+	onto := r.commit("upstream: add u", map[string]string{"u.txt": lines("u")})
+	r.git("tag", "v1.0.0", onto)
+	r.git("checkout", "-q", "main")
+
+	for _, step := range []struct {
+		name string
+		args []string
+	}{
+		{"sync", []string{"sync", "--onto", "v1.0.0", "--no-publish", "--exit-code"}},
+		{"verify", []string{"verify"}},
+	} {
+		rep, code := r.json(step.args...)
+		if code != 0 || rep.Outcome != report.Ready {
+			t.Fatalf("%s: exit %d outcome %s (%s): %+v", step.name, code, rep.Outcome, rep.Reason, rep.FinalChecks)
+		}
+		if cs := repoChecks(rep); len(cs) != 2 || cs[0].Result != report.Pass || cs[1].Result != report.Pass {
+			t.Fatalf("%s repository checks: %+v", step.name, cs)
+		}
+		b, err := os.ReadFile(recorded)
+		if err != nil {
+			t.Fatalf("%s read %s: %v", step.name, recorded, err)
+		}
+		want := lines(onto, dest, base, "carry: fork file")
+		if string(b) != want {
+			t.Fatalf("%s recorded:\n%s\nwant:\n%s", step.name, string(b), want)
+		}
+	}
+}

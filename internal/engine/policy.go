@@ -111,7 +111,7 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		if err != nil {
 			return nil, err
 		}
-		if results, err = policy.Run(g, r.Head, runnable, timeout); err != nil {
+		if results, err = policy.Run(g, r.Head, runnable, commandInputs(r), timeout); err != nil {
 			return nil, err
 		}
 	}
@@ -124,6 +124,16 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		results = results[1:]
 	}
 	return checks, nil
+}
+
+// commandInputs returns the sync's pinned commit SHAs to expose to
+// verify, regenerate and refresh commands.
+func commandInputs(r *report.Report) policy.Inputs {
+	return policy.Inputs{
+		Onto: r.Inputs.Onto,
+		Dest: r.Inputs.DestTip,
+		Base: r.Plan.SourceOld,
+	}
 }
 
 // held says why repository commands may not run on r's candidate now,
