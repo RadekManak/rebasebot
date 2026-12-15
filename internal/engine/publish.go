@@ -848,7 +848,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if pub.Revision > 0 {
 			// This session now holds the target, so older sessions
 			// for it are superseded.
-			pruned = pruneSuperseded(g, r)
+			pruned = pruneSuperseded(g, g.Dir, r)
 		}
 	}
 	res.Pushed = append(res.Pushed, rvUpdates...)

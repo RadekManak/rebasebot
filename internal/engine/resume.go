@@ -221,7 +221,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	if err := saveAndBind(g, dir, r); err != nil {
 		return nil, err
 	}
-	summary = append(summary, prunedLine(pruneSuperseded(g, r), r.Publication)...)
+	summary = append(summary, prunedLine(pruneSuperseded(g, dir, r), r.Publication)...)
 	resumeSummary(r, pr, summary, rewritten)
 	if moveDest != nil {
 		r.NextActions = append(r.NextActions, *moveDest)

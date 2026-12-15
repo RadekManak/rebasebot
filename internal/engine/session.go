@@ -236,10 +236,14 @@ func samePublishTarget(a, b *report.Publication) bool {
 // publishing to the same target, so a newer PR or upstream leaves one
 // session per target. It runs under the session lock after keep is
 // saved. Damaged records and sessions with an open repair worktree stay.
-// The saved and backup refs of a removed session stay too: carried
-// decisions still name refs/rebasebot/saved/<id>/, and backups are the
-// user's. It returns a label for each removed session.
-func pruneSuperseded(g git.Repo, keep *report.Report) []string {
+// Leftover repair worktrees under .rebasebot/wt/<id>/ are removed first
+// (dirty ones are backed up under refs/rebasebot/backup/<id>/); a
+// session with a worktree that cannot be safely removed stays so no
+// worktree is orphaned. The saved and backup refs of a removed session
+// stay too: carried decisions still name refs/rebasebot/saved/<id>/,
+// and backups are the user's. It returns a label for each removed
+// session.
+func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string {
 	if keep == nil || keep.Session == nil || keep.Publication == nil {
 		return nil
 	}
@@ -251,6 +255,7 @@ func pruneSuperseded(g git.Repo, keep *report.Report) []string {
 	if err != nil {
 		return nil
 	}
+	main, _ := mainWorktree(g)
 	var pruned []string
 	for _, d := range dirs {
 		if filepath.Base(d) == keep.Session.ID {
@@ -262,6 +267,12 @@ func pruneSuperseded(g git.Repo, keep *report.Report) []string {
 		}
 		if other.Repair != nil && exists(other.Repair.Worktree) {
 			continue
+		}
+		if main != "" {
+			wtRoot := filepath.Join(main, ".rebasebot", "wt", other.Session.ID)
+			if !cleanSessionWorktrees(g, callerDir, other, wtRoot) {
+				continue
+			}
 		}
 		if err := os.RemoveAll(d); err != nil {
 			continue
@@ -278,6 +289,78 @@ func pruneSuperseded(g git.Repo, keep *report.Report) []string {
 		pruned = append(pruned, label)
 	}
 	return pruned
+}
+
+// cleanSessionWorktrees removes leftover repair worktrees under wtRoot
+// for a superseded session before its record is pruned. Clean saved
+// leftovers are removed directly; dirty owned leftovers are backed up
+// under refs/rebasebot/backup/<id>/ first. Any entry that is not an
+// owned detached worktree, holds a nested repository, or contains the
+// caller's working directory is left alone and keeps the session alive.
+func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, wtRoot string) bool {
+	entries, err := os.ReadDir(wtRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	s := &session{g: g, r: other, here: resolve(callerDir)}
+	remaining := 0
+	for _, e := range entries {
+		wt := filepath.Join(wtRoot, e.Name())
+		if !e.IsDir() || s.inside(wt) {
+			remaining++
+			continue
+		}
+		head, err := s.ownedLeftover(wt)
+		if err != nil {
+			remaining++
+			continue
+		}
+		var res *report.Result
+		for i := range other.Results {
+			if short(other.Results[i].Carry.SHA) == e.Name() {
+				res = &other.Results[i]
+				break
+			}
+		}
+		ft := finishedTree(wt)
+		rep := &report.Repair{Carry: e.Name(), Worktree: wt, Start: head, InitialTree: ft}
+		if res != nil {
+			rep.Carry, rep.Subject, rep.ParentTree, rep.InitialTree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
+		}
+		if rep.InitialTree == "" {
+			t, err := g.Tree(head)
+			if err != nil {
+				remaining++
+				continue
+			}
+			rep.InitialTree = t
+		}
+		st, err := state(rep)
+		if err != nil || len(st.nested) > 0 {
+			remaining++
+			continue
+		}
+		clean := len(st.untracked) == 0 && ((ft != "" && ft == st.tree) ||
+			(len(st.staged) == 0 && res != nil && (st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
+		if !clean {
+			if _, _, err := s.backup(rep, st); err != nil {
+				remaining++
+				continue
+			}
+		}
+		if _, err := g.Run(nil, []string{"worktree", "remove", "--force", wt}); err != nil {
+			remaining++
+			continue
+		}
+	}
+	if remaining > 0 {
+		return false
+	}
+	_ = os.Remove(wtRoot)
+	return true
 }
 
 // prunedLine is the summary line for the sessions pruneSuperseded

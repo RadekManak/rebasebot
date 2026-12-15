@@ -13,9 +13,12 @@ type Listing struct {
 	Command string `json:"command"`
 	Reason  string `json:"reason"`
 	// Root is the directory that holds the sessions.
-	Root        string         `json:"root"`
-	Sessions    []SessionEntry `json:"sessions"`
-	NextActions []Action       `json:"next_actions"`
+	Root     string         `json:"root"`
+	Sessions []SessionEntry `json:"sessions"`
+	// OrphanWorktrees lists leftover repair worktrees under
+	// .rebasebot/wt/<id>/ whose session no longer exists.
+	OrphanWorktrees []string `json:"orphan_worktrees,omitempty"`
+	NextActions     []Action `json:"next_actions"`
 }
 
 // SessionEntry is one saved session in a listing. Error is set, and the
@@ -77,6 +80,14 @@ func WriteListing(w io.Writer, l *Listing, o TextOptions) {
 			p.line("  %s", capitalize(a.Description))
 			p.command("    ", a.Command)
 		}
+	}
+	if len(l.OrphanWorktrees) > 0 {
+		p.gap()
+		p.line("Orphan repair worktrees with no saved session (%d):", len(l.OrphanWorktrees))
+		for _, wt := range l.OrphanWorktrees {
+			p.line("  %s", p.path(wt))
+		}
+		p.line("  Review anything you need there, then remove with git worktree remove --force <path>.")
 	}
 	p.actions("Next", l.NextActions)
 }

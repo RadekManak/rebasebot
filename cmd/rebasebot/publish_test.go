@@ -638,3 +638,101 @@ func TestResumeOntoPrunesSupersededSessions(t *testing.T) {
 		t.Fatalf("verify after the prune: exit %d (%s)", code, v.Reason)
 	}
 }
+
+// Pruning a superseded session cleans its leftover repair worktrees
+// first: clean saved leftovers are removed directly, dirty leftovers are
+// backed up under refs/rebasebot/backup/<id>/ before removal, and a
+// worktree that cannot be removed safely keeps the session alive so no
+// worktree is ever orphaned.
+func TestPruneSupersededCleansLeftoverWorktrees(t *testing.T) {
+	t.Parallel()
+
+	// setup builds a published session whose repair closed from inside its
+	// worktree, leaving a finished leftover on disk with Repair == nil.
+	setup := func(t *testing.T) (*publishFork, report.Report, string) {
+		t.Helper()
+		f := newPublishFork(t)
+		old, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		if code != 0 || old.Publication == nil {
+			t.Fatalf("stage 1: exit %d pub %+v", code, old.Publication)
+		}
+		opened, _ := f.json("next")
+		if opened.Repair == nil {
+			t.Fatal("next opened no repair")
+		}
+		wt := opened.Repair.Worktree
+		f.write(filepath.Join(wt, settings), settingsCorrect)
+		if res, code := f.jsonIn(wt, "continue"); code != 0 {
+			t.Fatalf("continue inside wt: exit %d (%s)", code, res.Reason)
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Fatalf("expected leftover worktree at %s: %v", wt, err)
+		}
+		if pub, code := f.json("publish"); code != 0 || pub.Publish.Action != "pushed" {
+			t.Fatalf("publish: exit %d pub %+v", code, pub.Publish)
+		}
+		return f, old, wt
+	}
+
+	t.Run("clean", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		f.advanceUpstream()
+		moved, code := f.json("resume", f.url, "--onto", "upstream")
+		if code != 0 || !sessionGone(f.repo, old) {
+			t.Fatalf("resume --onto: exit %d sessionGone=%v summary=%q", code, sessionGone(f.repo, old), moved.Summary)
+		}
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Fatalf("clean leftover worktree still exists at %s: %v", wt, err)
+		}
+		if _, err := os.Stat(filepath.Dir(wt)); !os.IsNotExist(err) {
+			t.Fatalf("empty wt session dir still exists at %s: %v", filepath.Dir(wt), err)
+		}
+		if strings.Contains(f.git("worktree", "list"), wt) {
+			t.Fatalf("worktree still registered:\n%s", f.git("worktree", "list"))
+		}
+		if refs := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"+old.Session.ID+"/"); refs != "" {
+			t.Fatalf("clean leftover should not create a backup ref, got %q", refs)
+		}
+	})
+
+	t.Run("dirty", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		f.write(filepath.Join(wt, "scratch-note.txt"), "keep me\n")
+		f.advanceUpstream()
+		moved, code := f.json("resume", f.url, "--onto", "upstream")
+		if code != 0 || !sessionGone(f.repo, old) {
+			t.Fatalf("resume --onto: exit %d sessionGone=%v summary=%q", code, sessionGone(f.repo, old), moved.Summary)
+		}
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Fatalf("dirty leftover worktree still exists at %s: %v", wt, err)
+		}
+		ref := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"+old.Session.ID+"/")
+		if ref == "" {
+			t.Fatalf("dirty leftover was removed without a backup ref")
+		}
+		if got := f.git("show", ref+":scratch-note.txt"); got != "keep me" {
+			t.Fatalf("backup ref %s scratch-note.txt = %q, want %q", ref, got, "keep me")
+		}
+	})
+
+	t.Run("unremovable", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		// Putting the leftover on a named branch makes rebasebot refuse to remove it.
+		f.git("-C", wt, "add", "-A")
+		f.git("-C", wt, "checkout", "-q", "-b", "user-wip")
+		f.advanceUpstream()
+		moved, code := f.json("resume", f.url, "--onto", "upstream")
+		if code != 0 {
+			t.Fatalf("resume --onto: exit %d (%s)", code, moved.Reason)
+		}
+		if sessionGone(f.repo, old) {
+			t.Fatalf("superseded session %s was pruned even though %s could not be removed", old.Session.ID, wt)
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Fatalf("named-branch worktree was removed: %v", err)
+		}
+	})
+}

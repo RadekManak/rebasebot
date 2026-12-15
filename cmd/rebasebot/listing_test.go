@@ -184,3 +184,24 @@ func TestStatusAllRefusesStateDir(t *testing.T) {
 		t.Fatalf("exit %d outcome %s (%s)", code, got.Outcome, got.Reason)
 	}
 }
+
+// status --all lists leftover worktree directories under .rebasebot/wt/<id>/
+// whose session directory no longer exists.
+func TestStatusAllListsOrphanWorktrees(t *testing.T) {
+	t.Parallel()
+	r, _ := conflictingFork(t, nil)
+	orphan := filepath.Join(r.dir, ".rebasebot", "wt", "deadbeef0000", "1234567890ab")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var got report.Listing
+	decodeStrict(t, r.cli("status", "--all", "--json"), &got)
+	if len(got.OrphanWorktrees) != 1 || got.OrphanWorktrees[0] != orphan {
+		t.Fatalf("orphan_worktrees = %v, want [%s]", got.OrphanWorktrees, orphan)
+	}
+	text := r.cli("status", "--all")
+	if text.code != 0 || !strings.Contains(text.stdout, "Orphan repair worktrees with no saved session (1):") ||
+		!strings.Contains(text.stdout, ".rebasebot/wt/deadbeef0000/1234567890ab") {
+		t.Fatalf("text exit %d:\n%s", text.code, text.stdout)
+	}
+}

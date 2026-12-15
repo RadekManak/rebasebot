@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -27,11 +28,13 @@ func StatusAll(dir string) (*report.Listing, error) {
 		return nil, err
 	}
 	bad := 0
+	known := map[string]bool{}
 	for _, e := range entries {
 		// The lock and temporary files start with a dot; sessions never do.
 		if strings.HasPrefix(e.Name(), ".") || !e.IsDir() {
 			continue
 		}
+		known[e.Name()] = true
 		d := filepath.Join(root, e.Name())
 		s := listEntry(d)
 		if s.Error != "" {
@@ -39,6 +42,7 @@ func StatusAll(dir string) (*report.Listing, error) {
 		}
 		l.Sessions = append(l.Sessions, s)
 	}
+	l.OrphanWorktrees = orphanWorktrees(g, known)
 	switch n := len(l.Sessions); {
 	case n == 0:
 		l.Reason = "no saved sessions in this repository"
@@ -49,6 +53,38 @@ func StatusAll(dir string) (*report.Listing, error) {
 		l.Reason = fmt.Sprintf("%s in %s", plural(n, "saved session", "saved sessions"), root)
 	}
 	return l, nil
+}
+
+// orphanWorktrees lists leftover repair worktrees under .rebasebot/wt/<id>/
+// whose session directory no longer exists.
+func orphanWorktrees(g git.Repo, known map[string]bool) []string {
+	main, err := mainWorktree(g)
+	if err != nil {
+		return nil
+	}
+	base := filepath.Join(main, ".rebasebot", "wt")
+	sessions, err := os.ReadDir(base)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, se := range sessions {
+		if !se.IsDir() || known[se.Name()] {
+			continue
+		}
+		sdir := filepath.Join(base, se.Name())
+		wts, err := os.ReadDir(sdir)
+		if err != nil {
+			continue
+		}
+		for _, w := range wts {
+			if w.IsDir() {
+				out = append(out, filepath.Join(sdir, w.Name()))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // listEntry summarizes one session directory.
