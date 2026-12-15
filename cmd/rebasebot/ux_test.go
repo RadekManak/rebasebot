@@ -44,6 +44,7 @@ func fakeEditor(t *testing.T, code int) (script, log string) {
 // next --edit opens the conflicted file of the repair it opened in the
 // editor, then shows the status that leads to continue.
 func TestNextEditOpensTheConflictedFile(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 	script, log := fakeEditor(t, 0)
@@ -66,6 +67,7 @@ func TestNextEditOpensTheConflictedFile(t *testing.T) {
 // A multi-word editor command runs through the shell and still gets a
 // path with spaces as one argument.
 func TestEditUsesAMultiWordEditor(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 	script, log := fakeEditor(t, 0)
@@ -81,6 +83,7 @@ func TestEditUsesAMultiWordEditor(t *testing.T) {
 
 // A failing or missing editor exits 1 and leaves the opened repair saved.
 func TestEditFailuresKeepTheRepair(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 	script, _ := fakeEditor(t, 3)
@@ -119,6 +122,7 @@ func TestEditFailuresKeepTheRepair(t *testing.T) {
 
 // Color follows --color and NO_COLOR, and JSON never has it.
 func TestColorFlag(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	r.cli("sync", "--onto", "upstream", "--no-publish")
 	for _, c := range []struct {
@@ -149,6 +153,7 @@ func TestColorFlag(t *testing.T) {
 // repair worktree with backups disabled, hides stale pre-edit findings
 // once the file is edited, and lets continue finish cleanly.
 func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 
@@ -213,6 +218,7 @@ func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
 // Running continue from inside a repair worktree shortens the worktree
 // path in the summary and still detects the main branch for merge guidance.
 func TestContinueInsideWorktreeShortensPathAndFindsDestBranch(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -237,6 +243,7 @@ func TestContinueInsideWorktreeShortensPathAndFindsDestBranch(t *testing.T) {
 // report and verify show distinct headers, report never recommends
 // itself as Next, and an already-published PR does not loop back to report.
 func TestReportAndVerifyHeadersAndPublishedActions(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 	repOut := f.cli("report").stdout

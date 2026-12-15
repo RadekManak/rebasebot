@@ -28,6 +28,7 @@ func sameFile(t *testing.T) (*repo, string, string) {
 // forward: Git merges the two cleanly, and the merged tree passes
 // verification on the new parent.
 func TestResolutionCarriesForwardWithinOneFile(t *testing.T) {
+	t.Parallel()
 	r, a, b := sameFile(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next")
@@ -84,6 +85,7 @@ func ruleOn(res report.Result, path string) bool {
 // path the earlier change left alone, and loses it once the earlier
 // change reaches that path, since the rule no longer made that version.
 func TestCarriedResolutionKeepsOnlyUntouchedRuleCredit(t *testing.T) {
+	t.Parallel()
 	r, a, b := ruledFork(t)
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	if res := resultFor(t, rep, b); res.Outcome != report.Pending || !ruleOn(res, "OWNERS") {
@@ -144,6 +146,7 @@ func flagsOn(rep report.Report, carry, path string) (onCarry, onFinal []string) 
 // it survives an edit to an earlier carry on another file. Changing the
 // flagged path itself makes the acceptance stale.
 func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
+	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next")
@@ -207,6 +210,7 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 // A flag with no path is scoped by the whole trees, so its acceptance
 // goes stale when an earlier carry changes any file.
 func TestAcceptanceOfAPathlessFlagFollowsTheTrees(t *testing.T) {
+	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next")

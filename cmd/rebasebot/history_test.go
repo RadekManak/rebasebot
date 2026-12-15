@@ -55,6 +55,7 @@ func forkWithPreviousSync(t *testing.T) *syncedFork {
 }
 
 func TestPlanReplaysPreviousSyncInventoryInMergeOrder(t *testing.T) {
+	t.Parallel()
 	f := forkWithPreviousSync(t)
 	rep, code := f.json("plan", "--onto", "upstream", "--explain")
 	if code != 0 || rep.Plan.Reproduction.Result != report.Pass {
@@ -87,6 +88,7 @@ func TestPlanReplaysPreviousSyncInventoryInMergeOrder(t *testing.T) {
 }
 
 func TestSyncKeepsAndFlagsMergeOnlyChanges(t *testing.T) {
+	t.Parallel()
 	f := forkWithPreviousSync(t)
 	rep, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 3 || rep.Outcome != report.VerificationFailed {
@@ -102,6 +104,7 @@ func TestSyncKeepsAndFlagsMergeOnlyChanges(t *testing.T) {
 }
 
 func TestSyncStopsWhenThePlanDoesNotReproduceDest(t *testing.T) {
+	t.Parallel()
 	f := forkWithPreviousSync(t)
 	// dest merges an upstream commit directly, outside any sync.
 	f.git("checkout", "-q", "upstream")
@@ -275,6 +278,7 @@ func tlsFork(t *testing.T, carryAWS, landedAWS string) *landedSync {
 }
 
 func TestAuditFlagsUpstreamLinesLostOnALandedCarry(t *testing.T) {
+	t.Parallel()
 	s := tlsFork(t, awsCarry, awsCarry)
 	rep, code := s.json("audit", "--sync", s.merge)
 	if code != 3 || rep.Outcome != report.VerificationFailed {
@@ -315,6 +319,7 @@ func TestAuditFlagsUpstreamLinesLostOnALandedCarry(t *testing.T) {
 // A resolution of a modify/modify conflict toward the fork drops
 // upstream's version of the line. That needs a decision, never a pass.
 func TestAuditFlagsAResolutionThatPrefersTheFork(t *testing.T) {
+	t.Parallel()
 	s := tlsFork(t, awsCarry, awsResolved)
 	rep, code := s.json("audit", "--sync", s.merge)
 	x := resultFor(t, rep, s.carryX)
@@ -325,6 +330,7 @@ func TestAuditFlagsAResolutionThatPrefersTheFork(t *testing.T) {
 }
 
 func TestAuditPassesAResolutionThatKeepsBothSides(t *testing.T) {
+	t.Parallel()
 	s := tlsFork(t, awsCarryLog, awsResolvedLog)
 	rep, code := s.json("audit", "--sync", s.merge)
 	if x := resultFor(t, rep, s.carryX); x.Outcome != report.Proposed || len(x.Conflicts) == 0 {
@@ -336,6 +342,7 @@ func TestAuditPassesAResolutionThatKeepsBothSides(t *testing.T) {
 }
 
 func TestReplaySyncComparesEachCarryWithWhatLanded(t *testing.T) {
+	t.Parallel()
 	s := tlsFork(t, awsCarry, awsCarry)
 	rep, code := s.json("replay", "--sync", s.merge)
 	if code != 2 || rep.Outcome != report.NeedsResolver || rep.Comparison == nil {
@@ -358,6 +365,7 @@ func TestReplaySyncComparesEachCarryWithWhatLanded(t *testing.T) {
 }
 
 func TestAuditFlagsAnEditMovedToAnotherFunction(t *testing.T) {
+	t.Parallel()
 	base := lines("func a() {", "\tsetup()", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
 	carry := lines("func a() {", "\tsetup()", "\tlog()", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
 	up := lines("func a() {", "\tsetup(ctx)", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
@@ -391,6 +399,7 @@ func TestAuditFlagsAnEditMovedToAnotherFunction(t *testing.T) {
 // decides: the line in the wrong function is flagged, and the same
 // resolution with the line in the right function is ready.
 func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
+	t.Parallel()
 	base := lines("func left() {", "\tstart()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
 	carry := lines("func left() {", "\tstart()", "\tlog()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
 	up := lines("func left() {", "\tstart(ctx)", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}")
@@ -399,6 +408,7 @@ func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
 		"right": lines("func left() {", "\tstart(ctx)", "\tlog()", "\trun()", "}", "", "func right() {", "\tother()", "\trun()", "}"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			r.commit("base", map[string]string{"x.go": base})
 			r.git("branch", "upstream")
@@ -436,6 +446,7 @@ func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
 // not land, and suggests a diff limited to the flagged path even when
 // its name is a wildcard pattern that also matches a sibling.
 func TestAuditCountsLandedCommitsAndQuotesWildcardPaths(t *testing.T) {
+	t.Parallel()
 	odd, sibling := "a*[b].txt", "aXb.txt"
 	r := newRepo(t)
 	r.commit("base", map[string]string{odd: numbered(10, nil), sibling: lines("s")})

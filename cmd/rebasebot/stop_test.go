@@ -21,6 +21,7 @@ func (r *repo) sessionCount() int {
 // records nothing, a conflict is saved and verified as usual, and the
 // last continue ends the stop. The main checkout never changes.
 func TestStopAtAllStepsThroughEveryCarry(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	before := f.snapshot()
 
@@ -77,6 +78,7 @@ func TestStopAtAllStepsThroughEveryCarry(t *testing.T) {
 // --stop-at conflicts opens the first conflict and stops nowhere else.
 // Without a conflict it replays to the end, as replay does.
 func TestStopAtConflicts(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	text := f.cli("replay", "--onto", "upstream", "--stop-at", "conflicts")
 	if text.code != 2 || !strings.Contains(text.stdout, "The replay stopped here (--stop-at conflicts).") || !strings.Contains(text.stdout, "first side is upstream") && !strings.Contains(text.stdout, "Edit ") {
@@ -109,6 +111,7 @@ func TestStopAtConflicts(t *testing.T) {
 // and a drop there ends the stop. A prefix that names no carry, or too
 // few characters, is refused before anything is replayed or saved.
 func TestStopAtACarry(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	for _, bad := range []string{"ffffffff", "ab"} {
 		got, code := f.json("replay", "--onto", "upstream", "--stop-at", bad)
@@ -145,6 +148,7 @@ func TestStopAtACarry(t *testing.T) {
 // stopped replay of the same inputs while keeping its decisions and open
 // repair. The suggested command does exactly that.
 func TestReplayWithoutStopAtIsUnchanged(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	rep, code := f.json("replay", "--onto", "upstream")
 	if code != 2 || rep.Stop != nil || rep.Repair != nil || rep.NextActions[0].Command != "rebasebot next" {
@@ -183,6 +187,7 @@ func TestReplayWithoutStopAtIsUnchanged(t *testing.T) {
 // A stopped replay whose carry cannot open, because another repair holds
 // unsaved edits, still saves the replay and says what to do.
 func TestStopAtKeepsUnsavedEditsElsewhere(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("replay", "--onto", "upstream")
 	opened, _ := f.json("next")
@@ -218,6 +223,7 @@ func stopFork(t *testing.T) (r *repo, runs, one, two string) {
 // replay, from continue or verify. They run once, against the finished
 // candidate, when the last stop is passed.
 func TestStopAtDefersRepositoryChecks(t *testing.T) {
+	t.Parallel()
 	r, runs, one, two := stopFork(t)
 	rep, code := r.json("replay", "--onto", "upstream", "--stop-at", "all")
 	if code != 2 || rep.Stop == nil || rep.Stop.At != one || rep.Repair == nil {
@@ -272,6 +278,7 @@ func TestStopAtDefersRepositoryChecks(t *testing.T) {
 // Dropping the carry a replay stops at ends the stop, and the checks then
 // run on the candidate without it.
 func TestStopAtDropRunsChecksOnceFinished(t *testing.T) {
+	t.Parallel()
 	r, runs, _, two := stopFork(t)
 	if rep, code := r.json("replay", "--onto", "upstream", "--stop-at", two[:8]); code != 2 || rep.Stop == nil || rep.Stop.At != two {
 		t.Fatalf("replay exit %d stop %+v", code, rep.Stop)
@@ -289,6 +296,7 @@ func TestStopAtDropRunsChecksOnceFinished(t *testing.T) {
 // another carry's repair worktree is open, without stepping past or closing
 // that other carry.
 func TestStopAtAcceptAdvancesWhenAnotherRepairIsOpen(t *testing.T) {
+	t.Parallel()
 	r, runs, one, two := stopFork(t)
 	rep, code := r.json("replay", "--onto", "upstream", "--stop-at", "all")
 	if code != 2 || rep.Stop == nil || rep.Stop.At != one || rep.Repair == nil {

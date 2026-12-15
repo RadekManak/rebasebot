@@ -59,6 +59,7 @@ func summaryHas(rep report.Report, s string) bool {
 // resume and offline status both say when the PR's base branch moved
 // past the session's destination, and resume offers --dest.
 func TestResumeAndStatusWarnWhenDestMoves(t *testing.T) {
+	t.Parallel()
 	f, b, done := resolvedPR(t)
 	newMain := f.advanceMain("Add the extra tool", map[string]string{"extra": lines("tool")})
 
@@ -89,6 +90,7 @@ func TestResumeAndStatusWarnWhenDestMoves(t *testing.T) {
 // untouched path carry forward, so the PR updates without new work and a
 // fresh clone resumes and verifies the result.
 func TestResumeDestCarriesForwardDisjointResolutions(t *testing.T) {
+	t.Parallel()
 	f, b, done := resolvedPR(t)
 	newMain := f.advanceMain("Add the extra tool", map[string]string{"extra": lines("tool")})
 	accepted := countDecisions(done, report.DecisionAccept, report.DecisionActive)
@@ -135,6 +137,7 @@ func TestResumeDestCarriesForwardDisjointResolutions(t *testing.T) {
 // resume --dest reopens the rewritten carry: the old resolution goes
 // stale with its tree kept, and the session needs a resolver again.
 func TestResumeDestReopensResolutionOnRewrittenDest(t *testing.T) {
+	t.Parallel()
 	f, b, done := resolvedPR(t)
 	c := f.clone()
 	c.git("reset", "-q", "--hard", f.first+"^")
@@ -169,6 +172,7 @@ func TestResumeDestReopensResolutionOnRewrittenDest(t *testing.T) {
 // resume --dest --onto moves both inputs at once and carries the
 // resolution forward onto its new parent.
 func TestResumeDestAndOntoTogether(t *testing.T) {
+	t.Parallel()
 	f, _, done := resolvedPR(t)
 	newMain := f.advanceMain("Add the extra tool", map[string]string{"extra": lines("tool")})
 	newUpstream := f.advanceUpstream()
@@ -196,6 +200,7 @@ func TestResumeDestAndOntoTogether(t *testing.T) {
 // A local session warns when the branch the caller is on moved past its
 // destination.
 func TestStatusWarnsWhenLocalBranchMoves(t *testing.T) {
+	t.Parallel()
 	r := newRepairFork(t)
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	if st, _ := r.json("status"); summaryHas(st, "Warning:") {
@@ -211,6 +216,7 @@ func TestStatusWarnsWhenLocalBranchMoves(t *testing.T) {
 // Stage 1 leaves a PR with resolver work alone when only the destination
 // moved, and offers resume --dest, which moves the PR onto it.
 func TestLeaveAloneOffersDestWhenDestMoves(t *testing.T) {
+	t.Parallel()
 	f, b, done := resolvedPR(t)
 	tip := f.commit("Add the extra tool", map[string]string{"extra": lines("tool")})
 	f.git("push", "-q", "origin", "main")

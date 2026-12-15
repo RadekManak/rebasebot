@@ -17,6 +17,7 @@ import (
 // An edited session record is not trusted: verify refuses it whether or
 // not the editor also rewrote the checksum.
 func TestVerifyRefusesAnEditedSession(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 {
@@ -51,6 +52,7 @@ func TestVerifyRefusesAnEditedSession(t *testing.T) {
 // runnable choice. The worktree that ran the syncs is bound to the last
 // one, and a command there on the other session names it.
 func TestAmbiguousSessionsAreRefused(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	r.git("checkout", "-q", "upstream")
@@ -136,6 +138,7 @@ func (r *repo) worktree() *repo {
 // none. A third, unbound worktree at the same destination has no
 // session to prefer and lists both.
 func TestWorktreesKeepTheirOwnSessions(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	a := r.worktree()
 	b := r.worktree()
@@ -179,6 +182,7 @@ func TestWorktreesKeepTheirOwnSessions(t *testing.T) {
 // A worktree bound to a session that is gone, or holding a pointer that
 // names no session, falls back as if it were unbound.
 func TestStaleSessionBindingFallsBack(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	r.git("checkout", "-q", "upstream")
@@ -215,6 +219,7 @@ func TestStaleSessionBindingFallsBack(t *testing.T) {
 // Repeating a sync with the same inputs reuses its session, so report
 // still has one session to show.
 func TestRepeatedSyncKeepsItsSession(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	r.tick++
@@ -231,6 +236,7 @@ func TestRepeatedSyncKeepsItsSession(t *testing.T) {
 // Concurrent saves of one session each use their own temporary file, so
 // none fails and the record stays whole.
 func TestConcurrentVerifiesKeepTheRecordWhole(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	var wg sync.WaitGroup
@@ -261,6 +267,7 @@ func TestConcurrentVerifiesKeepTheRecordWhole(t *testing.T) {
 // Suggested commands quote paths, so each runs as printed even for a
 // path with a tab and a newline.
 func TestSuggestedCommandsQuotePaths(t *testing.T) {
+	t.Parallel()
 	odd := "odd\tfile\nname"
 	r := newRepo(t)
 	r.commit("base", map[string]string{odd: lines("base")})
@@ -313,6 +320,7 @@ func (r *repo) sh(line string) result {
 
 // A repository path with glob characters still finds its session.
 func TestSessionsFoundUnderAPatternLikePath(t *testing.T) {
+	t.Parallel()
 	r := &repo{t: t, dir: filepath.Join(t.TempDir(), "[demo] fork*"), home: t.TempDir()}
 	if err := os.Mkdir(r.dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -339,6 +347,7 @@ func TestSessionsFoundUnderAPatternLikePath(t *testing.T) {
 // Follow the exact commands shown to a maintainer who has two syncs
 // from the same destination. The second choice must survive each step.
 func TestSuggestedCommandsKeepTheChosenSession(t *testing.T) {
+	t.Parallel()
 	r, carry := conflictingFork(t, nil)
 	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	r.git("checkout", "-q", "upstream")

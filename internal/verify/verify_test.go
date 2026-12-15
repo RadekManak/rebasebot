@@ -76,6 +76,7 @@ func numbered(prefix string, n int) string {
 }
 
 func TestReplayThatRepeatsTheOriginalPasses(t *testing.T) {
+	t.Parallel()
 	vendored := numbered("vendored", 5000)
 	b := map[string]string{"go.mod": "module x\n"}
 	c := map[string]string{"go.mod": "module x\n", "vendor/a.go": vendored}
@@ -90,6 +91,7 @@ func TestReplayThatRepeatsTheOriginalPasses(t *testing.T) {
 // them. In up.txt the replay drops a line upstream added whose text also
 // sits above it; in other.txt it drops a line upstream never changed.
 func TestUpstreamLinesAreCheckedWhereUpstreamChangedThem(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"carry.txt": "one\n", "up.txt": "dup\na\nb\n", "other.txt": "k\nl\nm\n"}
 	c := map[string]string{"carry.txt": "one\ntwo\n", "up.txt": "dup\na\nb\n", "other.txt": "k\nl\nm\n"}
 	p := map[string]string{"carry.txt": "one\n", "up.txt": "dup\na\ndup\nb\n", "other.txt": "k\nl\nm\nn\n"}
@@ -106,6 +108,7 @@ func TestUpstreamLinesAreCheckedWhereUpstreamChangedThem(t *testing.T) {
 // Upstream made the fork's change itself, so the final tree has it without
 // any replayed edit and only the fork's listing names the file.
 func TestFinalPassesWhenUpstreamMadeTheForksChange(t *testing.T) {
+	t.Parallel()
 	oldUp := map[string]string{"f.txt": "a\nb\n", "g.txt": "x\n"}
 	dest := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "x\n"}
 	newUp := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "y\n"}
@@ -127,6 +130,7 @@ func TestFinalPassesWhenUpstreamMadeTheForksChange(t *testing.T) {
 // The replay resolved the carry's conflict to upstream's side and kept
 // its other edit, so only the original's listing names the conflicted file.
 func TestCarryEditMissingFromTheReplayIsFlagged(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"f.txt": "a\nb\nc\n", "g.txt": "x\n"}
 	c := map[string]string{"f.txt": "a\ncarry\nc\n", "g.txt": "x\ny\n"}
 	p := map[string]string{"f.txt": "a\nupstream\nc\n", "g.txt": "x\n"}
@@ -144,6 +148,7 @@ func flagsOn(checks []report.Check, path string) []string {
 // The carry sorted a line that upstream also sorted, and conflicted in
 // another file. The result has the line where the carry put it.
 func TestMoveUpstreamAlsoMadePasses(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"f.txt": "x\nb\na\nc\n", "h.txt": "1\n2\n3\n"}
 	c := map[string]string{"f.txt": "x\na\nb\nc\n", "h.txt": "1\ncarry\n3\n"}
 	p := map[string]string{"f.txt": "x\na\nb\nc\n", "h.txt": "1\nupstream\n3\n"}
@@ -157,6 +162,7 @@ func TestMoveUpstreamAlsoMadePasses(t *testing.T) {
 // the line where it was, in both places or somewhere else loses the move;
 // moving it keeps it.
 func TestMoveIsJudgedByPosition(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"f.txt": "x\nb\na\nc\n"}
 	c := map[string]string{"f.txt": "x\na\nb\nc\n"}
 	p := map[string]string{"f.txt": "x\nb\nA\nc\n"}
@@ -177,6 +183,7 @@ func TestMoveIsJudgedByPosition(t *testing.T) {
 // The per-file merge decides presence by content alone, so it stands
 // whatever the tree merge's settings did.
 func TestAbsentListsChangesTheParentLacks(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"have.txt": "a\nb\nc\n", "lack.txt": "a\nb\nc\n", "gone.txt": "x\n"}
 	c := map[string]string{"have.txt": "a\nB\nc\n", "lack.txt": "a\nB\nc\n", "new.txt": "n\n"}
 	p := map[string]string{"have.txt": "up\na\nB\nc\n", "lack.txt": "a\nb\nc\nup\n", "gone.txt": "x\n", "new.txt": "n\n"}
@@ -199,6 +206,7 @@ func TestAbsentListsChangesTheParentLacks(t *testing.T) {
 // carry's other edit and shifts where it belongs. The added X is placed
 // when it follows the second d, and misplaced after the first.
 func TestPlacementFollowsUpstreamShifts(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"f.txt": "a\nd\ne\nd\nf\n"}
 	c := map[string]string{"f.txt": "A\nd\ne\nd\nX\nf\n"}
 	p := map[string]string{"f.txt": "u1\nu2\nu3\nB\nd\ne\nd\nf\n"}
@@ -231,6 +239,7 @@ func TestMarkerLinesWithHugeSize(t *testing.T) {
 // rule listed earlier wins, so a catch-all owned rule after prefer-fork
 // does not exempt the prefer-fork path.
 func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"OWNERS": "alice\n", "Makefile": "all: a\n"}
 	c := map[string]string{"OWNERS": "carol\n", "Makefile": "all: fork\n"}
 	p := map[string]string{"OWNERS": "bob\n", "Makefile": "all: upstream\n"}
@@ -281,6 +290,7 @@ func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
 // lost lines as a note; a semantic output such as go.mod that regenerate
 // also writes, but no rule marks generated, still flags.
 func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"go.mod": "module x\n", "vendor/a.go": "v1\n"}
 	c := map[string]string{"go.mod": "module x\n", "vendor/a.go": "fork\n"}
 	p := map[string]string{"go.mod": "module x\nrequire y v1\n", "vendor/a.go": "upstream\n"}
@@ -325,6 +335,7 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 // Paths matching the same rule that the driver did not settle, and paths
 // matching other rules (such as prefer-fork), still flag.
 func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
+	t.Parallel()
 	b := map[string]string{"i18n/en.json": "a\n", "i18n/de.json": "a\n", "Makefile": "all: a\n"}
 	c := map[string]string{"i18n/en.json": "fork-en\n", "i18n/de.json": "fork-de\n", "Makefile": "all: fork\n"}
 	p := map[string]string{"i18n/en.json": "up-en\n", "i18n/de.json": "up-de\n", "Makefile": "all: up\n"}
@@ -393,6 +404,7 @@ func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
 // Prepared flags every path a preparation command changes outside its
 // outputs, and markers it leaves anywhere.
 func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
+	t.Parallel()
 	parent := map[string]string{"go.mod": "module x\n", "keep.txt": "k\n", "gone.txt": "g\n"}
 	tree := map[string]string{"go.mod": "module y\n", "keep.txt": "k\n", "new.txt": "n\n", "vendor/a.go": "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"}
 	g, ts := trees(t, parent, tree)

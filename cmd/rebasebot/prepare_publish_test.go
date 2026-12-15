@@ -29,6 +29,7 @@ func attachBareRemote(t *testing.T, r *repo) *publishFork {
 // fresh checkout so verify --regenerate passes, and keeps the regenerate
 // commit (and its review note) on a linear push.
 func TestPublishResumeWithRegenerateAndLinearShape(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := newRepo(t)
 	pol := lines(
@@ -114,6 +115,7 @@ func TestPublishResumeWithRegenerateAndLinearShape(t *testing.T) {
 // refresh commit, respects --dry-run, resumes cleanly in another checkout,
 // and keeps the destination history on --shape linear.
 func TestSyncToPublishesRefreshOnlyAndDryRun(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt"))
 	f := attachBareRemote(t, r)

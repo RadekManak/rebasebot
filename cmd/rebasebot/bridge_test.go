@@ -64,6 +64,7 @@ func newBridgeFork(t *testing.T, evil, mergedBranch bool) *bridgeFork {
 // The bridge plan replays the replay branch from u1, then the later
 // carry, and reproduces the destination exactly, so sync is ready.
 func TestBridgePlanRecoversTheOlderSyncShape(t *testing.T) {
+	t.Parallel()
 	f := newBridgeFork(t, false, false)
 	rep, code := f.json("plan", "--onto", f.u2)
 	if code != 0 || rep.Plan.Reproduction.Result != report.Pass {
@@ -95,6 +96,7 @@ func TestBridgePlanRecoversTheOlderSyncShape(t *testing.T) {
 // A bridge that changed the tree, or a replay branch with a merge, is not
 // the shape. The plan keeps its failure and says why no bridge applied.
 func TestBridgeNearMissesKeepThePlanFailure(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		evil, merged bool
 		why          string
@@ -103,6 +105,7 @@ func TestBridgeNearMissesKeepThePlanFailure(t *testing.T) {
 		"replay branch has merge": {merged: true, why: "holds merge"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newBridgeFork(t, c.evil, c.merged)
 			rep, code := f.json("plan", "--onto", f.u2)
 			if code == 0 || rep.Outcome != report.NeedsResolver || rep.Plan.Reproduction.Result != report.Fail || rep.Plan.Bridge != "" {

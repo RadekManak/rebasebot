@@ -11,6 +11,7 @@ import (
 // read path rules through the one matcher replay uses, so both agree on
 // which paths are owned.
 func TestVerifyImportsNeitherPlanNorReplay(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("go", "list", "-deps", ".").Output()
 	if err != nil {
 		t.Fatal(err)

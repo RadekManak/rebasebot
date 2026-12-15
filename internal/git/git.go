@@ -179,9 +179,45 @@ func (r Repo) Commit(rev string) (string, error) {
 	return r.Out("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 }
 
-// Tree resolves a revision to a full tree ID.
+var (
+	treeMu    sync.Mutex
+	treeCache = map[[2]string]string{}
+)
+
+// Tree resolves a revision to a full tree ID. A full object ID, alone or
+// followed by ^ steps, always names the same tree, so its answer is kept
+// for the rest of the process.
 func (r Repo) Tree(rev string) (string, error) {
-	return r.Out("rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
+	key := [2]string{r.Dir, rev}
+	fixed := isObjectID(strings.TrimRight(rev, "^"))
+	if fixed {
+		treeMu.Lock()
+		tree, ok := treeCache[key]
+		treeMu.Unlock()
+		if ok {
+			return tree, nil
+		}
+	}
+	tree, err := r.Out("rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
+	if err == nil && fixed {
+		treeMu.Lock()
+		treeCache[key] = tree
+		treeMu.Unlock()
+	}
+	return tree, err
+}
+
+// isObjectID reports whether s is a full SHA-1 or SHA-256 object ID.
+func isObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // IsAncestor reports whether a is an ancestor of b.

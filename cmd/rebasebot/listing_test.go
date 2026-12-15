@@ -52,6 +52,7 @@ func tree(t *testing.T, dir string) string {
 
 // Without any session, status --all says so, suggests a sync and exits 0.
 func TestStatusAllWithNoSessions(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	text := r.cli("status", "--all")
 	if text.code != 0 || !strings.Contains(text.stdout, "No saved sessions in this repository. Nothing changed.") || !strings.Contains(text.stdout, "rebasebot sync --onto <upstream> --no-publish") {
@@ -75,6 +76,7 @@ func TestStatusAllWithNoSessions(t *testing.T) {
 // exact commands that continue each. It writes nothing, and each printed
 // command reaches its own session.
 func TestStatusAllListsEverySession(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	first, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	f.git("checkout", "-q", "upstream")
@@ -174,6 +176,7 @@ func TestStatusAllListsEverySession(t *testing.T) {
 
 // --all lists every session, so it refuses a single --state-dir.
 func TestStatusAllRefusesStateDir(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	got, code := r.json("status", "--all", "--state-dir", rep.Session.Dir)

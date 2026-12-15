@@ -45,6 +45,7 @@ func newResyncFork(t *testing.T) *resyncFork {
 // replay of the re-sync gets the verdict its replay earns, and an audit
 // keeps its flags.
 func TestUpToDateIsOnlyForSync(t *testing.T) {
+	t.Parallel()
 	f := newResyncFork(t)
 	rep, code := f.json("sync", "--onto", f.u1, "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.UpToDate || rep.Session != nil {
@@ -72,6 +73,7 @@ func TestUpToDateIsOnlyForSync(t *testing.T) {
 // --force-rebase replays an upstream dest already contains, with normal
 // verification, and records the choice with the pinned inputs.
 func TestForceRebaseReplaysAReachableUpstream(t *testing.T) {
+	t.Parallel()
 	f := newResyncFork(t)
 	rep, code := f.json("sync", "--force-rebase", "--onto", f.u1, "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready || rep.Head == "" || !rep.Inputs.ForceRebase {

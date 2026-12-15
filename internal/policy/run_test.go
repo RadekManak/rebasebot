@@ -82,6 +82,7 @@ func TestRunPassesPinnedInputsWithoutCopyingRefs(t *testing.T) {
 }
 
 func TestRunRejectsInvalidOrMissingInputSHAs(t *testing.T) {
+	t.Parallel()
 	g, _, dest, onto := initTestRepo(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	step := Step{Command: "touch " + marker}

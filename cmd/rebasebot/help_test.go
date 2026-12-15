@@ -9,6 +9,7 @@ import (
 
 // Every command has examples and appears once in help --all.
 func TestHelpListsEveryCommand(t *testing.T) {
+	t.Parallel()
 	listed := append([]string(nil), commands...)
 	sort.Strings(listed)
 	var known []string
@@ -33,6 +34,7 @@ func TestHelpListsEveryCommand(t *testing.T) {
 }
 
 func TestHelpAll(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	res := r.cli("help", "--all")
 	if res.code != 0 || res.stderr != "" {
@@ -68,6 +70,7 @@ func TestHelpAll(t *testing.T) {
 }
 
 func TestHelpForOneCommand(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	res := r.cli("help", "edit")
 	if res.code != 0 || res.stderr != "" {
@@ -93,6 +96,7 @@ func TestHelpForOneCommand(t *testing.T) {
 }
 
 func TestHelpRefusals(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	for _, tc := range []struct {
 		args []string
@@ -111,6 +115,7 @@ func TestHelpRefusals(t *testing.T) {
 // run writes help to the writers it is given, so help can be captured
 // without the binary.
 func TestHelpWritesToStdout(t *testing.T) {
+	t.Parallel()
 	var out, errb bytes.Buffer
 	if code := run([]string{"help", "init"}, &out, &errb); code != 0 || errb.Len() != 0 {
 		t.Fatalf("help init = %d, stderr %q", code, errb.String())
@@ -123,6 +128,7 @@ func TestHelpWritesToStdout(t *testing.T) {
 // help <cmd> says what the command's exit codes mean, for the session
 // commands and for the publishing ones alike.
 func TestHelpExitCodes(t *testing.T) {
+	t.Parallel()
 	for cmd, want := range map[string]string{
 		"continue": "Exit 2 or 3 means the command succeeded and the session still needs work.",
 		"sync":     "0 unless --exit-code is set",

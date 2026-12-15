@@ -106,6 +106,7 @@ func noSecret(t *testing.T, o out) {
 }
 
 func TestPostsMatchingOutcome(t *testing.T) {
+	t.Parallel()
 	h := newHook(t)
 	o := cli(needsResolver(), "--webhook-file", h.file(t))
 	noSecret(t, o)
@@ -133,6 +134,7 @@ func TestPostsMatchingOutcome(t *testing.T) {
 // The compact report rebasebot --json prints gives the same message as
 // the full report sync --notify sends, from its counts and open checks.
 func TestCompactReportGivesTheSameMessage(t *testing.T) {
+	t.Parallel()
 	r := needsResolverReport()
 	r.FinalChecks = []report.Check{{Name: "verify", Result: report.Fail}, {Name: "regenerate", Result: report.Pass}}
 	r.Plan.Reproduction = report.Check{Name: "reproduction", Result: report.Flag}
@@ -156,6 +158,7 @@ func TestCompactReportGivesTheSameMessage(t *testing.T) {
 }
 
 func TestSkipsOtherOutcomes(t *testing.T) {
+	t.Parallel()
 	h := newHook(t)
 	ready := `{"version":1,"command":"sync","outcome":"ready","reason":"every carry replayed and verified"}`
 	o := cli(ready, "--webhook-file", h.file(t))
@@ -169,6 +172,7 @@ func TestSkipsOtherOutcomes(t *testing.T) {
 
 // The error object sync prints when it cannot run is a report too.
 func TestPostsErrorReport(t *testing.T) {
+	t.Parallel()
 	failed := `{"version":1,"command":"sync","outcome":"error","reason":"no upstream to replay onto","next_actions":[{"command":"rebasebot sync --no-publish --onto refs/remotes/upstream/main","description":"replay onto upstream/main"}]}`
 	o := cli(failed, "--dry-run")
 	var p map[string]string
@@ -181,6 +185,7 @@ func TestPostsErrorReport(t *testing.T) {
 }
 
 func TestDryRunPostsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHook(t)
 	o := cli(needsResolver(), "--dry-run", "--webhook-file", h.file(t))
 	noSecret(t, o)
@@ -190,6 +195,7 @@ func TestDryRunPostsNothing(t *testing.T) {
 }
 
 func TestRefusesBadInput(t *testing.T) {
+	t.Parallel()
 	h := newHook(t)
 	file := h.file(t)
 	bad := filepath.Join(t.TempDir(), "bad")
@@ -223,6 +229,7 @@ func TestRefusesBadInput(t *testing.T) {
 // A refused, redirected, slow or unreachable webhook fails without
 // naming the URL.
 func TestWebhookFailures(t *testing.T) {
+	t.Parallel()
 	h := newHook(t)
 	file := h.file(t)
 	for _, c := range []struct {

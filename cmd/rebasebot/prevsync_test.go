@@ -52,11 +52,13 @@ func newReleaseFork(t *testing.T, syncSubject, landingSubject string, moveMain b
 // A sync onto a new release line finds the previous sync by its subject,
 // although its upstream parent is not in the new upstream.
 func TestPreviousSyncAcrossReleaseLines(t *testing.T) {
+	t.Parallel()
 	for name, subject := range map[string]string{
 		"legacy": "merge upstream/release-1",
 		"ours":   "Merge upstream 0123456789ab into ba9876543210",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newReleaseFork(t, subject, "Merge pull request #1 from bot/rebase\n\nmerge upstream/release-1 into main", true)
 			rep, code := f.json("plan", "--onto", f.release2)
 			if code != 0 || rep.Plan.PreviousSync != f.prevSync || rep.Plan.SourceOld != f.release1 {
@@ -78,6 +80,7 @@ func TestPreviousSyncAcrossReleaseLines(t *testing.T) {
 // merge with neither subject nor upstream ancestry is not a sync either,
 // so the plan falls back to the merge base.
 func TestLookalikeMergesAreNotPreviousSyncs(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, syncSubject, landingSubject string
 		moveMain, found                   bool
@@ -88,6 +91,7 @@ func TestLookalikeMergesAreNotPreviousSyncs(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newReleaseFork(t, c.syncSubject, c.landingSubject, c.moveMain)
 			rep, _ := f.json("plan", "--onto", f.release2)
 			switch {

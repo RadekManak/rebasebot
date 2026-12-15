@@ -27,6 +27,7 @@ func hasAction(as []report.Action, prefix string) bool {
 // index. next --reset backs it up as the second parent of the backup
 // commit and prints the command that recovers it, in text and in JSON.
 func TestResetKeepsAStagedVersion(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -57,6 +58,7 @@ func TestResetKeepsAStagedVersion(t *testing.T) {
 // continue saves the files on disk. A different staged version keeps
 // the worktree in place, and the output says where to find it.
 func TestContinueKeepsAStagedVersion(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -79,6 +81,7 @@ func TestContinueKeepsAStagedVersion(t *testing.T) {
 // what next wrote. Dropping the carry or switching to another refuses
 // instead of removing it.
 func TestStagedChangeAloneBlocksDropAndSwitch(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -105,6 +108,7 @@ func TestStagedChangeAloneBlocksDropAndSwitch(t *testing.T) {
 // removes a worktree holding one. The refusal names the move that makes
 // it safe, and the command works once that is done.
 func TestNestedRepositoryBlocksRemoval(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -137,6 +141,7 @@ func TestNestedRepositoryBlocksRemoval(t *testing.T) {
 // rebasebot never removes or replaces a worktree it did not open, even
 // at the path its session records.
 func TestUnrelatedWorktreeIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -173,6 +178,7 @@ func TestUnrelatedWorktreeIsLeftAlone(t *testing.T) {
 // drop --undo --dry-run only previews: the drop stays and nothing is
 // written.
 func TestUndoDryRunOnlyPreviews(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	dropped, _ := f.json("drop", f.first[:8], "--reason", "test")
@@ -218,6 +224,7 @@ func leaveAction(t *testing.T, rep report.Report, wt string) string {
 // that end the repair leave the directory they run in alone, keep the
 // session usable and print the command that removes it afterwards.
 func TestRepairFromInsideTheWorktree(t *testing.T) {
+	t.Parallel()
 	open := func(t *testing.T) (*repairFork, string) {
 		f := newRepairFork(t)
 		f.json("sync", "--onto", "upstream", "--no-publish")
@@ -241,6 +248,7 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 	}
 
 	t.Run("continue", func(t *testing.T) {
+		t.Parallel()
 		f, wt := open(t)
 		f.write(filepath.Join(wt, settings), settingsCorrect)
 		rep, code := f.jsonIn(wt, "continue")
@@ -251,6 +259,7 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 	})
 
 	t.Run("accept", func(t *testing.T) {
+		t.Parallel()
 		f, wt := open(t)
 		f.write(filepath.Join(wt, settings), settingsCarry)
 		wrong, _ := f.jsonIn(wt, "continue")
@@ -268,6 +277,7 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 	})
 
 	t.Run("drop from a subdirectory", func(t *testing.T) {
+		t.Parallel()
 		f, wt := open(t)
 		sub := filepath.Join(wt, "deeper")
 		if err := os.Mkdir(sub, 0o755); err != nil {
@@ -281,6 +291,7 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 	})
 
 	t.Run("reset", func(t *testing.T) {
+		t.Parallel()
 		f, wt := open(t)
 		f.write(filepath.Join(wt, settings), lines("half done"))
 		res := f.in(wt, "next", "--reset")
@@ -296,6 +307,7 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 // Switching to a carry whose target path is a stale registered worktree
 // must refuse before backing up or removing the currently open worktree.
 func TestNextRefusesStaleTargetBeforeSettingAside(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	synced, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -324,6 +336,7 @@ func TestNextRefusesStaleTargetBeforeSettingAside(t *testing.T) {
 // With multiple sessions, refusal choices (including cd <main> && rebasebot ...)
 // keep --state-dir pinned to the active session.
 func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	// Start a second session in the same repo against an extra upstream commit.
@@ -354,8 +367,10 @@ func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
 // reports the flags, not unsaved edits, and switching to another carry
 // neither refuses nor backs anything up.
 func TestSavedEditWithOpenFlagsIsNotUnsaved(t *testing.T) {
+	t.Parallel()
 	for _, verb := range []string{"next", "edit"} {
 		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
 			f := newRepairFork(t)
 			f.json("sync", "--onto", "upstream", "--no-publish")
 			opened, _ := f.json("next")
@@ -398,6 +413,7 @@ func TestSavedEditWithOpenFlagsIsNotUnsaved(t *testing.T) {
 // Opening the carry again names --reset, which backs the worktree up and
 // reopens the carry in a fresh one.
 func TestResetReclaimsALeftoverWorktree(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")

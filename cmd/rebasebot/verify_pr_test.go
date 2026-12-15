@@ -42,6 +42,7 @@ func resolved(t *testing.T, f *publishFork) (*repo, report.Report) {
 // fresh checkout rebuilds the same commits, so its push changes nothing,
 // and a push removes review refs for carries no longer reviewed.
 func TestReviewRefsFollowEachPublish(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	b, pub := resolved(t, f)
 
@@ -101,6 +102,7 @@ func TestReviewRefsFollowEachPublish(t *testing.T) {
 // The synthetic merge names the upstream range and records a manual drop
 // with its actor and reason, so dest's history keeps the decision.
 func TestPublishRecordsDecisionsInTheSyncMerge(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	b, _ := resolved(t, f)
 	if rep, code := b.json("drop", f.third[:10], "--reason", "Ship it separately"); code != 0 {
@@ -153,6 +155,7 @@ func pushFix(f *publishFork, configure ...string) string {
 // posted, so it posts nothing new. Neither checkout's sessions or refs
 // change.
 func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	b, pub := resolved(t, f)
 	head := f.bare("rev-parse", "refs/heads/rebase-main")
@@ -190,6 +193,7 @@ func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
 // head as needs-resolver. The check names the commit and the commands
 // that fold it in; --dry-run posts nothing.
 func TestVerifyPRFailsAHandPushedCommit(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	resolved(t, f)
 	fix := pushFix(f)
@@ -232,6 +236,7 @@ func TestVerifyPRFailsAHandPushedCommit(t *testing.T) {
 // verify --pr fails closed, with exit 1, on a missing pinned input, and
 // refuses --state-dir and the --pr flags without --pr.
 func TestVerifyPRFailsClosed(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 {
@@ -263,6 +268,7 @@ func TestVerifyPRFailsClosed(t *testing.T) {
 // repeats the stage 1 check without a write, and posts a failing check
 // on a hand-pushed head.
 func TestVerifyPROnGitHub(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Outcome != report.NeedsResolver {
 		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)
@@ -288,6 +294,7 @@ func TestVerifyPROnGitHub(t *testing.T) {
 // nothing. Before the push it fails with the command that pushes, and a
 // review ref missing from the remote stops it the same way.
 func TestPRPlumbingOpensThePRForAPushedSession(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 {
 		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)

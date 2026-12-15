@@ -1,0 +1,103 @@
+package git
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func scratch(t *testing.T) (Repo, func(args ...string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+dir,
+			"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com",
+			"GIT_COMMITTER_NAME=Dev", "GIT_COMMITTER_EMAIL=dev@example.com")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q", "-b", "main")
+	return Repo{Dir: dir}, run
+}
+
+// A full object ID, with or without ^ steps, resolves once and keeps its
+// tree. A ref is read again every time, and a failure is never kept.
+func TestTreeKeepsOnlyObjectIDs(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	commit := func(body string) string {
+		if err := os.WriteFile(filepath.Join(g.Dir, "f"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", "f")
+		run("commit", "-q", "-m", body)
+		return run("rev-parse", "HEAD")
+	}
+	first := commit("one")
+	second := commit("two")
+	blob := run("rev-parse", "HEAD:f")
+
+	for rev, want := range map[string]string{
+		second:       run("rev-parse", second+"^{tree}"),
+		second + "^": run("rev-parse", first+"^{tree}"),
+		"HEAD":       run("rev-parse", second+"^{tree}"),
+	} {
+		if got, err := g.Tree(rev); err != nil || got != want {
+			t.Fatalf("Tree(%s) = %q, %v; want %q", rev, got, err, want)
+		}
+	}
+	if _, err := g.Tree(blob); err == nil {
+		t.Fatalf("Tree(blob %s) succeeded", blob)
+	}
+
+	third := commit("three")
+	if got, err := g.Tree("HEAD"); err != nil || got != run("rev-parse", third+"^{tree}") {
+		t.Fatalf("Tree(HEAD) after a new commit = %q, %v; it kept the old answer", got, err)
+	}
+
+	treeMu.Lock()
+	_, blobKept := treeCache[[2]string{g.Dir, blob}]
+	_, headKept := treeCache[[2]string{g.Dir, "HEAD"}]
+	treeMu.Unlock()
+	if blobKept || headKept {
+		t.Fatalf("cached a failure (%v) or a ref (%v)", blobKept, headKept)
+	}
+
+	// With the repository gone, only the kept answers still resolve.
+	want := run("rev-parse", second+"^{tree}")
+	if err := os.RemoveAll(filepath.Join(g.Dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := g.Tree(second); err != nil || got != want {
+		t.Fatalf("Tree(%s) without the repository = %q, %v; want the kept %q", second, got, err, want)
+	}
+	if _, err := g.Tree("HEAD"); err == nil {
+		t.Fatal("Tree(HEAD) without the repository succeeded")
+	}
+}
+
+func TestIsObjectID(t *testing.T) {
+	t.Parallel()
+	sha1 := strings.Repeat("0123456789", 4)
+	for s, want := range map[string]bool{
+		sha1:                     true,
+		strings.Repeat("ab", 32): true,
+		sha1[:39]:                false,
+		sha1[:39] + "G":          false,
+		"A" + sha1[1:]:           false,
+		"HEAD":                   false,
+		"":                       false,
+	} {
+		if got := isObjectID(s); got != want {
+			t.Errorf("isObjectID(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

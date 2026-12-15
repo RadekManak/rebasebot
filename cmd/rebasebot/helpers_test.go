@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -44,9 +45,50 @@ func newRepo(t *testing.T) *repo {
 	return r
 }
 
+// testEnv holds each test's environment overrides for the commands its
+// repos run, keyed by test name, so tests can run in parallel without
+// touching the process environment the way t.Setenv does.
+var (
+	testEnvMu sync.Mutex
+	testEnv   = map[string][]string{}
+)
+
+// setenv sets k=v for every git and rebasebot command that a repo owned
+// by t or one of its subtests runs, from now until t ends. It is
+// t.Setenv for subprocesses only.
+func setenv(t *testing.T, k, v string) {
+	t.Helper()
+	name := t.Name()
+	testEnvMu.Lock()
+	defer testEnvMu.Unlock()
+	if _, ok := testEnv[name]; !ok {
+		t.Cleanup(func() {
+			testEnvMu.Lock()
+			delete(testEnv, name)
+			testEnvMu.Unlock()
+		})
+	}
+	testEnv[name] = append(testEnv[name], k+"="+v)
+}
+
+// overrides returns the variables set for t and its parent tests,
+// outermost first, so the innermost setting wins.
+func overrides(t *testing.T) []string {
+	testEnvMu.Lock()
+	defer testEnvMu.Unlock()
+	var out []string
+	parts := strings.Split(t.Name(), "/")
+	for i := 1; i <= len(parts); i++ {
+		out = append(out, testEnv[strings.Join(parts[:i], "/")]...)
+	}
+	return out
+}
+
+// env is the process environment with t's overrides and the repo's
+// identity on top. exec keeps the last value of a repeated key.
 func (r *repo) env() []string {
 	date := fmt.Sprintf("%d +0000", 1700000000+r.tick*60)
-	return append(os.Environ(),
+	return append(append(os.Environ(), overrides(r.t)...),
 		"HOME="+r.home, "XDG_CONFIG_HOME="+r.home, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_AUTHOR_DATE="+date,
 		"GIT_COMMITTER_NAME=Bot", "GIT_COMMITTER_EMAIL=bot@example.com", "GIT_COMMITTER_DATE="+date)

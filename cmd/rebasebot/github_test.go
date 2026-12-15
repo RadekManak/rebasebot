@@ -50,7 +50,7 @@ func newGitHubFork(t *testing.T) *githubFork {
 	for k, v := range map[string]string{"GH_HOST": "github.test", "REBASEBOT_GITHUB_API_URL": gh.URL, "GITHUB_TOKEN": ghToken,
 		"GH_TOKEN": "", "GITHUB_SERVER_URL": "", "GITHUB_API_URL": "", "REBASEBOT_GITHUB_APP_ID": "", "REBASEBOT_GITHUB_APP_KEY": "",
 		"GITHUB_RUN_ID": "", "GITHUB_REPOSITORY": ""} {
-		t.Setenv(k, v)
+		setenv(t, k, v)
 	}
 	f.git("remote", "set-url", "origin", ghRemote)
 	f.git("config", "url."+f.remote+".insteadOf", ghRemote)
@@ -70,7 +70,7 @@ func withoutGh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", dir)
+	setenv(t, "PATH", dir)
 }
 
 // assertNoSecret fails when secret is in any file under dirs.
@@ -94,6 +94,7 @@ func assertNoSecret(t *testing.T, secret string, dirs ...string) {
 // configured for it, resolves the conflict, and publishes a ready PR
 // with a passing check. The token never reaches a file or the output.
 func TestGitHubPublishResumeRepublish(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
@@ -164,6 +165,7 @@ func TestGitHubPublishResumeRepublish(t *testing.T) {
 // A token that cannot create check runs posts a commit status instead,
 // once, and a repository that refuses merge commits gets a warning.
 func TestGitHubCommitStatusAndMergeCommitWarning(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 	no := false
 	f.gh.Set(func(s *githubtest.Server) { s.ChecksForbidden, s.AllowMergeCommit = true, &no })
@@ -194,6 +196,7 @@ func TestGitHubCommitStatusAndMergeCommitWarning(t *testing.T) {
 // PR and the check without asking GitHub about that head, which GitHub
 // would refuse with 422, and writes nothing.
 func TestGitHubPublishDryRunUnpushedHead(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 	remote := f.remote
 	onRemote := func(sha string) bool {
@@ -245,6 +248,7 @@ func TestGitHubPublishDryRunUnpushedHead(t *testing.T) {
 // new run of the same check posts nothing, so only content changes
 // churn the check.
 func TestGitHubCheckDetailsURL(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 || a.Publish == nil {
@@ -259,9 +263,9 @@ func TestGitHubCheckDetailsURL(t *testing.T) {
 		t.Fatal("no check run POST carried details_url")
 	}
 
-	t.Setenv("GITHUB_SERVER_URL", "https://github.test/")
-	t.Setenv("GITHUB_REPOSITORY", "acme/fork")
-	t.Setenv("GITHUB_RUN_ID", "42")
+	setenv(t, "GITHUB_SERVER_URL", "https://github.test/")
+	setenv(t, "GITHUB_REPOSITORY", "acme/fork")
+	setenv(t, "GITHUB_RUN_ID", "42")
 	writes := f.gh.Writes()
 	if again, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || again.Publish.Check == nil || again.Publish.Check.Posted || f.gh.Writes() != writes {
 		t.Fatalf("rerun in Actions: exit %d publish %+v, %d writes", code, again.Publish, f.gh.Writes()-writes)
@@ -285,8 +289,9 @@ func TestGitHubCheckDetailsURL(t *testing.T) {
 // Without a token, an App or a gh login, publishing fails before it
 // pushes anything and says how to provide credentials.
 func TestGitHubWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
-	t.Setenv("GITHUB_TOKEN", "")
+	setenv(t, "GITHUB_TOKEN", "")
 	withoutGh(t)
 	res := f.cli("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if res.code != 1 || !strings.Contains(res.stderr, "no GitHub credentials for github.test") || !strings.Contains(res.stderr, "GITHUB_TOKEN") ||
@@ -300,8 +305,9 @@ func TestGitHubWithoutCredentials(t *testing.T) {
 
 // --github-app-id and --github-app-key publish as the App's installation.
 func TestGitHubAppFlags(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
-	t.Setenv("GITHUB_TOKEN", "")
+	setenv(t, "GITHUB_TOKEN", "")
 	withoutGh(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -360,6 +366,7 @@ func (f *publishFork) label(n int, add string) {
 // resolver with a label instead of draft, and a ready PR loses that
 // label but keeps the ones people added.
 func TestPRPolicyTitleAndResolverLabels(t *testing.T) {
+	t.Parallel()
 	f := prPolicyFork(t, lines("pr:",
 		"  title: 'Rebase {{.Dest.Branch}} onto {{.Onto.Ref}} at {{.Onto.Short}}'",
 		"  needs-resolver: [labels]",
@@ -394,6 +401,7 @@ func TestPRPolicyTitleAndResolverLabels(t *testing.T) {
 // exits 0 and offers resume and --ignore-pause; --ignore-pause updates
 // the PR.
 func TestPRPolicyPauseLabel(t *testing.T) {
+	t.Parallel()
 	f := prPolicyFork(t, lines("pr:", "  pause-labels: [hold]"))
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish.PR.Number != 1 {
 		t.Fatalf("sync: exit %d (%s)", code, a.Reason)
@@ -418,6 +426,7 @@ func TestPRPolicyPauseLabel(t *testing.T) {
 // With rebuild-when-dest-moves: false, stage 1 leaves an open PR alone
 // when only the destination moved, and rebuilds it for new upstream.
 func TestPRPolicyRebuildWhenDestMoves(t *testing.T) {
+	t.Parallel()
 	f := prPolicyFork(t, lines("pr:", "  rebuild-when-dest-moves: false"))
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish.PR.Number != 1 {
 		t.Fatalf("sync: exit %d (%s)", code, a.Reason)

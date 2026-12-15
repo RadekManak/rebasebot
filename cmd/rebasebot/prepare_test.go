@@ -54,6 +54,7 @@ func sum(src string) string {
 // commit without rerunning the command, and verify --regenerate shows it
 // is reproducible.
 func TestRegenerateRebuildsAGeneratedConflict(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
 	runs := filepath.Join(t.TempDir(), "runs")
 	policy := lines(
@@ -139,6 +140,7 @@ func TestRegenerateRebuildsAGeneratedConflict(t *testing.T) {
 // the upstream check and blocks readiness. vendor/, generated and
 // rebuilt, gets a note instead of a flag.
 func TestRegenerateCannotDropASemanticOutput(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	policy := lines(
 		"rules:",
@@ -180,6 +182,7 @@ func TestRegenerateCannotDropASemanticOutput(t *testing.T) {
 // Every path a preparation command changes outside its declared outputs
 // is flagged, whether it adds a file, changes one, or only changes a mode.
 func TestPreparationOutsideDeclaredOutputsIsFlagged(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	policy := lines(
 		"regenerate:",
@@ -229,6 +232,7 @@ func TestPreparationOutsideDeclaredOutputsIsFlagged(t *testing.T) {
 // verify --regenerate reruns regenerate from the saved pre-generation
 // commit and fails with the diff when the output is not reproducible.
 func TestVerifyRegenerateCatchesANondeterministicCommand(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	policy := lines(
 		"regenerate:",
@@ -263,6 +267,7 @@ func TestVerifyRegenerateCatchesANondeterministicCommand(t *testing.T) {
 // the sync up to date; a refresh that changes something is work, a
 // refresh commit on the destination's tip.
 func TestRefreshAloneOnAnUpToDateDestination(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
 	refresh := func(run string) string {
 		return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
@@ -327,6 +332,7 @@ func refreshPolicy(run string) string {
 // losing the fork's intent. A change of the fork's own to the same file
 // is still checked.
 func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -355,6 +361,7 @@ func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
 // A retried refresh keeps the decisions saved for the same inputs, and
 // refuses to overwrite a session it cannot read.
 func TestRefreshRetryKeepsItsSession(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt && echo stray > stray.txt"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -382,6 +389,7 @@ func TestRefreshRetryKeepsItsSession(t *testing.T) {
 // A refresh that fails on an up-to-date destination has no prepared tree;
 // the text heads its findings without one.
 func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo broken >&2; exit 1"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -398,6 +406,7 @@ func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {
 // session as saved: the ref still names the saved head, so a later verify
 // prepares the candidate and moves both together.
 func TestInterruptedRegenerateRerunKeepsTheSession(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
 	dir := t.TempDir()
 	count, started, block := filepath.Join(dir, "count"), filepath.Join(dir, "started"), filepath.Join(dir, "block")
@@ -451,6 +460,7 @@ func TestInterruptedRegenerateRerunKeepsTheSession(t *testing.T) {
 // like verify's: a candidate that changes one, from upstream or from an
 // earlier preparation command, is blocked before it runs.
 func TestCandidateCannotChangeThePreparationScripts(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	evil := lines("#!/bin/sh", "touch "+marker)
@@ -525,6 +535,7 @@ func TestCandidateCannotChangeThePreparationScripts(t *testing.T) {
 // plan, or for a historical replay. The report says why, and verify runs
 // it once the candidate is complete.
 func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	var marker, policy string
 	setup := func(t *testing.T) {
@@ -642,11 +653,13 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 // environment. In a refresh-only sync where nothing is replayed,
 // REBASEBOT_BASE is omitted rather than leaking an ambient value.
 func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
+	t.Parallel()
 	t.Run("replay with regenerate, refresh and verify --regenerate", func(t *testing.T) {
+		t.Parallel()
 		isolate(t)
-		t.Setenv("REBASEBOT_ONTO", "ambient-onto")
-		t.Setenv("REBASEBOT_DEST", "ambient-dest")
-		t.Setenv("REBASEBOT_BASE", "ambient-base")
+		setenv(t, "REBASEBOT_ONTO", "ambient-onto")
+		setenv(t, "REBASEBOT_DEST", "ambient-dest")
+		setenv(t, "REBASEBOT_BASE", "ambient-base")
 
 		r := newRepo(t)
 		base := r.commit("base", map[string]string{
@@ -687,8 +700,9 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 	})
 
 	t.Run("refresh-only omits REBASEBOT_BASE", func(t *testing.T) {
+		t.Parallel()
 		isolate(t)
-		t.Setenv("REBASEBOT_BASE", "ambient-base")
+		setenv(t, "REBASEBOT_BASE", "ambient-base")
 
 		r := newRepo(t)
 		onto := r.commit("base", map[string]string{

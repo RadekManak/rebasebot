@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseAcceptsTheSupportedSettings(t *testing.T) {
+	t.Parallel()
 	p, err := Parse([]byte("upstream: https://example.com/up.git\nonto: latest-tag:v*\nstrategy: replay\nverify:\n  - make verify\n  - |\n    go build ./...\n    go test ./...\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -26,6 +27,7 @@ func TestParseAcceptsTheSupportedSettings(t *testing.T) {
 // Every input that could drop or change a requirement is refused with
 // the line to fix.
 func TestParseFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		{"verify:\n  - make\nverify:\n  - true\n", "line 3: verify is set twice"},
 		{"verfy:\n  - make\n", "line 1: unknown setting verfy"},
@@ -53,6 +55,7 @@ func TestParseFailsClosed(t *testing.T) {
 }
 
 func TestReferences(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		cmd   string
 		paths []string

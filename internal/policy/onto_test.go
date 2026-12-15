@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseOnto(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]Onto{
 		"latest-branch:release-*":    {Kind: LatestBranch, Pattern: "release-*"},
 		"latest-tag:v*":              {Kind: LatestTag, Pattern: "v*"},
@@ -41,6 +42,7 @@ func TestParseOnto(t *testing.T) {
 // Parse refuses a bad onto: with its line, and keeps a good one as
 // written.
 func TestParseOntoSetting(t *testing.T) {
+	t.Parallel()
 	p, err := Parse([]byte("upstream: https://example.com/up.git\nonto: latest-branch:release-*\n"))
 	if err != nil || p.Onto != "latest-branch:release-*" {
 		t.Fatalf("Parse = %+v, %v", p, err)
@@ -59,6 +61,7 @@ func TestParseOntoSetting(t *testing.T) {
 }
 
 func TestCompareVersions(t *testing.T) {
+	t.Parallel()
 	ordered := []string{
 		"main",
 		"release-1.0",

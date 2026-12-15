@@ -50,6 +50,7 @@ func keys(m map[string]json.RawMessage) []string {
 // without the per-carry results, checks, decisions or policy. --full
 // prints the whole report, and the saved session keeps it.
 func TestJSONIsCompactByDefault(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 
 	synced, raw, code := f.compactRaw("sync", "--onto", "upstream", "--no-publish")
@@ -128,6 +129,7 @@ func TestJSONIsCompactByDefault(t *testing.T) {
 
 // plan --json keeps the plan, since the plan is its result.
 func TestPlanJSONKeepsThePlan(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	p, raw, code := f.compactRaw("plan", "--onto", "upstream")
 	assertCompact(t, "plan", raw, "plan")
@@ -138,6 +140,7 @@ func TestPlanJSONKeepsThePlan(t *testing.T) {
 
 // --full only changes what --json prints.
 func TestFullRequiresJSON(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	for _, args := range [][]string{{"status", "--full"}, {"sync", "--onto", "upstream", "--no-publish", "--full"}, {"publish", "--full"}, {"resume", "x", "--full"}} {
 		res := f.cli(args...)
@@ -153,6 +156,7 @@ func TestFullRequiresJSON(t *testing.T) {
 // A resolution keeps its change in its saved commit, not inline in the
 // session, while a drop keeps the diff it omits.
 func TestSavedResolutionHasNoInlineDiff(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	f.json("drop", f.first[:8], "--reason", "Handle retries centrally")

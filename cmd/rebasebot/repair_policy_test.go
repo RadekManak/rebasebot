@@ -15,6 +15,7 @@ import (
 // A repair can clear the last conflict and still fail a required test.
 // Record the tested HEAD to distinguish a fresh run from a cached result.
 func TestRequiredChecksFollowRepairsAndDrops(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	dir := t.TempDir()
 	runs, allowed := filepath.Join(dir, "runs"), filepath.Join(dir, "allowed")
@@ -74,6 +75,7 @@ func TestRequiredChecksFollowRepairsAndDrops(t *testing.T) {
 }
 
 func TestInterruptDuringRepairKeepsTheLastSavedHead(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "started")
 	command := fmt.Sprintf("if test ! -f %q; then touch %q; sleep 60; fi", marker, marker)
 	r, _ := conflictingFork(t, map[string]string{".rebasebot.yaml": policyYAML(command)})

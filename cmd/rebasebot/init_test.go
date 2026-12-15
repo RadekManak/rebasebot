@@ -27,6 +27,7 @@ func (r *repo) initJSON(args ...string) (report.InitResult, result) {
 // empty policy, from any directory of the worktree, and touches nothing
 // else. Committed, it is a policy every command accepts.
 func TestInitWritesAParsableSkeleton(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
 	if err := os.Mkdir(filepath.Join(r.dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -82,6 +83,7 @@ func TestInitWritesAParsableSkeleton(t *testing.T) {
 // An existing policy is kept unless --force replaces it. --force writes
 // the given values exactly, however YAML would read them unquoted.
 func TestInitRefusesToOverwriteWithoutForce(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"x": lines("base")})
 	path := filepath.Join(r.dir, ".rebasebot.yaml")
@@ -121,6 +123,7 @@ func TestInitRefusesToOverwriteWithoutForce(t *testing.T) {
 // --force replaces a symlink itself, never the file it points to, and
 // never replaces a directory.
 func TestInitForceNeverWritesThroughALink(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"x": lines("base")})
 	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
@@ -151,6 +154,7 @@ func TestInitForceNeverWritesThroughALink(t *testing.T) {
 // Values that cannot be one YAML line, and a directory outside any
 // worktree, are refused before anything is written.
 func TestInitRefusesBadInput(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"x": lines("base")})
 	for _, args := range [][]string{{"--onto", "a\nverify: [x]"}, {"--upstream", "   "}} {
@@ -173,6 +177,7 @@ func TestInitRefusesBadInput(t *testing.T) {
 // init refuses to write into a temporary repair worktree and points to the
 // main worktree. Without --onto, the follow-up keeps the placeholder bare.
 func TestInitRefusesARepairWorktree(t *testing.T) {
+	t.Parallel()
 	f := newFoldFork(t, "", lines("1", "TWO", "3"))
 	rep, code := f.json("edit", f.one[:8])
 	if code != 0 || rep.Repair == nil {

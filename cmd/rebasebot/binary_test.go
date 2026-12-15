@@ -11,6 +11,7 @@ import (
 // Git's own merge, which keeps upstream's blob, stays as evidence, and
 // the conflict lists every stage.
 func TestBinaryConflictKeepsTheCarrysBlob(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"blob": "\x00base"})
 	r.git("branch", "upstream")

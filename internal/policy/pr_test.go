@@ -8,6 +8,7 @@ import (
 )
 
 func TestPRSectionDefaults(t *testing.T) {
+	t.Parallel()
 	p, err := Parse([]byte("verify: [make]\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -18,6 +19,7 @@ func TestPRSectionDefaults(t *testing.T) {
 }
 
 func TestPRSectionParses(t *testing.T) {
+	t.Parallel()
 	in := `pr:
   title: 'UPSTREAM-SYNC: {{.Onto.Ref}} ({{.Onto.Short}}) into {{.Dest.Branch}}'
   pause-labels: [rebase/manual]
@@ -42,6 +44,7 @@ func TestPRSectionParses(t *testing.T) {
 // Every pr: value that could drop or change a requirement is refused
 // with the line to fix.
 func TestPRSectionFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		{"pr: {}\n", "line 1: pr must set at least one of"},
 		{"pr: [x]\n", "line 1: each pr must be a mapping"},

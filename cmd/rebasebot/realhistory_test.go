@@ -27,6 +27,7 @@ const (
 // openshift/cloud-provider-aws; the test works on a shared bare clone and
 // never writes to it.
 func TestAWSHistory(t *testing.T) {
+	t.Parallel()
 	src := os.Getenv("REBASEBOT_AWS_REPO")
 	if src == "" {
 		t.Skip("set REBASEBOT_AWS_REPO to a local clone of openshift/cloud-provider-aws")

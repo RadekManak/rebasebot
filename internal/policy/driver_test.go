@@ -14,6 +14,7 @@ import (
 )
 
 func TestParseDriverRules(t *testing.T) {
+	t.Parallel()
 	p, err := Parse([]byte(`rules:
   - {paths: [OWNERS], as: owned}
   - paths: ["apps/web/src/i18n/translations/*.json"]
@@ -38,6 +39,7 @@ func TestParseDriverRules(t *testing.T) {
 // A driver this build cannot run exactly and safely is refused with its
 // line, before anything runs.
 func TestParseDriverFailsClosed(t *testing.T) {
+	t.Parallel()
 	rule := func(driver string) string {
 		return "rules:\n  - paths: [a.json]\n    as: driver\n    driver: '" + strings.ReplaceAll(driver, "'", "''") + "'\n"
 	}
@@ -80,6 +82,7 @@ func TestParseDriverFailsClosed(t *testing.T) {
 }
 
 func TestDriverScripts(t *testing.T) {
+	t.Parallel()
 	for cmd, want := range map[string][]string{
 		"node .github/fork/catalog-merge.mjs %O %A %B %P": {".github/fork/catalog-merge.mjs"},
 		"./hack/merge-flat-json %O %A %B":                 {"hack/merge-flat-json"},
@@ -101,6 +104,7 @@ func TestDriverScripts(t *testing.T) {
 // Every value is one sh word whatever it holds, so a path cannot inject
 // code, and %% and %L expand as Git expands them.
 func TestSubstituteQuotesEachValue(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "injected")
 	evil := []string{"a 'b' $HOME.json", "x$(touch " + marker + ").json", "`touch " + marker + "`", `q"u\o'te`, "new\nline", "!*?[a]~"}
 	for _, v := range evil {

@@ -27,6 +27,7 @@ subjects:
 `
 
 func TestParseClassifyRulesAndSubjects(t *testing.T) {
+	t.Parallel()
 	p, err := Parse([]byte(example))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +77,7 @@ func TestParseClassifyRulesAndSubjects(t *testing.T) {
 
 // A policy the build cannot apply exactly is refused with its line.
 func TestParseRulesFailClosed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		{"rules:\n  - paths: [a]\n    as: driver\n", "line 2: a driver rule needs driver: <shell command>"},
 		{"rules:\n  - {paths: [a], as: union, driver: ./x %A}\n", "line 2: driver applies only to as: driver"},
@@ -123,6 +125,7 @@ func TestParseRulesFailClosed(t *testing.T) {
 // The subject templates may come before classify in the file; the check
 // runs on the whole policy.
 func TestSubjectsCheckedAgainstTheWholeClassifyList(t *testing.T) {
+	t.Parallel()
 	in := "subjects:\n  regenerate: 'rebasebot: regenerate'\nclassify:\n  - {subject: '^rebasebot: ', as: drop}\n"
 	if _, err := Parse([]byte(in)); err != nil {
 		t.Fatal(err)

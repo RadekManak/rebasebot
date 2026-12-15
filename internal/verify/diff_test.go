@@ -19,6 +19,7 @@ func apply(a, b []string, hs []hunk) []string {
 }
 
 func TestDiffRebuildsTarget(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	words := []string{"a", "b", "c", "}", ""}
 	gen := func() []string {

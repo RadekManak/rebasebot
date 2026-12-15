@@ -150,6 +150,7 @@ func savedFile(r *repo, rep report.Report) string {
 // next publish refuse its stale lease; resume then shows the fix-up and
 // publication waits until it is folded into a carry.
 func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
@@ -327,6 +328,7 @@ func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
 // Removing a pinned input makes a fresh resume fail closed, naming the
 // missing ref, with nothing saved.
 func TestResumeFailsClosedOnAMissingInput(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 {
@@ -347,6 +349,7 @@ func TestResumeFailsClosedOnAMissingInput(t *testing.T) {
 // A closed PR stays closed. An unchanged sync is up to date; new
 // upstream commits open a new PR that links the closed one.
 func TestSyncNeverReopensAClosedPR(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish.PR.Number != 1 {
 		t.Fatalf("sync exit %d (%s)", code, a.Reason)
@@ -374,6 +377,7 @@ func TestSyncNeverReopensAClosedPR(t *testing.T) {
 // A dry run of sync --to saves no session and touches no ref, remote or
 // forge.
 func TestSyncToDryRunTouchesNothing(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	refs := f.git("for-each-ref", "--format=%(objectname) %(refname)")
 	before := f.remoteState()
@@ -395,6 +399,7 @@ func TestSyncToDryRunTouchesNothing(t *testing.T) {
 // push --shape linear puts the carries straight on upstream, with the
 // same trees, and opens no PR.
 func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	s, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	rep, code := f.json("push", "--to", "origin/rebase-linear", "--shape", "linear")
@@ -427,6 +432,7 @@ func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
 // resolution carries forward from the published inputs alone, and a
 // second fresh clone resumes the same result.
 func TestResumeOntoNewerUpstream(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	b := f.clone()
@@ -486,6 +492,7 @@ func TestResumeOntoNewerUpstream(t *testing.T) {
 // opens a PR into its own branch, and never overwrites commits pushed by
 // hand after a push, even from a session that never read the branch.
 func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	before := f.remoteState()
 	reason, _ := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/upstream", "--json"))
@@ -525,6 +532,7 @@ func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
 // bound to names that session in its choices; on the bound session it
 // needs no --state-dir.
 func TestPublishRefusalNamesItsSession(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	f.advanceUpstream()
@@ -550,6 +558,7 @@ func sessionGone(r *repo, rep report.Report) bool {
 // Publishing a newer session to a target removes the older session that
 // published there, but never on a dry run.
 func TestPublishPrunesTheSupersededSession(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	old, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 || old.Publication == nil || old.Publication.Number != 1 {
@@ -578,6 +587,7 @@ func TestPublishPrunesTheSupersededSession(t *testing.T) {
 // resolutions stay, so the decisions carried from it still publish and
 // verify.
 func TestResumeOntoPrunesSupersededSessions(t *testing.T) {
+	t.Parallel()
 	f := newPublishFork(t)
 	a, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if opened, _ := f.json("next"); opened.Repair == nil {

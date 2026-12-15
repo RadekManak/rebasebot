@@ -23,6 +23,7 @@ func ontoFork(t *testing.T, policy string) (*repo, string) {
 // latest-tag: picks the highest matching version, peels an annotated
 // tag, and names the tag in the report. An explicit --onto wins.
 func TestOntoLatestTag(t *testing.T) {
+	t.Parallel()
 	r, up := ontoFork(t, "onto: latest-tag:v*\npr:\n  title: 'Sync {{.Onto.Ref}} into {{.Dest.Branch}}'\n")
 	older := r.git("rev-parse", "upstream~1")
 	r.git("tag", "v1.9.0", older)
@@ -63,6 +64,7 @@ func TestOntoLatestTag(t *testing.T) {
 // URL is upstream:, over any transport. Without upstream: it fails closed
 // when several remotes have matching branches.
 func TestOntoLatestBranch(t *testing.T) {
+	t.Parallel()
 	policy := "upstream: git@github.com:Kubernetes/cloud-provider-aws\nonto: latest-branch:release-*\n"
 	r, up := ontoFork(t, policy)
 	older := r.git("rev-parse", "upstream~1")
@@ -106,6 +108,7 @@ func TestOntoLatestBranch(t *testing.T) {
 // falls back to the local destination branch when upstream is missing or
 // ambiguous.
 func TestOntoLiteralRef(t *testing.T) {
+	t.Parallel()
 	r, up := ontoFork(t, "upstream: ../up.git\nonto: main\n")
 	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "no remote has the URL of upstream:") {
 		t.Fatalf("missing upstream remote for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
@@ -129,6 +132,7 @@ func TestOntoLiteralRef(t *testing.T) {
 // Neither --onto nor onto: names upstream: the error lists the
 // remote-tracking branches with runnable commands.
 func TestOntoMissingListsRefs(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	r.git("remote", "add", "upstream", "https://example.com/up.git")
 	r.git("update-ref", "refs/remotes/upstream/feature", "upstream")
@@ -149,6 +153,7 @@ func TestOntoMissingListsRefs(t *testing.T) {
 
 // A bad onto: fails with its line before anything runs.
 func TestOntoInvalidPolicy(t *testing.T) {
+	t.Parallel()
 	r, _ := ontoFork(t, "onto: latest-tags:v*\n")
 	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, ".rebasebot.yaml line 1") || !strings.Contains(res.stderr, "no selector") {
 		t.Fatalf("exit %d\n%s", res.code, res.stderr)
@@ -184,6 +189,7 @@ func readReport(t *testing.T, path string) map[string]any {
 // text mode too. A failing one is a warning that names it by position
 // and leaves the exit code and stdout alone.
 func TestNotifyRunsAfterSync(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	out := t.TempDir()
 	first, second := filepath.Join(out, "first.json"), filepath.Join(out, "second.json")
@@ -209,6 +215,7 @@ func TestNotifyRunsAfterSync(t *testing.T) {
 
 // A sync that cannot run still notifies, with the error report.
 func TestNotifyOnError(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	got := filepath.Join(t.TempDir(), "report.json")
 	res := r.cli("sync", "--no-publish", "--notify", "cat > "+got)
@@ -225,14 +232,15 @@ func TestNotifyOnError(t *testing.T) {
 // A notify command that outlives REBASEBOT_NOTIFY_TIMEOUT is killed with
 // its children, and the sync keeps its exit code.
 func TestNotifyTimeout(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
-	t.Setenv("REBASEBOT_NOTIFY_TIMEOUT", "500ms")
+	setenv(t, "REBASEBOT_NOTIFY_TIMEOUT", "500ms")
 	start := time.Now()
 	res := r.cli("sync", "--onto", "upstream", "--no-publish", "--notify", "sleep 30 & sleep 30")
 	if res.code != 0 || !strings.Contains(res.stderr, "notify command 1 of 1 timed out after 500ms") || time.Since(start) > 15*time.Second {
 		t.Fatalf("exit %d after %s\n%s", res.code, time.Since(start), res.stderr)
 	}
-	t.Setenv("REBASEBOT_NOTIFY_TIMEOUT", "soon")
+	setenv(t, "REBASEBOT_NOTIFY_TIMEOUT", "soon")
 	if res := r.cli("sync", "--onto", "upstream", "--no-publish", "--notify", "true"); res.code != 0 || !strings.Contains(res.stderr, `REBASEBOT_NOTIFY_TIMEOUT="soon" is not a positive duration`) {
 		t.Fatalf("bad timeout: exit %d\n%s", res.code, res.stderr)
 	}
@@ -240,6 +248,7 @@ func TestNotifyTimeout(t *testing.T) {
 
 // A dry run sends no notifications.
 func TestNotifyDryRunSendsNone(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	withBare(t, r)
 	marker := filepath.Join(t.TempDir(), "sent")
@@ -254,6 +263,7 @@ func TestNotifyDryRunSendsNone(t *testing.T) {
 // publish moves the head; a token that cannot read check runs still
 // gets the commit statuses.
 func TestPRChecksOnResume(t *testing.T) {
+	t.Parallel()
 	f := newGitHubFork(t)
 	a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 || a.Outcome != report.NeedsResolver || a.Publish == nil || a.Publish.PR == nil {

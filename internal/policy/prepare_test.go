@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseRegenerateAndRefresh(t *testing.T) {
+	t.Parallel()
 	in := `regenerate:
   run: go mod tidy && go mod vendor
   outputs: [go.mod, go.sum, "vendor/**"]
@@ -79,6 +80,7 @@ rules:
 }
 
 func TestParsePreparationFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		{"regenerate:\n  run: make update\n", "line 1: regenerate needs outputs"},
 		{"regenerate:\n  outputs: [a]\n", "line 1: regenerate needs run"},

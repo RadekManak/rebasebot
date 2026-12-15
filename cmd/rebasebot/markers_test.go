@@ -26,6 +26,7 @@ func markerFork(t *testing.T, x string) (*repo, string) {
 // A carry that commits a conflict block is not ready, even though the
 // replay reproduces it exactly.
 func TestCarryCommittingConflictMarkersFails(t *testing.T) {
+	t.Parallel()
 	r, carry := markerFork(t, lines("<<<<<<< left", "foo", "=======", "right", ">>>>>>> right"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 3 || rep.Outcome != report.VerificationFailed {
@@ -39,6 +40,7 @@ func TestCarryCommittingConflictMarkersFails(t *testing.T) {
 
 // A Markdown heading underline is prose, not a conflict marker.
 func TestHeadingUnderlineIsNotAMarker(t *testing.T) {
+	t.Parallel()
 	r, _ := markerFork(t, lines("Title", "=======", "", "text"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready {
@@ -72,6 +74,7 @@ func sized(n int) string {
 // conflict leaves Git's size 3 markers in the final tree, and the final
 // check finds them. A size 3 heading underline outside a block is prose.
 func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{3, 9} {
 		r := sizedMarkerFork(t, fmt.Sprintf("f conflict-marker-size=%d\n", n), sized(n))
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -108,6 +111,7 @@ func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
 // a short normal file is checked without building a marker that long, and
 // the default size 7 markers are still found.
 func TestHugeMarkerSizeIsCheap(t *testing.T) {
+	t.Parallel()
 	const attrs = "f conflict-marker-size=2000000000\n"
 	r := sizedMarkerFork(t, attrs, lines("hello", "==="))
 	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || rep.Outcome != report.Ready {
@@ -122,6 +126,7 @@ func TestHugeMarkerSizeIsCheap(t *testing.T) {
 // Marker sizes come from the destination commit's attributes. An
 // uncommitted .gitattributes in the working tree changes nothing.
 func TestMarkerSizeIgnoresWorkingTreeAttributes(t *testing.T) {
+	t.Parallel()
 	r := sizedMarkerFork(t, "", sized(3))
 	if err := os.WriteFile(filepath.Join(r.dir, ".gitattributes"), []byte("f conflict-marker-size=3\n"), 0o644); err != nil {
 		t.Fatal(err)

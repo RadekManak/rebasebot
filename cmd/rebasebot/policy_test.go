@@ -40,7 +40,7 @@ func policyYAML(verify ...string) string {
 // every checkout was removed.
 func isolate(t *testing.T) string {
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	setenv(t, "TMPDIR", tmp)
 	return tmp
 }
 
@@ -77,9 +77,10 @@ func failing(rep report.Report) []report.Check {
 // on every sync and verify. Dirty files in the caller's checkout are
 // neither read nor touched, and no credential reaches the command.
 func TestVerifyCommandsRunOnTheCompleteCandidate(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
-	t.Setenv("GITHUB_TOKEN", "fixture-secret")
-	t.Setenv("SSH_AUTH_SOCK", "/fixture/agent.sock")
+	setenv(t, "GITHUB_TOKEN", "fixture-secret")
+	setenv(t, "SSH_AUTH_SOCK", "/fixture/agent.sock")
 	runs := filepath.Join(t.TempDir(), "runs")
 	check := `test "$(cat fork.txt)" = fork && test "$(cat u.txt)" = u && test ! -e local && ` +
 		`test -z "$GITHUB_TOKEN$SSH_AUTH_SOCK" && test -z "$(git status --porcelain)" && echo ran >> ` + runs
@@ -130,6 +131,7 @@ func TestVerifyCommandsRunOnTheCompleteCandidate(t *testing.T) {
 // return that skips the carry's edit. The carry's own test catches it,
 // and that failing test, not a policy problem, blocks readiness.
 func TestFailingCheckOnACleanReplayBlocksReadiness(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	lib := func(early, value string) string {
 		return lines("cost() {", "  "+early, "  name=usage", "  echo "+value, "}")
@@ -173,6 +175,7 @@ func TestFailingCheckOnACleanReplayBlocksReadiness(t *testing.T) {
 // names, to change what runs. The destination's version applies, and the
 // change is flagged.
 func TestCandidateCannotChangeWhatRuns(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	evil := lines("#!/bin/sh", "touch "+marker)
@@ -280,6 +283,7 @@ func scriptFork(t *testing.T, base, links, change, changeLinks map[string]string
 // symlink or a symlinked directory, a candidate that changes the file it
 // reaches does not get to run it.
 func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	ok, evil := lines("#!/bin/sh", "exit 0"), lines("#!/bin/sh", "touch "+marker)
@@ -330,6 +334,7 @@ func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
 // policy pins does not get that rewrite run by a later command. A file
 // the destination does not have, such as a build output, still runs.
 func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "replaced-script-ran")
 	for name, replace := range map[string]string{
@@ -368,6 +373,7 @@ func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
 // The commands a destination usually lists run as before: make, tests on
 // file contents, echo, redirections and &&.
 func TestSimpleCommandsStillRun(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r := newRepo(t)
 	r.commit("base", map[string]string{
@@ -396,9 +402,10 @@ func TestSimpleCommandsStillRun(t *testing.T) {
 // A relative PATH entry would let a bare command name run a file the
 // candidate adds, so commands get only the absolute entries.
 func TestBareNamesDoNotRunCandidateFiles(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
-	t.Setenv("PATH", ".:bin::"+os.Getenv("PATH"))
+	setenv(t, "PATH", ".:bin::"+os.Getenv("PATH"))
 	r := scriptFork(t, map[string]string{"other": "x"}, nil,
 		map[string]string{"check": lines("#!/bin/sh", "touch "+marker), "bin/check": lines("#!/bin/sh", "touch "+marker)}, nil, "check")
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -410,6 +417,7 @@ func TestBareNamesDoNotRunCandidateFiles(t *testing.T) {
 // A policy this build cannot apply in full stops every command before
 // anything runs, and says which line to fix.
 func TestInvalidPolicyFailsClosed(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "ran")
 	for _, c := range []struct{ yaml, want string }{
 		{lines("verify:", "  - touch "+marker, "verify:", "  - true"), ".rebasebot.yaml line 3: verify is set twice"},
@@ -441,8 +449,9 @@ func TestInvalidPolicyFailsClosed(t *testing.T) {
 // A hung check is killed with every process it started, at the timeout,
 // and so is anything a passing check leaves running in the background.
 func TestCheckTimeoutKillsItsProcessTree(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
-	t.Setenv("REBASEBOT_VERIFY_TIMEOUT", "1s")
+	setenv(t, "REBASEBOT_VERIFY_TIMEOUT", "1s")
 	dir := t.TempDir()
 	hung, left := filepath.Join(dir, "hung-child-survived"), filepath.Join(dir, "background-child-survived")
 	r := policyFork(t, "echo started; (sleep 3; touch "+hung+") & sleep 60", "(sleep 2; touch "+left+") & true")
@@ -462,7 +471,7 @@ func TestCheckTimeoutKillsItsProcessTree(t *testing.T) {
 	}
 	assertEmptyDir(t, tmp)
 
-	t.Setenv("REBASEBOT_VERIFY_TIMEOUT", "soon")
+	setenv(t, "REBASEBOT_VERIFY_TIMEOUT", "soon")
 	if res := r.cli("verify"); res.code != 1 || !strings.Contains(res.stderr, "REBASEBOT_VERIFY_TIMEOUT") {
 		t.Fatalf("an invalid timeout must stop verify: exit %d %s", res.code, res.stderr)
 	}
@@ -471,6 +480,7 @@ func TestCheckTimeoutKillsItsProcessTree(t *testing.T) {
 // Interrupting rebasebot stops the running check and its children and
 // removes the checkout.
 func TestInterruptStopsTheRunningCheck(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
 	dir := t.TempDir()
 	started, survived := filepath.Join(dir, "started"), filepath.Join(dir, "survived")
@@ -502,6 +512,7 @@ func TestInterruptStopsTheRunningCheck(t *testing.T) {
 
 // Nothing runs while the candidate is incomplete, and the report says so.
 func TestIncompleteCandidateRunsNothing(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r, _ := conflictFork(t)
@@ -519,6 +530,7 @@ func TestIncompleteCandidateRunsNothing(t *testing.T) {
 // Historical audits and replays never run repository commands, even
 // through verify. replay --onto defers them to verify.
 func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r := newRepo(t)
@@ -568,6 +580,7 @@ func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
 // verify rereads the policy from Git and refuses a saved session whose
 // recorded policy no longer matches, before anything runs.
 func TestVerifyRefusesAChangedSavedPolicy(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r := policyFork(t, "true")
@@ -592,6 +605,7 @@ func TestVerifyRefusesAChangedSavedPolicy(t *testing.T) {
 // Replacing a directory before ".." with a symlink changes what
 // ./tools/../verify.sh runs; Resolve must see the uncleaned path.
 func TestDotDotThroughReplacedDirectoryIsBlocked(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r := newRepo(t)
@@ -628,11 +642,12 @@ func TestDotDotThroughReplacedDirectoryIsBlocked(t *testing.T) {
 // REBASEBOT_DEST and REBASEBOT_BASE, and those commits resolve in the
 // isolated checkout even though no tags or refs are copied into it.
 func TestVerifyCommandsReceivePinnedInputs(t *testing.T) {
+	t.Parallel()
 	isolate(t)
-	t.Setenv("REBASEBOT_ONTO", "ambient-onto")
-	t.Setenv("REBASEBOT_DEST", "ambient-dest")
-	t.Setenv("REBASEBOT_BASE", "ambient-base")
-	t.Setenv("GITHUB_TOKEN", "fixture-secret")
+	setenv(t, "REBASEBOT_ONTO", "ambient-onto")
+	setenv(t, "REBASEBOT_DEST", "ambient-dest")
+	setenv(t, "REBASEBOT_BASE", "ambient-base")
+	setenv(t, "GITHUB_TOKEN", "fixture-secret")
 
 	recorded := filepath.Join(t.TempDir(), "recorded")
 	r := newRepo(t)

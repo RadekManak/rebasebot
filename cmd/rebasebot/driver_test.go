@@ -100,6 +100,7 @@ func driverFork(t *testing.T, policy string, extra map[string]string, path, base
 // merges the catalog. Git's merge is kept for comparison and every check
 // passes.
 func TestDriverMergesAFlatCatalog(t *testing.T) {
+	t.Parallel()
 	tmp := isolate(t)
 	r, carry := driverFork(t, catalogPolicy, nil, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -137,6 +138,7 @@ func TestDriverMergesAFlatCatalog(t *testing.T) {
 // When both sides change one key, the driver exits 1: the carry stays
 // pending with Git's markers and the driver's reason.
 func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r, carry := driverFork(t, catalogPolicy, nil, "i18n/en.json", catalogBase,
 		catalog("a", "A", "m", "M-upstream", "z", "Z"), catalog("a", "A", "m", "M-fork", "z", "Z"), nil)
@@ -158,6 +160,7 @@ func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
 // findings are advisory notes that keep the outcome ready, while markers
 // still fail no-new-markers and emptying a carry still flags.
 func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	policy := func(script string) string {
 		return lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/"+script+" %O %A %B'}")
@@ -169,6 +172,7 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	}
 
 	t.Run("drops an upstream key", func(t *testing.T) {
+		t.Parallel()
 		r, carry := driverFork(t, policy("take-carry.sh"), scripts, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
@@ -189,6 +193,7 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	})
 
 	t.Run("drops the carry's edit", func(t *testing.T) {
+		t.Parallel()
 		r, carry := driverFork(t, policy("keep-upstream.sh"), scripts, "i18n/en.json", catalogBase, catalogUp, catalogFork, map[string]string{"fork.txt": lines("fork")})
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
@@ -203,6 +208,7 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	})
 
 	t.Run("leaves conflict markers", func(t *testing.T) {
+		t.Parallel()
 		r, carry := driverFork(t, policy("markers.sh"), scripts, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
@@ -213,6 +219,7 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	})
 
 	t.Run("empties the carry", func(t *testing.T) {
+		t.Parallel()
 		r, carry := driverFork(t, policy("keep-upstream.sh"), scripts, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		res := resultFor(t, rep, carry)
@@ -227,14 +234,16 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 // A driver that cannot run or finish is a tool error, never a conflict
 // left for a resolver, and its checkout is removed.
 func TestDriverThatCannotRunIsAToolError(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, driver, script, want string }{
 		{"missing", "./hack/absent %O %A %B", "", "exited 127, so its command was not found or not executable"},
 		{"killed", "sh hack/crash.sh %A", "kill -9 $$\n", "stopped by signal: killed"},
 		{"hung", "sh hack/hang.sh %A", "sleep 60\n", "ran past the 1s limit"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tmp := isolate(t)
-			t.Setenv("REBASEBOT_VERIFY_TIMEOUT", "1s")
+			setenv(t, "REBASEBOT_VERIFY_TIMEOUT", "1s")
 			extra := map[string]string{}
 			if c.script != "" {
 				extra["hack/"+strings.Fields(c.driver)[1][len("hack/"):]] = c.script
@@ -255,6 +264,7 @@ func TestDriverThatCannotRunIsAToolError(t *testing.T) {
 // it or the module it imports, here through upstream, and flags the
 // changed driver until it lands.
 func TestDriverComesFromTheDestination(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
@@ -294,11 +304,12 @@ func TestDriverComesFromTheDestination(t *testing.T) {
 // The driver gets the same environment as every repository command: no
 // credentials and no session.
 func TestDriverGetsNoCredentials(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	dump := filepath.Join(t.TempDir(), "env")
 	for k, v := range map[string]string{"GITHUB_TOKEN": "gh-secret", "GH_TOKEN": "gh-secret", "GITLAB_TOKEN": "gl-secret",
 		"SSH_AUTH_SOCK": "/agent-secret", "GIT_ASKPASS": "/askpass-secret", "AWS_SECRET_ACCESS_KEY": "aws-secret"} {
-		t.Setenv(k, v)
+		setenv(t, k, v)
 	}
 	r, carry := driverFork(t, lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/env.sh %O %A %B'}"),
 		map[string]string{"hack/env.sh": "env > '" + dump + "'\ncat \"$3\" > \"$2\"\n"}, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
@@ -317,6 +328,7 @@ func TestDriverGetsNoCredentials(t *testing.T) {
 
 // %P reaches the driver as one word, whatever the path holds.
 func TestDriverPathIsNeverShellCode(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	path := `weird/a 'b' $HOME $(touch injected) ` + "`touch injected`.json"
 	r, carry := driverFork(t, lines("rules:", "  - {paths: ['weird/*'], as: driver, driver: 'sh hack/record.sh %A %P'}"),
@@ -334,6 +346,7 @@ func TestDriverPathIsNeverShellCode(t *testing.T) {
 // Historical replays never run merge drivers: the rule says why, and the
 // carry keeps Git's merge.
 func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
@@ -378,6 +391,7 @@ func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 // path conflicted for repair, and does not block a later catalog-only
 // carry.
 func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
@@ -481,6 +495,7 @@ func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testi
 // another path declines (exit 1), and still runs verifier checks on the
 // driver's output even when the carry stays pending on another path.
 func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")

@@ -32,6 +32,7 @@ func (r *repo) blob(rev, path string) string {
 // owned takes the carry's file whole, keeps Git's merge for comparison,
 // and reports upstream's change as a note with its delta, not a flag.
 func TestOwnedTakesTheForkVersionAndShowsUpstreamDelta(t *testing.T) {
+	t.Parallel()
 	r, carry := ruleFork(t, lines("rules:", "  - {paths: [OWNERS, '**/OWNERS'], as: owned}"), "OWNERS",
 		lines("approvers:", "- alice"), lines("approvers:", "- upstream-bob"), lines("approvers:", "- fork-carol"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -68,6 +69,7 @@ func TestOwnedTakesTheForkVersionAndShowsUpstreamDelta(t *testing.T) {
 // checked: an upstream deletion the carry edited passes, and a line
 // upstream changed that the fork's side replaces is flagged as lost.
 func TestPreferForkIsCheckedLikeAnyResolution(t *testing.T) {
+	t.Parallel()
 	policy := lines("rules:", "  - {paths: [Makefile, '**/Dockerfile*'], as: prefer-fork}")
 	base := numbered(6, nil)
 
@@ -94,6 +96,7 @@ func TestPreferForkIsCheckedLikeAnyResolution(t *testing.T) {
 // union keeps both sides. It settles an append on both sides cleanly,
 // and a resurrected upstream deletion is still flagged.
 func TestUnionKeepsBothSidesAndFlagsResurrection(t *testing.T) {
+	t.Parallel()
 	policy := lines("rules:", "  - {paths: [.gitignore], as: union}")
 	r, carry := ruleFork(t, policy, ".gitignore", lines("*.o"), lines("*.o", "a.out"), lines("*.o", "*.tmp"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -117,6 +120,7 @@ func TestUnionKeepsBothSidesAndFlagsResurrection(t *testing.T) {
 // A rule that empties a nonempty carry is a Rule result with an intent
 // flag, never Empty.
 func TestRuleThatEmptiesACarryIsFlagged(t *testing.T) {
+	t.Parallel()
 	r, carry := ruleFork(t, lines("rules:", "  - {paths: [list.txt], as: union}"), "list.txt",
 		lines("a", "x", "c"), lines("a", "y", "c"), lines("a", "c"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -133,6 +137,7 @@ func TestRuleThatEmptiesACarryIsFlagged(t *testing.T) {
 // generated needs a regenerate command this build does not run, so the
 // carry stays pending with its change and the path is named.
 func TestGeneratedWithoutRegenerateNeedsAResolver(t *testing.T) {
+	t.Parallel()
 	r, carry := ruleFork(t, lines("rules:", "  - {paths: ['vendor/**', go.sum], as: generated}", "  - {paths: ['**'], as: owned}"),
 		"vendor/lib/lib.go", lines("v1"), lines("v2-upstream"), lines("v2-fork"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -159,6 +164,7 @@ func TestGeneratedWithoutRegenerateNeedsAResolver(t *testing.T) {
 // code conflict settles the owned path while staying Pending on the
 // uncovered path, and only the uncovered path goes to the repair worktree.
 func TestPartlySettledCarryStaysPending(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}"), "OWNERS": lines("a"), "main.go": lines("x")})
 	r.git("branch", "upstream")
@@ -214,6 +220,7 @@ rules:
 // still in it, then the sync omits the drop with its reason and diff and
 // keeps an upstream-pr carry.
 func TestClassifyDropsAfterThePlanReproducesDest(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{".rebasebot.yaml": classifyPolicy, "a.txt": lines("a")})
 	r.git("branch", "upstream")
@@ -281,6 +288,7 @@ func TestClassifyDropsAfterThePlanReproducesDest(t *testing.T) {
 // The policy comes from dest's tip, never from upstream or the working
 // tree, so neither can declare a path owned and hide a conflict.
 func TestPolicyComesOnlyFromDest(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"OWNERS": lines("a")})
 	r.git("branch", "upstream")
@@ -302,6 +310,7 @@ func TestPolicyComesOnlyFromDest(t *testing.T) {
 // dest, so next, show and drop say that instead of offering drop --undo
 // or recording a second drop.
 func TestClassifyDroppedCarryPointsAtThePolicy(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{".rebasebot.yaml": classifyPolicy, "a.txt": lines("a")})
 	r.git("branch", "upstream")

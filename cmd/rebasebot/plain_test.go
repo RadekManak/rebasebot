@@ -30,6 +30,7 @@ func conflictingFork(t *testing.T, files map[string]string) (*repo, string) {
 // of the fork. A driver that reports success without merging would make a
 // live carry look empty, so none of them may run.
 func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
+	t.Parallel()
 	r, carry := conflictingFork(t, map[string]string{".gitattributes": "x merge=custom\n"})
 	ran := filepath.Join(r.home, "ran")
 	r.git("config", "merge.custom.driver", "echo driver >> '"+ran+"'; true")
@@ -58,6 +59,7 @@ func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
 // Attributes come from the destination tip. An uncommitted .gitattributes
 // in the checkout must not turn the conflict into a union merge.
 func TestWorkingTreeAttributesAreIgnored(t *testing.T) {
+	t.Parallel()
 	r, carry := conflictingFork(t, nil)
 	if err := os.WriteFile(filepath.Join(r.dir, ".gitattributes"), []byte("x merge=union\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -77,8 +79,9 @@ func TestWorkingTreeAttributesAreIgnored(t *testing.T) {
 
 // A git command that outlives the timeout is killed and reported.
 func TestGitTimeoutIsAnError(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictingFork(t, nil)
-	t.Setenv("REBASEBOT_GIT_TIMEOUT", "1ns")
+	setenv(t, "REBASEBOT_GIT_TIMEOUT", "1ns")
 	res := r.cli("sync", "--onto", "upstream", "--no-publish", "--json")
 	if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stdout, "timed out") {
 		t.Fatalf("exit %d\n%s%s", res.code, res.stdout, res.stderr)

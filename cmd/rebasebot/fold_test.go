@@ -50,6 +50,7 @@ func newFoldFork(t *testing.T, second, fixed string) *foldFork {
 // worktree holds the fold. continue saves and verifies it like any edit,
 // and the later carry replays on top.
 func TestFoldInAppliesAFixToAnEarlierCarry(t *testing.T) {
+	t.Parallel()
 	f := newFoldFork(t, "", lines("1", "TWO", "3"))
 	before := f.snapshot2()
 
@@ -126,6 +127,7 @@ func TestFoldInAppliesAFixToAnEarlierCarry(t *testing.T) {
 // with both sides named. continue refuses the untouched conflict, and
 // edit --reset sets the fold aside and reopens the carry as saved.
 func TestFoldInConflictKeepsMarkersAndRecovers(t *testing.T) {
+	t.Parallel()
 	f := newFoldFork(t, lines("1", "2b", "3"), lines("1", "FIX", "3"))
 	preview, code := f.json("edit", f.one[:8], "--fold-in", f.fix[:8], "--dry-run")
 	if code != 0 || !strings.Contains(strings.Join(preview.Summary, " "), "conflicts with the carry in one") {
@@ -159,6 +161,7 @@ func TestFoldInConflictKeepsMarkersAndRecovers(t *testing.T) {
 // an unknown commit, a merge, a root commit, a change the carry already
 // holds, a dropped or conflicted carry, and unsaved edits elsewhere.
 func TestFoldInRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFoldFork(t, "", lines("1", "TWO", "3"))
 	root := f.git("rev-list", "--max-parents=0", "HEAD")
 	f.git("checkout", "-q", "-b", "side", f.one)
@@ -219,6 +222,7 @@ func (r *repo) snapshot2() string {
 // for staged versions nobody made. A version the maintainer stages that
 // differs from both the fold and the disk still keeps the worktree.
 func TestFoldInThenUnstagedEditClosesCleanly(t *testing.T) {
+	t.Parallel()
 	for _, staged := range []bool{false, true} {
 		f := newFoldFork(t, "", lines("1", "TWO", "3"))
 		rep, code := f.json("edit", f.one[:8], "--fold-in", f.fix[:8])

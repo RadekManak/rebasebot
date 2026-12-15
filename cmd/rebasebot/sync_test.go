@@ -30,6 +30,7 @@ func firstRun(t *testing.T) (*repo, string, []string) {
 }
 
 func TestSyncFirstRunReplaysCleanCarries(t *testing.T) {
+	t.Parallel()
 	r, up, carries := firstRun(t)
 	dest := r.git("rev-parse", "HEAD")
 
@@ -91,6 +92,7 @@ func TestSyncFirstRunReplaysCleanCarries(t *testing.T) {
 }
 
 func TestSyncIsDeterministicAcrossClones(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	a, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	b, _ := r.json("sync", "--onto", "upstream", "--no-publish")
@@ -107,6 +109,7 @@ func TestSyncIsDeterministicAcrossClones(t *testing.T) {
 }
 
 func TestSyncWithoutNoPublishRefusesAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	res := r.cli("sync", "--onto", "upstream")
 	if res.code != 1 || !strings.Contains(res.stderr, "--no-publish") {
@@ -122,6 +125,7 @@ func TestSyncWithoutNoPublishRefusesAndChangesNothing(t *testing.T) {
 }
 
 func TestSyncUpToDate(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	rep, code := r.json("sync", "--onto", "main~1", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.UpToDate {
@@ -145,6 +149,7 @@ func conflictFork(t *testing.T) (*repo, [3]string) {
 }
 
 func TestSyncReplaysPastConflictsAndRecordsDependencies(t *testing.T) {
+	t.Parallel()
 	r, c := conflictFork(t)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish")
 	if code != 0 || rep.Outcome != report.NeedsResolver {
@@ -187,6 +192,7 @@ func TestSyncReplaysPastConflictsAndRecordsDependencies(t *testing.T) {
 }
 
 func TestReportAndVerifyReadTheSavedSession(t *testing.T) {
+	t.Parallel()
 	r, _ := conflictFork(t)
 	synced, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 
@@ -209,6 +215,7 @@ func TestReportAndVerifyReadTheSavedSession(t *testing.T) {
 }
 
 func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"f.txt": numbered(10, nil)})
 	r.git("branch", "upstream")
@@ -230,6 +237,7 @@ func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {
 // Every verify command in the policy is a check in the report, and one
 // that fails blocks readiness.
 func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
+	t.Parallel()
 	isolate(t)
 	r, _, _ := firstRun(t)
 	r.commit("add policy", map[string]string{".rebasebot.yaml": lines("verify:", "  - make test")})
@@ -245,6 +253,7 @@ func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
 // Polling again after a sync landed is up to date and leaves no trace:
 // no refs appear or move, and every saved session file stays the same.
 func TestPollAfterLandingChangesNothing(t *testing.T) {
+	t.Parallel()
 	r, _, _ := firstRun(t)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 {

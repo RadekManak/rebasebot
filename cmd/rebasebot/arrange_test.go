@@ -107,6 +107,7 @@ var tidyMessages = []string{
 // feature, with a new message for the first; every carry is still
 // replayed and verified on its own, and the final tree does not change.
 func TestArrangeTidiesInterleavedFeatures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		sync []string
@@ -115,6 +116,7 @@ func TestArrangeTidiesInterleavedFeatures(t *testing.T) {
 		{"force-rebase onto the same upstream", []string{"sync", "--force-rebase", "--onto", "upstream", "--no-publish"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newTidyFork(t)
 			if tc.name == "onto newer upstream" {
 				f.advance()
@@ -227,6 +229,7 @@ func TestArrangeTidiesInterleavedFeatures(t *testing.T) {
 // A sync with no arrangement saves the same session as before arrange
 // existed: no arrangement fields anywhere.
 func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	rep, _ := f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	saved := savedFile(f.repo, rep)
@@ -249,6 +252,7 @@ func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
 // keeps the arrangement when a fresh clone resumes it and when resume
 // moves it onto newer upstream.
 func TestArrangePublishLinearAndResume(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	p := attachBareRemote(t, f.repo)
 	f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
@@ -327,6 +331,7 @@ func activeArrange(r report.Report) *report.Decision {
 // conflicted one into it opens the conflict on the tree it replays onto,
 // not on the folded commit; resolving it makes the session ready.
 func TestArrangeRepairsAConflictedFollower(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	rep, code := f.arrangeFile(lines("pick "+f.third, "fixup "+f.first, "pick "+f.second))
@@ -364,6 +369,7 @@ func TestArrangeRepairsAConflictedFollower(t *testing.T) {
 // Editing a folded carry so that it loses its own change is flagged on
 // that carry and in the final tree, as without an arrangement.
 func TestArrangeFlagsALostChangeInAFoldedCarry(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	f.arrangeFile(f.todo())
@@ -387,6 +393,7 @@ func TestArrangeFlagsALostChangeInAFoldedCarry(t *testing.T) {
 // A group whose head is already upstream still writes one commit, with
 // the change of the carry folded into it.
 func TestArrangeEmptyHeadKeepsTheFoldedChange(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.commit("base", map[string]string{"README": lines("service")})
 	r.git("branch", "upstream")
@@ -421,6 +428,7 @@ func (r *repo) sessionState(rep report.Report) string {
 // and drops in the todo, and changes nothing on any of them; --dry-run
 // and --file - work as the todo says.
 func TestArrangeValidatesBeforeChangingAnything(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	base, _ := f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	before := f.sessionState(base)
@@ -465,6 +473,7 @@ func TestArrangeValidatesBeforeChangingAnything(t *testing.T) {
 
 // A repair with unsaved edits stops arrange; a clean one is closed by it.
 func TestArrangeRefusesADirtyRepair(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -491,6 +500,7 @@ func TestArrangeRefusesADirtyRepair(t *testing.T) {
 // drop refuses the carry that heads a folded commit, and drops and
 // restores a folded carry or a carry of its own.
 func TestArrangeAndDrop(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	rep, _ := f.arrangeFile(f.todo())
@@ -524,6 +534,7 @@ func TestArrangeAndDrop(t *testing.T) {
 // Without --file, arrange opens the todo in $VISUAL and applies what it
 // saves; a todo saved unchanged or emptied changes nothing.
 func TestArrangeInTheEditor(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	base, _ := f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
 	before := f.sessionState(base)
@@ -575,6 +586,7 @@ func TestArrangeInTheEditor(t *testing.T) {
 // Publishing pins them, so a fresh clone that resumes the PR can verify
 // it and repair a folded carry, and garbage collection keeps them.
 func TestArrangeFoldedStepsSurviveResumeAndGC(t *testing.T) {
+	t.Parallel()
 	f := newTidyFork(t)
 	p := attachBareRemote(t, f.repo)
 	f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")

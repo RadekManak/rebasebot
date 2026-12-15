@@ -111,6 +111,7 @@ func decisionFor(rep report.Report, kind, carry string) *report.Decision {
 // replay. The main checkout, its unstaged edit and its untracked file
 // stay exactly as they were throughout.
 func TestGuidedRepairFromADirtyCheckout(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	before := f.snapshot()
 	same := func(step string) {
@@ -212,6 +213,7 @@ func exists(p string) bool {
 // Repeating the sync keeps every decision: the drop stays, the session
 // and its head stay the same, and nothing becomes an unexplained loss.
 func TestDecisionsSurviveASyncRetry(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	dropped, _ := f.json("drop", f.first[:8], "--reason", "Handle retries centrally")
@@ -244,6 +246,7 @@ func twoConflicts(t *testing.T) (*repo, string, string) {
 // on the earlier carry's file. Git merges that change into the saved
 // resolution, which stays active and is verified on its new parent.
 func TestResolutionCarriesForwardOverDisjointEdits(t *testing.T) {
+	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next", b[:8])
@@ -300,6 +303,7 @@ func overlapping(t *testing.T) (*repo, string, string) {
 // its carry is pending again, and continue names the carry and the
 // overlapping path.
 func TestResolutionGoesStaleWhenEarlierEditsOverlap(t *testing.T) {
+	t.Parallel()
 	r, a, b := overlapping(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next")
@@ -342,6 +346,7 @@ func TestResolutionGoesStaleWhenEarlierEditsOverlap(t *testing.T) {
 // check is refused, several matching flags must be chosen by ID, a
 // preview changes nothing, and an accepted flag records actor and reason.
 func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -393,6 +398,7 @@ func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
 // --exclude-commits records a drop with its reason before replay. An
 // unknown carry or a missing reason is refused.
 func TestExcludeCommitsRecordsADrop(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	if res := f.cli("sync", "--onto", "upstream", "--no-publish", "--exclude-commits", f.first[:8]); res.code != 1 {
 		t.Fatalf("exclusion without a reason exit %d", res.code)
@@ -413,6 +419,7 @@ func TestExcludeCommitsRecordsADrop(t *testing.T) {
 // refused, an untracked file is left out and kept, a deleted worktree
 // is recreated by next, and next --reset saves edits to a backup ref.
 func TestContinueAndResetKeepWork(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next")
@@ -456,6 +463,7 @@ func TestContinueAndResetKeepWork(t *testing.T) {
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {
+	t.Parallel()
 	f := newRepairFork(t)
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	var wg sync.WaitGroup
