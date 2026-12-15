@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
@@ -18,7 +19,10 @@ import (
 // ResumeOptions are the choices of resume.
 type ResumeOptions struct {
 	// Onto moves the PR onto a newer upstream and rechecks its decisions.
-	Onto     string
+	Onto string
+	// Dest moves the PR onto a newer destination commit and rechecks its
+	// decisions.
+	Dest     string
 	ForgeDir string
 	// GitHub names a GitHub App; without one a token is used.
 	GitHub github.Credentials
@@ -60,11 +64,11 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	remote := ep.remote
 	branch, base := pr.HeadBranch, pr.BaseBranch
-	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
+	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), branchRef(base), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
 	if err != nil {
 		return nil, err
 	}
-	observed, recSHA := refs[branchRef(branch)], refs[recordRef(branch)]
+	observed, recSHA, baseSHA := refs[branchRef(branch)], refs[recordRef(branch)], refs[branchRef(base)]
 	if observed == "" {
 		return nil, fmt.Errorf("the PR branch %s is gone from %s; nothing to resume", branch, remote)
 	}
@@ -99,6 +103,12 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	if refs[notesRef(base)] != "" {
 		specs = append(specs, "+"+notesRef(base)+":"+notesRef(base))
+	}
+	// The base branch is fetched only when it moved or --dest may name
+	// it, so status can tell offline that the destination moved.
+	fetchBase := baseSHA != "" && (baseSHA != m.Session.Inputs.DestTip || o.Dest != "")
+	if fetchBase {
+		specs = append(specs, "+"+branchRef(base)+":"+baseRef(pr.Number))
 	}
 	if _, err := g.RunEnv(ep.env, nil, append([]string{"fetch", "-q", "--no-tags", "--", remote}, specs...)); err != nil {
 		return nil, fmt.Errorf("cannot fetch the published session of PR #%d from %s: %w", pr.Number, remote, err)
@@ -177,16 +187,23 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	} else if err := promote(g, r); err != nil {
 		return nil, err
 	}
-	if o.Onto != "" {
-		before := r.Inputs.Onto
-		if r, err = moveOnto(g, r, o.Onto); err != nil {
+	if !fetchBase {
+		if _, err := g.Run(nil, []string{"update-ref", "-d", baseRef(pr.Number)}); err != nil {
 			return nil, err
 		}
-		if r.Inputs.Onto != before {
-			summary = append(summary, fmt.Sprintf("Moved the session from upstream %s onto %s as session %s. Nothing pushed.", short(before), short(r.Inputs.Onto), r.Session.ID))
-			if n := staleCount(r); n > 0 {
-				summary = append(summary, fmt.Sprintf("%s made on the old upstream no longer %s and need%s a new decision.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "s", false: ""}[n == 1]))
-			}
+	}
+	if o.Dest != "" || o.Onto != "" {
+		before, stale := r.Inputs, staleCount(r)
+		if r, err = moveSession(g, r, o.Dest, o.Onto); err != nil {
+			return nil, err
+		}
+		summary = append(summary, movedLines(before, r, staleCount(r)-stale)...)
+	}
+	var moveDest *report.Action
+	if baseSHA != "" && baseSHA != r.Inputs.DestTip {
+		if line := destMovedWarning(g, r.Inputs.DestTip, baseSHA, remote+"/"+base, pr.URL); line != "" {
+			summary = append(summary, line)
+			moveDest = &report.Action{Command: "rebasebot resume " + quote(pr.URL) + " --dest " + baseSHA, Description: "move this session onto the new " + remote + "/" + base}
 		}
 	}
 	us, rewritten, err := findUnmapped(g, r, m.PublishedHead, observed)
@@ -206,10 +223,63 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	summary = append(summary, prunedLine(pruneSuperseded(g, r), r.Publication)...)
 	resumeSummary(r, pr, summary, rewritten)
+	if moveDest != nil {
+		r.NextActions = append(r.NextActions, *moveDest)
+	}
 	return r, nil
 }
 
-func prRef(n int) string { return fmt.Sprintf("refs/rebasebot/pr/%d/head", n) }
+func prRef(n int) string   { return fmt.Sprintf("refs/rebasebot/pr/%d/head", n) }
+func baseRef(n int) string { return fmt.Sprintf("refs/rebasebot/pr/%d/base", n) }
+
+// movedLines says what moveSession moved, from the inputs before, and how
+// many decisions went stale on the moved inputs.
+func movedLines(before report.Inputs, r *report.Report, stale int) []string {
+	destMoved, ontoMoved := r.Inputs.DestTip != before.DestTip, r.Inputs.Onto != before.Onto
+	var line, old string
+	switch {
+	case destMoved && ontoMoved:
+		line = fmt.Sprintf("Moved the session from destination %s and upstream %s onto destination %s and upstream %s", short(before.DestTip), short(before.Onto), short(r.Inputs.DestTip), short(r.Inputs.Onto))
+		old = "the old destination and upstream"
+	case destMoved:
+		line = fmt.Sprintf("Moved the session from destination %s onto %s", short(before.DestTip), short(r.Inputs.DestTip))
+		old = "the old destination"
+	case ontoMoved:
+		line = fmt.Sprintf("Moved the session from upstream %s onto %s", short(before.Onto), short(r.Inputs.Onto))
+		old = "the old upstream"
+	default:
+		return nil
+	}
+	out := []string{fmt.Sprintf("%s as session %s. Nothing pushed.", line, r.Session.ID)}
+	if stale > 0 {
+		out = append(out, fmt.Sprintf("%s made on %s no longer %s and need%s a new decision.", capital(plural(stale, "decision", "decisions")), old, map[bool]string{true: "applies", false: "apply"}[stale == 1], map[bool]string{true: "s", false: ""}[stale == 1]))
+	}
+	return out
+}
+
+// destMovedWarning says that the destination named label is at target
+// past or apart from the session's destination destTip, and how to move
+// the session onto it. It says nothing when target is behind destTip.
+func destMovedWarning(g git.Repo, destTip, target, label, prURL string) string {
+	if behind, err := g.IsAncestor(target, destTip); err != nil || behind {
+		return ""
+	}
+	move := ""
+	if prURL != "" {
+		move = fmt.Sprintf(" Run rebasebot resume %s --dest %s to move this session onto it.", quote(prURL), target)
+	}
+	if ahead, err := g.IsAncestor(destTip, target); err != nil {
+		return ""
+	} else if !ahead {
+		return fmt.Sprintf("Warning: destination %s is at %s, which diverged from this session's destination %s.%s", label, short(target), short(destTip), move)
+	}
+	n, err := g.Out("rev-list", "--count", destTip+".."+target)
+	if err != nil {
+		return ""
+	}
+	count, _ := strconv.Atoi(n)
+	return fmt.Sprintf("Warning: destination %s moved %s past this session's destination %s (now at %s).%s", label, plural(count, "commit", "commits"), short(destTip), short(target), move)
+}
 
 // prChecks reads the CI results on the PR head from the forge, other
 // than the rebasebot check. Stage 2 shows them; failing to read them
@@ -374,15 +444,23 @@ func staleCount(r *report.Report) int {
 	return n
 }
 
-// moveOnto replays the session onto a newer upstream as a new session
-// that keeps its decisions and PR. Resolutions whose parent changed and
-// acceptances whose evidence changed go stale.
-func moveOnto(g git.Repo, old *report.Report, onto string) (*report.Report, error) {
-	r, err := start(&g, "resume", old.Inputs.DestTip, onto)
+// moveSession replays the session onto a newer destination, a newer
+// upstream, or both, as a new session that keeps its decisions and PR.
+// An empty dest or onto keeps the session's own. Resolutions carry
+// forward where Git merges them onto their new parent; those that
+// overlap the changes, and acceptances whose evidence changed, go stale.
+func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Report, error) {
+	if dest == "" {
+		dest = old.Inputs.DestTip
+	}
+	if onto == "" {
+		onto = old.Inputs.Onto
+	}
+	r, err := start(&g, "resume", dest, onto)
 	if err != nil {
 		return nil, err
 	}
-	if r.Inputs.Onto == old.Inputs.Onto {
+	if r.Inputs.DestTip == old.Inputs.DestTip && r.Inputs.Onto == old.Inputs.Onto {
 		return old, nil
 	}
 	r.Inputs.ForceRebase = old.Inputs.ForceRebase

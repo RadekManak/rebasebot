@@ -26,7 +26,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	colorMode := fs.String("color", "auto", colorUsage)
 	forgeDir := fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
 	appID, appKey := githubAppFlags(fs)
-	var to, base, stateDir, onto *string
+	var to, base, stateDir, onto, dest *string
 	shape := new(string)
 	var dryRun *bool
 	switch cmd {
@@ -43,6 +43,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, the one sync or resume bound this worktree to, or the only one whose destination is HEAD)")
 	case "resume":
 		onto = fs.String("onto", "", "replay the PR onto this newer upstream commit or ref and recheck its decisions")
+		dest = fs.String("dest", "", "move the PR onto a newer destination commit and carry forward its decisions")
 	}
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage of rebasebot %s:\n", cmd)
@@ -91,7 +92,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	var r *report.Report
 	creds := github.Credentials{AppID: *appID, AppKey: *appKey}
 	if cmd == "resume" {
-		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, ForgeDir: *forgeDir, GitHub: creds})
+		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, Dest: *dest, ForgeDir: *forgeDir, GitHub: creds})
 	} else {
 		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push", PROnly: cmd == "pr", GitHub: creds})
 	}

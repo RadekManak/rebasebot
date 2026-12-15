@@ -1854,6 +1854,9 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	if k := stopIndex(r); k >= 0 {
 		r.Summary = append(r.Summary, stopLine(r, k))
 	}
+	if line := destMovedOffline(s.g, s.here, r); line != "" {
+		r.Summary = append(r.Summary, line)
+	}
 	rep := r.Repair
 	if rep == nil {
 		if err := s.replayed(); err != nil {
@@ -1905,6 +1908,62 @@ func Status(dir, stateDir string) (*report.Report, error) {
 		report.Action{Command: "rebasebot show", Description: "inspect the original change and its checks"},
 		report.Action{Command: "rebasebot drop --dry-run", Description: "preview removing this commit"})
 	return r, nil
+}
+
+// destMovedOffline says when a local ref shows the destination moved
+// past the session's, without reading any remote. A published session
+// looks at its base branch as last fetched; a local one at the branch
+// the caller is on, outside the repair worktree.
+func destMovedOffline(g git.Repo, callerDir string, r *report.Report) string {
+	if pub := r.Publication; pub != nil {
+		if pub.Base == "" {
+			return ""
+		}
+		type candidate struct{ ref, label string }
+		var cs []candidate
+		if pub.Remote != "" {
+			cs = append(cs, candidate{"refs/remotes/" + pub.Remote + "/" + pub.Base, pub.Remote + "/" + pub.Base})
+		}
+		if pub.Number > 0 {
+			cs = append(cs, candidate{baseRef(pub.Number), pub.Remote + "/" + pub.Base})
+		}
+		cs = append(cs, candidate{branchRef(pub.Base), pub.Base})
+		for _, c := range cs {
+			tip, err := g.Commit(c.ref)
+			if err != nil || tip == r.Inputs.DestTip {
+				continue
+			}
+			// A ref behind the session's destination says nothing.
+			if line := destMovedWarning(g, r.Inputs.DestTip, tip, c.label, pub.PR); line != "" {
+				return line
+			}
+		}
+		return ""
+	}
+	here := resolve(callerDir)
+	if rep := r.Repair; rep != nil {
+		if wt := resolve(rep.Worktree); here == wt || strings.HasPrefix(here, wt+string(filepath.Separator)) {
+			return ""
+		}
+	}
+	caller := git.Repo{Dir: callerDir}
+	branch, err := caller.Out("symbolic-ref", "-q", "--short", "HEAD")
+	if err != nil || branch == "" {
+		return ""
+	}
+	tip, err := caller.Commit("HEAD")
+	if err != nil || tip == r.Inputs.DestTip {
+		return ""
+	}
+	if ahead, err := g.IsAncestor(r.Inputs.DestTip, tip); err != nil || !ahead {
+		return ""
+	}
+	n, err := g.Out("rev-list", "--count", r.Inputs.DestTip+".."+tip)
+	if err != nil {
+		return ""
+	}
+	count, _ := strconv.Atoi(n)
+	return fmt.Sprintf("Warning: branch %s moved %s past this session's destination %s (now at %s).", branch, plural(count, "commit", "commits"), short(r.Inputs.DestTip), short(tip))
 }
 
 func activeDecisions(r *report.Report) int {

@@ -985,13 +985,21 @@ func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, rec *fo
 	} else if !rec.HasResolverWork {
 		why = "someone pushed to its branch since the last publication"
 	}
+	resume := "rebasebot resume " + quote(pr.URL)
 	switch {
+	case rec != nil && rec.DestTip != r.Inputs.DestTip && rec.Onto != r.Inputs.Onto:
+		r.Summary = append(r.Summary, fmt.Sprintf("The destination moved from %s to %s and upstream from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.",
+			short(rec.DestTip), short(r.Inputs.DestTip), short(rec.Onto), short(r.Inputs.Onto), pr.Number, pr.URL, why))
+		r.NextActions = []report.Action{{Command: resume + " --dest " + r.Inputs.DestTip + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new destination and upstream and recheck its decisions"}}
+	case rec != nil && rec.DestTip != r.Inputs.DestTip:
+		r.Summary = append(r.Summary, fmt.Sprintf("The destination moved from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.", short(rec.DestTip), short(r.Inputs.DestTip), pr.Number, pr.URL, why))
+		r.NextActions = []report.Action{{Command: resume + " --dest " + r.Inputs.DestTip, Description: "move the PR onto the new destination and recheck its decisions"}}
 	case rec != nil && rec.Onto != r.Inputs.Onto:
 		r.Summary = append(r.Summary, fmt.Sprintf("Upstream moved from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.", short(rec.Onto), short(r.Inputs.Onto), pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pr.URL) + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new upstream and recheck its resolutions"}}
+		r.NextActions = []report.Action{{Command: resume + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new upstream and recheck its resolutions"}}
 	default:
 		r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was left as is because %s. Nothing pushed.", pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pr.URL), Description: "continue the PR's resolver work"}}
+		r.NextActions = []report.Action{{Command: resume, Description: "continue the PR's resolver work"}}
 	}
 	return nil
 }

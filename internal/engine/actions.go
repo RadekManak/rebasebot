@@ -94,7 +94,7 @@ func unpublished(r *report.Report) string {
 	case pub.Revision == 0:
 		return "nothing is published yet"
 	case pub.SyncID != r.Session.ID:
-		return fmt.Sprintf("the session moved to upstream %s, which %s does not show yet", short(r.Inputs.Onto), publishedWhere(pub))
+		return fmt.Sprintf("the session moved to destination %s and upstream %s, which %s does not show yet", short(r.Inputs.DestTip), short(r.Inputs.Onto), publishedWhere(pub))
 	case contentHash(r, pub, pub.Repo) != pub.Content:
 		return fmt.Sprintf("local work differs from revision %d on %s", pub.Revision, publishedWhere(pub))
 	}

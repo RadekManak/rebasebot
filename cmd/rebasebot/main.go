@@ -45,7 +45,7 @@ Repair it, one carry at a time
   arrange   reorder, squash, fixup and reword the commits the session writes
             (opens a todo in your editor; --file applies one; --reset undoes it)
   publish   push the session with a lease and update its PR and rebasebot check
-  resume    rebuild the session of a published PR in any checkout (--onto <new>)
+  resume    rebuild the session of a published PR in any checkout (--dest/--onto <new>)
 
 Onboard
   init      write a commented skeleton .rebasebot.yaml; infers nothing (--upstream, --onto)
@@ -133,7 +133,7 @@ var examples = map[string]string{
 	"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
 	"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	"publish":  "  rebasebot publish --dry-run\n  rebasebot publish\n  rebasebot publish --to origin/rebase-main --json",
-	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume local:///srv/fork.git/pull/1",
+	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume https://github.com/org/repo/pull/123 --dest origin/main\n  rebasebot resume local:///srv/fork.git/pull/1",
 	"push":     "  rebasebot push --to origin/rebase-main --dry-run\n  rebasebot push --to origin/rebase-main --shape linear",
 	"pr":       "  rebasebot push --to origin/rebase-main && rebasebot pr --dry-run\n  rebasebot pr\n  rebasebot pr --to origin/rebase-main --base main --json",
 }

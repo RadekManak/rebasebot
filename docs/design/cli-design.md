@@ -19,7 +19,7 @@ Porcelain
     rebasebot sync       replay, publish and update the PR (--no-publish stops before publishing)
 
   Resolve (stage 2: agent or human)
-    rebasebot resume     rebuild state from a sync PR in any fresh checkout (--onto <new> moves an open PR onto newer upstream)
+    rebasebot resume     rebuild state from a sync PR in any fresh checkout (--onto <new> moves an open PR onto newer upstream, --dest <new> onto a newer destination)
     rebasebot status     show saved progress, local edits and the next safe command
     rebasebot next       open the next unresolved carry in a worktree
     rebasebot show       inspect a carry, its diff, checks and advisory notes
@@ -67,7 +67,7 @@ Each session has a unique directory under `.git/rebasebot/<sync-id>/`. It holds 
 
 Save each completed action before printing success. `status` is read-only and works from the checkout or a repair worktree. It shows the current file paths, unsaved worktree changes, decisions that have yet to reach the PR and the next command. Use `status --all` to list sessions. `sync` and `resume` bind the worktree they run in to the session they save, in a `rebasebot-session` file in that worktree's own git directory, so every worktree can work on its own session without `--state-dir` and Git drops the binding with the worktree. Follow-up commands omit `--state-dir` when the worktree is bound to their session. If the choice is ambiguous, print the exact `--state-dir` command for each. Never guess which PR to change.
 
-One publish target keeps one session. When `publish`, `sync --to` or `resume` saves a session that has published to a branch, it removes older sessions for the same repository and branch, such as the session of a replaced PR or the upstream before `resume --onto`. It keeps a session whose repair worktree is open and a record it cannot read. Their `refs/rebasebot/saved/` and `refs/rebasebot/backup/` refs stay, because carried decisions still name saved trees and backups belong to the maintainer. A dry run removes nothing.
+One publish target keeps one session. When `publish`, `sync --to` or `resume` saves a session that has published to a branch, it removes older sessions for the same repository and branch, such as the session of a replaced PR or the inputs before `resume --onto` or `--dest`. It keeps a session whose repair worktree is open and a record it cannot read. Their `refs/rebasebot/saved/` and `refs/rebasebot/backup/` refs stay, because carried decisions still name saved trees and backups belong to the maintainer. A dry run removes nothing.
 
 A local restart finds the saved session and leaves edits in place. A fresh checkout recovers the last published revision. `resume` remembers the PR's head repo and branch. `publish` reuses that target and refuses to overwrite a newer head. On a stale lease, keep local work and print the exact `resume` command to reconcile it with the updated PR.
 
@@ -90,7 +90,7 @@ rebasebot continue --json
 rebasebot publish --json
 ```
 
-`--onto` overrides the configured selector for this run. An explicit `resume <PR> --onto <new>` rechecks earlier decisions on the new base. To replay a release that dest reverted, run `rebasebot sync --force-rebase --onto <release-commit> --to rebase/main`. Moving to an older upstream requires both `--force-rebase` and `--onto`. The [publication rules](design.md#when-to-publish) still protect the PR branch.
+`--onto` overrides the configured selector for this run. An explicit `resume <PR> --onto <new>` rechecks earlier decisions on the new base. `resume <PR> --dest <new>` does the same for a destination that moved during the repair: resolutions carry forward with a 3-way merge, acceptances of flags on paths the move left alone hold, and the rest go stale with their trees kept. `resume` reads the base branch in the same `ls-remote` as the PR and warns, with the `--dest` command, when it moved past or diverged from the session's destination. `status` gives the same warning offline from the base branch as last fetched, or, for a local session, from the branch the caller is on. To replay a release that dest reverted, run `rebasebot sync --force-rebase --onto <release-commit> --to rebase/main`. Moving to an older upstream requires both `--force-rebase` and `--onto`. The [publication rules](design.md#when-to-publish) still protect the PR branch.
 
 ### Preflight for pinned releases
 
@@ -243,6 +243,7 @@ Inspect the evidence with rebasebot show cdc0df2
 | Deleted the worktree | Refused. `rebasebot next` recreates it. |
 | Edited files in the state directory | Refused. Records are checksummed. |
 | Upstream moved during the session | No effect. The sync is pinned to its `onto` commit, and the resolution reaches the next sync through phase 1. |
+| The destination moved during the session | The session stays pinned to its destination. `resume` and `status` warn and offer `rebasebot resume <PR> --dest <new>`, which carries every non-overlapping decision forward. |
 
 If a reviewer pushed a fix-up on top of a replay PR, `resume` preserves it, shows its diff and lists candidate carries. It offers an explicit command such as `rebasebot edit c89a67e --fold-in 16ab03f`. Apply the fix in that carry's worktree, inspect it, then use `continue` to replay and verify the rest. Keep the original PR head intact until publication. Never silently assign or discard an unmapped commit. Block publication until each has a verified mapping.
 
