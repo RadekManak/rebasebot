@@ -240,10 +240,10 @@ func twoConflicts(t *testing.T) (*repo, string, string) {
 	return r, a, b
 }
 
-// A resolution applies only on the parent it was made on. Resolving an
-// earlier carry afterwards changes that parent, so the later resolution
-// goes stale and its carry is pending again.
-func TestResolutionGoesStaleWhenItsParentChanges(t *testing.T) {
+// Resolving an earlier carry changes a later resolution's parent only
+// on the earlier carry's file. Git merges that change into the saved
+// resolution, which stays active and is verified on its new parent.
+func TestResolutionCarriesForwardOverDisjointEdits(t *testing.T) {
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := r.json("next", b[:8])
@@ -252,20 +252,89 @@ func TestResolutionGoesStaleWhenItsParentChanges(t *testing.T) {
 	if rep.Results[1].Outcome != report.Proposed || rep.Results[0].Outcome != report.Pending {
 		t.Fatalf("after resolving b: %s %s", rep.Results[0].Outcome, rep.Results[1].Outcome)
 	}
+	resolved := decisionFor(rep, report.DecisionResolve, b)
 	opened, _ = r.json("next")
 	if opened.Repair.Carry != a {
 		t.Fatalf("next opened %s, want %s", opened.Repair.Carry, a)
 	}
 	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
 	rep, code := r.json("continue")
-	if code != 2 || rep.Results[1].Outcome != report.Pending {
-		t.Fatalf("exit %d, b is %s, want pending again", code, rep.Results[1].Outcome)
+	if code != 0 || rep.Outcome != report.Ready || rep.Results[1].Outcome != report.Proposed {
+		t.Fatalf("exit %d outcome %s (%s), b is %s, want its resolution carried forward", code, rep.Outcome, rep.Reason, rep.Results[1].Outcome)
 	}
-	if d := decisionFor(rep, report.DecisionResolve, b); d == nil || d.Status != report.DecisionStale {
-		t.Fatalf("b's resolution %+v, want stale", d)
+	d := decisionFor(rep, report.DecisionResolve, b)
+	if d == nil || d.ID != resolved.ID || d.Status != report.DecisionActive || !strings.Contains(d.Note, "carried forward from parent "+resolved.ParentTree[:7]) {
+		t.Fatalf("b's resolution %+v, want active and carried forward", d)
 	}
-	if got := r.git("cat-file", "-t", decisionFor(rep, report.DecisionResolve, b).Saved); got != "commit" {
+	if !strings.Contains(rep.Results[1].Evidence, "carried forward") || strings.Contains(strings.Join(rep.Summary, " "), "Reopened") {
+		t.Fatalf("b evidence %q summary %q", rep.Results[1].Evidence, rep.Summary)
+	}
+	if got := r.git("show", rep.Head+":a"); got != "up a\nfork a" {
+		t.Fatalf("final a %q", got)
+	}
+	if got := r.git("show", rep.Head+":b"); got != "up b\nfork b" {
+		t.Fatalf("final b %q", got)
+	}
+	if v, code := r.json("verify"); code != 0 || v.FinalTree != rep.FinalTree {
+		t.Fatalf("verify exit %d tree %s, want %s", code, v.FinalTree, rep.FinalTree)
+	}
+}
+
+// overlapping has two carries on the same line of one file, both in
+// conflict with upstream, so a later resolution cannot survive a change
+// to the earlier carry's resolution of that line.
+func overlapping(t *testing.T) (*repo, string, string) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"f": lines("k1", "v=1", "k3")})
+	r.git("branch", "upstream")
+	a := r.commit("carry: a", map[string]string{"f": lines("k1", "v=a", "k3")})
+	b := r.commit("carry: b", map[string]string{"f": lines("k1", "v=b", "k3")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: v", map[string]string{"f": lines("k1", "v=up", "k3")})
+	r.git("checkout", "-q", "main")
+	return r, a, b
+}
+
+// When an edit to an earlier carry overlaps a later resolution, Git
+// cannot carry the resolution forward. It goes stale and keeps its tree,
+// its carry is pending again, and continue names the carry and the
+// overlapping path.
+func TestResolutionGoesStaleWhenEarlierEditsOverlap(t *testing.T) {
+	r, a, b := overlapping(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	if opened.Repair.Carry != a {
+		t.Fatalf("next opened %s, want %s", opened.Repair.Carry, a)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("k1", "v=up", "v=a", "k3"))
+	rep, _ := r.json("continue")
+	if rep.Results[0].Outcome != report.Proposed || rep.Results[1].Outcome != report.Pending {
+		t.Fatalf("after resolving a: %s %s", rep.Results[0].Outcome, rep.Results[1].Outcome)
+	}
+	opened, _ = r.json("next")
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("k1", "v=up", "v=b", "k3"))
+	if rep, code := r.json("continue"); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("after resolving b: exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	}
+	opened, _ = r.json("next", a[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("k1", "v=a", "v=up", "k3"))
+	rep, code := r.json("continue")
+	if code != 2 || rep.Results[0].Outcome != report.Proposed || rep.Results[1].Outcome != report.Pending {
+		t.Fatalf("exit %d, a is %s, b is %s, want b pending again", code, rep.Results[0].Outcome, rep.Results[1].Outcome)
+	}
+	d := decisionFor(rep, report.DecisionResolve, b)
+	if d == nil || d.Status != report.DecisionStale || !strings.Contains(d.Note, "overlap decision "+d.ID+" on f") || !strings.Contains(d.Note, d.Saved) {
+		t.Fatalf("b's resolution %+v, want stale with the overlap", d)
+	}
+	if got := r.git("cat-file", "-t", d.Saved); got != "commit" {
 		t.Fatalf("stale resolution is not kept: %s", got)
+	}
+	if r.git("rev-parse", d.Saved+"^{tree}") != d.Tree || r.git("rev-parse", d.Saved+"^1^{tree}") != d.ParentTree {
+		t.Fatalf("saved ref %s does not hold the resolution and its parent", d.Saved)
+	}
+	want := "Reopened " + b[:12] + " · carry: b: changes before this carry overlap decision " + d.ID + " on f"
+	if !slices.ContainsFunc(rep.Summary, func(s string) bool { return strings.HasPrefix(s, want) }) {
+		t.Fatalf("summary %q lacks %q", rep.Summary, want)
 	}
 }
 

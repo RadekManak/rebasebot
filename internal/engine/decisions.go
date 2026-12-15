@@ -18,12 +18,37 @@ import (
 // maxDiff bounds the diff a decision keeps. The trees stay exact.
 const maxDiff = 64 << 10
 
+// fixTrace records what fixer did with each carry's resolutions during
+// one replay.
+type fixTrace struct {
+	// applied maps a carry to the resolution its replay used.
+	applied map[string]string
+	// carried maps a carry whose resolution was carried forward to the
+	// parent tree that resolution was made on.
+	carried map[string]string
+	// reopen maps a carry to the resolution that could not be carried
+	// forward onto its new parent, and why.
+	reopen map[string]reopening
+	// err is the first Git failure, which the replay must not ignore.
+	err error
+}
+
+// reopening is the resolution a replay could not carry forward and the
+// note that says why.
+type reopening struct {
+	decision, note string
+}
+
 // fixer turns r's decisions into replay fixes for carries, in replay
-// order. A drop applies wherever its carry replays. A resolution applies
-// only on the parent tree it was made on, the newest first. applied
-// records which resolution each carry used.
-func fixer(r *report.Report, carries []report.Carry) (replay.Fixer, map[string]string) {
-	applied := map[string]string{}
+// order. A drop applies wherever its carry replays. A resolution made on
+// the carry's current parent applies as saved, the newest first. Failing
+// that, the newest resolution is carried forward: Git merges what changed
+// in the parent since the resolution was made into the resolution's tree.
+// A clean merge applies, and the carry is verified on its new parent like
+// any other proposal. A conflicting merge reopens the carry, so Git
+// replays it fresh.
+func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, *fixTrace) {
+	t := &fixTrace{applied: map[string]string{}, carried: map[string]string{}, reopen: map[string]reopening{}}
 	return func(i int, parent string) replay.Fix {
 		c := carries[i]
 		if d := activeDrop(r, c.SHA); d != nil {
@@ -32,21 +57,94 @@ func fixer(r *report.Report, carries []report.Carry) (replay.Fixer, map[string]s
 		if c.Tag == policy.TagDrop {
 			return replay.Fix{Drop: true, Evidence: fmt.Sprintf("tagged drop by %s in %s; omitted from this sync after the plan reproduced the destination with it", c.Classified, policy.File)}
 		}
+		var newest *report.Decision
 		for k := len(r.Decisions) - 1; k >= 0; k-- {
-			d := r.Decisions[k]
-			if d.Kind == report.DecisionResolve && d.Status != report.DecisionUndone && d.Carry == c.SHA && d.ParentTree == parent {
-				applied[c.SHA] = d.ID
+			d := &r.Decisions[k]
+			if d.Kind != report.DecisionResolve || d.Status == report.DecisionUndone || d.Carry != c.SHA {
+				continue
+			}
+			if d.ParentTree == parent {
+				t.applied[c.SHA] = d.ID
 				return replay.Fix{Tree: d.Tree, Evidence: fmt.Sprintf("resolved by %s in a repair worktree (decision %s)", d.Actor.Name, d.ID), Rules: slices.Clone(d.Rules)}
 			}
+			if newest == nil && d.ParentTree != "" && d.Tree != "" {
+				newest = d
+			}
 		}
-		return replay.Fix{}
-	}, applied
+		if newest == nil || t.err != nil {
+			return replay.Fix{}
+		}
+		d := newest
+		for _, tree := range []string{d.ParentTree, d.Tree} {
+			if _, err := g.Run(nil, []string{"cat-file", "-e", tree + "^{tree}"}); err != nil {
+				t.reopen[c.SHA] = reopening{decision: d.ID, note: "the commits before this carry changed, and this repository lacks the trees of decision " + d.ID + " to carry it forward"}
+				return replay.Fix{}
+			}
+		}
+		tree, clean, paths, err := mergeTrees(g, d.ParentTree, parent, d.Tree)
+		if err != nil {
+			t.err = fmt.Errorf("carrying decision %s forward onto the new parent of %s: %w", d.ID, short(c.SHA), err)
+			return replay.Fix{}
+		}
+		if !clean {
+			t.reopen[c.SHA] = reopening{decision: d.ID,
+				note: fmt.Sprintf("changes before this carry overlap decision %s on %s; its tree is kept in %s", d.ID, strings.Join(limit(paths, 5), ", "), d.Saved)}
+			return replay.Fix{}
+		}
+		var kept []report.PathRule
+		for _, pr := range d.Rules {
+			if !pr.Applied {
+				continue
+			}
+			a, err := policy.Entry(g, d.Tree, pr.Path)
+			if err != nil {
+				t.err = err
+				return replay.Fix{}
+			}
+			b, err := policy.Entry(g, tree, pr.Path)
+			if err != nil {
+				t.err = err
+				return replay.Fix{}
+			}
+			if a == b {
+				kept = append(kept, pr)
+			}
+		}
+		t.applied[c.SHA], t.carried[c.SHA] = d.ID, d.ParentTree
+		return replay.Fix{Tree: tree, Rules: kept,
+			Evidence: fmt.Sprintf("resolved by %s in a repair worktree (decision %s, carried forward from parent %s)", d.Actor.Name, d.ID, short(d.ParentTree))}
+	}, t
+}
+
+// mergeTrees applies base→theirs onto ours with plain Git and the replay's
+// pinned merge options. It returns the tree, whether Git merged cleanly,
+// and the conflicted paths.
+func mergeTrees(g git.Repo, base, ours, theirs string) (string, bool, []string, error) {
+	var args []string
+	for _, o := range replay.MergeOptions {
+		args = append(args, "-c", o)
+	}
+	args = append(args, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+base, ours, theirs)
+	out, err := g.Run(nil, args, 1)
+	if err != nil && git.ExitCode(err) != 1 {
+		return "", false, nil, err
+	}
+	fields := strings.Split(string(out), "\x00")
+	var paths []string
+	for _, f := range fields[1:] {
+		if f == "" {
+			break
+		}
+		paths = appendNew(paths, f)
+	}
+	return fields[0], err == nil, paths, nil
 }
 
 // markResolutions sets each resolution's status after a replay: active
-// when used, superseded by a newer one on the same parent, and stale when
-// the carry's parent changed or the carry is dropped.
-func markResolutions(r *report.Report, results []report.Result, applied map[string]string) {
+// when used, on its own parent or carried forward, superseded by another
+// resolution the replay used, and stale when the carry is dropped or its
+// parent changed in a way the resolution could not be carried over.
+func markResolutions(r *report.Report, results []report.Result, t *fixTrace) {
 	parent := map[string]report.Result{}
 	for _, res := range results {
 		parent[res.Carry.SHA] = res
@@ -58,22 +156,30 @@ func markResolutions(r *report.Report, results []report.Result, applied map[stri
 		}
 		res, ok := parent[d.Carry]
 		switch {
-		case applied[d.Carry] == d.ID:
+		case t.applied[d.Carry] == d.ID:
 			d.Status, d.Note = report.DecisionActive, ""
+			if t.carried[d.Carry] != "" && ok {
+				d.Note = fmt.Sprintf("carried forward from parent %s onto %s", short(d.ParentTree), short(res.ParentTree))
+			}
 		case ok && res.Outcome == report.Dropped:
 			d.Status, d.Note = report.DecisionStale, "the carry is dropped"
-		case ok && res.ParentTree == d.ParentTree:
-			d.Status, d.Note = report.DecisionSuperseded, "a newer resolution on the same parent replaced it"
+		case t.applied[d.Carry] != "":
+			d.Status, d.Note = report.DecisionSuperseded, "decision "+t.applied[d.Carry]+" applies instead"
+		case t.reopen[d.Carry].decision == d.ID:
+			d.Status, d.Note = report.DecisionStale, t.reopen[d.Carry].note
 		default:
 			d.Status, d.Note = report.DecisionStale, "the commits before this carry changed, so it no longer applies; its tree is kept in "+d.Saved
 		}
 	}
 }
 
-// flagID names a finding by everything it depends on.
-func flagID(carry, parent, tree string, c report.Check) string {
+// flagID names a finding by its scope and everything about it. A finding
+// on a path is scoped by that path's tree entries, so it keeps its ID
+// while the trees change elsewhere. One with no path is scoped by whole
+// trees.
+func flagID(c report.Check, scope ...string) string {
 	h := sha256.New()
-	for _, s := range []string{carry, parent, tree, c.Name, c.Kind, c.Path, strconv.Itoa(c.Line), c.Evidence, strings.Join(c.Lines, "\n")} {
+	for _, s := range append(scope, c.Name, c.Kind, c.Path, strconv.Itoa(c.Line), c.Evidence, strings.Join(c.Lines, "\n")) {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
@@ -83,26 +189,83 @@ func flagID(carry, parent, tree string, c report.Check) string {
 // applyAcceptances names every flag and failure, then marks each flag an
 // active acceptance names. An acceptance whose flag is gone is stale.
 // Failures are never accepted.
-func applyAcceptances(r *report.Report) {
+//
+// A carry's finding on a path depends on the carry and on that path in
+// its replayed parent and result. A final finding on a path depends on
+// that path in upstream, the destination and the final tree. Neither
+// changes ID, so an acceptance of it holds, while other paths change.
+// Findings with no path depend on the whole trees.
+func applyAcceptances(g git.Repo, r *report.Report) error {
+	var ontoTree, destTree string
+	var err error
+	if r.Inputs.Onto != "" {
+		if ontoTree, err = g.Tree(r.Inputs.Onto); err != nil {
+			return err
+		}
+	}
+	if r.Inputs.DestTip != "" {
+		if destTree, err = g.Tree(r.Inputs.DestTip); err != nil {
+			return err
+		}
+	}
+	named := func(c report.Check) bool { return c.Result == report.Flag || c.Result == report.Fail }
+	want := map[string][]string{}
+	for _, res := range r.Results {
+		for _, c := range res.Checks {
+			if named(c) && c.Path != "" {
+				want[res.ParentTree] = append(want[res.ParentTree], c.Path)
+				want[res.FinalTree] = append(want[res.FinalTree], c.Path)
+			}
+		}
+	}
+	for _, c := range r.FinalChecks {
+		if named(c) && c.Path != "" {
+			for _, t := range []string{ontoTree, destTree, r.FinalTree} {
+				want[t] = append(want[t], c.Path)
+			}
+		}
+	}
+	entries, err := pathEntries(g, want)
+	if err != nil {
+		return err
+	}
+	// slot is path's entry in tree, or the whole sync merge when the
+	// inputs name no tree.
+	slot := func(tree, path string) string {
+		if tree == "" {
+			return r.SyncMerge
+		}
+		return entries[tree][path]
+	}
 	byID := map[string]*report.Check{}
 	for i := range r.Results {
 		res := &r.Results[i]
 		for j := range res.Checks {
 			c := &res.Checks[j]
 			c.Accepted = nil
-			if c.Result == report.Flag || c.Result == report.Fail {
-				c.ID = flagID(res.Carry.SHA, res.ParentTree, res.FinalTree, *c)
-				byID[c.ID] = c
+			if !named(*c) {
+				continue
 			}
+			if c.Path != "" {
+				c.ID = flagID(*c, res.Carry.SHA, entries[res.ParentTree][c.Path], entries[res.FinalTree][c.Path])
+			} else {
+				c.ID = flagID(*c, res.Carry.SHA, res.ParentTree, res.FinalTree)
+			}
+			byID[c.ID] = c
 		}
 	}
 	for j := range r.FinalChecks {
 		c := &r.FinalChecks[j]
 		c.Accepted = nil
-		if c.Result == report.Flag || c.Result == report.Fail {
-			c.ID = flagID("final", r.SyncMerge, r.FinalTree, *c)
-			byID[c.ID] = c
+		if !named(*c) {
+			continue
 		}
+		if c.Path != "" {
+			c.ID = flagID(*c, "final", slot(ontoTree, c.Path), slot(destTree, c.Path), entries[r.FinalTree][c.Path])
+		} else {
+			c.ID = flagID(*c, "final", r.SyncMerge, r.FinalTree)
+		}
+		byID[c.ID] = c
 	}
 	for k := range r.Decisions {
 		d := &r.Decisions[k]
@@ -111,12 +274,49 @@ func applyAcceptances(r *report.Report) {
 		}
 		c := byID[d.Flag.ID]
 		if c == nil || c.Result != report.Flag {
-			d.Status, d.Note = report.DecisionStale, "the flag's evidence, parent or result changed, so this acceptance no longer applies"
+			what := "evidence, parent or result"
+			if d.Flag.Path != "" {
+				what = "evidence or " + d.Flag.Path
+			}
+			d.Status, d.Note = report.DecisionStale, "the flag's "+what+" changed, so this acceptance no longer applies"
 			continue
 		}
 		c.Accepted = &report.Acceptance{Decision: d.ID, Reason: d.Reason, Actor: d.Actor}
 		d.Status, d.Note = report.DecisionActive, ""
 	}
+	return nil
+}
+
+// pathEntries returns, for each tree in want, the "<mode> <type> <oid>"
+// entry of each wanted path it has, with one git ls-tree per tree. A path
+// the tree lacks is absent from its map.
+func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]string, error) {
+	got := map[string]map[string]string{}
+	for tree, paths := range want {
+		m := map[string]string{}
+		got[tree] = m
+		if tree == "" {
+			continue
+		}
+		slices.Sort(paths)
+		paths = slices.Compact(paths)
+		for len(paths) > 0 {
+			n := min(len(paths), 500)
+			batch := paths[:n]
+			paths = paths[n:]
+			out, err := g.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", tree, "--"}, batch...))
+			if err != nil {
+				return nil, err
+			}
+			for _, rec := range strings.Split(string(out), "\x00") {
+				meta, name, ok := strings.Cut(rec, "\t")
+				if _, found := slices.BinarySearch(batch, name); ok && found {
+					m[name] = meta
+				}
+			}
+		}
+	}
+	return got, nil
 }
 
 // intendedDest is the destination the final checks compare with. With no

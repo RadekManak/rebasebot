@@ -1,0 +1,257 @@
+package main
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// sameFile has two carries that conflict with upstream in one file: the
+// first at its top, the second at its bottom, with unchanged lines
+// between.
+func sameFile(t *testing.T) (*repo, string, string) {
+	r := newRepo(t)
+	r.commit("base", map[string]string{"f": lines("t=1", "m1", "m2", "m3", "m4", "b=1")})
+	r.git("branch", "upstream")
+	a := r.commit("carry: top", map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=1")})
+	b := r.commit("carry: bottom", map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=b")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: top and bottom", map[string]string{"f": lines("t=up", "m1", "m2", "m3", "m4", "b=up")})
+	r.git("checkout", "-q", "main")
+	return r, a, b
+}
+
+// An edit to the top of a file carries a resolution of its bottom
+// forward: Git merges the two cleanly, and the merged tree passes
+// verification on the new parent.
+func TestResolutionCarriesForwardWithinOneFile(t *testing.T) {
+	r, a, b := sameFile(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up"))
+	r.json("continue")
+	opened, _ = r.json("next")
+	if opened.Repair == nil || opened.Repair.Carry != b {
+		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up", "b=b"))
+	if rep, code := r.json("continue"); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("after resolving b: exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	}
+
+	opened, _ = r.json("next", a[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "t=more", "m1", "m2", "m3", "m4", "b=up"))
+	rep, code := r.json("continue")
+	if code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	}
+	if res := resultFor(t, rep, b); res.Outcome != report.Proposed || !strings.Contains(res.Evidence, "carried forward") {
+		t.Fatalf("b is %s: %s", res.Outcome, res.Evidence)
+	}
+	if d := decisionFor(rep, report.DecisionResolve, b); d == nil || d.Status != report.DecisionActive {
+		t.Fatalf("b's resolution %+v, want active", d)
+	}
+	if got, want := r.git("show", rep.Head+":f"), strings.TrimSpace(lines("t=up", "t=a", "t=more", "m1", "m2", "m3", "m4", "b=up", "b=b")); got != want {
+		t.Fatalf("final f:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// ruledFork has an owned OWNERS file that the later carry settles by
+// rule, while its main.go needs a resolver, and an earlier carry that
+// conflicts on its own file and also appends to OWNERS.
+func ruledFork(t *testing.T) (*repo, string, string) {
+	r := newRepo(t)
+	owners := []string{"l2", "l3", "l4", "l5"}
+	r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}"),
+		"OWNERS": lines(append([]string{"a"}, owners...)...), "main.go": lines("x"), "a.txt": lines("a")})
+	r.git("branch", "upstream")
+	a := r.commit("carry: a", map[string]string{"a.txt": lines("fork a"), "OWNERS": lines(append(append([]string{"a"}, owners...), "A")...)})
+	b := r.commit("carry: b", map[string]string{"OWNERS": lines(append(append([]string{"fork"}, owners...), "A")...), "main.go": lines("fork")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("up", map[string]string{"OWNERS": lines(append([]string{"up"}, owners...)...), "main.go": lines("up"), "a.txt": lines("up a")})
+	r.git("checkout", "-q", "main")
+	return r, a, b
+}
+
+func ruleOn(res report.Result, path string) bool {
+	return slices.ContainsFunc(res.Rules, func(pr report.PathRule) bool { return pr.Applied && pr.Path == path })
+}
+
+// A carried-forward resolution keeps the credit of a rule whose settled
+// path the earlier change left alone, and loses it once the earlier
+// change reaches that path, since the rule no longer made that version.
+func TestCarriedResolutionKeepsOnlyUntouchedRuleCredit(t *testing.T) {
+	r, a, b := ruledFork(t)
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	if res := resultFor(t, rep, b); res.Outcome != report.Pending || !ruleOn(res, "OWNERS") {
+		t.Fatalf("b is %s with rules %+v, want pending with OWNERS settled", res.Outcome, res.Rules)
+	}
+	opened, _ := r.json("next", b[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "main.go"), lines("up", "fork"))
+	rep, _ = r.json("continue")
+	if d := decisionFor(rep, report.DecisionResolve, b); d == nil || len(d.Rules) != 1 || d.Rules[0].Path != "OWNERS" {
+		t.Fatalf("b's resolution %+v, want OWNERS rule credit", d)
+	}
+	r.cli("next", a[:8])
+	rep, _ = r.json("status")
+	r.write(filepath.Join(rep.Repair.Worktree, "a.txt"), lines("up a", "fork a"))
+	rep, code := r.json("continue")
+	res := resultFor(t, rep, b)
+	if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Proposed || !ruleOn(res, "OWNERS") {
+		t.Fatalf("exit %d outcome %s (%s), b %s rules %+v %+v", code, rep.Outcome, rep.Reason, res.Outcome, res.Rules, failing(rep))
+	}
+	if d := decisionFor(rep, report.DecisionResolve, b); d.Status != report.DecisionActive || !strings.Contains(d.Note, "carried forward") {
+		t.Fatalf("b's resolution %+v", d)
+	}
+
+	opened, _ = r.json("next", a[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "OWNERS"), lines("up", "l2", "l3", "l4", "l5", "A", "A2"))
+	rep, _ = r.json("continue")
+	res = resultFor(t, rep, b)
+	if res.Outcome != report.Proposed || ruleOn(res, "OWNERS") {
+		t.Fatalf("b %s rules %+v, want carried forward without OWNERS credit", res.Outcome, res.Rules)
+	}
+	if got := r.git("show", res.ReplayedSHA+":OWNERS"); got != strings.TrimSpace(lines("fork", "l2", "l3", "l4", "l5", "A", "A2")) {
+		t.Fatalf("b's OWNERS %q", got)
+	}
+	if d := decisionFor(rep, report.DecisionResolve, b); d.Status != report.DecisionActive || len(d.Rules) != 1 {
+		t.Fatalf("b's resolution %+v, want active with its recorded credit kept", d)
+	}
+}
+
+// flagsOn returns the IDs of the open or accepted flags on path, on the
+// carry and on the final tree.
+func flagsOn(rep report.Report, carry, path string) (onCarry, onFinal []string) {
+	for _, res := range rep.Results {
+		for _, c := range res.Checks {
+			if res.Carry.SHA == carry && c.Result == report.Flag && c.Path == path {
+				onCarry = append(onCarry, c.ID)
+			}
+		}
+	}
+	for _, c := range rep.FinalChecks {
+		if c.Result == report.Flag && c.Path == path {
+			onFinal = append(onFinal, c.ID)
+		}
+	}
+	return onCarry, onFinal
+}
+
+// A flag on a path keeps its ID while other paths change, so accepting
+// it survives an edit to an earlier carry on another file. Changing the
+// flagged path itself makes the acceptance stale.
+func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
+	r, a, b := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
+	r.json("continue")
+	opened, _ = r.json("next")
+	if opened.Repair == nil || opened.Repair.Carry != b {
+		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("fork b"))
+	flagged, _ := r.json("continue")
+	onCarry, onFinal := flagsOn(flagged, b, "b")
+	if len(onCarry) == 0 || len(onFinal) == 0 {
+		t.Fatalf("flags on b: carry %v final %v, want the lost upstream line on both", onCarry, onFinal)
+	}
+	args := []string{"accept"}
+	for _, id := range append(slices.Clone(onCarry), onFinal...) {
+		args = append(args, "--flag", id)
+	}
+	accepted, code := r.json(append(args, "--reason", "The fork replaces b")...)
+	if code != 0 || accepted.Outcome != report.Ready {
+		t.Fatalf("accept exit %d outcome %s (%s) %+v", code, accepted.Outcome, accepted.Reason, failing(accepted))
+	}
+
+	opened, _ = r.json("next", a[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a", "more a"))
+	edited, code := r.json("continue")
+	if code != 0 || edited.Outcome != report.Ready {
+		t.Fatalf("editing a: exit %d outcome %s (%s) %+v", code, edited.Outcome, edited.Reason, failing(edited))
+	}
+	if c, f := flagsOn(edited, b, "b"); !slices.Equal(c, onCarry) || !slices.Equal(f, onFinal) {
+		t.Fatalf("flags on b changed ID: carry %v→%v final %v→%v", onCarry, c, onFinal, f)
+	}
+	for _, d := range edited.Decisions {
+		if d.Kind == report.DecisionAccept && d.Status != report.DecisionActive {
+			t.Fatalf("acceptance %s is %s: %s", d.ID, d.Status, d.Note)
+		}
+	}
+
+	opened, _ = r.json("next", b[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("fork b", "fork b2"))
+	changed, _ := r.json("continue")
+	n := 0
+	for _, d := range changed.Decisions {
+		if d.Kind != report.DecisionAccept {
+			continue
+		}
+		n++
+		if d.Status != report.DecisionStale || !strings.Contains(d.Note, "or b changed") {
+			t.Fatalf("acceptance %s is %s (%s), want stale after b changed", d.ID, d.Status, d.Note)
+		}
+	}
+	if n != len(onCarry)+len(onFinal) {
+		t.Fatalf("%d acceptances, want %d", n, len(onCarry)+len(onFinal))
+	}
+	if c, f := flagsOn(changed, b, "b"); len(c) == 0 || len(f) == 0 || slices.Contains(c, onCarry[0]) || slices.Contains(f, onFinal[0]) {
+		t.Fatalf("flags on the changed b kept their IDs: carry %v final %v", c, f)
+	}
+}
+
+// A flag with no path is scoped by the whole trees, so its acceptance
+// goes stale when an earlier carry changes any file.
+func TestAcceptanceOfAPathlessFlagFollowsTheTrees(t *testing.T) {
+	r, a, b := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
+	r.json("continue")
+	opened, _ = r.json("next")
+	if opened.Repair == nil || opened.Repair.Carry != b {
+		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
+	}
+	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("up b"))
+	empty, _ := r.json("continue", "--allow-unchanged")
+	var ids []string
+	pathless := ""
+	for _, c := range append(slices.Clone(resultFor(t, empty, b).Checks), empty.FinalChecks...) {
+		if c.Open() {
+			ids = append(ids, c.ID)
+			if c.Path == "" && c.Kind == "empty-after-conflict" {
+				pathless = c.ID
+			}
+		}
+	}
+	if pathless == "" {
+		t.Fatalf("no pathless flag on b: %+v", failing(empty))
+	}
+	args := []string{"accept"}
+	for _, id := range ids {
+		args = append(args, "--flag", id)
+	}
+	if rep, code := r.json(append(args, "--reason", "Upstream's b is enough")...); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("accept exit %d outcome %s (%s)", code, rep.Outcome, rep.Reason)
+	}
+
+	opened, _ = r.json("next", a[:8])
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a", "more a"))
+	edited, _ := r.json("continue")
+	stale := false
+	for _, d := range edited.Decisions {
+		if d.Kind == report.DecisionAccept && d.Flag.ID == pathless {
+			stale = d.Status == report.DecisionStale
+		}
+	}
+	if !stale {
+		t.Fatalf("the acceptance of pathless flag %s survived a change to a: %+v", pathless, edited.Decisions)
+	}
+	if edited.Outcome == report.Ready {
+		t.Fatal("the pathless flag cleared itself instead of asking for review again")
+	}
+}

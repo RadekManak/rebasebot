@@ -588,7 +588,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	carries := orderedCarries(r)
-	fix, applied := fixer(r, carries)
+	fix, trace := fixer(g, r, carries)
 	drv, err := drivers(g, r)
 	if err != nil {
 		return err
@@ -597,6 +597,9 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy, drv)
 	if err != nil {
 		return err
+	}
+	if trace.err != nil {
+		return trace.err
 	}
 	drv.Close()
 	for i := range results {
@@ -617,7 +620,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			}
 		}
 	}
-	markResolutions(r, results, applied)
+	markResolutions(r, results, trace)
 	shapes := shapesFor(r, carries)
 	for i, sh := range shapes {
 		if sh.Op == report.ArrangePick {
@@ -872,8 +875,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
-	applyAcceptances(r)
-	return nil
+	return applyAcceptances(g, r)
 }
 
 // checkSquashed names the check that a commit folding several carries
@@ -1065,7 +1067,10 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 			return nil, err
 		}
 		r.FinalChecks = append(r.FinalChecks, c)
-		applyAcceptances(r)
+		if err := applyAcceptances(g, r); err != nil {
+			dropStaging(g, r)
+			return nil, err
+		}
 	}
 	r.Decide()
 	r.NextActions = syncActions(r)

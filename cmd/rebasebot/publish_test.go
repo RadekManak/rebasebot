@@ -423,8 +423,9 @@ func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
 }
 
 // resume --onto moves a published PR onto newer upstream in a fresh
-// clone. A resolution made on the old parent goes stale and its carry
-// needs work again.
+// clone. Upstream's new commit is disjoint from the resolution, so the
+// resolution carries forward from the published inputs alone, and a
+// second fresh clone resumes the same result.
 func TestResumeOntoNewerUpstream(t *testing.T) {
 	f := newPublishFork(t)
 	f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
@@ -443,19 +444,18 @@ func TestResumeOntoNewerUpstream(t *testing.T) {
 
 	d := f.clone()
 	moved, code := d.json("resume", f.url, "--onto", "origin/upstream")
-	if code != 0 || moved.Inputs.Onto != newer || moved.Session.ID == opened.Session.ID || moved.Outcome != report.NeedsResolver {
-		t.Fatalf("resume --onto: exit %d (%s) onto %s", code, moved.Reason, moved.Inputs.Onto)
+	if code != 0 || moved.Inputs.Onto != newer || moved.Session.ID == opened.Session.ID || moved.Outcome != report.Ready {
+		t.Fatalf("resume --onto: exit %d outcome %s (%s) onto %s", code, moved.Outcome, moved.Reason, moved.Inputs.Onto)
 	}
-	if dec := decisionFor(moved, report.DecisionResolve, f.first); dec == nil || dec.Status != report.DecisionStale {
-		t.Fatalf("the old resolution is not stale: %+v", dec)
+	dec := decisionFor(moved, report.DecisionResolve, f.first)
+	if dec == nil || dec.Status != report.DecisionActive || !strings.Contains(dec.Note, "carried forward from parent "+dec.ParentTree[:7]) {
+		t.Fatalf("the old resolution is not carried forward: %+v", dec)
 	}
-	if !strings.Contains(strings.Join(moved.Summary, " "), "Moved the session from upstream") || moved.NextActions[0].Command != "rebasebot next" {
-		t.Fatalf("summary %q actions %v", moved.Summary, moved.NextActions)
+	if res := resultFor(t, moved, f.first); res.Outcome != report.Proposed {
+		t.Fatalf("first carry is %s, want proposed", res.Outcome)
 	}
-	again, _ := d.json("next")
-	d.write(filepath.Join(again.Repair.Worktree, settings), settingsCorrect)
-	if done, code := d.json("continue"); code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue on the new upstream: exit %d (%s)", code, done.Reason)
+	if !strings.Contains(strings.Join(moved.Summary, " "), "Moved the session from upstream") {
+		t.Fatalf("summary %q", moved.Summary)
 	}
 	pub, code := d.json("publish")
 	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Number != 1 || record(t, f.pr(1)).Onto != newer {
@@ -463,6 +463,22 @@ func TestResumeOntoNewerUpstream(t *testing.T) {
 	}
 	if !strings.Contains(f.bare("show", "refs/heads/rebase-main:README"), "service") {
 		t.Fatal("the PR does not carry the newer upstream")
+	}
+	if got := f.bare("show", "refs/heads/rebase-main:"+settings); got != strings.TrimSpace(strings.Replace(settingsCorrect, "port=80", "port=8080", 1)) {
+		t.Fatalf("published settings:\n%s", got)
+	}
+
+	e := f.clone()
+	again, code := e.json("resume", f.url)
+	if code != 0 || again.Head != pub.Head || again.Outcome != report.Ready {
+		t.Fatalf("resume in a fresh clone: exit %d head %s want %s outcome %s (%s)", code, again.Head, pub.Head, again.Outcome, again.Reason)
+	}
+	if dec := decisionFor(again, report.DecisionResolve, f.first); dec == nil || dec.Status != report.DecisionActive ||
+		e.git("rev-parse", dec.Saved+"^{tree}") != dec.Tree || e.git("rev-parse", dec.Saved+"^1^{tree}") != dec.ParentTree {
+		t.Fatalf("the fresh clone lacks the carried resolution or its parent: %+v", dec)
+	}
+	if v, code := e.json("verify"); code != 0 || v.FinalTree != pub.FinalTree {
+		t.Fatalf("verify in a fresh clone: exit %d tree %s, want %s", code, v.FinalTree, pub.FinalTree)
 	}
 }
 

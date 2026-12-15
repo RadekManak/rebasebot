@@ -201,7 +201,7 @@ For a one-run exclusion before replay, `sync --exclude-commits d280039db 7366cf5
 
 ### Accepting flags
 
-`accept --check <name> --reason <text>` applies to a single matching flag on the active carry. When several match, list them with their IDs and show how to preview a selection. Use repeated `--flag` arguments to accept related findings with one reason. Each ID identifies the exact evidence and proposal, including for findings on preparation commits.
+`accept --check <name> --reason <text>` applies to a single matching flag on the active carry. When several match, list them with their IDs and show how to preview a selection. Use repeated `--flag` arguments to accept related findings with one reason. Each ID identifies the exact evidence and proposal, including for findings on preparation commits. A finding on a path is scoped by that path's entries: on a carry, in its replayed parent and result; on the final tree, in upstream, the destination and the final tree. Changes to other paths keep the ID, so an acceptance survives an edit to an unrelated earlier carry. A finding with no path is scoped by the whole trees.
 
 ```sh
 rebasebot accept --flag f12 --flag f13 --dry-run
@@ -232,6 +232,7 @@ Inspect the evidence with rebasebot show cdc0df2
 |---|---|
 | Edited the conflicted files | Accepted and verified. |
 | Edited files the carry never touched | List the extra edits and flag changes outside the original intent. If the fix belongs earlier, show the exact `rebasebot edit <carry>` command. |
+| Changed an earlier carry under later resolutions | Carry each later resolution forward with a 3-way merge and verify it on its new parent. A resolution the change overlaps goes stale with its tree kept, and the summary names each reopened carry and the overlapping paths. |
 | Created new files | Accepted if staged with `git add`. Untracked files are listed and left out. |
 | Left conflict markers | Verification fails with exit 3. |
 | Changed nothing | Show the worktree path. To keep the current files deliberately, run `rebasebot continue --allow-unchanged`. This still checks markers, unresolved paths and intent. |

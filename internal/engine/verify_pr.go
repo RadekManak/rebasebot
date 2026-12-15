@@ -224,7 +224,9 @@ func recheck(g git.Repo, r *report.Report, head string, regenerate bool) (err er
 			return err
 		}
 		r.FinalChecks = append(r.FinalChecks, c)
-		applyAcceptances(r)
+		if err := applyAcceptances(g, r); err != nil {
+			return err
+		}
 	}
 	r.Decide()
 	if r.Outcome != report.Ready {

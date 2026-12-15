@@ -378,10 +378,9 @@ func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repai
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: start,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
 	for _, d := range r.Decisions {
-		// The worktree starts from this resolution, so it still holds
-		// what that resolution folded in.
-		if d.Kind == report.DecisionResolve && d.Status == report.DecisionActive && d.Carry == res.Carry.SHA &&
-			d.ParentTree == res.ParentTree && d.Tree == res.FinalTree {
+		// The worktree starts from this resolution, on its own parent
+		// or carried forward, so it still holds what it folded in.
+		if d.Kind == report.DecisionResolve && d.Status == report.DecisionActive && d.Carry == res.Carry.SHA && res.Outcome == report.Proposed {
 			rep.FoldedIn = slices.Clone(d.FoldedIn)
 		}
 	}
@@ -1218,6 +1217,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		return nil, err
 	}
 	res := r.Results[i]
+	reopen := reopened(before, r.Results, r.Decisions)
 	outside, err := s.outside(i, st.tree)
 	if err != nil {
 		return nil, err
@@ -1229,6 +1229,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if len(outside) > 0 {
 		r.Summary = append(r.Summary, fmt.Sprintf("You also changed files the original commit never touched: %s. If that fix belongs to an earlier commit, open it with rebasebot edit <carry>.", strings.Join(limit(outside, 5), ", ")))
 	}
+	r.Summary = append(r.Summary, reopen...)
 	if needsWork(res) {
 		if err := save(s.g, r); err != nil {
 			return nil, err
@@ -1265,6 +1266,25 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	s.progress()
 	s.extra(r)
 	return r, nil
+}
+
+// reopened describes each carry a replay reopened: not pending before,
+// pending after, with why its saved resolution no longer applies.
+func reopened(before, after []report.Result, decisions []report.Decision) []string {
+	var out []string
+	for j, res := range after {
+		if j >= len(before) || before[j].Carry.SHA != res.Carry.SHA || before[j].Outcome == report.Pending || res.Outcome != report.Pending {
+			continue
+		}
+		why := "the commits before it changed"
+		for _, d := range decisions {
+			if d.Kind == report.DecisionResolve && d.Carry == res.Carry.SHA && d.Status == report.DecisionStale && d.Note != "" {
+				why = d.Note
+			}
+		}
+		out = append(out, fmt.Sprintf("Reopened %s · %s: %s.", short(res.Carry.SHA), res.Carry.Subject, why))
+	}
+	return out
 }
 
 // preservedRules returns the applied path rules from res whose path has
@@ -1720,7 +1740,9 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		r.Decisions = append(r.Decisions, d)
 		ids = append(ids, d.ID)
 	}
-	applyAcceptances(r)
+	if err := applyAcceptances(s.g, r); err != nil {
+		return nil, err
+	}
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	pickedCarry := map[int]bool{}
