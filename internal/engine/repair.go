@@ -258,18 +258,24 @@ func (s *session) scopeErr(err error) error {
 
 // checkWorktreeSlot verifies that path can be opened as the repair
 // worktree of carry i before any existing repair worktree is set aside.
-// With reset, a repair worktree of this session left at path, as close
-// keeps one that holds unsaved files, is returned for setAside to back
-// up and remove.
-func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bool, *report.Repair, error) {
+// A finished repair worktree of this session whose files are already
+// saved is reclaimed cleanly even without reset. With reset, any repair
+// worktree of this session left at path (such as one close kept for
+// untracked files) is returned for setAside to back up and remove.
+func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bool, *report.Repair, bool, error) {
 	reg, err := registered(s.g, path)
 	if err != nil {
-		return false, nil, err
+		return false, nil, false, err
 	}
 	if exists(path) {
-		if reg && reset {
-			left, err := s.leftover(i, path)
-			return false, left, err
+		if reg {
+			left, clean, lerr := s.leftover(i, path)
+			if reset {
+				return false, left, clean, lerr
+			}
+			if lerr == nil && clean {
+				return false, left, true, nil
+			}
 		}
 		choices := []report.Action{{Command: "git worktree remove " + quote(path), Description: "remove it if it holds nothing you need, then rerun rebasebot next"}}
 		if reg {
@@ -282,51 +288,168 @@ func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bo
 				{Command: "git worktree remove --force " + quote(path), Description: "or remove it if it holds nothing you need, then rerun rebasebot " + verb},
 			}
 		}
-		return false, nil, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path), Choices: choices}
+		return false, nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path), Choices: choices}
 	}
 	if reg && (reclaim == "" || !samePath(reclaim, path)) {
-		return false, nil, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
+		return false, nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
 			Choices: []report.Action{
 				{Command: "git worktree list", Description: "see the worktrees of this repository"},
 				{Command: "git worktree prune --dry-run", Description: "check whether it is a stale registration Git can forget"},
 			}}
 	}
-	return reg, nil, nil
+	return reg, nil, false, nil
 }
 
 // leftover describes the repair worktree of carry i left at path, so
-// setAside can back it up and remove it. It refuses a worktree that is
-// not this session's, one this command runs in, and one holding a
-// nested repository.
-func (s *session) leftover(i int, path string) (*report.Repair, error) {
+// openWorktree can remove or back it up and reopen carry i. It refuses
+// a worktree that is not this session's, one this command runs in, and
+// one holding a nested repository. clean reports whether everything in
+// the worktree is already saved, with no untracked or staged-only files.
+func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 	res := s.r.Results[i]
-	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: s.r.SyncMerge,
-		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
-	// Every repair worktree of the session starts on its sync merge.
-	if err := s.owned(rep); err != nil {
-		return nil, err
+	head, err := s.ownedLeftover(path)
+	if err != nil {
+		return nil, false, err
 	}
 	if s.inside(path) {
 		main, err := mainWorktree(s.g)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return nil, &AmbiguousError{Msg: fmt.Sprintf("this would remove %s, and this command runs inside it; nothing changed", path),
+		return nil, false, &AmbiguousError{Msg: fmt.Sprintf("this would remove %s, and this command runs inside it; nothing changed", path),
 			Choices: []report.Action{{Command: "cd " + quote(main) + " && rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "run it from the main worktree"}}}
 	}
-	head, err := git.Repo{Dir: path}.Commit("HEAD")
-	if err != nil {
-		return nil, err
-	}
-	rep.Start = head
+	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: head,
+		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
 	st, err := state(rep)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(st.nested) > 0 {
-		return nil, s.nestedError(rep, st)
+		return nil, false, s.nestedError(rep, st)
 	}
-	return rep, nil
+	clean := len(st.untracked) == 0 && (finishedTree(path) == st.tree ||
+		(len(st.staged) == 0 && (st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
+	return rep, clean, nil
+}
+
+// ownedLeftover verifies that path is a detached repair worktree built
+// by this session, even if a later replay rewrote SyncMerge and changed
+// the carry's parent commit. Every replay commit of the session descends
+// strictly from both DestTip and Onto.
+func (s *session) ownedLeftover(path string) (string, error) {
+	reg, err := registered(s.g, path)
+	if err != nil {
+		return "", err
+	}
+	refuse := func(why string) error {
+		return &AmbiguousError{Msg: fmt.Sprintf("%s %s, so rebasebot leaves it alone; nothing changed", path, why),
+			Choices: []report.Action{{Command: "git worktree list", Description: "see the worktrees of this repository"}}}
+	}
+	if !reg {
+		return "", refuse("is not a worktree of this repository")
+	}
+	wg := git.Repo{Dir: path}
+	if branch, err := wg.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil && branch != "" {
+		return "", refuse("is checked out on branch " + branch)
+	}
+	head, err := wg.Commit("HEAD")
+	if err != nil {
+		return "", refuse("has no readable HEAD")
+	}
+	dest, onto := s.r.Inputs.DestTip, s.r.Inputs.Onto
+	if dest == "" || onto == "" || head == dest || head == onto {
+		return "", refuse("is checked out at " + short(head) + ", which is not a replay commit of this session")
+	}
+	okDest, err := s.g.IsAncestor(dest, head)
+	if err != nil || !okDest {
+		return "", refuse("is checked out at " + short(head) + ", which does not descend from destination " + short(dest))
+	}
+	okOnto, err := s.g.IsAncestor(onto, head)
+	if err != nil || !okOnto {
+		return "", refuse("is checked out at " + short(head) + ", which does not descend from upstream " + short(onto))
+	}
+	return head, nil
+}
+
+// savedAnywhere reports whether any non-undone resolution of carry in
+// this session already holds tree (even on an earlier parent).
+func (s *session) savedAnywhere(carry, tree string) bool {
+	if tree == "" {
+		return false
+	}
+	return slices.ContainsFunc(s.r.Decisions, func(d report.Decision) bool {
+		return d.Kind == report.DecisionResolve && d.Status != report.DecisionUndone && d.Carry == carry && d.Tree == tree
+	})
+}
+
+const finishedMarkerFile = "rebasebot-finished"
+
+// markFinished records tree inside wt's private git directory when close
+// had to leave a finished worktree on disk because the caller ran inside
+// it, so a later command run outside wt can remove it safely.
+func markFinished(wt, tree string) {
+	if tree == "" {
+		return
+	}
+	d, err := git.Repo{Dir: wt}.WorktreeGitDir()
+	if err != nil {
+		return
+	}
+	_ = writeAtomic(filepath.Join(d, finishedMarkerFile), []byte(tree+"\n"))
+}
+
+// finishedTree returns the tree markFinished recorded for wt, or "".
+func finishedTree(wt string) string {
+	d, err := git.Repo{Dir: wt}.WorktreeGitDir()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(d, finishedMarkerFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// sweepFinished removes finished repair worktrees of this session that
+// close left behind only because an earlier command ran inside them,
+// once a later command runs outside them and their files are unchanged.
+func (s *session) sweepFinished() {
+	main, err := mainWorktree(s.g)
+	if err != nil {
+		return
+	}
+	root := filepath.Join(main, ".rebasebot", "wt", s.r.Session.ID)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		wt := filepath.Join(root, e.Name())
+		if s.r.Repair != nil && samePath(s.r.Repair.Worktree, wt) {
+			continue
+		}
+		if s.inside(wt) {
+			continue
+		}
+		want := finishedTree(wt)
+		if want == "" {
+			continue
+		}
+		head, err := s.ownedLeftover(wt)
+		if err != nil {
+			continue
+		}
+		st, err := state(&report.Repair{Worktree: wt, Start: head, InitialTree: want})
+		if err != nil || st.tree != want || len(st.untracked) > 0 || len(st.nested) > 0 {
+			continue
+		}
+		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", wt})
+	}
 }
 
 // openWorktree registers a detached worktree at the carry's replayed
@@ -343,15 +466,22 @@ func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repai
 	if err != nil {
 		return nil, err
 	}
-	reg, left, err := s.checkWorktreeSlot(i, path, reclaim, reset)
+	reg, left, clean, err := s.checkWorktreeSlot(i, path, reclaim, reset)
 	if err != nil {
 		return nil, err
 	}
 	if left != nil {
-		if err := s.setAside(left); err != nil {
-			return nil, err
+		if clean {
+			if err := s.remove(left); err != nil {
+				return nil, err
+			}
+			s.r.Summary = append(s.r.Summary, fmt.Sprintf("Removed finished repair worktree %s (already saved), so %s opens fresh.", path, short(res.Carry.SHA)))
+		} else {
+			if err := s.setAside(left); err != nil {
+				return nil, err
+			}
+			s.r.Summary = append(s.r.Summary, fmt.Sprintf("Removed the repair worktree an earlier command left at %s, so %s opens fresh.", path, short(res.Carry.SHA)))
 		}
-		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Removed the repair worktree an earlier command left at %s, so %s opens fresh.", path, short(res.Carry.SHA)))
 	}
 	added, err := s.exclude(main)
 	if err != nil {
@@ -807,7 +937,14 @@ func (s *session) close() error {
 			rep.Worktree, strings.Join(held, "; "), quote(rep.Worktree)))
 		return nil
 	}
-	return s.remove(rep)
+	if s.inside(rep.Worktree) {
+		markFinished(rep.Worktree, st.tree)
+	}
+	if err := s.remove(rep); err != nil {
+		return err
+	}
+	s.sweepFinished()
+	return nil
 }
 
 // Next opens the next carry that needs work, or carry when given, in a
@@ -903,7 +1040,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 			if err != nil {
 				return -1, err
 			}
-			if _, _, err := s.checkWorktreeSlot(i, dst, "", reset); err != nil {
+			if _, _, _, err := s.checkWorktreeSlot(i, dst, "", reset); err != nil {
 				return -1, err
 			}
 		}
@@ -941,6 +1078,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		return -1, err
 	}
 	r.Repair = rep
+	s.sweepFinished()
 	if err := save(s.g, r); err != nil {
 		return -1, err
 	}

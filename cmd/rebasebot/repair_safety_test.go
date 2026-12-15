@@ -445,3 +445,193 @@ func TestResetReclaimsALeftoverWorktree(t *testing.T) {
 		t.Fatalf("edit --reset does not say how to recover the backup: %+v", reopened.NextActions)
 	}
 }
+
+// Replaying after editing an earlier carry rewrites SyncMerge and changes
+// later carries' parent commits. A leftover worktree from before that
+// replay still belongs to this session: if its files are already saved,
+// plain next reclaims it without --reset (even without a finished marker,
+// as on sessions left by older builds); if it holds an untracked file,
+// plain edit refuses and edit --reset backs it up and reopens it. Also,
+// a finished worktree left behind by an inside-worktree continue is swept
+// automatically once a later command runs outside it.
+func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
+	t.Parallel()
+	// Two carries modifying adjacent lines of f so editing a overlaps b
+	// and reopens b after b was resolved.
+	setup := func(t *testing.T) (*repo, string, string) {
+		t.Helper()
+		r := newRepo(t)
+		r.commit("base", map[string]string{"f": lines("a=1", "b=1")})
+		r.git("branch", "upstream")
+		a := r.commit("carry: a", map[string]string{"f": lines("a=fork", "b=1")})
+		b := r.commit("carry: b", map[string]string{"f": lines("a=fork", "b=fork")})
+		r.git("checkout", "-q", "upstream")
+		r.commit("upstream: both", map[string]string{"f": lines("a=up", "b=up")})
+		r.git("checkout", "-q", "main")
+		return r, a, b
+	}
+
+	t.Run("plain next reclaims saved leftover after replay rewrites SyncMerge", func(t *testing.T) {
+		t.Parallel()
+		r, a, b := setup(t)
+		r.json("sync", "--onto", "upstream", "--no-publish")
+		wtA := func() string {
+			op, _ := r.json("next")
+			r.write(filepath.Join(op.Repair.Worktree, "f"), lines("a=up", "a=fork", "b=up"))
+			r.json("continue")
+			return op.Repair.Worktree
+		}()
+		_ = wtA
+		opB, _ := r.json("next")
+		wtB := opB.Repair.Worktree
+		r.write(filepath.Join(wtB, "f"), lines("a=up", "a=fork", "b=up", "b=fork"))
+		// Finish b from inside wtB so close leaves wtB on disk.
+		doneB, code := r.jsonIn(wtB, "continue")
+		if (code != 0 && code != 3) || doneB.Repair != nil || !exists(wtB) {
+			t.Fatalf("continue inside wtB: exit %d repair=%+v exists=%v", code, doneB.Repair, exists(wtB))
+		}
+		// Remove the marker file to simulate a leftover left by an older build (PR 48).
+		wtGitDir := strings.TrimSpace(func() string {
+			res := r.sh("git -C " + wtB + " rev-parse --path-format=absolute --git-dir")
+			return res.stdout
+		}())
+		os.Remove(filepath.Join(wtGitDir, "rebasebot-finished"))
+
+		// Edit earlier carry a so it overlaps b's resolution and reopens b,
+		// then accept an open flag on a so SyncMerge's commit message (and SHA)
+		// changes, matching the PR 48 sequence.
+		edA, _ := r.json("edit", a[:8])
+		r.write(filepath.Join(edA.Repair.Worktree, "f"), lines("a=up", "a=fork2", "b=up-adjacent"))
+		afterA, _ := r.json("continue")
+		for _, c := range resultFor(t, afterA, a).Checks {
+			if c.Open() {
+				afterA, _ = r.json("accept", "--flag", c.ID, "--reason", "Update SyncMerge message")
+				break
+			}
+		}
+		// Trigger a replay (e.g. second edit or drop) if SyncMerge only rewrites on replay:
+		if afterA.SyncMerge == doneB.SyncMerge {
+			edA2, _ := r.json("edit", a[:8])
+			r.write(filepath.Join(edA2.Repair.Worktree, "f"), lines("a=up", "a=fork3", "b=up-adjacent"))
+			afterA, _ = r.json("continue")
+		}
+		if afterA.SyncMerge == doneB.SyncMerge {
+			t.Fatal("expected replay to write a new SyncMerge commit")
+		}
+		// Accept any remaining flags on a so a closes and next advances to b.
+		var acceptArgs []string
+		for _, c := range resultFor(t, afterA, a).Checks {
+			if c.Open() {
+				acceptArgs = append(acceptArgs, "--flag", c.ID)
+			}
+		}
+		if len(acceptArgs) > 0 {
+			afterA, _ = r.json(append(append([]string{"accept"}, acceptArgs...), "--reason", "Close carry a")...)
+		}
+		if afterA.Repair != nil {
+			t.Fatalf("carry a stayed open: %+v", afterA.Repair)
+		}
+		if resB := resultFor(t, afterA, b); resB.Outcome != report.Pending {
+			t.Fatalf("b is %s, want Pending after overlapping edit to a", resB.Outcome)
+		}
+		if !exists(wtB) {
+			t.Fatal("wtB should still exist before next reclaims it")
+		}
+
+		// Plain next (without --reset) must reclaim wtB cleanly because its tree is already saved.
+		reopened, code := r.json("next")
+		if code != 0 || reopened.Repair == nil || reopened.Repair.Carry != b || reopened.Repair.Worktree != wtB {
+			t.Fatalf("next over saved leftover after replay: exit %d reason=%q repair=%+v", code, reopened.Reason, reopened.Repair)
+		}
+		if refs := r.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"); refs != "" {
+			t.Fatalf("reclaiming an already-saved leftover should not create a backup ref: %s", refs)
+		}
+	})
+
+	t.Run("edit --reset reclaims dirty leftover after replay rewrites SyncMerge", func(t *testing.T) {
+		t.Parallel()
+		r, a, b := setup(t)
+		r.json("sync", "--onto", "upstream", "--no-publish")
+		opA, _ := r.json("next")
+		r.write(filepath.Join(opA.Repair.Worktree, "f"), lines("a=up", "a=fork", "b=up"))
+		r.json("continue")
+
+		opB, _ := r.json("next")
+		wtB := opB.Repair.Worktree
+		r.write(filepath.Join(wtB, "f"), lines("a=up", "a=fork", "b=up", "b=fork"))
+		r.write(filepath.Join(wtB, "notes.tmp"), lines("keep me in backup"))
+		doneB, code := r.json("continue")
+		if (code != 0 && code != 3) || doneB.Repair != nil || !exists(filepath.Join(wtB, "notes.tmp")) {
+			t.Fatalf("continue with untracked file: exit %d repair=%+v", code, doneB.Repair)
+		}
+
+		// Edit a and accept a flag on it, then replay again so SyncMerge gets
+		// a new commit SHA (different from wtB's ancestor), reopening b.
+		edA, _ := r.json("edit", a[:8])
+		r.write(filepath.Join(edA.Repair.Worktree, "f"), lines("a=up", "a=fork2", "b=up-adjacent"))
+		afterA, _ := r.json("continue")
+		for _, c := range resultFor(t, afterA, a).Checks {
+			if c.Open() {
+				afterA, _ = r.json("accept", "--flag", c.ID, "--reason", "Update SyncMerge message")
+				break
+			}
+		}
+		if afterA.SyncMerge == doneB.SyncMerge {
+			edA2, _ := r.json("edit", a[:8])
+			r.write(filepath.Join(edA2.Repair.Worktree, "f"), lines("a=up", "a=fork3", "b=up-adjacent"))
+			afterA, _ = r.json("continue")
+		}
+		if afterA.SyncMerge == doneB.SyncMerge {
+			t.Fatal("expected replay to write a new SyncMerge commit")
+		}
+		// Accept any remaining flags on a so a closes and next advances to b.
+		var acceptArgs []string
+		for _, c := range resultFor(t, afterA, a).Checks {
+			if c.Open() {
+				acceptArgs = append(acceptArgs, "--flag", c.ID)
+			}
+		}
+		if len(acceptArgs) > 0 {
+			afterA, _ = r.json(append(append([]string{"accept"}, acceptArgs...), "--reason", "Close carry a")...)
+		}
+		if afterA.Repair != nil {
+			t.Fatalf("carry a stayed open: %+v", afterA.Repair)
+		}
+
+		// Plain edit must refuse because notes.tmp is untracked.
+		if refused, code := r.json("edit", b[:8]); code != 1 || !hasAction(refused.NextActions, "rebasebot edit "+b[:12]+" --reset") {
+			t.Fatalf("plain edit over dirty leftover: exit %d actions=%+v", code, refused.NextActions)
+		}
+
+		// edit --reset must reclaim wtB even though SyncMerge changed, backing up notes.tmp.
+		reopened, code := r.json("edit", b[:8], "--reset")
+		if code != 0 || reopened.Repair == nil || reopened.Repair.Carry != b || exists(filepath.Join(wtB, "notes.tmp")) {
+			t.Fatalf("edit --reset after replay: exit %d reason=%q repair=%+v", code, reopened.Reason, reopened.Repair)
+		}
+		ref := r.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+		if ref == "" || r.git("show", ref+":notes.tmp") != "keep me in backup" {
+			t.Fatalf("dirty leftover was not backed up: %q", ref)
+		}
+	})
+
+	t.Run("next sweeps finished worktree left by inside-worktree continue", func(t *testing.T) {
+		t.Parallel()
+		r, _, b := setup(t)
+		r.json("sync", "--onto", "upstream", "--no-publish")
+		opA, _ := r.json("next")
+		wtA := opA.Repair.Worktree
+		r.write(filepath.Join(wtA, "f"), lines("a=up", "a=fork", "b=up"))
+		// Finish a from inside wtA so wtA stays on disk with the finished marker.
+		if _, code := r.jsonIn(wtA, "continue"); code > 3 || !exists(wtA) {
+			t.Fatalf("continue inside wtA: exit %d exists=%v", code, exists(wtA))
+		}
+		// Running next from outside wtA opens b and sweeps wtA automatically.
+		opB, code := r.json("next")
+		if code != 0 || opB.Repair == nil || opB.Repair.Carry != b {
+			t.Fatalf("next from repo root: exit %d repair=%+v", code, opB.Repair)
+		}
+		if exists(wtA) {
+			t.Fatalf("finished worktree %s was not swept when next ran outside it", wtA)
+		}
+	})
+}
