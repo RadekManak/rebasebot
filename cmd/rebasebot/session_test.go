@@ -46,8 +46,10 @@ func TestVerifyRefusesAnEditedSession(t *testing.T) {
 	}
 }
 
-// Two different syncs from one HEAD leave report and verify no session
-// to prefer. They refuse and print each exact, runnable choice.
+// Two different syncs from one HEAD leave a fresh worktree no session
+// to prefer. report and verify there refuse and print each exact,
+// runnable choice. The worktree that ran the syncs is bound to the last
+// one, and a command there on the other session names it.
 func TestAmbiguousSessionsAreRefused(t *testing.T) {
 	r, _ := conflictingFork(t, nil)
 	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
@@ -58,30 +60,37 @@ func TestAmbiguousSessionsAreRefused(t *testing.T) {
 	if first.Session.ID == second.Session.ID {
 		t.Fatal("different upstreams share a session")
 	}
-	// A lone session needs no --state-dir; once another exists, every
-	// follow-up names its own session.
+	// The bound session needs no --state-dir; another session's
+	// follow-ups name it.
+	bound, _ := r.json("report")
+	if bound.Session == nil || bound.Session.ID != second.Session.ID {
+		t.Fatalf("report in the bound worktree: session %v (%s), want %s", bound.Session, bound.Reason, second.Session.ID)
+	}
+	other, _ := r.json("report", "--state-dir", first.Session.Dir)
 	for _, c := range []struct {
 		rep  report.Report
+		cmds []string
 		want string
-	}{{first, ""}, {second, " --state-dir " + second.Session.Dir}} {
-		got := map[string]bool{}
-		for _, a := range c.rep.NextActions {
-			got[a.Command] = true
-		}
-		for _, cmd := range []string{"rebasebot report", "rebasebot verify"} {
-			if !got[cmd+c.want] {
-				t.Fatalf("session %s: actions %v lack %q", c.rep.Session.ID, c.rep.NextActions, cmd+c.want)
-			}
+	}{
+		{first, []string{"rebasebot report", "rebasebot verify"}, ""},
+		{second, []string{"rebasebot report", "rebasebot verify"}, ""},
+		{bound, []string{"rebasebot verify"}, ""},
+		{other, []string{"rebasebot verify"}, " --state-dir " + first.Session.Dir},
+	} {
+		if !hasCommands(c.rep.NextActions, c.cmds, c.want) {
+			t.Fatalf("session %s: actions %v lack %q with %q", c.rep.Session.ID, c.rep.NextActions, c.cmds, c.want)
 		}
 	}
+
+	w := r.worktree()
 	for _, cmd := range []string{"report", "verify"} {
-		got, code := r.json(cmd)
+		got, code := w.json(cmd)
 		if code != 1 || got.Outcome != report.Error || len(got.NextActions) != 2 {
 			t.Fatalf("%s: exit %d outcome %s actions %v, want a refusal with two choices", cmd, code, got.Outcome, got.NextActions)
 		}
 		ids := map[string]bool{}
 		for _, a := range got.NextActions {
-			res := r.sh(a.Command + " --json")
+			res := w.sh(a.Command + " --json")
 			var picked report.Report
 			if err := json.Unmarshal([]byte(res.stdout), &picked); err != nil || res.code > 3 || picked.Session == nil {
 				t.Fatalf("%s: choice %q: exit %d %v\n%s", cmd, a.Command, res.code, err, res.stderr)
@@ -91,6 +100,115 @@ func TestAmbiguousSessionsAreRefused(t *testing.T) {
 		if !ids[first.Session.ID] || !ids[second.Session.ID] {
 			t.Fatalf("%s: choices %v reach sessions %v", cmd, got.NextActions, ids)
 		}
+	}
+}
+
+// hasCommands reports whether as holds each of cmds followed by suffix
+// exactly, and no rebasebot command in as names a --state-dir that
+// suffix does not.
+func hasCommands(as []report.Action, cmds []string, suffix string) bool {
+	got := map[string]bool{}
+	for _, a := range as {
+		got[a.Command] = true
+		if suffix == "" && strings.HasPrefix(a.Command, "rebasebot ") && strings.Contains(a.Command, " --state-dir ") {
+			return false
+		}
+	}
+	for _, c := range cmds {
+		if !got[c+suffix] {
+			return false
+		}
+	}
+	return true
+}
+
+// worktree adds a linked worktree of r at its HEAD, detached, and
+// returns it as a repo sharing r's git directory and sessions.
+func (r *repo) worktree() *repo {
+	r.t.Helper()
+	dir := filepath.Join(r.t.TempDir(), "wt")
+	r.git("worktree", "add", "-q", "--detach", dir, "HEAD")
+	return &repo{t: r.t, dir: dir, home: r.home, tick: r.tick}
+}
+
+// Two linked worktrees sharing one git directory each work on the
+// session they synced without --state-dir, and their follow-ups name
+// none. A third, unbound worktree at the same destination has no
+// session to prefer and lists both.
+func TestWorktreesKeepTheirOwnSessions(t *testing.T) {
+	r, _ := conflictingFork(t, nil)
+	a := r.worktree()
+	b := r.worktree()
+	first, _ := a.json("sync", "--onto", "upstream", "--no-publish")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: fix x", map[string]string{"x": lines("fixed upstream")})
+	r.git("checkout", "-q", "main")
+	second, _ := b.json("sync", "--onto", "upstream", "--no-publish")
+	if first.Session.ID == second.Session.ID {
+		t.Fatal("different upstreams share a session")
+	}
+	for _, c := range []struct {
+		w    *repo
+		want string
+	}{{a, first.Session.ID}, {b, second.Session.ID}} {
+		for _, cmd := range []string{"status", "report", "verify"} {
+			got, code := c.w.json(cmd)
+			if code > 3 || got.Session == nil || got.Session.ID != c.want {
+				t.Fatalf("%s in %s: exit %d session %v (%s), want %s", cmd, c.w.dir, code, got.Session, got.Reason, c.want)
+			}
+			if !hasCommands(got.NextActions, nil, "") || len(got.NextActions) == 0 {
+				t.Fatalf("%s in %s: actions %v name a --state-dir", cmd, c.w.dir, got.NextActions)
+			}
+		}
+	}
+
+	// Explicitly choosing the other session keeps its follow-ups on it.
+	got, _ := a.json("report", "--state-dir", second.Session.Dir)
+	if got.Session.ID != second.Session.ID || !hasCommands(got.NextActions, []string{"rebasebot verify"}, " --state-dir "+second.Session.Dir) {
+		t.Fatalf("report --state-dir in a bound worktree: session %s actions %v", got.Session.ID, got.NextActions)
+	}
+
+	fresh := r.worktree()
+	reason, actions := failure(t, fresh.cli("report", "--json"))
+	if !strings.Contains(reason, "2 saved sessions match") || len(actions) != 2 ||
+		!hasAction(actions, "rebasebot report --state-dir "+first.Session.Dir) || !hasAction(actions, "rebasebot report --state-dir "+second.Session.Dir) {
+		t.Fatalf("unbound worktree: %s %v", reason, actions)
+	}
+}
+
+// A worktree bound to a session that is gone, or holding a pointer that
+// names no session, falls back as if it were unbound.
+func TestStaleSessionBindingFallsBack(t *testing.T) {
+	r, _ := conflictingFork(t, nil)
+	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: fix x", map[string]string{"x": lines("fixed upstream")})
+	r.git("checkout", "-q", "main")
+	second, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: fix x again", map[string]string{"x": lines("fixed upstream again")})
+	r.git("checkout", "-q", "main")
+	third, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	pointer := filepath.Join(r.git("rev-parse", "--path-format=absolute", "--git-dir"), "rebasebot-session")
+	if got := strings.TrimSpace(r.read(pointer)); got != third.Session.ID {
+		t.Fatalf("pointer holds %q, want %s", got, third.Session.ID)
+	}
+	if err := os.RemoveAll(third.Session.Dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{third.Session.ID + "\n", "not a session\n", ""} {
+		r.write(pointer, content)
+		reason, actions := failure(t, r.cli("report", "--json"))
+		if !strings.Contains(reason, "2 saved sessions match") || len(actions) != 2 {
+			t.Fatalf("pointer %q: %s %v", content, reason, actions)
+		}
+	}
+	if err := os.RemoveAll(second.Session.Dir); err != nil {
+		t.Fatal(err)
+	}
+	r.write(pointer, third.Session.ID+"\n")
+	if got, code := r.json("report"); code > 3 || got.Session == nil || got.Session.ID != first.Session.ID {
+		t.Fatalf("report with one session left: exit %d session %v (%s)", code, got.Session, got.Reason)
 	}
 }
 

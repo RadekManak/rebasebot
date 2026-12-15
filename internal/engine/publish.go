@@ -839,10 +839,16 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return &AmbiguousError{Msg: fmt.Sprintf("the review refs under %s on %s do not match this session, so the PR would link resolutions that are not there; rebasebot pr pushes nothing", reviewPrefix(pub.Base), pub.Remote),
 			Choices: pushChoices(pub)}
 	}
+	var pruned []string
 	if !o.DryRun {
 		r.Publication, r.Published = pub, true
 		if err := save(g, r); err != nil {
 			return err
+		}
+		if pub.Revision > 0 {
+			// This session now holds the target, so older sessions
+			// for it are superseded.
+			pruned = pruneSuperseded(g, r)
 		}
 	}
 	res.Pushed = append(res.Pushed, rvUpdates...)
@@ -853,6 +859,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 	if o.PushOnly {
 		publishSummary(r, pub, res)
+		r.Summary = append(r.Summary, prunedLine(pruned, pub)...)
 		return nil
 	}
 	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
@@ -902,6 +909,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		}
 	}
 	publishSummary(r, pub, res)
+	r.Summary = append(r.Summary, prunedLine(pruned, pub)...)
 	if mc, ok := f.(forge.MergeCommits); ok && pub.Shape == report.ShapeSynthetic && r.SyncMerge != "" {
 		if allowed, err := mc.AllowsMergeCommits(); err == nil && !allowed {
 			r.Summary = append(r.Summary, fmt.Sprintf("Warning: %s does not allow merge commits. Land this PR with a merge commit; a squash or rebase rewrites the carries' commits, which the review notes and the next sync key on.", pub.BaseRepo))

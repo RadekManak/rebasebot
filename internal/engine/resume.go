@@ -31,7 +31,9 @@ const maxUnmappedDiff = 8 << 10
 // including a fresh clone with no saved sessions. It fails closed when
 // the published session or any input it pins is missing. A local session
 // for the same sync keeps only the decisions that still apply. The
-// remote head it reads is the lease for the next publish.
+// remote head it reads is the lease for the next publish. The caller's
+// worktree is bound to the resumed session, and older sessions for the
+// same publish target are removed.
 func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
 	if main, err := mainWorktree(g); err == nil {
@@ -198,9 +200,11 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	} else {
 		r.Publication.PRChecks = cs
 	}
-	if err := save(g, r); err != nil {
+	// g runs in the main worktree; the caller's worktree is dir.
+	if err := saveAndBind(g, dir, r); err != nil {
 		return nil, err
 	}
+	summary = append(summary, prunedLine(pruneSuperseded(g, r), r.Publication)...)
 	resumeSummary(r, pr, summary, rewritten)
 	return r, nil
 }

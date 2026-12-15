@@ -96,13 +96,13 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 		default:
 			r.Summary = append(r.Summary, "No carry to stop at, so the replay ran to the end.")
 		}
-		return r, save(g, r)
+		return r, saveAndBind(g, dir, r)
 	}
 	st.At = r.Results[i].Carry.SHA
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
-	if err := save(g, r); err != nil {
+	if err := saveAndBind(g, dir, r); err != nil {
 		return nil, err
 	}
 	s := &session{g: g, r: r, unlock: func() {}, here: resolve(dir)}

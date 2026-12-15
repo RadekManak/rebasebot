@@ -46,7 +46,7 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 	if err != nil {
 		return fail(stdout, stderr, cmd, false, err)
 	}
-	engine.ScopeActions(st)
+	engine.ScopeActions(dir, st)
 	report.WriteTextWith(stdout, st, o)
 	return 0
 }
@@ -83,7 +83,7 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 	if err != nil {
 		return fail(stdout, stderr, cmd, false, err)
 	}
-	engine.ScopeActions(st)
+	engine.ScopeActions(dir, st)
 	report.WriteTextWith(stdout, st, o)
 	return 0
 }

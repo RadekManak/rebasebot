@@ -105,9 +105,10 @@ func (e *AmbiguousError) Error() string {
 }
 
 // Load reads a saved session for cmd. Without stateDir it takes the only
-// session, the one whose open repair is the current worktree, or the only
-// one whose destination is HEAD, and otherwise refuses with the exact
-// choices.
+// session, the one whose open repair is the current worktree, the one
+// this worktree is bound to, or the only one whose destination is HEAD,
+// and otherwise refuses with the exact choices. It never reads the
+// network.
 func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 	if stateDir != "" {
 		return read(stateDir)
@@ -131,6 +132,14 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 			if r, err := read(d); err == nil && r.Repair != nil && samePath(r.Repair.Worktree, top) {
 				return r, nil
 			}
+		}
+	}
+	// A bound session is taken even when its record is damaged, so the
+	// damage is reported instead of hidden behind another choice. A
+	// pointer to a session that is gone is ignored.
+	if id := boundSession(g); id != "" {
+		if d := filepath.Join(root, id); slices.Contains(dirs, d) {
+			return read(d)
 		}
 	}
 	head, err := g.Commit("HEAD")
@@ -157,6 +166,129 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 		})
 	}
 	return nil, amb
+}
+
+// sessionPointerFile names the session a worktree works on. It lives in
+// the worktree's own git directory, so each linked worktree has its own
+// and Git removes it with the worktree.
+const sessionPointerFile = "rebasebot-session"
+
+// bindSession makes id the session that commands run in g's worktree
+// load without --state-dir.
+func bindSession(g git.Repo, id string) error {
+	d, err := g.WorktreeGitDir()
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(d, sessionPointerFile), []byte(id+"\n"))
+}
+
+// boundSession is the session g's worktree is bound to, or "" when it
+// is bound to none or the pointer does not hold a session ID.
+func boundSession(g git.Repo) string {
+	d, err := g.WorktreeGitDir()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(d, sessionPointerFile))
+	if err != nil {
+		return ""
+	}
+	id := string(bytes.TrimSpace(b))
+	if !validSessionID(id) {
+		return ""
+	}
+	return id
+}
+
+func validSessionID(id string) bool {
+	_, err := hex.DecodeString(id)
+	return err == nil && len(id) == 12
+}
+
+// saveAndBind saves r and binds the caller's worktree, dir, to it, so
+// later commands there load this session without --state-dir. dir is
+// where the command ran, not the main worktree it may run git in.
+func saveAndBind(g git.Repo, dir string, r *report.Report) error {
+	if err := save(g, r); err != nil || r.Session == nil {
+		return err
+	}
+	if err := bindSession(git.Repo{Dir: dir}, r.Session.ID); err != nil {
+		return fmt.Errorf("session %s is saved, but binding the worktree %s to it failed: %w", r.Session.ID, dir, err)
+	}
+	return nil
+}
+
+// samePublishTarget reports whether a and b publish to the same branch
+// of the same repository. A side that never resolved its repository is
+// compared by remote name.
+func samePublishTarget(a, b *report.Publication) bool {
+	if a == nil || b == nil || a.Branch == "" || a.Branch != b.Branch {
+		return false
+	}
+	if a.Repo != "" && b.Repo != "" {
+		return a.Repo == b.Repo
+	}
+	return a.Remote != "" && a.Remote == b.Remote
+}
+
+// pruneSuperseded removes the saved sessions that keep replaces: those
+// publishing to the same target, so a newer PR or upstream leaves one
+// session per target. It runs under the session lock after keep is
+// saved. Damaged records and sessions with an open repair worktree stay.
+// The saved and backup refs of a removed session stay too: carried
+// decisions still name refs/rebasebot/saved/<id>/, and backups are the
+// user's. It returns a label for each removed session.
+func pruneSuperseded(g git.Repo, keep *report.Report) []string {
+	if keep == nil || keep.Session == nil || keep.Publication == nil {
+		return nil
+	}
+	root, err := sessionsDir(g)
+	if err != nil {
+		return nil
+	}
+	dirs, err := sessionDirs(root)
+	if err != nil {
+		return nil
+	}
+	var pruned []string
+	for _, d := range dirs {
+		if filepath.Base(d) == keep.Session.ID {
+			continue
+		}
+		other, err := read(d)
+		if err != nil || !samePublishTarget(other.Publication, keep.Publication) {
+			continue
+		}
+		if other.Repair != nil && exists(other.Repair.Worktree) {
+			continue
+		}
+		if err := os.RemoveAll(d); err != nil {
+			continue
+		}
+		id := other.Session.ID
+		refs, _ := g.Lines("for-each-ref", "--format=%(refname)", "refs/rebasebot/sessions/"+id, "refs/rebasebot/steps/"+id)
+		for _, ref := range refs {
+			g.Run(nil, []string{"update-ref", "-d", ref})
+		}
+		label := id
+		if n := other.Publication.Number; n > 0 {
+			label += fmt.Sprintf(" (PR #%d)", n)
+		}
+		pruned = append(pruned, label)
+	}
+	return pruned
+}
+
+// prunedLine is the summary line for the sessions pruneSuperseded
+// removed, or nothing.
+func prunedLine(pruned []string, pub *report.Publication) []string {
+	if len(pruned) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("Removed superseded %s %s for %s/%s; %s saved decisions and backups stay under refs/rebasebot/.",
+		map[bool]string{true: "session", false: "sessions"}[len(pruned) == 1], strings.Join(pruned, ", "), pub.Remote, pub.Branch,
+		map[bool]string{true: "its", false: "their"}[len(pruned) == 1])}
 }
 
 // sessionDirs lists the session directories under root, sorted. It reads
@@ -217,7 +349,7 @@ func read(dir string) (*report.Report, error) {
 	if r.Session == nil || filepath.Base(dir) != r.Session.ID {
 		return nil, fmt.Errorf("session record %s does not name its own session", dir)
 	}
-	if _, err := hex.DecodeString(r.Session.ID); err != nil || len(r.Session.ID) != 12 || r.Session.Ref != "refs/rebasebot/sessions/"+r.Session.ID {
+	if !validSessionID(r.Session.ID) || r.Session.Ref != "refs/rebasebot/sessions/"+r.Session.ID {
 		return nil, fmt.Errorf("session record %s has an invalid session ID or ref", dir)
 	}
 	return &r, nil

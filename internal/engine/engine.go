@@ -69,7 +69,7 @@ type SyncOptions struct {
 // local session, then publishes it when o.Publish is set. Without onto it
 // replays onto the upstream the destination policy's onto: selects.
 // Repeating it with the same inputs keeps the session's decisions and
-// open repair.
+// open repair. The worktree it runs in is bound to the saved session.
 func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if len(o.Exclude) > 0 && strings.TrimSpace(o.Reason) == "" {
 		return nil, fmt.Errorf("--exclude-commits needs --reason \"explain why\"")
@@ -132,10 +132,10 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		}
 	}
 	if o.Publish == nil {
-		return r, save(g, r)
+		return r, saveAndBind(g, dir, r)
 	}
 	if !o.Publish.DryRun {
-		if err := save(g, r); err != nil {
+		if err := saveAndBind(g, dir, r); err != nil {
 			return nil, err
 		}
 	}

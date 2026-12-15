@@ -521,15 +521,110 @@ func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
 	}
 }
 
-// A refused publish in a repository with several sessions names the
-// session in every command it offers.
+// A publish refusal on a session other than the one this worktree is
+// bound to names that session in its choices; on the bound session it
+// needs no --state-dir.
 func TestPublishRefusalNamesItsSession(t *testing.T) {
 	f := newPublishFork(t)
-	f.json("sync", "--onto", "upstream", "--no-publish")
+	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	f.advanceUpstream()
 	s2, _ := f.json("sync", "--onto", "upstream", "--no-publish")
-	reason, actions := failure(t, f.cli("publish", "--state-dir", s2.Session.Dir, "--json"))
-	if !strings.Contains(reason, "no publish target") || len(actions) != 1 || !strings.HasSuffix(actions[0].Command, "--state-dir "+s2.Session.Dir) {
-		t.Fatalf("publish without a target: %s %v", reason, actions)
+	reason, actions := failure(t, f.cli("publish", "--state-dir", s1.Session.Dir, "--json"))
+	if !strings.Contains(reason, "no publish target") || len(actions) != 1 || !strings.HasSuffix(actions[0].Command, "--state-dir "+s1.Session.Dir) {
+		t.Fatalf("publish without a target on the other session: %s %v", reason, actions)
+	}
+	reason, actions = failure(t, f.cli("publish", "--json"))
+	if !strings.Contains(reason, "no publish target") || len(actions) != 1 || strings.Contains(actions[0].Command, "--state-dir") {
+		t.Fatalf("publish without a target on the bound session %s: %s %v", s2.Session.ID, reason, actions)
+	}
+}
+
+// sessionGone reports whether a session's directory and its session ref
+// are both gone.
+func sessionGone(r *repo, rep report.Report) bool {
+	r.t.Helper()
+	_, err := os.Stat(rep.Session.Dir)
+	return os.IsNotExist(err) && r.git("for-each-ref", "--format=%(refname)", rep.Session.Ref) == ""
+}
+
+// Publishing a newer session to a target removes the older session that
+// published there, but never on a dry run.
+func TestPublishPrunesTheSupersededSession(t *testing.T) {
+	f := newPublishFork(t)
+	old, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || old.Publication == nil || old.Publication.Number != 1 {
+		t.Fatalf("stage 1: exit %d publication %+v", code, old.Publication)
+	}
+	f.advanceUpstream()
+	if _, code := f.json("sync", "--onto", "upstream", "--no-publish"); code > 3 {
+		t.Fatalf("sync onto the newer upstream: exit %d", code)
+	}
+	preview, code := f.json("publish", "--to", "origin/rebase-main", "--dry-run")
+	if code != 0 || !preview.Publish.DryRun || sessionGone(f.repo, old) || strings.Contains(strings.Join(preview.Summary, " "), "superseded") {
+		t.Fatalf("publish --dry-run: exit %d summary %q; it must keep session %s", code, preview.Summary, old.Session.ID)
+	}
+	pub, code := f.json("publish", "--to", "origin/rebase-main")
+	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Number != 1 || !sessionGone(f.repo, old) ||
+		!strings.Contains(strings.Join(pub.Summary, " "), "Removed superseded session "+old.Session.ID+" (PR #1) for origin/rebase-main") {
+		t.Fatalf("publish: exit %d publish %+v summary %q", code, pub.Publish, pub.Summary)
+	}
+	if rep, code := f.json("report"); code != 0 || rep.Session.ID != pub.Session.ID {
+		t.Fatalf("report after the prune: exit %d (%s)", code, rep.Reason)
+	}
+}
+
+// resume --onto removes the older sessions of the same PR, except one
+// whose repair worktree is still open. The removed session's saved
+// resolutions stay, so the decisions carried from it still publish and
+// verify.
+func TestResumeOntoPrunesSupersededSessions(t *testing.T) {
+	f := newPublishFork(t)
+	a, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if opened, _ := f.json("next"); opened.Repair == nil {
+		t.Fatal("next opened no repair")
+	}
+
+	f.advanceUpstream()
+	b, code := f.json("resume", f.url, "--onto", "upstream")
+	if code != 0 || b.Session.ID == a.Session.ID || sessionGone(f.repo, a) || strings.Contains(strings.Join(b.Summary, " "), "superseded") {
+		t.Fatalf("resume --onto with an open repair: exit %d (%s) summary %q", code, b.Reason, b.Summary)
+	}
+	opened, _ := f.json("next")
+	if opened.Session.ID != b.Session.ID || opened.Repair == nil {
+		t.Fatalf("next in the bound worktree opened %s %+v, want %s", opened.Session.ID, opened.Repair, b.Session.ID)
+	}
+	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+	if done, code := f.json("continue"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	}
+	if pub, code := f.json("publish"); code != 0 || pub.Publish.Action != "pushed" || sessionGone(f.repo, a) {
+		t.Fatalf("publish of %s: exit %d publish %+v", b.Session.ID, code, pub.Publish)
+	}
+	saved := f.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/saved/"+b.Session.ID+"/")
+	if saved == "" {
+		t.Fatal("the resolution saved no ref")
+	}
+
+	newer := f.advanceUpstream()
+	c, code := f.json("resume", f.url, "--onto", "upstream")
+	if code != 0 || c.Inputs.Onto != newer || c.Outcome != report.Ready {
+		t.Fatalf("resume --onto again: exit %d outcome %s (%s)", code, c.Outcome, c.Reason)
+	}
+	if !sessionGone(f.repo, b) || sessionGone(f.repo, a) ||
+		!strings.Contains(strings.Join(c.Summary, " "), "Removed superseded session "+b.Session.ID+" (PR #1) for origin/rebase-main") {
+		t.Fatalf("resume --onto pruned b %v, a %v; summary %q", sessionGone(f.repo, b), sessionGone(f.repo, a), c.Summary)
+	}
+	if got := f.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/saved/"+b.Session.ID+"/"); got != saved {
+		t.Fatalf("saved refs of the pruned session changed:\n%s\nwant:\n%s", got, saved)
+	}
+	dec := decisionFor(c, report.DecisionResolve, f.first)
+	if dec == nil || dec.Status != report.DecisionActive || !strings.Contains(dec.Saved, b.Session.ID) {
+		t.Fatalf("the resolution from %s is not carried forward: %+v", b.Session.ID, dec)
+	}
+	if pub, code := f.json("publish"); code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Number != 1 {
+		t.Fatalf("publish after the prune: exit %d publish %+v", code, pub.Publish)
+	}
+	if v, code := f.json("verify"); code != 0 || v.Session.ID != c.Session.ID {
+		t.Fatalf("verify after the prune: exit %d (%s)", code, v.Reason)
 	}
 }

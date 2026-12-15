@@ -207,6 +207,13 @@ func (r Repo) GitDir() (string, error) {
 	return r.Out("rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
+// WorktreeGitDir returns the absolute git directory of this worktree
+// alone. A linked worktree has its own, which Git removes with the
+// worktree; the main worktree's is the common git directory.
+func (r Repo) WorktreeGitDir() (string, error) {
+	return r.Out("rev-parse", "--path-format=absolute", "--git-dir")
+}
+
 // Process is a long-lived git process with pipes on both ends. It is
 // killed with its children once it outlives Timeout.
 type Process struct {

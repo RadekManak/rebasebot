@@ -5,17 +5,23 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 // ScopeActions keeps follow-up commands on the selected session when
 // another session exists. The repair worktree may disappear between
 // commands, so its current directory is not enough to identify a session.
-func ScopeActions(r *report.Report) {
-	scopeActionList(r, r.NextActions)
+// Commands that run in dir, the caller's worktree, need no --state-dir
+// when dir is bound to the session; commands that change directory
+// first always get one, since that worktree may be bound to another.
+func ScopeActions(dir string, r *report.Report) {
+	if r != nil {
+		scopeActionList(dir, r, r.NextActions)
+	}
 }
 
-func scopeActionList(r *report.Report, actions []report.Action) {
+func scopeActionList(dir string, r *report.Report, actions []report.Action) {
 	if r == nil || r.Session == nil || r.Session.Dir == "" {
 		return
 	}
@@ -23,10 +29,13 @@ func scopeActionList(r *report.Report, actions []report.Action) {
 	if err == nil && len(dirs) == 1 && samePath(dirs[0], r.Session.Dir) {
 		return
 	}
+	bound := dir != "" && boundSession(git.Repo{Dir: dir}) == r.Session.ID
 	for i, a := range actions {
-		var rest string
-		var ok bool
-		if rest, ok = strings.CutPrefix(a.Command, "rebasebot "); !ok {
+		rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
+		if ok && bound {
+			continue
+		}
+		if !ok {
 			_, rest, ok = strings.Cut(a.Command, " && rebasebot ")
 		}
 		if !ok || strings.Contains(rest, " --state-dir ") {

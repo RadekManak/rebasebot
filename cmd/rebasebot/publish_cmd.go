@@ -34,13 +34,13 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		to = fs.String("to", "", "<remote>/<branch> that already holds the session, as push left it (default: the target resume or the last push remembered)")
 		base = fs.String("base", "", "the branch the PR targets (default: the remembered one, or the local branch at the destination)")
 		dryRun = fs.Bool("dry-run", false, "show what would change on the PR and its check; touch neither the forge nor the session")
-		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, the one sync or resume bound this worktree to, or the only one whose destination is HEAD)")
 	case "publish", "push":
 		to = fs.String("to", "", "<remote>/<branch> to push to (default: the target resume or the last publish remembered)")
 		base = fs.String("base", "", "the branch the PR targets (default: the remembered one, or the local branch at the destination)")
 		shape = fs.String("shape", "", "synthetic (default) keeps the merge of dest and upstream under the carries; linear omits it")
 		dryRun = fs.Bool("dry-run", false, "show what would be pushed and changed on the PR; touch neither the remote, the forge nor the session")
-		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, the one sync or resume bound this worktree to, or the only one whose destination is HEAD)")
 	case "resume":
 		onto = fs.String("onto", "", "replay the PR onto this newer upstream commit or ref and recheck its decisions")
 	}
@@ -98,7 +98,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
-	engine.ScopeActions(r)
+	engine.ScopeActions(dir, r)
 	if *asJSON {
 		if err := writeReport(stdout, r, *full); err != nil {
 			return fail(stdout, stderr, cmd, false, err)

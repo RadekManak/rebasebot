@@ -75,9 +75,10 @@ Every command accepts --json for one compact, versioned report object on
 stdout: the outcome, counts, open checks, session, repair, focus and next
 actions. Add --full for the whole report with the plan, every result,
 check and decision.
-Repair commands accept --state-dir when several sessions exist. Repair
-worktrees live under .rebasebot/wt/ in the main checkout, which stays
-unchanged. Nothing leaves the checkout until sync --to, publish or push.
+sync and resume bind the worktree they run in to their session; repair
+commands accept --state-dir for another session. Repair worktrees live
+under .rebasebot/wt/ in the main checkout, which stays unchanged.
+Nothing leaves the checkout until sync --to, publish or push.
 
 Exit codes
   0  ready, up to date, or paused by a pause label
@@ -233,7 +234,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dryRun = fs.Bool("dry-run", false, "print the skeleton without writing it")
 	}
 	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" && cmd != "init" {
-		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, or the only one whose destination is HEAD)")
+		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, the one sync or resume bound this worktree to, or the only one whose destination is HEAD)")
 	}
 	switch cmd {
 	case "status":
@@ -449,7 +450,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
-	engine.ScopeActions(r)
+	engine.ScopeActions(dir, r)
 	if edit != nil && *edit {
 		return editRepair(dir, cmd, r, textOptions(dir, r, color), stdout, stderr)
 	}

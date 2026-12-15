@@ -251,7 +251,7 @@ func (s *session) exclude(main string) (bool, error) {
 func (s *session) scopeErr(err error) error {
 	var amb *AmbiguousError
 	if errors.As(err, &amb) {
-		scopeActionList(s.r, amb.Choices)
+		scopeActionList(s.here, s.r, amb.Choices)
 	}
 	return err
 }
