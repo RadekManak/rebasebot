@@ -95,18 +95,11 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 	return &session{g: g, r: r, unlock: unlock, here: here}, nil
 }
 
-// refuseMergeRepair refuses the commands that work carry by carry on a
-// strategy: merge session. drop and arrange never apply to its one merge.
-// next, edit and continue cannot open it yet.
+// refuseMergeRepair refuses the commands that pick carries one by one on
+// a strategy: merge session, whose one merge is never dropped or moved.
 func refuseMergeRepair(r *report.Report, cmd string) error {
-	if !r.Plan.Merge() {
-		return nil
-	}
-	switch cmd {
-	case "drop", "arrange":
+	if r.Plan.Merge() && (cmd == "drop" || cmd == "arrange") {
 		return fmt.Errorf("strategy: merge merges downstream as one change, so there are no carries to %s; revert a downstream commit in an ordinary PR to the destination, then sync", cmd)
-	case "next", "edit", "continue":
-		return fmt.Errorf("repairing a strategy: merge sync is not supported yet; merge commit %s holds the result, with Git's markers in each unresolved path", short(r.SyncMerge))
 	}
 	return nil
 }
@@ -164,8 +157,12 @@ func firstWork(r *report.Report) int {
 	return slices.IndexFunc(r.Results, needsWork)
 }
 
-// parentCommit is the written commit carry i replays onto.
+// parentCommit is the written commit carry i replays onto. The merge of
+// strategy: merge lands on onto.
 func parentCommit(r *report.Report, i int) string {
+	if r.Plan.Merge() {
+		return r.Inputs.Onto
+	}
 	for j := i - 1; j >= 0; j-- {
 		if r.Results[j].ReplayedSHA != "" {
 			return r.Results[j].ReplayedSHA
@@ -356,7 +353,8 @@ func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 // ownedLeftover verifies that path is a detached repair worktree built
 // by this session, even if a later replay rewrote SyncMerge and changed
 // the carry's parent commit. Every replay commit of the session descends
-// strictly from both DestTip and Onto.
+// strictly from both DestTip and Onto. The merge of strategy: merge is
+// repaired on Onto itself.
 func (s *session) ownedLeftover(path string) (string, error) {
 	reg, err := registered(s.g, path)
 	if err != nil {
@@ -378,6 +376,12 @@ func (s *session) ownedLeftover(path string) (string, error) {
 		return "", refuse("has no readable HEAD")
 	}
 	dest, onto := s.r.Inputs.DestTip, s.r.Inputs.Onto
+	if s.r.Plan.Merge() && onto != "" {
+		if ok, err := s.g.IsAncestor(onto, head); err != nil || !ok {
+			return "", refuse("is checked out at " + short(head) + ", which does not descend from upstream " + short(onto))
+		}
+		return head, nil
+	}
 	if dest == "" || onto == "" || head == dest || head == onto {
 		return "", refuse("is checked out at " + short(head) + ", which is not a replay commit of this session")
 	}
@@ -1114,7 +1118,11 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 	}
 	r.Focus = f
 	res := r.Results[i]
-	r.Summary = append([]string{fmt.Sprintf("Commit %d of %d · %s · %s", i+1, len(r.Results), short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
+	head := fmt.Sprintf("Commit %d of %d · %s · %s", i+1, len(r.Results), short(res.Carry.SHA), res.Carry.Subject)
+	if r.Plan.Merge() {
+		head = "The merge · " + res.Carry.Subject
+	}
+	r.Summary = append([]string{head}, r.Summary...)
 	switch {
 	case res.Outcome == report.Pending:
 		r.Summary = append(r.Summary, fmt.Sprintf("%s in %s.", capital(plural(len(res.Conflicts), "conflict", "conflicts")), strings.Join(f.Paths, ", ")))
@@ -1384,7 +1392,10 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		r.Summary = append(r.Summary, fmt.Sprintf("Left out %s not staged: %s. Stage a file with git -C %s add <file> to include it.",
 			plural(len(st.untracked), "untracked file", "untracked files"), strings.Join(limit(st.untracked, 5), ", "), quote(rep.Worktree)))
 	}
-	if len(outside) > 0 {
+	switch {
+	case len(outside) > 0 && r.Plan.Merge():
+		r.Summary = append(r.Summary, fmt.Sprintf("You also changed files downstream never touched: %s.", strings.Join(limit(outside, 5), ", ")))
+	case len(outside) > 0:
 		r.Summary = append(r.Summary, fmt.Sprintf("You also changed files the original commit never touched: %s. If that fix belongs to an earlier commit, open it with rebasebot edit <carry>.", strings.Join(limit(outside, 5), ", ")))
 	}
 	r.Summary = append(r.Summary, reopen...)
@@ -1578,7 +1589,10 @@ func (s *session) progress() {
 	switch r.Outcome {
 	case report.Ready:
 		all := fmt.Sprintf("All %d commits", len(r.Results))
-		if len(r.Results) == 1 {
+		switch {
+		case r.Plan.Merge():
+			all = "The merge is"
+		case len(r.Results) == 1:
 			all = "The commit is"
 		}
 		if r.Publication != nil {

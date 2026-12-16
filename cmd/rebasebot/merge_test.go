@@ -137,7 +137,8 @@ func TestMergeStrategyRuleSettlesAConflict(t *testing.T) {
 
 // A merge no rule settles is published as the merge commit with Git's
 // markers in the conflicted path, and the PR is marked as needing a
-// resolver. The repair commands that work carry by carry are refused.
+// resolver. next is offered; the commands that pick carries one by one
+// are refused.
 func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 	t.Parallel()
 	r, dest, onto, remote := mergeFork(t, "",
@@ -171,16 +172,16 @@ func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 	if c := f.check(rep.SyncMerge); c == nil || c.Conclusion != forge.Fail {
 		t.Fatalf("check %+v", c)
 	}
-	if slices.ContainsFunc(rep.NextActions, func(a report.Action) bool { return strings.HasPrefix(a.Command, "rebasebot next") }) {
-		t.Fatalf("next actions offer a refused command: %+v", rep.NextActions)
+	offered := func(verb string) bool {
+		return slices.ContainsFunc(rep.NextActions, func(a report.Action) bool { return strings.HasPrefix(a.Command, "rebasebot "+verb) })
+	}
+	if !offered("next") || offered("drop") || offered("arrange") {
+		t.Fatalf("next actions %+v", rep.NextActions)
 	}
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"next"}, "repairing a strategy: merge sync is not supported yet; merge commit " + rep.SyncMerge[:12]},
-		{[]string{"continue"}, "repairing a strategy: merge sync is not supported yet"},
-		{[]string{"edit", dest[:12]}, "repairing a strategy: merge sync is not supported yet"},
 		{[]string{"drop", dest[:12], "--reason", "x"}, "strategy: merge merges downstream as one change, so there are no carries to drop; revert a downstream commit in an ordinary PR"},
 		{[]string{"arrange", "--print"}, "so there are no carries to arrange"},
 		{[]string{"publish", "--shape", "linear", "--dry-run"}, "--shape linear does not apply under strategy: merge"},
@@ -239,7 +240,6 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	}{
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--exclude-commits", dest[:12], "--reason", "x"}, "--exclude-commits does not apply under strategy: merge, which merges downstream as one change; revert those commits in an ordinary PR"},
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--force-rebase"}, "--force-rebase does not apply under strategy: merge"},
-		{[]string{"replay", "--onto", "upstream", "--stop-at", "conflicts"}, "--stop-at cannot stop a strategy: merge sync yet"},
 		{[]string{"audit", "--sync", past, "--landed", past}, "audit checks a sync made by strategy: replay, and the policy of " + dest[:12] + " picks strategy: merge"},
 	} {
 		if out := r.cli(c.args...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
@@ -248,5 +248,103 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	}
 	if rep, code := r.json("plan", "--onto", "upstream"); code != 0 || rep.Plan.Strategy != "merge" || rep.Plan.Reproduction.Result != report.Pass {
 		t.Fatalf("plan exit %d %+v", code, rep.Plan)
+	}
+}
+
+// conflictedMerge is a merge fork whose one path conflicts, with the
+// resolution a person would write.
+func conflictedMerge(t *testing.T) (*repo, string, string, string) {
+	t.Helper()
+	return mergeFork(t, "",
+		map[string]string{"f.txt": lines("a", "b", "c"), "g.txt": lines("g")},
+		map[string]string{"f.txt": lines("a", "fork", "c"), "fork.txt": lines("fork")},
+		map[string]string{"f.txt": lines("a", "up", "c"), "up.txt": lines("up")})
+}
+
+var mergeResolved = lines("a", "up", "fork", "c")
+
+// A resolver opens the conflicted merge on upstream with Git's markers
+// and unmerged entries, resolves it, and continue saves it as the merge
+// commit of the destination and onto. Publishing makes the PR ready with
+// one merge commit, and a rerun of the same sync keeps the resolution.
+func TestMergeStrategyRepairsAConflictedMerge(t *testing.T) {
+	t.Parallel()
+	r, dest, onto, remote := conflictedMerge(t)
+	if _, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--exit-code"); code != 2 {
+		t.Fatalf("sync exit %d", code)
+	}
+
+	opened, code := r.json("next")
+	if code != 0 || opened.Repair == nil || opened.Repair.Carry != dest || opened.Repair.Start != onto || !slices.Equal(opened.Repair.Conflicted, []string{"f.txt"}) {
+		t.Fatalf("next: exit %d (%s) repair %+v", code, opened.Reason, opened.Repair)
+	}
+	wt := opened.Repair.Worktree
+	if r.git("-C", wt, "rev-parse", "HEAD") != onto || r.git("-C", wt, "ls-files", "-u", "--", "f.txt") == "" ||
+		!strings.Contains(r.read(filepath.Join(wt, "f.txt")), "<<<<<<< upstream upstream") || r.read(filepath.Join(wt, "fork.txt")) != lines("fork") {
+		t.Fatalf("the merge worktree is not the conflicted merge on onto:\n%s", r.read(filepath.Join(wt, "f.txt")))
+	}
+	if text := r.cli("next").stdout; !strings.Contains(text, "The merge · Merge upstream upstream ("+onto[:7]+") into main") ||
+		!strings.Contains(text, "the first side is upstream, the middle is the merge base, and the last side is downstream") {
+		t.Fatalf("next text:\n%s", text)
+	}
+
+	r.write(filepath.Join(wt, "f.txt"), mergeResolved)
+	done, code := r.json("continue")
+	if code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("continue: exit %d outcome %s (%s): %+v", code, done.Outcome, done.Reason, failing(done))
+	}
+	res := mergeResult(t, r, done, dest, onto)
+	if res.Outcome != report.Proposed || r.blob(done.SyncMerge, "f.txt") != mergeResolved || r.blob(done.SyncMerge, "fork.txt") != lines("fork") ||
+		r.blob(done.SyncMerge, "up.txt") != lines("up") || done.Head != done.SyncMerge {
+		t.Fatalf("merge %s outcome %s f.txt %q", done.SyncMerge, res.Outcome, r.blob(done.SyncMerge, "f.txt"))
+	}
+	if d := decisionFor(done, report.DecisionResolve, dest); d == nil || d.Status != report.DecisionActive || len(failing(done)) != 0 {
+		t.Fatalf("decision %+v failing %+v", d, failing(done))
+	}
+	if exists(wt) || !strings.Contains(strings.Join(done.Summary, " "), "The merge is resolved") {
+		t.Fatalf("worktree kept %v, summary %q", exists(wt), done.Summary)
+	}
+
+	pub, code := r.json("publish")
+	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
+		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
+	}
+	if got := r.git("--git-dir", remote, "rev-parse", "rebase-main"); got != done.SyncMerge || !slices.Equal(parents(r, got), []string{dest, onto}) {
+		t.Fatalf("published %s, want the one merge %s", got, done.SyncMerge)
+	}
+	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
+	if c := f.check(done.SyncMerge); c == nil || c.Conclusion != forge.Pass {
+		t.Fatalf("check %+v", c)
+	}
+
+	again, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || again.Head != done.Head || again.Session.ID != done.Session.ID {
+		t.Fatalf("rerun: exit %d (%s) head %s, want %s", code, again.Reason, again.Head, done.Head)
+	}
+	if d := decisionFor(again, report.DecisionResolve, dest); d == nil || d.Status != report.DecisionActive {
+		t.Fatalf("rerun lost the resolution: %+v", again.Decisions)
+	}
+}
+
+// replay --stop-at opens the merge on a conflict, and continue finishes
+// it. Stopping at the merge by its SHA again opens the saved resolution,
+// and continue keeps it.
+func TestMergeStrategyStopAtOpensTheMerge(t *testing.T) {
+	t.Parallel()
+	r, dest, onto, _ := conflictedMerge(t)
+	for _, c := range []struct{ at, file string }{{"conflicts", ""}, {dest[:10], mergeResolved}} {
+		rep, code := r.json("replay", "--onto", "upstream", "--stop-at", c.at)
+		if rep.Repair == nil || rep.Repair.Carry != dest || rep.Repair.Start != onto || rep.Stop == nil || rep.Stop.At != dest {
+			t.Fatalf("--stop-at %s: exit %d (%s) repair %+v stop %+v", c.at, code, rep.Reason, rep.Repair, rep.Stop)
+		}
+		f := filepath.Join(rep.Repair.Worktree, "f.txt")
+		if got := r.read(f); c.file == "" && !strings.Contains(got, "<<<<<<<") || c.file != "" && got != c.file {
+			t.Fatalf("--stop-at %s opened f.txt as %q", c.at, got)
+		}
+		r.write(f, mergeResolved)
+		done, code := r.json("continue")
+		if code != 0 || done.Outcome != report.Ready || done.Stop != nil || r.blob(done.SyncMerge, "f.txt") != mergeResolved {
+			t.Fatalf("continue after --stop-at %s: exit %d outcome %s (%s) stop %+v", c.at, code, done.Outcome, done.Reason, done.Stop)
+		}
 	}
 }

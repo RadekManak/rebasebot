@@ -532,7 +532,11 @@ func (p *printer) repair() {
 	if (r.Command == "next" || r.Command == "edit") && r.Focus != nil && r.Focus.Outcome == Pending {
 		for _, c := range r.Focus.Checks {
 			if c.Name == "no-new-markers" && c.Result == Fail {
-				p.line("In each conflict, the first side is upstream plus earlier carries. The last side is this carry.")
+				if r.Plan.Merge() {
+					p.line("In each conflict, the first side is upstream, the middle is the merge base, and the last side is downstream.")
+				} else {
+					p.line("In each conflict, the first side is upstream plus earlier carries. The last side is this carry.")
+				}
 				p.line("Keep the changes you need and remove the markers.")
 				break
 			}

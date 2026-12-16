@@ -165,8 +165,6 @@ func refuseUnderMerge(o SyncOptions) error {
 		return errors.New("--exclude-commits does not apply under strategy: merge, which merges downstream as one change; revert those commits in an ordinary PR to the destination, then sync")
 	case o.Force:
 		return errors.New("--force-rebase does not apply under strategy: merge, which never replays carries; to bring back upstream changes the destination reverted, revert that revert in an ordinary PR to the destination")
-	case o.StopAt != "":
-		return errors.New("--stop-at cannot stop a strategy: merge sync yet; run it without --stop-at, and the merge commit holds any conflicts with Git's markers")
 	}
 	return nil
 }
