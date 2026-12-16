@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -46,6 +47,10 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session, so nothing can be folded into it; nothing changed", sha),
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it, then fold the change in"}}}
 	case report.Pending:
+		if r.Plan.Merge() {
+			// A fix pushed on the conflicted merge is its resolution.
+			break
+		}
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s still has unresolved conflicts; resolve them before folding in another change; nothing changed", sha),
 			Choices: []report.Action{
 				{Command: "rebasebot next " + sha, Description: "open the conflict, then run rebasebot continue"},
@@ -115,7 +120,9 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 	if err != nil {
 		return nil, err
 	}
-	if st.tree != res.FinalTree || len(st.untracked) > 0 || len(st.staged) > 0 || len(st.unmerged) > 0 {
+	// A pending merge opens with its conflicts unmerged, as next wrote them.
+	asOpened := !slices.ContainsFunc(st.unmerged, func(p string) bool { return res.Outcome != report.Pending || !slices.Contains(rep.Conflicted, p) })
+	if st.tree != res.FinalTree || len(st.untracked) > 0 || len(st.staged) > 0 || !asOpened {
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has edits that are not the carry as saved; fold-in starts from the saved carry; nothing folded", rep.Worktree),
 			Choices: []report.Action{
 				{Command: "rebasebot continue", Description: "save and verify those edits first, then fold the change in"},

@@ -363,3 +363,107 @@ func TestMergeStrategyStopAtOpensTheMerge(t *testing.T) {
 		}
 	}
 }
+
+// publishedConflict publishes a conflicted merge sync and returns a
+// fresh clone of the remote to push from, the PR URL and the published
+// merge.
+func publishedConflict(t *testing.T) (*repo, *repo, string, string, string, string, string) {
+	t.Helper()
+	r, dest, onto, remote := conflictedMerge(t)
+	rep, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || rep.Publication == nil || rep.Publication.PR == "" {
+		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
+	}
+	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
+	c := f.clone()
+	c.git("checkout", "-q", "--detach", "origin/rebase-main")
+	return r, c, dest, onto, remote, rep.Publication.PR, rep.SyncMerge
+}
+
+// A fix-up a person pushes on top of the published conflicted merge
+// folds into the merge, and the result is still one merge commit.
+func TestMergeStrategyResumeFoldsAFixUp(t *testing.T) {
+	t.Parallel()
+	r, c, dest, onto, remote, url, _ := publishedConflict(t)
+	fix := c.commit("Resolve f.txt", map[string]string{"f.txt": mergeResolved})
+	c.git("push", "-q", "origin", "HEAD:refs/heads/rebase-main")
+
+	re, code := r.json("resume", url)
+	if code != 0 || len(re.Publication.Unmapped) != 1 || re.Publication.Unmapped[0].SHA != fix ||
+		!slices.Equal(re.Publication.Unmapped[0].Candidates, []string{dest}) {
+		t.Fatalf("resume: exit %d (%s) publication %+v", code, re.Reason, re.Publication)
+	}
+	fold := "rebasebot edit " + dest[:12] + " --fold-in " + fix[:12]
+	if !hasAction(re.NextActions, fold) || !strings.Contains(strings.Join(re.Summary, " "), "folded into the merge") {
+		t.Fatalf("resume does not offer %q: %v %q", fold, re.NextActions, re.Summary)
+	}
+	if _, code := r.json(strings.Fields(fold)[1:]...); code != 0 {
+		t.Fatalf("%s: exit %d", fold, code)
+	}
+	done, code := r.json("continue")
+	if code != 0 || done.Outcome != report.Ready || r.blob(done.SyncMerge, "f.txt") != mergeResolved {
+		t.Fatalf("continue: exit %d outcome %s (%s): %+v", code, done.Outcome, done.Reason, failing(done))
+	}
+	if d := decisionFor(done, report.DecisionResolve, dest); d == nil || !slices.Equal(d.FoldedIn, []string{fix}) {
+		t.Fatalf("decision %+v", d)
+	}
+	if pub, code := r.json("publish"); code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
+		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
+	}
+	if head := r.git("--git-dir", remote, "rev-parse", "rebase-main"); head != done.SyncMerge || !slices.Equal(parents(r, head), []string{dest, onto}) {
+		t.Fatalf("published %s, want the one merge %s", head, done.SyncMerge)
+	}
+}
+
+// A merge a person pushes in place of the published one is its
+// resolution when it merges the destination and onto, in that order:
+// resume takes and verifies it, and publish writes it as the session's
+// merge. Any other merge is refused, and nothing is resumed.
+func TestMergeStrategyResumeTakesAReplacementMerge(t *testing.T) {
+	t.Parallel()
+	r, c, dest, onto, remote, url, published := publishedConflict(t)
+	c.write("f.txt", mergeResolved)
+	c.git("add", "f.txt")
+	tree := c.git("write-tree")
+
+	swapped := c.git("commit-tree", tree, "-p", onto, "-p", dest, "-m", "Merge the other way")
+	c.git("push", "-q", "-f", "origin", swapped+":refs/heads/rebase-main")
+	session := func() string {
+		return r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/sessions", "refs/rebasebot/saved") + r.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup")
+	}
+	before := session()
+	reason, actions := failure(t, r.cli("resume", url, "--json"))
+	if !strings.Contains(reason, "the PR branch holds merge "+swapped[:12]+" of "+onto[:12]+", "+dest[:12]) ||
+		!strings.Contains(reason, "parents are destination "+dest[:12]+" and upstream "+onto[:12]+", in that order") ||
+		!hasAction(actions, "git checkout --detach "+dest[:12]+" && git merge "+onto[:12]) {
+		t.Fatalf("swapped parents: %s %v", reason, actions)
+	}
+	if session() != before {
+		t.Fatal("the refused resume changed the session")
+	}
+
+	m := c.git("commit-tree", tree, "-p", dest, "-p", onto, "-m", "Merge upstream, resolved")
+	c.git("push", "-q", "-f", "origin", m+":refs/heads/rebase-main")
+	re, code := r.json("resume", url)
+	if code != 0 || re.Outcome != report.Ready || len(re.Publication.Unmapped) != 0 || re.Publication.ExpectedHead != m {
+		t.Fatalf("resume: exit %d outcome %s (%s) publication %+v: %+v", code, re.Outcome, re.Reason, re.Publication, failing(re))
+	}
+	d := decisionFor(re, report.DecisionResolve, dest)
+	if d == nil || d.Status != report.DecisionActive || d.Tree != tree || !strings.Contains(d.Reason, m[:12]) ||
+		!strings.Contains(strings.Join(re.Summary, " "), "Took merge "+m[:12]) || strings.Contains(strings.Join(re.Summary, " "), "rewritten") {
+		t.Fatalf("decision %+v summary %q", d, re.Summary)
+	}
+	res := mergeResult(t, r, re, dest, onto)
+	if res.Outcome != report.Proposed || re.SyncMerge == published || r.git("rev-parse", re.SyncMerge+"^{tree}") != tree {
+		t.Fatalf("merge %s outcome %s", re.SyncMerge, res.Outcome)
+	}
+	if again, code := r.json("resume", url); code != 0 || len(again.Decisions) != len(re.Decisions) || again.Head != re.Head {
+		t.Fatalf("resume again: exit %d decisions %d head %s", code, len(again.Decisions), again.Head)
+	}
+	if pub, code := r.json("publish"); code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
+		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
+	}
+	if head := r.git("--git-dir", remote, "rev-parse", "rebase-main"); head != re.SyncMerge {
+		t.Fatalf("published %s, want %s", head, re.SyncMerge)
+	}
+}

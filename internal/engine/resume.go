@@ -187,6 +187,13 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	} else if err := promote(g, r); err != nil {
 		return nil, err
 	}
+	from, took, err := takeReplacement(g, r, m.PublishedHead, observed)
+	if err != nil {
+		return nil, err
+	}
+	if took != "" {
+		summary = append(summary, took)
+	}
 	if !fetchBase {
 		if _, err := g.Run(nil, []string{"update-ref", "-d", baseRef(pr.Number)}); err != nil {
 			return nil, err
@@ -206,7 +213,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 			moveDest = &report.Action{Command: "rebasebot resume " + quote(pr.URL) + " --dest " + baseSHA, Description: "move this session onto the new " + remote + "/" + base}
 		}
 	}
-	us, rewritten, err := findUnmapped(g, r, m.PublishedHead, observed)
+	us, rewritten, err := findUnmapped(g, r, from, observed)
 	if err != nil {
 		return nil, err
 	}
@@ -533,6 +540,12 @@ func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]r
 			diff = append(diff[:maxUnmappedDiff], []byte(fmt.Sprintf("\n... cut; run git show %s\n", short(sha)))...)
 		}
 		u := report.Unmapped{SHA: sha, Subject: subject, Paths: paths, Diff: string(diff), Candidates: []string{}}
+		if r.Plan.Merge() {
+			// Every change on a merge's PR branch folds into the merge.
+			u.Candidates = append(u.Candidates, r.Plan.Carries[0].SHA)
+			out = append(out, u)
+			continue
+		}
 		for i, res := range r.Results {
 			if res.Outcome == report.Dropped {
 				continue
@@ -549,6 +562,63 @@ func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]r
 		out = append(out, u)
 	}
 	return out, !onBranch, nil
+}
+
+// takeReplacement takes a merge a person pushed to the PR branch of a
+// strategy: merge session in place of the published merge as the merge's
+// resolution, and replays and verifies the session with it. Such a merge
+// has the session's destination and onto as its parents, in that order.
+// Any other merge beyond the published head is refused, since the result
+// must stay one merge commit. It returns the commit the PR branch builds
+// on from here, for findUnmapped, and a summary line when it took one.
+func takeReplacement(g git.Repo, r *report.Report, published, observed string) (string, string, error) {
+	if !r.Plan.Merge() || observed == published {
+		return published, "", nil
+	}
+	dest, onto := r.Inputs.DestTip, r.Inputs.Onto
+	merges, err := g.Lines("rev-list", "--merges", "--reverse", "--topo-order", "--parents", observed, "^"+published, "^"+dest, "^"+onto)
+	if err != nil || len(merges) == 0 {
+		return published, "", err
+	}
+	for k, line := range merges {
+		f := strings.Fields(line)
+		if k == 0 && slices.Equal(f[1:], []string{dest, onto}) {
+			continue
+		}
+		return "", "", &AmbiguousError{
+			Msg: fmt.Sprintf("the PR branch holds merge %s of %s; rebasebot takes a merge pushed in place of the published one only when its parents are destination %s and upstream %s, in that order, and the branch holds no other merge; nothing resumed",
+				short(f[0]), shorts(f[1:]), short(dest), short(onto)),
+			Choices: []report.Action{{Command: fmt.Sprintf("git checkout --detach %s && git merge %s", short(dest), short(onto)),
+				Description: "merge them again, resolve the conflicts, and push that merge to the PR branch in place of " + short(f[0]) + ", then resume"}}}
+	}
+	m := strings.Fields(merges[0])[0]
+	tree, err := g.Tree(m)
+	if err != nil {
+		return "", "", err
+	}
+	res := r.Results[0]
+	if slices.ContainsFunc(r.Decisions, func(d report.Decision) bool {
+		return d.Kind == report.DecisionResolve && d.Status != report.DecisionUndone && d.Carry == res.Carry.SHA && d.ParentTree == res.ParentTree && d.Tree == tree
+	}) {
+		return m, "", nil
+	}
+	ident, err := g.Out("show", "-s", "--format=%an%x00%ae", m)
+	if err != nil {
+		return "", "", err
+	}
+	name, email, _ := strings.Cut(ident, "\x00")
+	id := nextDecisionID(r)
+	saved := "refs/rebasebot/saved/" + r.Session.ID + "/" + id
+	if _, err := g.Run(nil, []string{"update-ref", saved, m}); err != nil {
+		return "", "", err
+	}
+	r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: res.Carry.SHA, Subject: res.Carry.Subject,
+		ParentTree: res.ParentTree, Tree: tree, Saved: saved, Actor: report.Actor{Name: name, Email: email, Kind: "person"}, Status: report.DecisionActive,
+		Reason: "pushed merge " + short(m) + " to the PR branch", Rules: preservedRules(g, res, tree)})
+	if err := replayAll(g, r, slices.Clone(r.Results)); err != nil {
+		return "", "", err
+	}
+	return m, fmt.Sprintf("Took merge %s, pushed to the PR branch, as the resolution of the merge (decision %s), and verified it: %s.", short(m), id, r.Outcome), nil
 }
 
 // resumeSummary says what resume rebuilt and what to run next.
@@ -574,7 +644,11 @@ func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten boo
 		r.Summary = append(r.Summary, line)
 	}
 	if len(us) > 0 {
-		r.Summary = append(r.Summary, "The PR head stays as it is until you publish. Publishing waits until each of these is folded into a carry.")
+		into := "a carry"
+		if r.Plan.Merge() {
+			into = "the merge"
+		}
+		r.Summary = append(r.Summary, "The PR head stays as it is until you publish. Publishing waits until each of these is folded into "+into+".")
 		r.NextActions = publishActions(r)
 		r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot status", Description: "see saved progress"})
 		return
