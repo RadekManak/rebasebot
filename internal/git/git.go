@@ -232,6 +232,32 @@ func (r Repo) IsAncestor(a, b string) (bool, error) {
 	return false, err
 }
 
+// MergeBase returns the one merge base of a and b. No common history, or
+// more than one base, is an error that names the bases.
+func (r Repo) MergeBase(a, b string) (string, error) {
+	bs, err := r.Lines("merge-base", "--all", a, b)
+	if err != nil && ExitCode(err) != 1 {
+		return "", err
+	}
+	switch len(bs) {
+	case 0:
+		return "", fmt.Errorf("%s and %s share no history", abbrev(a), abbrev(b))
+	case 1:
+		return bs[0], nil
+	}
+	for i := range bs {
+		bs[i] = abbrev(bs[i])
+	}
+	return "", fmt.Errorf("%s and %s have %d merge bases: %s", abbrev(a), abbrev(b), len(bs), strings.Join(bs, ", "))
+}
+
+func abbrev(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
 // EmptyTree returns the empty tree ID for the repository's hash.
 func (r Repo) EmptyTree() (string, error) {
 	b, err := r.Run([]byte{}, []string{"hash-object", "-t", "tree", "--stdin"})

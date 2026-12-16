@@ -26,7 +26,7 @@ import (
 // when the usual plan fails and this one reproduces dest exactly.
 func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
-	base, err := onlyBase(g, dest, onto)
+	base, err := g.MergeBase(dest, onto)
 	if err != nil {
 		return p, err
 	}
@@ -53,7 +53,7 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		} else if t != b.tree {
 			continue
 		}
-		bb, err := onlyBase(g, b.parents[0], onto)
+		bb, err := g.MergeBase(b.parents[0], onto)
 		if err != nil || bb != base {
 			continue
 		}
@@ -119,17 +119,4 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		fmt.Sprintf("%d carries: %d from the replay branch, then %d merged since. The %s commits only in the old destination are not replayed; the bridge replaced its tree.", len(p.Carries), len(phase1), len(phase2), dropped),
 		"Order: the replay branch in order, then first-parent order of dest, then topological order within each merge.")
 	return p, nil
-}
-
-// onlyBase returns the merge base of a and b, or an error unless there is
-// exactly one.
-func onlyBase(g git.Repo, a, b string) (string, error) {
-	bs, err := g.Lines("merge-base", "--all", a, b)
-	if err != nil {
-		return "", fmt.Errorf("%s and %s share no history: %w", short(a), short(b), err)
-	}
-	if len(bs) != 1 {
-		return "", fmt.Errorf("%s and %s have %d merge bases", short(a), short(b), len(bs))
-	}
-	return bs[0], nil
 }
