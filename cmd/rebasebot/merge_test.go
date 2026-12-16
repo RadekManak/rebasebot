@@ -99,7 +99,7 @@ func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 		t.Fatalf("pushed %s, want %s", got, rep.Head)
 	}
 	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
-	if pr := f.pr(1); pr.HeadSHA != rep.Head || pr.Draft || !strings.Contains(pr.Body, "Merges upstream "+onto[:12]+" into "+dest[:12]) {
+	if pr := f.pr(1); pr.HeadSHA != rep.Head || pr.Draft || !strings.Contains(pr.Body, "Merges upstream upstream ("+onto[:12]+") into main ("+dest[:12]+")") {
 		t.Fatalf("PR head %s draft %v\n%s", pr.HeadSHA, pr.Draft, pr.Body)
 	}
 	if c := f.check(rep.Head); c == nil || c.Conclusion != forge.Pass {
@@ -315,6 +315,21 @@ func TestMergeStrategyRepairsAConflictedMerge(t *testing.T) {
 	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
 	if c := f.check(done.SyncMerge); c == nil || c.Conclusion != forge.Pass {
 		t.Fatalf("check %+v", c)
+	}
+	// The review commits show the resolution against Git's conflicted
+	// merge, which sits on onto.
+	ref := "refs/rebasebot/review/main/" + dest
+	resolution := r.git("--git-dir", remote, "rev-parse", ref)
+	conflicts := r.git("--git-dir", remote, "rev-parse", ref+"^")
+	if r.git("--git-dir", remote, "rev-parse", conflicts+"^") != onto || !strings.Contains(r.git("--git-dir", remote, "show", conflicts+":f.txt"), "<<<<<<< upstream") ||
+		r.git("--git-dir", remote, "rev-parse", resolution+"^{tree}") != r.git("rev-parse", done.SyncMerge+"^{tree}") {
+		t.Fatalf("review commits %s on %s", resolution, conflicts)
+	}
+	if diff := r.git("--git-dir", remote, "diff", conflicts, resolution); !strings.Contains(diff, "-<<<<<<< upstream") || strings.Contains(diff, "fork.txt") {
+		t.Fatalf("the review diff is not the resolution:\n%s", diff)
+	}
+	if pr := f.pr(1); !strings.Contains(pr.Body, "The merge has two review commits under `"+ref+"`") {
+		t.Fatalf("PR body does not link the review commits:\n%s", pr.Body)
 	}
 
 	again, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")

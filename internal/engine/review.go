@@ -14,7 +14,10 @@ import (
 // resolver or an accepted flag changed. Conflicts is Git's own merge of
 // the carry onto its published predecessor, markers included, and
 // Resolution puts the carry's published tree on top of it, so the diff
-// between them is exactly that resolution. Ref names Resolution.
+// between them is exactly that resolution. Ref names Resolution. Under
+// strategy: merge, Conflicts is Git's merge with its markers on onto, so
+// it shows downstream's change as the carry's would show, and Resolution
+// shows what the resolver changed in it.
 type review struct {
 	Carry      string
 	Ref        string
@@ -64,9 +67,12 @@ func reviews(g git.Repo, r *report.Report, base string, pushed map[string]string
 		if written == "" {
 			continue
 		}
-		parent, err := g.Commit(pushedSHA(pushed, written) + "^")
-		if err != nil {
-			return nil, fmt.Errorf("finding the published predecessor of %s: %w", short(res.Carry.SHA), err)
+		parent := r.Inputs.Onto
+		if !r.Plan.Merge() {
+			var err error
+			if parent, err = g.Commit(pushedSHA(pushed, written) + "^"); err != nil {
+				return nil, fmt.Errorf("finding the published predecessor of %s: %w", short(res.Carry.SHA), err)
+			}
 		}
 		merged := res.GitTree
 		if merged == "" {
@@ -114,7 +120,11 @@ func reviewCommit(g git.Repo, r *report.Report, tree, parent, msg string) (strin
 
 func conflictsMessage(r *report.Report, res report.Result, parent string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of carry %s onto its published predecessor %s, conflict markers included.\n", res.Carry.Subject, res.Carry.SHA, parent)
+	if r.Plan.Merge() {
+		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of downstream %s into upstream %s from merge base %s, conflict markers included.\n", res.Carry.Subject, res.Carry.SHA, parent, r.Plan.SourceOld)
+	} else {
+		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of carry %s onto its published predecessor %s, conflict markers included.\n", res.Carry.Subject, res.Carry.SHA, parent)
+	}
 	for _, c := range res.Conflicts {
 		fmt.Fprintf(&b, "Conflict: %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
 	}

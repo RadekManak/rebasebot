@@ -1171,7 +1171,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	case r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "":
 		fmt.Fprintf(&b, "Refreshes %s (already contains upstream %s).\n\n", short(r.Inputs.DestTip), short(r.Inputs.Onto))
 	case r.Plan.Merge() && len(r.Results) == 1:
-		fmt.Fprintf(&b, "Merges upstream %s into %s since merge base %s: %s.\n\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
+		fmt.Fprintf(&b, "Merges upstream %s into %s (%s) since merge base %s: %s.\n\n", mdText(ontoName(r.Inputs)), mdText(destName(r.Inputs)), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
 	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
@@ -1229,7 +1229,10 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		}
 		b.WriteString("Preparation:\n\n" + strings.Join(ps, "\n") + "\n\n")
 	}
-	if len(rv.byCarry) > 0 {
+	switch {
+	case len(rv.byCarry) > 0 && r.Plan.Merge():
+		fmt.Fprintf(&b, "The merge has two review commits under `%s%s`: `conflicts:` is Git's merge with its markers on upstream, and `resolution:` puts the published tree on top, so their diff is the resolution.\n\n", rv.prefix, r.Inputs.DestTip)
+	case len(rv.byCarry) > 0:
 		fmt.Fprintf(&b, "Each carry that a rule, a resolver or an accepted flag changed has two review commits under `%s<carry>`: `conflicts:` is Git's merge with its markers, and `resolution:` puts the published tree on top.\n\n", rv.prefix)
 	}
 	head := fitText(b.String(), maxPRText-maxOmitted)
