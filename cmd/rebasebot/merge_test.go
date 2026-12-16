@@ -270,8 +270,9 @@ var mergeResolved = lines("a", "up", "fork", "c")
 func TestMergeStrategyRepairsAConflictedMerge(t *testing.T) {
 	t.Parallel()
 	r, dest, onto, remote := conflictedMerge(t)
-	if _, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--exit-code"); code != 2 {
-		t.Fatalf("sync exit %d", code)
+	synced, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--exit-code")
+	if code != 2 || len(synced.NextActions) == 0 || synced.NextActions[0] != (report.Action{Command: "rebasebot next", Description: "resolve the merge"}) {
+		t.Fatalf("sync exit %d, next actions %+v", code, synced.NextActions)
 	}
 
 	opened, code := r.json("next")

@@ -1063,7 +1063,11 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 	case pub.PR != "":
 		r.NextActions = []report.Action{{Command: "rebasebot resume " + quote(pub.PR), Description: "pick the PR up in another checkout"}}
 		if r.Outcome != report.Ready {
-			r.NextActions = append([]report.Action{{Command: "rebasebot next", Description: "keep resolving the carries that need work"}}, r.NextActions...)
+			what := "keep resolving the carries that need work"
+			if r.Plan.Merge() {
+				what = "resolve the merge"
+			}
+			r.NextActions = append([]report.Action{{Command: "rebasebot next", Description: what}}, r.NextActions...)
 		}
 	default:
 		r.NextActions = []report.Action{{Command: "rebasebot status", Description: "see saved progress"}}
