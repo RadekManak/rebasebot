@@ -86,9 +86,29 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 			return nil, err
 		}
 	}
+	if err := refuseMergeRepair(r, cmd); err != nil {
+		unlock()
+		return nil, err
+	}
 	r.Command = cmd
 	r.Summary, r.Focus = nil, nil
 	return &session{g: g, r: r, unlock: unlock, here: here}, nil
+}
+
+// refuseMergeRepair refuses the commands that work carry by carry on a
+// strategy: merge session. drop and arrange never apply to its one merge.
+// next, edit and continue cannot open it yet.
+func refuseMergeRepair(r *report.Report, cmd string) error {
+	if !r.Plan.Merge() {
+		return nil
+	}
+	switch cmd {
+	case "drop", "arrange":
+		return fmt.Errorf("strategy: merge merges downstream as one change, so there are no carries to %s; revert a downstream commit in an ordinary PR to the destination, then sync", cmd)
+	case "next", "edit", "continue":
+		return fmt.Errorf("repairing a strategy: merge sync is not supported yet; merge commit %s holds the result, with Git's markers in each unresolved path", short(r.SyncMerge))
+	}
+	return nil
 }
 
 // replayed refuses a session whose plan stopped before any replay.

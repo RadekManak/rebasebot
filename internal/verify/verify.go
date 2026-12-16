@@ -145,6 +145,22 @@ func (v *Verifier) Original(sha string) (Change, error) {
 	return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(f)-1)
 }
 
+// Downstream returns what dest changed since it last shared history with
+// onto: the merge base's tree to dest's. It is the one change a
+// strategy: merge sync merges, so it stands where Original stands for a
+// carry.
+func (v *Verifier) Downstream(dest, onto string) (Change, error) {
+	base, err := v.g.MergeBase(dest, onto)
+	if err != nil {
+		return Change{}, err
+	}
+	if base, err = v.g.Tree(base); err != nil {
+		return Change{}, err
+	}
+	tree, err := v.g.Tree(dest)
+	return Change{Base: base, Tree: tree}, err
+}
+
 // Empty confirms that the original change is already present on parent:
 // plain Git replays it cleanly and leaves parent unchanged.
 func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {

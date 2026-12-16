@@ -237,6 +237,10 @@ func (p *printer) preparation() {
 
 func (p *printer) planLine() {
 	r := p.r
+	if r.Plan.Merge() {
+		p.line("Planned the merge of upstream %s into %s, since the merge base %s.", abbrev(r.Plan.SourceNew), abbrev(r.Plan.DestTip), abbrev(r.Plan.SourceOld))
+		return
+	}
 	from := "the merge base " + abbrev(r.Plan.SourceOld)
 	if r.Plan.PreviousSync != "" {
 		from = "previous sync " + abbrev(r.Plan.PreviousSync)

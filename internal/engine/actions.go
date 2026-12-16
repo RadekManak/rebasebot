@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -15,10 +16,19 @@ import (
 // Commands that run in dir, the caller's worktree, need no --state-dir
 // when dir is bound to the session; commands that change directory
 // first always get one, since that worktree may be bound to another.
+// Under strategy: merge it also drops the commands the session refuses.
 func ScopeActions(dir string, r *report.Report) {
-	if r != nil {
-		scopeActionList(dir, r, r.NextActions)
+	if r == nil {
+		return
 	}
+	if r.Plan.Merge() {
+		r.NextActions = slices.DeleteFunc(r.NextActions, func(a report.Action) bool {
+			rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
+			verb, _, _ := strings.Cut(rest, " ")
+			return ok && refuseMergeRepair(r, verb) != nil
+		})
+	}
+	scopeActionList(dir, r, r.NextActions)
 }
 
 func scopeActionList(dir string, r *report.Report, actions []report.Action) {

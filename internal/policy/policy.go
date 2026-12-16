@@ -34,6 +34,13 @@ const File = ".rebasebot.yaml"
 // maxSize bounds the policy file this build reads.
 const maxSize = 1 << 20
 
+// Strategies a policy can pick. Replay, the default, replays each carry
+// onto upstream. Merge merges upstream into the destination as one change.
+const (
+	StrategyReplay = "replay"
+	StrategyMerge  = "merge"
+)
+
 // Policy is the parsed policy of one destination commit. It is part of a
 // sync's pinned inputs, so it records the exact blob and every script
 // revision the verify commands name.
@@ -141,8 +148,8 @@ func Parse(data []byte) (Policy, error) {
 		case "verify":
 			p.Verify, err = commands(v)
 		case "strategy":
-			if p.Strategy, err = text(k.Value, v); err == nil && p.Strategy != "replay" {
-				err = &Error{Line: v.Line, Msg: fmt.Sprintf("strategy %q is not supported by this build; it replays carries (strategy: replay)", p.Strategy)}
+			if p.Strategy, err = text(k.Value, v); err == nil && p.Strategy != StrategyReplay && p.Strategy != StrategyMerge {
+				err = &Error{Line: v.Line, Msg: fmt.Sprintf("strategy %q is not replay or merge", p.Strategy)}
 			}
 		case "upstream":
 			p.Upstream, err = text(k.Value, v)
@@ -175,12 +182,26 @@ func Parse(data []byte) (Policy, error) {
 			return p, err
 		}
 	}
+	if p.Merge() {
+		// Merge never plans commit by commit, so classify has nothing to
+		// tag and no written commit has to read back as a drop.
+		switch {
+		case seen["classify"] > 0:
+			return p, &Error{Line: seen["classify"], Msg: "classify does not apply under strategy: merge, which merges downstream as one change and never drops a commit; remove it, and revert a downstream commit in an ordinary PR to drop it"}
+		case p.Subjects != nil && p.Subjects.Recovered != "":
+			return p, &Error{Line: subjectLines["recovered"], Msg: "subjects.recovered does not apply under strategy: merge, which never recovers changes made in a merge as carries; remove it"}
+		}
+		return p, nil
+	}
 	p.addDefaultClassify()
 	if err := p.checkSubjects(subjectLines); err != nil {
 		return p, err
 	}
 	return p, p.checkDefaultSubjects()
 }
+
+// Merge reports whether the policy picks strategy: merge.
+func (p Policy) Merge() bool { return p.Strategy == StrategyMerge }
 
 func text(name string, v *yaml.Node) (string, error) {
 	if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || strings.TrimSpace(v.Value) == "" {

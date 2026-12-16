@@ -144,7 +144,12 @@ func target(g git.Repo, r *report.Report, o PublishOptions) (*report.Publication
 		if pub.Shape == "" {
 			pub.Shape = report.ShapeSynthetic
 		}
-	case report.ShapeSynthetic, report.ShapeLinear:
+	case report.ShapeLinear:
+		if r.Plan.Merge() {
+			return nil, errors.New("--shape linear does not apply under strategy: merge, whose published shape is the one merge commit")
+		}
+		pub.Shape = o.Shape
+	case report.ShapeSynthetic:
 		pub.Shape = o.Shape
 	default:
 		return nil, fmt.Errorf("--shape %q is not synthetic or linear", o.Shape)
@@ -1162,9 +1167,12 @@ func mdText(s string) string { return strings.ReplaceAll(s, "<!--", "&lt;!--") }
 func prText(r *report.Report, url string, rv prReviews) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, mdText(capital(r.Reason)))
-	if r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "" {
+	switch {
+	case r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "":
 		fmt.Fprintf(&b, "Refreshes %s (already contains upstream %s).\n\n", short(r.Inputs.DestTip), short(r.Inputs.Onto))
-	} else {
+	case r.Plan.Merge() && len(r.Results) == 1:
+		fmt.Fprintf(&b, "Merges upstream %s into %s since merge base %s: %s.\n\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
+	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
 	if url != "" {

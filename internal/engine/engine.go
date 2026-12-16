@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,11 @@ func Plan(dir, onto string) (*report.Report, error) {
 	if r.Outcome == report.Ready {
 		r.Reason = "the plan reproduces the destination branch"
 	}
-	r.NextActions = []report.Action{{Command: "rebasebot sync --onto " + quote(r.Inputs.Onto) + " --no-publish", Description: "replay these carries locally and verify the result"}}
+	next := "replay these carries locally and verify the result"
+	if r.Plan.Merge() {
+		next = "merge upstream locally and verify the result"
+	}
+	r.NextActions = []report.Action{{Command: "rebasebot sync --onto " + quote(r.Inputs.Onto) + " --no-publish", Description: next}}
 	return r, nil
 }
 
@@ -100,6 +105,11 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Plan.Merge() {
+		if err := refuseUnderMerge(o); err != nil {
+			return nil, err
+		}
+	}
 	r.Inputs.ForceRebase = o.Force
 	if o.Publish != nil && o.Publish.DryRun {
 		for _, prefix := range []string{"refs/rebasebot/sessions/", "refs/rebasebot/steps/"} {
@@ -145,6 +155,30 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		return r, nil
 	}
 	return r, publish(g, r, *o.Publish, true)
+}
+
+// refuseUnderMerge refuses the sync options that pick carries one by one,
+// which strategy: merge never does.
+func refuseUnderMerge(o SyncOptions) error {
+	switch {
+	case len(o.Exclude) > 0:
+		return errors.New("--exclude-commits does not apply under strategy: merge, which merges downstream as one change; revert those commits in an ordinary PR to the destination, then sync")
+	case o.Force:
+		return errors.New("--force-rebase does not apply under strategy: merge, which never replays carries; to bring back upstream changes the destination reverted, revert that revert in an ordinary PR to the destination")
+	case o.StopAt != "":
+		return errors.New("--stop-at cannot stop a strategy: merge sync yet; run it without --stop-at, and the merge commit holds any conflicts with Git's markers")
+	}
+	return nil
+}
+
+// refuseHistorical refuses replay --sync and audit on a destination whose
+// policy picks strategy: merge. Both read a synthetic merge followed by
+// replayed carries, which a merge sync never writes.
+func refuseHistorical(r *report.Report, command string) error {
+	if !r.Plan.Merge() {
+		return nil
+	}
+	return fmt.Errorf("%s checks a sync made by strategy: replay, and the policy of %s picks strategy: merge", command, short(r.Inputs.DestTip))
 }
 
 // keepRefs records the refs under prefix and returns a function that
@@ -200,6 +234,9 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 	defer unlock()
 	r, err := start(&g, "replay", dest, onto)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseHistorical(r, "replay --sync"); err != nil {
 		return nil, err
 	}
 	r.Comparison = &report.Comparison{SyncMerge: m, LandedTip: tip}
@@ -262,6 +299,9 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 	}
 	r, err := start(&g, "audit", dest, onto)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseHistorical(r, "audit"); err != nil {
 		return nil, err
 	}
 	r.SyncMerge = m
@@ -372,9 +412,13 @@ func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error
 		return nil, err
 	}
 	in.OntoArg = ontoRev
+	strategy := policy.StrategyReplay
+	if in.Policy.Merge() {
+		strategy = policy.StrategyMerge
+	}
 	r := &report.Report{Version: report.Version, Command: command, Inputs: in, Results: []report.Result{},
 		FinalChecks: []report.Check{}, NextActions: []report.Action{},
-		Plan: report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}}
+		Plan: report.Plan{Strategy: strategy, SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}}
 	return r, nil
 }
 
@@ -392,7 +436,7 @@ func upToDate(g git.Repo, r *report.Report, force bool) (bool, error) {
 	}
 	r.Outcome = report.UpToDate
 	r.Reason = "the destination already contains onto"
-	if r.Command == "sync" {
+	if r.Command == "sync" && !r.Plan.Merge() {
 		r.NextActions = []report.Action{{Command: "rebasebot sync --force-rebase --onto " + quote(r.Inputs.Onto) + " --no-publish",
 			Description: "replay the carries onto it anyway"}}
 	}
@@ -428,6 +472,9 @@ func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
 // upstream reproduces the destination tree. When that plan does not, the
 // older bridge shape is tried, and used only if it reproduces exactly.
 func buildPlan(g git.Repo, r *report.Report) error {
+	if r.Plan.Merge() {
+		return mergePlan(g, r)
+	}
 	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
 	if err != nil {
 		return err
@@ -463,6 +510,35 @@ func buildPlan(g git.Repo, r *report.Report) error {
 			r.Plan.Explain = append(r.Plan.Explain, "The destination already contains onto; --force-rebase replays the carries anyway.")
 		}
 	}
+	return nil
+}
+
+// mergePlan plans strategy: merge as one KindMerge carry: the
+// destination's whole delta since its merge base with onto. Replaying it
+// onto onto is Git's 3-way merge of the two, so conflicts, rules,
+// decisions and checks work as they do for any carry. The plan replays
+// nothing onto the old upstream, so it reproduces the destination as it
+// is.
+func mergePlan(g git.Repo, r *report.Report) error {
+	dest, onto := r.Inputs.DestTip, r.Inputs.Onto
+	base, err := g.MergeBase(dest, onto)
+	if err != nil {
+		return fmt.Errorf("strategy: merge needs one merge base of the destination and onto: %w", err)
+	}
+	baseTree, err := g.Tree(base)
+	if err != nil {
+		return err
+	}
+	destTree, err := g.Tree(dest)
+	if err != nil {
+		return err
+	}
+	r.Plan = report.Plan{Strategy: policy.StrategyMerge, SourceOld: base, SourceNew: onto, DestTip: dest,
+		Carries: []report.Carry{{SHA: dest, Subject: fmt.Sprintf("Merge upstream %s into %s", short(onto), short(dest)), Kind: report.KindMerge, Phase: 2,
+			BaseTree: baseTree, Tree: destTree, Reason: "strategy: merge merges the destination's delta since merge base " + short(base) + " as one change"}},
+		Reproduction: report.Check{Name: "plan-reproduces-dest", Result: report.Pass,
+			Evidence: "strategy: merge replays no carries; the merge takes the destination tree as it is"},
+		Explain: []string{fmt.Sprintf("strategy: merge merges onto %s into the destination %s in one merge commit, from merge base %s.", short(onto), short(dest), short(base))}}
 	return nil
 }
 
@@ -631,7 +707,17 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			results[i].RewordedSubject, _, _ = strings.Cut(sh.Message, "\n")
 		}
 	}
-	merge, head, err := replay.Write(g, replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, OntoTree: ontoTree, Committer: r.Inputs.Committer, Message: syncMergeMessage(r)}, carries, results, shapes)
+	ch := replay.Chain{Ref: stagingRef(r), Dest: r.Inputs.DestTip, Onto: r.Inputs.Onto, Tree: ontoTree, Committer: r.Inputs.Committer, Message: syncMergeMessage(r)}
+	var merge, head string
+	if r.Plan.Merge() {
+		// The merge commit is the whole result, with Git's markers in any
+		// path left unresolved, and it stands for the one carry.
+		ch.Tree = results[0].FinalTree
+		merge, head, err = replay.Write(g, ch, nil, nil, nil)
+		results[0].ReplayedSHA = merge
+	} else {
+		merge, head, err = replay.Write(g, ch, carries, results, shapes)
+	}
 	if err != nil {
 		return err
 	}
@@ -790,7 +876,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			switch {
 			case res.Outcome == report.Dropped:
 			case res.Outcome == report.Empty:
-				orig, err := v.Original(res.Carry.SHA)
+				orig, err := original(v, r, res.Carry.SHA)
 				if err != nil {
 					return err
 				}
@@ -798,7 +884,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					return err
 				}
 			case folded[i] != nil:
-				orig, err := v.Original(res.Carry.SHA)
+				orig, err := original(v, r, res.Carry.SHA)
 				if err != nil {
 					return err
 				}
@@ -809,15 +895,18 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				v.DriverSettled = nil
 			case res.ReplayedSHA != "":
 				// Check the written commits, not the record's tree IDs.
-				parent, err := g.Tree(res.ReplayedSHA + "^")
-				if err != nil {
-					return err
+				// A merge commit's change is onto's tree to its own.
+				parent := res.ParentTree
+				if !r.Plan.Merge() {
+					if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
+						return err
+					}
 				}
 				tree, err := g.Tree(res.ReplayedSHA)
 				if err != nil {
 					return err
 				}
-				orig, err := v.Original(res.Carry.SHA)
+				orig, err := original(v, r, res.Carry.SHA)
 				if err != nil {
 					return err
 				}
@@ -876,6 +965,15 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		return err
 	}
 	return applyAcceptances(g, r)
+}
+
+// original is the change carry sha made: its commit's change, or under
+// strategy: merge the destination's whole delta since the merge base.
+func original(v *verify.Verifier, r *report.Report, sha string) (verify.Change, error) {
+	if r.Plan.Merge() {
+		return v.Downstream(r.Inputs.DestTip, r.Inputs.Onto)
+	}
+	return v.Original(sha)
 }
 
 // checkSquashed names the check that a commit folding several carries
@@ -942,7 +1040,8 @@ func foldGap(r *report.Report, ks []int) string {
 // finalChecks checks the final, prepared tree against upstream and the
 // fork's delta, then each preparation commit, then runs the repository's
 // checks. When nothing was replayed, the fork's delta is the destination
-// against onto, less the commits classify drops.
+// against onto, less the commits classify drops. Under strategy: merge it
+// is the destination against the merge base.
 func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
@@ -950,11 +1049,16 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	}
 	fork := verify.Change{Base: ontoTree}
 	var dropped []report.Check
-	if r.Plan.SourceOld == "" {
+	switch {
+	case r.Plan.Merge():
+		if fork, err = v.Downstream(r.Inputs.DestTip, r.Inputs.Onto); err != nil {
+			return nil, err
+		}
+	case r.Plan.SourceOld == "":
 		if fork.Tree, dropped, err = destFork(g, r); err != nil {
 			return nil, err
 		}
-	} else {
+	default:
 		if fork.Base, err = g.Tree(r.Plan.SourceOld); err != nil {
 			return nil, err
 		}

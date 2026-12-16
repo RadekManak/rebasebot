@@ -179,7 +179,10 @@ func skeleton(upstream, onto string) (string, error) {
 # What sync, plan and replay replay onto when --onto is omitted: a ref, a
 # commit, latest-tag:<glob> or latest-branch:<glob>. --onto overrides it.
 ` + on + `
-# How carries reach the new upstream. This build replays them one by one.
+# How carries reach the new upstream. replay, the default, replays them one
+# by one. merge merges upstream into the destination in one merge commit
+# and leaves every downstream commit as it was; it takes no classify, and
+# a downstream commit is dropped by reverting it in an ordinary PR.
 # strategy: replay
 
 # Commands that must pass on the replayed result before it is ready. Each

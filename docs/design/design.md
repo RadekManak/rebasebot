@@ -187,8 +187,8 @@ A repo picks `strategy: replay`, the default, or `strategy: merge` ([users](rese
 | `classify`, `include-prs`, manual drops, exclusions and phase 1 | yes | no. Revert a downstream commit in an ordinary PR. |
 | Upstream preserved | per carry and on the final tree | upstream's delta since the merge base, per hunk and on the final tree |
 | Downstream preserved | original edits and their locations, then the final tree | downstream's delta since the merge base, per hunk and on the final tree |
-| Stage 1 on conflict | pending carries committed with markers, PR marked as needing a resolver | the PR head is the upstream tip, as today, and the forge blocks the merge. A clean merge that fails verification is marked as needing a resolver. |
-| Stage 2 | `next` and `continue` per carry | `next` opens the conflicted merge, and `continue` records the merge commit. A merge commit a person pushes is verified the same way. |
+| Stage 1 on conflict | pending carries committed with markers, PR marked as needing a resolver | the merge committed with markers in each unresolved path, PR marked as needing a resolver. A clean merge that fails verification is marked the same way. |
+| Stage 2 | `next` and `continue` per carry | `next` opens the conflicted merge, and `continue` records the resolved merge commit. A fix a person pushes on top of the merge folds into it, as a fix-up folds into a carry. |
 | Published shape | synthetic merge, carries, regenerate and refresh commits | one merge commit, regenerate and refresh commits |
 
 **Rewriting dest is the repo's call.** A fork that wants linear history can publish the chain without the synthetic merge (`publish --shape linear`) and force-push it over its branch itself. Its carries are then the commits since the merge base, so phase 1 is not needed. Every clone and open PR then has to rebase, and branch protection usually forbids the push. The tool never force-pushes a dest branch. It force-pushes only its own PR branch, with a lease.

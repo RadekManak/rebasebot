@@ -338,13 +338,15 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 	return "", nil
 }
 
-// Chain describes the commits to write: a synthetic merge of dest and
-// onto with onto's tree, then one commit per written result.
+// Chain describes the commits to write: a merge of dest and onto with
+// Tree, then one commit per written result. Tree is onto's for the
+// synthetic merge of strategy: replay, and the merged result under
+// strategy: merge, which writes no other commit.
 type Chain struct {
 	Ref       string
 	Dest      string
 	Onto      string
-	OntoTree  string
+	Tree      string
 	Committer report.Committer
 	Message   string
 }
@@ -390,7 +392,7 @@ func Write(g git.Repo, ch Chain, carries []report.Carry, results []report.Result
 	var s bytes.Buffer
 	committer := fmt.Sprintf("%s <%s> %s", ch.Committer.Name, ch.Committer.Email, ch.Committer.Date)
 	fmt.Fprintf(&s, "commit %s\nmark :1\nauthor %s\ncommitter %s\ndata %d\n%s\nfrom %s\nmerge %s\nM 040000 %s \"\"\n\n",
-		ch.Ref, committer, committer, len(ch.Message), ch.Message, ch.Dest, ch.Onto, ch.OntoTree)
+		ch.Ref, committer, committer, len(ch.Message), ch.Message, ch.Dest, ch.Onto, ch.Tree)
 	written := []int{}
 	mark := 1
 	for _, grp := range Groups(shapes, len(results)) {

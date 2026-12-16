@@ -17,6 +17,12 @@ func TestParseAcceptsTheSupportedSettings(t *testing.T) {
 	if !slices.Equal(p.Verify, want) || p.Upstream != "https://example.com/up.git" || p.Onto != "latest-tag:v*" || p.Strategy != "replay" {
 		t.Fatalf("%+v", p)
 	}
+	// Merge plans no commits one by one, so the drop entries for the
+	// commits rebasebot writes are not added, and their subjects are free.
+	m, err := Parse([]byte("strategy: merge\nregenerate:\n  run: make update\n  outputs: [vendor/**]\nsubjects:\n  regenerate: 'UPSTREAM: <drop>: regenerate'\n"))
+	if err != nil || !m.Merge() || len(m.Classify) != 0 || m.Subjects.Regenerate != "UPSTREAM: <drop>: regenerate" {
+		t.Fatalf("strategy: merge: %+v %v", m, err)
+	}
 	for _, empty := range []string{"", "# only a comment\n", "---\n"} {
 		if p, err := Parse([]byte(empty)); err != nil || len(p.Verify) != 0 {
 			t.Errorf("%q: %+v %v", empty, p, err)
@@ -32,7 +38,9 @@ func TestParseFailsClosed(t *testing.T) {
 		{"verify:\n  - make\nverify:\n  - true\n", "line 3: verify is set twice"},
 		{"verfy:\n  - make\n", "line 1: unknown setting verfy"},
 		{"extends: git:x@main:y.yaml\n", "extends is not supported"},
-		{"strategy: merge\n", "strategy \"merge\" is not supported"},
+		{"strategy: other\n", "line 1: strategy \"other\" is not replay or merge"},
+		{"classify:\n  - {subject: '^x', as: drop}\nstrategy: merge\n", "line 1: classify does not apply under strategy: merge"},
+		{"strategy: merge\nsubjects:\n  recovered: 'carry: {{.Merge.Short}}'\n", "line 3: subjects.recovered does not apply under strategy: merge"},
 		{"verify: make test\n", "verify must list at least one"},
 		{"verify: []\n", "verify must list at least one"},
 		{"verify:\n  - 42\n", "line 2: each verify entry must be a nonempty string"},

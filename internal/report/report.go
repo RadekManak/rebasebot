@@ -245,6 +245,10 @@ type Focus struct {
 const (
 	KindCommit    = "commit"
 	KindRecovered = "recovered-merge"
+	// KindMerge is the one carry of a strategy: merge plan: downstream's
+	// whole delta since the merge base, from BaseTree to the destination
+	// tip's Tree. Replaying it onto upstream is Git's 3-way merge.
+	KindMerge = "merge"
 )
 
 // Carry is one downstream change in replay order.
@@ -289,7 +293,8 @@ func (c Carry) Label() string {
 	return c.Tag + "(" + strings.Join(ns, ", ") + ")"
 }
 
-// Plan is the pinned replay plan.
+// Plan is the pinned replay plan. Under strategy: merge, SourceOld is the
+// merge base and Carries holds the one KindMerge carry.
 type Plan struct {
 	Strategy     string   `json:"strategy"`
 	SourceOld    string   `json:"source_old"`
@@ -305,6 +310,9 @@ type Plan struct {
 	// SourceNew that merged it, for the PRs onto merged.
 	Absorbed map[int]string `json:"absorbed,omitempty"`
 }
+
+// Merge reports whether the plan merges upstream as one change.
+func (p Plan) Merge() bool { return p.Strategy == policy.StrategyMerge }
 
 // Conflict is one conflicted path from Git's replay.
 type Conflict struct {
@@ -547,6 +555,9 @@ func (r *Report) Decide() {
 	case r.Plan.Reproduction.Result == Fail:
 		r.Outcome = NeedsResolver
 		r.Reason = "the plan does not reproduce the destination branch"
+	case len(pending) > 0 && r.Plan.Merge():
+		r.Outcome = NeedsResolver
+		r.Reason = "the merge has " + plural(len(r.Results[0].Conflicts), "unresolved conflicted path", "unresolved conflicted paths")
 	case len(pending) > 0:
 		r.Outcome = NeedsResolver
 		r.Reason = plural(len(pending), "carry has", "carries have") + " unresolved conflicts"

@@ -76,7 +76,11 @@ func (p *printer) graph() {
 		}
 		stack += " as " + plural(commits, "commit", "commits")
 	}
-	p.write(p.paint(p.route(), bold) + p.paint(fmt.Sprintf("  [%s, oldest → newest: %s]", stack, strings.Join(parts, ", ")), dim))
+	head := fmt.Sprintf("  [%s, oldest → newest: %s]", stack, strings.Join(parts, ", "))
+	if r.Plan.Merge() {
+		head = fmt.Sprintf("  [one merge: %s]", strings.Join(parts, ", "))
+	}
+	p.write(p.paint(p.route(), bold) + p.paint(head, dim))
 	width := len(fmt.Sprintf("%d/%d", len(rows), len(rows)))
 	for i := 0; i < len(rows); i++ {
 		j := i
