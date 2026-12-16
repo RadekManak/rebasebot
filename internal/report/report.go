@@ -394,9 +394,12 @@ type Committer struct {
 
 // Inputs are everything that determines the result.
 type Inputs struct {
-	DestTip      string        `json:"dest_tip"`
-	Onto         string        `json:"onto"`
-	OntoArg      string        `json:"onto_arg,omitempty"`
+	DestTip string `json:"dest_tip"`
+	Onto    string `json:"onto"`
+	OntoArg string `json:"onto_arg,omitempty"`
+	// DestBranch is the branch the sync ran on, which names the
+	// destination in a strategy: merge commit. Replay leaves it empty.
+	DestBranch   string        `json:"dest_branch,omitempty"`
 	Committer    Committer     `json:"committer"`
 	MergeOptions []string      `json:"merge_options"`
 	GitVersion   string        `json:"git_version"`

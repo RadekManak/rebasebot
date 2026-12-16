@@ -135,3 +135,30 @@ func TestMarkerSizeIgnoresWorkingTreeAttributes(t *testing.T) {
 		t.Fatalf("exit %d outcome %s (%s), want the dirty attribute ignored", code, rep.Outcome, rep.Reason)
 	}
 }
+
+// Git's markers in a replayed conflict name upstream, the carry's
+// parent and the carry for people, and a later carry's markers say it
+// lands on the carries before it.
+func TestReplayMarkersNameTheirSides(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"x": lines("a", "b", "c"), "y": lines("a", "b", "c")})
+	r.git("branch", "upstream")
+	first := r.commit("Edit x", map[string]string{"x": lines("a", "fork", "c")})
+	second := r.commit("Edit y", map[string]string{"y": lines("a", "fork", "c")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"x": lines("a", "up", "c"), "y": lines("a", "up", "c")})
+	onto := r.git("rev-parse", "HEAD")
+	r.git("checkout", "-q", "main")
+
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	for _, c := range []struct{ sha, path, ours string }{
+		{first, "x", "upstream upstream (" + onto[:12] + ")"},
+		{second, "y", "upstream upstream (" + onto[:12] + ") with the carries before " + second[:12]},
+	} {
+		want := lines("a", "<<<<<<< "+c.ours, "up", "||||||| parent of "+c.sha[:12], "b", "=======", "fork", ">>>>>>> "+c.sha[:12]+" "+r.git("log", "-1", "--format=%s", c.sha), "c")
+		if got := r.blob(resultFor(t, rep, c.sha).ReplayedSHA, c.path); got != want {
+			t.Errorf("%s in the replay of %s:\n%s\nwant:\n%s", c.path, c.sha[:12], got, want)
+		}
+	}
+}

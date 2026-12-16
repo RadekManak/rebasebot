@@ -41,7 +41,8 @@ type Fixer func(i int, parent string) Fix
 // all settled gets Outcome Rule; one with unsettled paths stays Pending
 // with only those unsettled paths in Conflicts and unresolved tracking.
 // drv runs driver rules, and is nil where no merge driver may run.
-func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers) ([]report.Result, error) {
+// label, when not nil, names the sides of carry i's conflict markers.
+func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels) ([]report.Result, error) {
 	m, err := startMerger(g)
 	if err != nil {
 		return nil, err
@@ -60,6 +61,9 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			continue
 		}
 		res, err := m.merge(c.BaseTree, cur, c.Tree)
+		if err == nil && !res.Clean && label != nil {
+			res.Tree, err = relabel(g, res.Tree, c.BaseTree, cur, c.Tree, label(i), res.Conflicts)
+		}
 		if err != nil {
 			m.close()
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
@@ -199,23 +203,27 @@ func keepFork(g git.Repo, tree string, conflicts []report.Conflict) (string, []s
 	if len(paths) == 0 {
 		return tree, nil, nil
 	}
+	tree, err := updateTree(g, tree, info.Bytes())
+	return tree, paths, err
+}
+
+// updateTree writes tree with the entries in info, in git update-index
+// --index-info -z form, through a temporary index.
+func updateTree(g git.Repo, tree string, info []byte) (string, error) {
 	dir, err := os.MkdirTemp("", "rebasebot-index-")
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	defer os.RemoveAll(dir)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, "index")}
 	if _, err := g.RunEnv(env, nil, []string{"read-tree", tree}); err != nil {
-		return "", nil, err
+		return "", err
 	}
-	if _, err := g.RunEnv(env, info.Bytes(), []string{"update-index", "-z", "--index-info"}); err != nil {
-		return "", nil, err
+	if _, err := g.RunEnv(env, info, []string{"update-index", "-z", "--index-info"}); err != nil {
+		return "", err
 	}
 	out, err := g.RunEnv(env, nil, []string{"write-tree"})
-	if err != nil {
-		return "", nil, err
-	}
-	return strings.TrimSpace(string(out)), paths, nil
+	return strings.TrimSpace(string(out)), err
 }
 
 func short(s string) string {

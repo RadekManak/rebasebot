@@ -345,7 +345,7 @@ func Audit(dir, merge, landedTip string) (*report.Report, error) {
 		}
 		c := r.Plan.Carries[i]
 		res.Carry = report.CarryRef{SHA: c.SHA, Subject: c.Subject}
-		pick, err := merger.Pick(c.BaseTree, parent, c.Tree)
+		pick, err := merger.Pick(c.BaseTree, parent, c.Tree, replay.Labels{})
 		if err != nil {
 			return nil, err
 		}
@@ -415,6 +415,9 @@ func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error
 	strategy := policy.StrategyReplay
 	if in.Policy.Merge() {
 		strategy = policy.StrategyMerge
+		if destRev == "HEAD" {
+			in.DestBranch, _ = g.Out("symbolic-ref", "-q", "--short", "HEAD")
+		}
 	}
 	r := &report.Report{Version: report.Version, Command: command, Inputs: in, Results: []report.Result{},
 		FinalChecks: []report.Check{}, NextActions: []report.Action{},
@@ -534,7 +537,7 @@ func mergePlan(g git.Repo, r *report.Report) error {
 		return err
 	}
 	r.Plan = report.Plan{Strategy: policy.StrategyMerge, SourceOld: base, SourceNew: onto, DestTip: dest,
-		Carries: []report.Carry{{SHA: dest, Subject: fmt.Sprintf("Merge upstream %s into %s", short(onto), short(dest)), Kind: report.KindMerge, Phase: 2,
+		Carries: []report.Carry{{SHA: dest, Subject: mergeSubject(r.Inputs), Kind: report.KindMerge, Phase: 2,
 			BaseTree: baseTree, Tree: destTree, Reason: "strategy: merge merges the destination's delta since merge base " + short(base) + " as one change"}},
 		Reproduction: report.Check{Name: "plan-reproduces-dest", Result: report.Pass,
 			Evidence: "strategy: merge replays no carries; the merge takes the destination tree as it is"},
@@ -556,7 +559,7 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 	}
 	// Plain Git, with no rules: the carries applied on the old upstream
 	// once, so a conflict here means the inventory is wrong.
-	results, err := replay.Run(g, oldTree, p.Carries, nil, policy.Policy{}, nil)
+	results, err := replay.Run(g, oldTree, p.Carries, nil, policy.Policy{}, nil, nil)
 	if err != nil {
 		return ck, err
 	}
@@ -670,7 +673,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	defer drv.Close()
-	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy, drv)
+	results, err := replay.Run(g, ontoTree, carries, fix, r.Inputs.Policy, drv, func(i int) replay.Labels { return carryLabels(r, carries[i], i) })
 	if err != nil {
 		return err
 	}
@@ -768,7 +771,11 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 // make the acceptance stale.
 func syncMergeMessage(r *report.Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Merge upstream %s into %s\n\nUpstream range: %s..%s\n", short(r.Inputs.Onto), short(r.Inputs.DestTip), r.Plan.SourceOld, r.Inputs.Onto)
+	subject := fmt.Sprintf("Merge upstream %s into %s", short(r.Inputs.Onto), short(r.Inputs.DestTip))
+	if r.Plan.Merge() {
+		subject = mergeSubject(r.Inputs)
+	}
+	fmt.Fprintf(&b, "%s\n\nUpstream range: %s..%s\n", subject, r.Plan.SourceOld, r.Inputs.Onto)
 	if u := compareURL(r.Inputs.Policy.Upstream, r.Plan.SourceOld, r.Inputs.Onto); u != "" {
 		fmt.Fprintf(&b, "Compare: %s\n", u)
 	}

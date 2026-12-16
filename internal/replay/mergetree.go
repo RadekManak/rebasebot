@@ -154,16 +154,26 @@ func (m *merger) fail(err error) error {
 }
 
 // Picker replays single changes with one long-lived Git process.
-type Picker struct{ m *merger }
+type Picker struct {
+	g git.Repo
+	m *merger
+}
 
 // NewPicker starts a picker.
 func NewPicker(g git.Repo) (*Picker, error) {
 	m, err := startMerger(g)
-	return &Picker{m: m}, err
+	return &Picker{g: g, m: m}, err
 }
 
-// Pick applies base→theirs onto ours. All three are trees.
-func (p *Picker) Pick(base, ours, theirs string) (Pick, error) { return p.m.merge(base, ours, theirs) }
+// Pick applies base→theirs onto ours. All three are trees. l names the
+// sides of any conflict markers.
+func (p *Picker) Pick(base, ours, theirs string, l Labels) (Pick, error) {
+	pick, err := p.m.merge(base, ours, theirs)
+	if err == nil && !pick.Clean {
+		pick.Tree, err = relabel(p.g, pick.Tree, base, ours, theirs, l, pick.Conflicts)
+	}
+	return pick, err
+}
 
 // Close stops the picker.
 func (p *Picker) Close() error { return p.m.close() }

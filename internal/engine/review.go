@@ -80,7 +80,7 @@ func reviews(g git.Repo, r *report.Report, base string, pushed map[string]string
 				}
 			}
 			c := carryOf(r, i)
-			pick, err := picker.Pick(c.BaseTree, res.ParentTree, c.Tree)
+			pick, err := picker.Pick(c.BaseTree, res.ParentTree, c.Tree, carryLabels(r, c, i))
 			if err != nil {
 				return nil, fmt.Errorf("merging %s again for its review commits: %w", short(res.Carry.SHA), err)
 			}

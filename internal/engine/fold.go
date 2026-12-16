@@ -64,7 +64,7 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 	if err != nil {
 		return nil, err
 	}
-	pick, err := picker.Pick(base, res.FinalTree, theirs)
+	pick, err := picker.Pick(base, res.FinalTree, theirs, replay.Labels{Ours: sha + " " + res.Carry.Subject, Base: "parent of " + short(fix), Theirs: short(fix) + " " + subject})
 	picker.Close()
 	if err != nil {
 		return nil, err

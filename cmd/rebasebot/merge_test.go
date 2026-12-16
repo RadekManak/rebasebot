@@ -77,7 +77,7 @@ func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 	if res.Outcome != report.Clean || r.blob(rep.SyncMerge, "src.txt") != merged || r.blob(rep.SyncMerge, "fork.txt") != lines("fork") {
 		t.Fatalf("merge outcome %s src.txt %q", res.Outcome, r.blob(rep.SyncMerge, "src.txt"))
 	}
-	if subject := r.git("log", "-1", "--format=%s", rep.SyncMerge); subject != "Merge upstream "+onto[:12]+" into "+dest[:12] {
+	if subject := r.git("log", "-1", "--format=%s", rep.SyncMerge); subject != "Merge upstream upstream ("+onto[:12]+") into main" {
 		t.Fatalf("merge subject %q", subject)
 	}
 	if rep.RegenCommit == "" || parents(r, rep.RegenCommit)[0] != rep.SyncMerge ||
@@ -153,8 +153,10 @@ func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 	if len(res.Conflicts) != 1 || res.Conflicts[0].Path != "f.txt" {
 		t.Fatalf("conflicts %+v", res.Conflicts)
 	}
-	if got := r.blob(rep.SyncMerge, "f.txt"); !strings.Contains(got, "<<<<<<<") || !strings.Contains(got, "fork") || !strings.Contains(got, "up") {
-		t.Fatalf("f.txt in the merge %q", got)
+	base := r.git("merge-base", dest, onto)
+	if got, want := r.blob(rep.SyncMerge, "f.txt"), lines("a", "<<<<<<< upstream upstream ("+onto[:12]+")", "up", "||||||| merge base "+base[:12], "b", "=======", "fork",
+		">>>>>>> downstream main ("+dest[:12]+")", "c"); got != want {
+		t.Fatalf("f.txt in the merge:\n%s\nwant:\n%s", got, want)
 	}
 	if ms := checksNamed(res.Checks, "no-new-markers"); len(ms) != 1 || ms[0].Result != report.Fail {
 		t.Fatalf("markers %+v", res.Checks)

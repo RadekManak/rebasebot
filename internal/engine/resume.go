@@ -465,6 +465,9 @@ func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Rep
 	}
 	r.Inputs.ForceRebase = old.Inputs.ForceRebase
 	r.Inputs.ExcludeCommits = old.Inputs.ExcludeCommits
+	if r.Plan.Merge() {
+		r.Inputs.DestBranch = old.Inputs.DestBranch
+	}
 	if err := buildPlan(g, r); err != nil {
 		return nil, err
 	}
