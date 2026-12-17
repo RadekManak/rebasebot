@@ -180,6 +180,46 @@ func TestMoveIsJudgedByPosition(t *testing.T) {
 	}
 }
 
+// ownersRewrite is a file the carry rewrote whole while upstream
+// reordered it: diffing base to carry pairs "  - matzew" and "approvers:"
+// differently from diffing upstream to the carry's file.
+var ownersRewrite = [3]map[string]string{
+	{"OWNERS": "# docs\n\napprovers:\n  - aliok\n  - matzew\n  - mikebrow\n  - jaideepr97\n  - Cali0707\n\nemeritus:\n  - arango\n"},
+	{"OWNERS": "reviewers:\n  - aliok\n  - Cali0707\n  - jaideepr97\n  - matzew\n  - radek\napprovers:\n  - aliok\n  - Cali0707\n  - jaideepr97\n  - matzew\n  - radek\ncomponent: x\n"},
+	{"OWNERS": "# docs\n\napprovers:\n  - aliok\n  - Cali0707\n  - jaideepr97\n  - matzew\n  - mikebrow\n\nemeritus:\n  - arango\n"},
+}
+
+// A result that is the carry's file has every edit the carry made, where
+// the carry made it, however the diffs align.
+func TestResultThatIsTheCarrysFileKeepsItsIntent(t *testing.T) {
+	t.Parallel()
+	b, c, p := ownersRewrite[0], ownersRewrite[1], ownersRewrite[2]
+	for _, ch := range carry(t, b, c, p, c) {
+		if ch.Name == CheckIntent && ch.Result != report.Pass {
+			t.Errorf("%+v", ch)
+		}
+	}
+}
+
+// Presence is judged by how many copies of a line each side holds, not
+// by which copies two separately aligned diffs call added. The result
+// keeps the carry's lines, so only the heading the carry deleted and the
+// result still holds is reported.
+func TestPresenceDoesNotDependOnDiffAlignment(t *testing.T) {
+	t.Parallel()
+	b, c, p := ownersRewrite[0], ownersRewrite[1], ownersRewrite[2]
+	r := map[string]string{"OWNERS": "# docs\n" + c["OWNERS"]}
+	var got []string
+	for _, ch := range carry(t, b, c, p, r) {
+		if ch.Name == CheckIntent && ch.Result != report.Pass {
+			got = append(got, ch.Kind+" "+strings.Join(ch.Lines, "|"))
+		}
+	}
+	if want := []string{"lost-deletion # docs"}; !slices.Equal(got, want) {
+		t.Fatalf("intent findings %q, want %q", got, want)
+	}
+}
+
 // The per-file merge decides presence by content alone, so it stands
 // whatever the tree merge's settings did.
 func TestAbsentListsChangesTheParentLacks(t *testing.T) {
@@ -282,6 +322,35 @@ func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
 	for _, c := range checks {
 		if c.Result == report.Note {
 			t.Fatalf("a note without rules: %+v", c)
+		}
+	}
+}
+
+// owned keeps the fork's file whole, so a result that loses the fork's
+// edit on an owned path breaks the rule and stays a flag.
+func TestOwnedPathsFlagLostForkEdits(t *testing.T) {
+	t.Parallel()
+	b := map[string]string{"OWNERS": "alice\nbob\n", "g.txt": "x\n"}
+	c := map[string]string{"OWNERS": "alice\ncarol\nbob\n", "g.txt": "x\ny\n"}
+	p := map[string]string{"OWNERS": "alice\nbobby\n", "g.txt": "x\n"}
+	r := map[string]string{"OWNERS": "alice\nbobby\n", "g.txt": "x\ny\n"}
+	g, ts := trees(t, b, c, p, r)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.Rules = []policy.Rule{{Paths: []string{"OWNERS"}, As: policy.RuleOwned, Line: 2}}
+	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); !slices.Contains(got, "intent-preserved lost-addition OWNERS") {
+		t.Fatalf("flagged %v", got)
+	}
+	for _, c := range checks {
+		if c.Name == CheckIntent && c.Result == report.Note {
+			t.Fatalf("intent note on an owned path: %+v", c)
 		}
 	}
 }

@@ -44,6 +44,8 @@ type Verifier struct {
 	// Rules are the destination policy's path rules. Upstream's changes
 	// lost or restored on a path whose first matching rule is owned are
 	// notes, not flags, so they stay visible without needing a decision.
+	// Intent findings there stay flags: owned keeps the fork's file whole,
+	// so losing the fork's own edits breaks the rule.
 	// prefer-fork and union output is checked like any resolution.
 	Rules []policy.Rule
 	// Regenerate is the destination policy's regenerate command, or nil.
@@ -883,26 +885,28 @@ func upstreamPreserved(path string, q *quad) []report.Check {
 }
 
 // editsPresent checks that the original's additions and deletions show up
-// in the result, allowing for upstream having made the same change, and
-// that each added block sits where the original put it.
+// in the result and that each added block sits where the original put
+// it. Presence compares how many copies of each line the four versions
+// hold, allowing for upstream having made the same change, so it does
+// not depend on how two separate diffs pair repeated or moved lines.
 func editsPresent(path string, q *quad) []report.Check {
 	if q.same {
 		return nil
 	}
 	orig := diff(q.b, q.c)
 	rep := diff(q.p, q.r)
-	at := placement{diff(q.b, q.p), rep}
+	at := placement{diff(q.b, q.p), rep, diff(q.c, q.r)}
 	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
-	repAdd, repDel := addedLines(q.r, rep), removedLines(q.p, rep)
-	cb, cp := counts(q.b), counts(q.p)
+	cb, cc, cp, cr := counts(q.b), counts(q.c), counts(q.p), counts(q.r)
 	var missingAdd, missingDel []string
-	for _, s := range slices.Sorted(maps.Keys(origAdd)) {
-		if origAdd[s] > repAdd[s]+max(0, cp[s]-cb[s]) && !(origDel[s] > 0 && movedInto(s, q, orig, at)) {
+	for _, s := range slices.Sorted(maps.Keys(cc)) {
+		if cc[s]-cb[s] > max(0, cr[s]-cp[s])+max(0, cp[s]-cb[s]) {
 			missingAdd = append(missingAdd, s)
 		}
 	}
-	for _, s := range slices.Sorted(maps.Keys(origDel)) {
-		if origDel[s] > repDel[s]+max(0, cb[s]-cp[s]) && !(origAdd[s] > 0 && movedOutOf(s, q.b, orig, q.r)) {
+	for _, s := range slices.Sorted(maps.Keys(cb)) {
+		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) ||
+			origAdd[s] > 0 && origDel[s] > 0 && !movedOutOf(s, q.b, orig, q.r) {
 			missingDel = append(missingDel, s)
 		}
 	}
@@ -927,21 +931,11 @@ func editsPresent(path string, q *quad) []report.Check {
 	return cs
 }
 
-// A line the original both deleted and added moved within the file, and
-// counts cannot tell where it sits, so these two decide by position. The
-// move is in the result when every block that added s is placed where
-// the original put it.
-func movedInto(s string, q *quad, hs []hunk, at placement) bool {
-	for _, h := range hs {
-		if slices.Contains(q.c[h.NewStart:h.NewEnd], s) && !at.placed(q.c, h, q.r) {
-			return false
-		}
-	}
-	return true
-}
-
 // movedOutOf reports whether every block that deleted s is gone from its
-// old place: it no longer sits next to either of its old neighbours.
+// old place: it no longer sits next to either of its old neighbours. A
+// line the original both deleted and added moved, and counts cannot tell
+// whether it left its old place, so this decides by position. Where it
+// arrived is placement's question.
 func movedOutOf(s string, b []string, hs []hunk, r []string) bool {
 	for _, h := range hs {
 		block := b[h.OldStart:h.OldEnd]
@@ -978,21 +972,48 @@ func nearest(ls []string, from, step int) string {
 
 // placement carries positions in the original base through upstream's
 // changes (base to parent) and then the replay's (parent to result).
-type placement struct{ upstream, replay []hunk }
+// kept is the diff from the original's result to the replay's.
+type placement struct{ upstream, replay, kept []hunk }
 
-// placed reports whether the block hunk h added to c appears in r inside
-// the range its spot in the base maps to. A hunk that touches the spot
-// widens the range to cover it, so a resolution may rewrite the lines
-// around the block, but a copy of the block elsewhere does not count,
-// however alike its neighbours look.
+// placed reports whether the block hunk h added to c appears in r where
+// the original put it. It does when the diff from c to r leaves the block
+// and the nearest non-blank line on each side of it untouched, so the
+// block still sits between the lines the original put it between.
+// Otherwise it must appear in r inside the range its spot in the base
+// maps to. A hunk that touches the spot widens the range to cover it, so
+// a resolution may rewrite the lines around the block, but a copy of the
+// block elsewhere does not count, however alike its neighbours look.
 func (at placement) placed(c []string, h hunk, r []string) bool {
 	block := c[h.NewStart:h.NewEnd]
 	if !slices.ContainsFunc(block, func(s string) bool { return !blank(s) }) {
 		return true
 	}
+	if untouched(at.kept, around(c, h.NewStart, -1), around(c, h.NewEnd-1, 1)+1) {
+		return true
+	}
 	lo := mapPos(mapPos(h.OldStart, at.upstream, false), at.replay, false)
 	hi := mapPos(mapPos(h.OldEnd, at.upstream, true), at.replay, true)
 	return slices.ContainsFunc(occurrences(block, r), func(i int) bool { return lo <= i && i+len(block) <= hi })
+}
+
+// around is the index of the nearest non-blank line beyond i in
+// direction step: -1 or len(ls) past the edge of the file, which then
+// stands as the neighbour.
+func around(ls []string, i, step int) int {
+	for i += step; i >= 0 && i < len(ls); i += step {
+		if !blank(ls[i]) {
+			break
+		}
+	}
+	return i
+}
+
+// untouched reports whether no hunk of hs changes lines lo through hi-1
+// of its old side or inserts after lo and before hi.
+func untouched(hs []hunk, lo, hi int) bool {
+	return !slices.ContainsFunc(hs, func(k hunk) bool {
+		return k.OldStart < hi && k.OldEnd > lo || k.OldStart == k.OldEnd && k.OldStart > lo && k.OldStart < hi
+	})
 }
 
 // mapPos maps gap x, between lines x-1 and x of a diff's old side, to its

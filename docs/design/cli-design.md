@@ -224,7 +224,7 @@ cdc0df2 · Do the cost and models slots survive the new outline layout?
 Inspect the evidence with rebasebot show cdc0df2
 ```
 
-`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json --full` includes every note and its [line provenance](design.md#advisory-checks-on-clean-picks). `show` and `next` display advisory notes grouped by carry, and `next --json` includes the findings and cited ranges for the carry it opens. Advisory notes include analyzer notes as well as line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule (and `owned` or covered `generated` paths); `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
+`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json --full` includes every note and its [line provenance](design.md#advisory-checks-on-clean-picks). `show` and `next` display advisory notes grouped by carry, and `next --json` includes the findings and cited ranges for the carry it opens. Advisory notes include analyzer notes, line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule or covered `generated` paths, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
 
 ### What `continue` accepts
 

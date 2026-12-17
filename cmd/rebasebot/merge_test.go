@@ -135,6 +135,33 @@ func TestMergeStrategyRuleSettlesAConflict(t *testing.T) {
 	}
 }
 
+// An owned path the destination rewrote while upstream reordered it
+// takes the destination's file whole. The merge keeps every downstream
+// edit, so intent passes on the merge and the final tree.
+func TestMergeStrategyOwnedRewriteKeepsIntent(t *testing.T) {
+	t.Parallel()
+	owners := lines("reviewers:", "  - aliok", "  - Cali0707", "  - matzew", "  - radek",
+		"approvers:", "  - aliok", "  - Cali0707", "  - matzew", "  - radek", "component: x")
+	r, dest, onto, _ := mergeFork(t, lines("rules:", "  - {paths: [OWNERS], as: owned}"),
+		map[string]string{"OWNERS": lines("# docs", "", "approvers:", "  - aliok", "  - matzew", "  - mikebrow", "  - Cali0707", "", "emeritus:", "  - arango")},
+		map[string]string{"OWNERS": owners},
+		map[string]string{"OWNERS": lines("# docs", "", "approvers:", "  - aliok", "  - Cali0707", "  - matzew", "  - mikebrow", "", "emeritus:", "  - arango")})
+
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	res := mergeResult(t, r, rep, dest, onto)
+	if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Rule {
+		t.Fatalf("exit %d outcome %s (%s) merge %s: %+v", code, rep.Outcome, rep.Reason, res.Outcome, failing(rep))
+	}
+	if got := r.blob(rep.Head, "OWNERS"); got != owners {
+		t.Fatalf("OWNERS %q", got)
+	}
+	for _, cs := range [][]report.Check{res.Checks, rep.FinalChecks} {
+		if in := checksNamed(cs, "intent-preserved"); len(in) != 1 || in[0].Result != report.Pass {
+			t.Fatalf("intent-preserved %+v", in)
+		}
+	}
+}
+
 // A merge no rule settles is published as the merge commit with Git's
 // markers in the conflicted path, and the PR is marked as needing a
 // resolver. next is offered; the commands that pick carries one by one
