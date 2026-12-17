@@ -49,9 +49,11 @@ type Verifier struct {
 	// prefer-fork and union output is checked like any resolution.
 	Rules []policy.Rule
 	// Regenerate is the destination policy's regenerate command, or nil.
-	// A path whose first matching rule is generated and that its outputs
-	// cover is rebuilt after replay, so its upstream and intent findings
-	// are notes. A path only listed in its outputs is checked as usual.
+	// It rebuilds its outputs after replay, so Carry leaves their upstream
+	// and intent checks to Final, which sees the regenerated tree. There a
+	// path whose first matching rule is generated and that its outputs
+	// cover reports findings as notes; a path only listed in its outputs
+	// is checked as usual.
 	Regenerate *policy.Command
 	// DriverSettled names paths that a driver rule settled for the check
 	// being run. When a path is in DriverSettled and its first matching
@@ -259,6 +261,9 @@ func (v *Verifier) fileMerged(base, ours, theirs entry) (bool, error) {
 
 // Carry checks one replayed carry: orig is the change as originally
 // written, parent and result are the trees before and after its replay.
+// Every path is checked for markers. Paths regenerate lists as outputs
+// are left out of the upstream and intent checks, since regenerate
+// rebuilds them after replay and Final judges the tree it wrote.
 func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, error) {
 	rep, err := changes(v.g, parent, result)
 	if err != nil {
@@ -269,6 +274,7 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 		return nil, err
 	}
 	s := v.scope(orig, parent, result, origCh, rep)
+	s.beforeRegen = true
 	checks, marked, err := s.markers(rep, false, "no conflict markers beyond those in the parent")
 	if err != nil {
 		return nil, err
@@ -313,8 +319,14 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		}
 		var cs []report.Check
 		for _, d := range diffs {
+			if s.deferred(d.Path) {
+				continue
+			}
 			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: d.Path, Kind: "differs-from-git",
 				Evidence: "plain Git replays the original cleanly on the same parent, and the result differs from it at this path"})
+		}
+		if len(cs) == 0 {
+			return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent, except in paths regenerate rebuilds, which are checked on the final tree"}}, nil
 		}
 		return v.regenerated(cs), nil
 	}
@@ -336,7 +348,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		origPaths[c.Path] = true
 	}
 	for _, c := range rep {
-		if !origPaths[c.Path] {
+		if !origPaths[c.Path] && !s.deferred(c.Path) {
 			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: c.Path, Kind: "outside-original",
 				Evidence: "the result changes a path the original carry did not touch"})
 		}
@@ -438,6 +450,16 @@ type scope struct {
 	// original's fills slots 0 and 1, the replay's slots 2 and 3.
 	listed map[string]*listing
 	files  map[string]*quad
+	// beforeRegen is set when result comes before regenerate, as a
+	// carry's does: the line checks then leave regenerate's outputs to
+	// the final tree.
+	beforeRegen bool
+}
+
+// deferred reports whether the line checks leave path to the final tree,
+// because regenerate rebuilds it after this result.
+func (s *scope) deferred(path string) bool {
+	return s.beforeRegen && s.v.Regenerate != nil && pathmatch.Any(s.v.Regenerate.Outputs, path)
 }
 
 type listing struct {
@@ -585,8 +607,13 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 		return nil, err
 	}
 	var found []report.Check
+	later := 0
 	for _, c := range cs {
 		if marked[c.Path] {
+			continue
+		}
+		if s.deferred(c.Path) {
+			later++
 			continue
 		}
 		fs := upstreamPreserved(c.Path, s.files[c.Path])
@@ -598,7 +625,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 		}
 		found = append(found, s.v.driverSettled(s.v.regenerated(fs))...)
 	}
-	return orPass(found, CheckUpstream, skipped(passEvidence, marked)), nil
+	return orPass(found, CheckUpstream, skipped(passEvidence, marked, later)), nil
 }
 
 func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
@@ -606,19 +633,32 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 		return nil, err
 	}
 	var found []report.Check
+	later := 0
 	for _, c := range cs {
-		if !marked[c.Path] {
+		switch {
+		case marked[c.Path]:
+		case s.deferred(c.Path):
+			later++
+		default:
 			found = append(found, s.v.driverSettled(s.v.regenerated(editsPresent(c.Path, s.files[c.Path])))...)
 		}
 	}
-	return orPass(found, CheckIntent, skipped(passEvidence, marked)), nil
+	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }
 
-func skipped(evidence string, marked map[string]bool) string {
-	if len(marked) == 0 {
-		return evidence
+// skipped adds to a pass's evidence the paths the line checks left out:
+// those with conflict markers, and later ones regenerate rebuilds.
+func skipped(evidence string, marked map[string]bool, later int) string {
+	if len(marked) > 0 {
+		evidence = fmt.Sprintf("%s; %d paths with conflict markers are checked once resolved", evidence, len(marked))
 	}
-	return fmt.Sprintf("%s; %d paths with conflict markers are checked once resolved", evidence, len(marked))
+	switch {
+	case later == 1:
+		evidence += "; 1 path regenerate rebuilds is checked on the final tree"
+	case later > 1:
+		evidence = fmt.Sprintf("%s; %d paths regenerate rebuilds are checked on the final tree", evidence, later)
+	}
+	return evidence
 }
 
 func dropPassIfFound(cs []report.Check) []report.Check {

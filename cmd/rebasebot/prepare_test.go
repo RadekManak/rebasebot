@@ -730,3 +730,55 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 		}
 	})
 }
+
+// A union of go.mod keeps the version upstream replaced, and regenerate
+// tidies it away. The carry, or the merge, leaves go.mod to the final
+// tree, which regenerate rebuilt, so the sync is ready under both
+// strategies. A fork line regenerate drops is still flagged there.
+func TestUnionOutputIsJudgedAfterRegenerate(t *testing.T) {
+	t.Parallel()
+	isolate(t)
+	tidy := "awk ''NR==FNR{if($2>m[$1])m[$1]=$2;next} $2==m[$1]'' go.mod go.mod > go.mod.new && mv go.mod.new go.mod"
+	policy := func(run string) string {
+		return lines("rules:", "  - {paths: [go.mod], as: union}", "regenerate:", "  run: '"+run+"'", "  outputs: [go.mod]")
+	}
+	base := map[string]string{"go.mod": lines("module x", "a v1")}
+	fork := map[string]string{"go.mod": lines("module x", "a v1", "b v1")}
+	up := map[string]string{"go.mod": lines("module x", "a v2")}
+	for _, c := range []struct {
+		name, strategy, run, want string
+		ready                     bool
+	}{
+		{"replay", "", tidy, lines("module x", "a v2", "b v1"), true},
+		{"merge", "strategy: merge\n", tidy, lines("module x", "a v2", "b v1"), true},
+		{"merge-loses-fork-line", "strategy: merge\n", tidy + " && sed -i /^b/d go.mod", lines("module x", "a v2"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := prepFork(t, c.strategy+policy(c.run), base, fork, up)
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			if len(rep.Results) != 1 || rep.Results[0].Outcome != report.Rule || rep.RegenCommit == "" {
+				t.Fatalf("results %+v regen %q", rep.Results, rep.RegenCommit)
+			}
+			if got := r.blob(rep.Head, "go.mod"); got != c.want {
+				t.Fatalf("go.mod %q, want %q", got, c.want)
+			}
+			for _, k := range rep.Results[0].Checks {
+				if k.Path == "go.mod" && k.Result != report.Pass {
+					t.Fatalf("the replay judged go.mod before regenerate: %+v", k)
+				}
+			}
+			if c.ready {
+				if code != 0 || rep.Outcome != report.Ready {
+					t.Fatalf("exit %d outcome %s (%s): %+v", code, rep.Outcome, rep.Reason, failing(rep))
+				}
+				return
+			}
+			if code != 3 || !slices.ContainsFunc(rep.FinalChecks, func(k report.Check) bool {
+				return k.Name == "intent-preserved" && k.Kind == "lost-addition" && k.Path == "go.mod" && k.Result == report.Flag && slices.Equal(k.Lines, []string{"b v1"})
+			}) {
+				t.Fatalf("exit %d: the fork line regenerate dropped is not flagged on the final tree: %+v", code, rep.FinalChecks)
+			}
+		})
+	}
+}

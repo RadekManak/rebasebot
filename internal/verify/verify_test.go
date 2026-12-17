@@ -355,9 +355,10 @@ func TestOwnedPathsFlagLostForkEdits(t *testing.T) {
 	}
 }
 
-// A path that is generated and rebuilt by regenerate reports upstream's
-// lost lines as a note; a semantic output such as go.mod that regenerate
-// also writes, but no rule marks generated, still flags.
+// regenerate rebuilds its outputs after the replay, so a carry leaves
+// their preservation to the final tree. There a generated path that
+// regenerate rebuilds reports upstream's lost lines as a note, and a
+// semantic output such as go.mod that no rule marks generated flags.
 func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 	t.Parallel()
 	b := map[string]string{"go.mod": "module x\n", "vendor/a.go": "v1\n"}
@@ -376,8 +377,17 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range checks {
+		if c.Result != report.Pass {
+			t.Fatalf("a carry judges no regenerate output: %+v", c)
+		}
+	}
+	checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := flagged(checks); !slices.Contains(got, "upstream-preserved lost go.mod") {
-		t.Fatalf("go.mod must flag: %v", got)
+		t.Fatalf("go.mod must flag on the final tree: %v", got)
 	}
 	for _, c := range checks {
 		if c.Path != "vendor/a.go" || c.Result == report.Pass {
@@ -388,14 +398,70 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 		}
 	}
 
-	// Without regenerate the generated path is no longer exempt.
+	// Without regenerate the carry judges both paths, and the generated
+	// path is no longer exempt.
 	v.Regenerate = nil
 	checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := flagged(checks); !slices.ContainsFunc(got, func(s string) bool { return strings.HasSuffix(s, " vendor/a.go") }) {
-		t.Fatalf("vendor/a.go must flag without regenerate: %v", got)
+	got := flagged(checks)
+	if !slices.Contains(got, "upstream-preserved lost go.mod") || !slices.ContainsFunc(got, func(s string) bool { return strings.HasSuffix(s, " vendor/a.go") }) {
+		t.Fatalf("go.mod and vendor/a.go must flag without regenerate: %v", got)
+	}
+}
+
+// A union of go.mod keeps the version upstream replaced. regenerate
+// tidies it away, so the carry leaves go.mod to the final tree, which
+// passes once regenerate has run and flags a fork line regenerate lost.
+// Markers in an output still fail the carry.
+func TestRegenerateOutputsAreJudgedOnTheFinalTree(t *testing.T) {
+	t.Parallel()
+	b := map[string]string{"go.mod": "module x\na v1\n"}
+	c := map[string]string{"go.mod": "module x\na v1\nb v1\n"}
+	p := map[string]string{"go.mod": "module x\na v2\n"}
+	union := map[string]string{"go.mod": "module x\na v2\na v1\nb v1\n"}
+	marked := map[string]string{"go.mod": "module x\n<<<<<<< ours\na v2\n=======\na v1\nb v1\n>>>>>>> theirs\n"}
+	tidy := map[string]string{"go.mod": "module x\na v2\nb v1\n"}
+	lossy := map[string]string{"go.mod": "module x\na v2\n"}
+	g, ts := trees(t, b, c, p, union, marked, tidy, lossy)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	orig := Change{Base: ts[0], Tree: ts[1]}
+	v.Rules = []policy.Rule{{Paths: []string{"go.mod"}, As: policy.RuleUnion, Line: 2}}
+	run := func(f func() ([]report.Check, error)) []string {
+		t.Helper()
+		cs, err := f()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return flagged(cs)
+	}
+	if got := run(func() ([]report.Check, error) { return v.Carry(orig, ts[2], ts[3]) }); !slices.Contains(got, "upstream-preserved resurrected go.mod") {
+		t.Fatalf("without regenerate the union must flag: %v", got)
+	}
+	v.Regenerate = &policy.Command{Run: "go mod tidy", Outputs: []string{"go.mod"}, Line: 4}
+	checks, err := v.Carry(orig, ts[2], ts[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := flagged(checks); len(got) != 0 {
+		t.Fatalf("the carry judges go.mod before regenerate: %v", got)
+	}
+	if up := checks[len(checks)-1]; up.Name != CheckUpstream || !strings.Contains(up.Evidence, "1 path regenerate rebuilds is checked on the final tree") {
+		t.Fatalf("upstream-preserved %+v", up)
+	}
+	if got := run(func() ([]report.Check, error) { return v.Carry(orig, ts[2], ts[4]) }); !slices.Contains(got, "no-new-markers  go.mod") {
+		t.Fatalf("markers must fail before regenerate: %v", got)
+	}
+	if got := run(func() ([]report.Check, error) { return v.Final(orig, ts[2], ts[5]) }); len(got) != 0 {
+		t.Fatalf("the regenerated tree is flagged: %v", got)
+	}
+	if got := run(func() ([]report.Check, error) { return v.Final(orig, ts[2], ts[6]) }); !slices.Contains(got, "intent-preserved lost-addition go.mod") {
+		t.Fatalf("the fork line regenerate lost must flag: %v", got)
 	}
 }
 
