@@ -49,13 +49,14 @@ CarryResult
   blocked_by: [carry]                        # carries whose conflicted paths this one touches
   conflicts: [Conflict{path, type, base/ours/theirs blobs, upstream_commits_touching}]
   initial_tree, final_tree                   # what the resolver changed, like ort's AUTO_MERGE
-  checks: [Check{id, name, result: pass | note | flag | fail, evidence}]
+  checks: [Check{id, name, result: pass | note | flag | fail, evidence,
+                 cites: [Cite{commit, path, line, end_line, origins: [Span{line, end_line, origin, commit}], head: line range | none}]}]
 
 SyncReport
   plan, results, regen_commit | none, refresh_commit | none
   final_tree, final_checks, decisions, outcome, next_actions
-  analysis: disabled | deferred | complete | unavailable(reason)
-  provenance: [Span{commit, path, start, end, origin}]
+  analysis: disabled(reason) | deferred(reason) | complete | unavailable(reason) | none
+  triage: [Triage{group, complete(text) | unavailable(reason)}]
 ```
 
 The CLI, PR body, check run and notifiers all read `SyncReport`. The report identifies the exact tree checked and distinguishes a proposed resolution from an accepted exception. It lists pending paths even for conflicts with no markers.
@@ -109,7 +110,7 @@ Stage 2 in a fresh checkout
 
    Only `accept` records an exception. The resolver can [preview related flags and give them one reason](cli-design.md#accepting-flags). Record each flag's check, subject, affected paths, evidence, actor identity, actor kind (`person` or `agent`) and reason. A change to the input, proposal or evidence invalidates that acceptance. Accepted flags remain visible for PR review. The repo's ordinary approval rules apply.
 
-   Group flags and advisory notes by carry, merge or preparation step. If configured, call `triage` once per group with its findings and evidence on stdin, including notes on clean carries. Show its explanation beside the findings. Skip empty groups. Triage cannot change a verdict, record an acceptance or trigger another round of triage.
+   Group findings by carry, or the merge, then by preparation step, with the rest of the final tree as the last group. Once the candidate is complete, call the optional [`triage` command](cli-design.md#triage-input-and-output) once per group with its failures, flags and advisory notes on stdin, including notes on clean carries. Show its explanation beside the findings. Skip empty groups. Triage cannot change a verdict, record an acceptance or trigger another round of triage. If it fails, the findings stay as they are.
 
    **Each sync checks only what changed since the previous one**, because the previous carries were verified and reviewed. A resolver who removes upstream content on purpose says so in that PR, and the removal becomes part of the carry. Syncs made with `auto` were never checked, so their losses sit in the baseline ([example](research/corpus-replay.md#losses-carried-in-the-baseline)). `rebasebot audit --sync` runs the check over a past sync against its own upstream range. Under `strategy: merge` it checks the [landed merge and the commits its PR added](cli-design.md#past-merge-syncs), and `audit` alone finds those merges in the branch's history.
 5. **Publish when there is work.** A changed sync gets a PR even when it needs a resolver. Tool errors, pauses, local runs and [unchanged inputs](#when-to-publish) have separate outcomes. For replay, the synthetic merge has dest and source as parents and the source tree. The carries follow it.
@@ -132,13 +133,17 @@ Stage 2 in a fresh checkout
 
 A clean replay can keep every line of a carry and still break it. For example, an upstream return can bypass the code the fork added. In a [local TypeScript experiment](research/corpus-replay.md#checking-clean-picks-in-t3code), 31 possible interactions affected ten carries across five syncs. Requiring a decision on each would add work even when the code is correct.
 
-Run the optional `analyze` command once per completed candidate after preparation. Start it at the root of an isolated checkout of the final head. It sees all surviving carries together, even when a required test fails. Defer it while conflicts or unmapped commits prevent a complete replay. Run it again when the inputs, analyzer or candidate change. Discard stale findings. Inspection and publication reuse the saved report.
+Run the optional `analyze` command once per completed candidate after preparation. Start it at the root of an isolated checkout of the final head. It sees all surviving carries together, even when a required test fails. Defer it while conflicts, unmapped commits or an unfinished preparation command prevent a complete candidate. Disable it when no carry survives. Run it again when the inputs, analyzer or candidate change. Discard stale findings. Inspection, `verify` and publication reuse a complete answer to the same question. An unavailable one is asked again at the next check. A session that audits or replays a past sync never runs `analyze` or `triage`.
 
-The [command contract](cli-design.md#analyzer-input-and-output) lets a language-specific tool attach a `note` to `CarryResult.checks`, even when the replay outcome is `Clean`. Under `strategy: merge` the target is the merge. A note appears in the [CLI report](cli-design.md#advisory-findings) and PR, separate from required repairs. It never affects readiness, exit codes, labels, publication decisions or the `next` queue. An optional agent can inspect the same grouped evidence. A repo that needs to enforce a rule uses `verify`.
+The [command contract](cli-design.md#analyzer-input-and-output) lets a language-specific tool attach a `note` to `CarryResult.checks`, even when the replay outcome is `Clean`. Under `strategy: merge` the target is the merge. A note appears in the [CLI report](cli-design.md#advisory-findings) and PR, separate from required repairs. It never affects readiness, exit codes, labels, publication decisions or the `next` queue. Other notes or triage text on an unchanged candidate update the PR text and check without a push. An optional agent can inspect the same grouped evidence. A repo that needs to enforce a rule uses `verify`.
+
+**Text from either command is untrusted.** Keep each message on one line, without control or formatting characters. In the PR body show it as inline code, so its Markdown, HTML, links and mentions stay text and it cannot form the markers of the managed section or the hidden record. In the terminal give triage's lines a mark of their own. Bound the notes' share of the PR body and count what is left out. Check-run annotations for notes come after those for required findings.
 
 **Line provenance.** Supply the pinned upstream range, candidate head, preparation commits and original-to-replayed mapping. Analyzers can query Git for the paths they need. The core records origins only for cited text ranges. Keep each location tied to its commit. A line number on the upstream tip may identify different code on the PR head.
 
-Use Git blame on the cited revision and group adjacent lines with the same origin. Map replayed commits back to the original carry. Distinguish upstream changes in range, older history, merge resolutions and preparation commits. Report `unknown` when the evidence is ambiguous or unavailable. Blame identifies a last edit, which may differ from the carry affected by it. Annotate the PR head only at a verified head location. Link other evidence to its own revision.
+Use Git blame on the cited revision and group adjacent lines with the same origin. Map replayed commits back to the original carry. Distinguish upstream changes in range, older history, merge resolutions and preparation commits. Under `strategy: merge`, which plans no carries, name the downstream commit itself. Report `unknown` when the evidence is ambiguous or unavailable, such as past the edge of a shallow clone. Blame identifies a last edit, which may differ from the carry affected by it.
+
+A cited range has a head location when all its lines are unchanged and together in the head's file of the same path, and the unchanged lines around them fit in only one place there. Otherwise it has none, since repeated text could match elsewhere. Annotate the PR head only at a verified head location. Link other evidence to its own revision.
 
 ### 3.3 What a repo declares
 
@@ -160,7 +165,7 @@ The file holds the whole policy, so reading one file at one commit shows every r
 
 A script a command names is a file in dest, read at the same tip and recorded with its blob ID, so a changed script is an input change the report names. A script another repo owns is committed to dest.
 
-`verify`, `regenerate` and `refresh` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. No credentials enter the environment.
+`verify`, `regenerate`, `refresh`, `analyze` and `triage` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. No credentials enter the environment.
 
 Commits the tool writes take their subjects from `subjects` templates. The defaults are neutral (`rebasebot: regenerate`), with matching `classify` entries after the repo's. The plan must classify regenerate and refresh commits as drops and recovered merge changes as carries, so `plan` refuses templates that would not.
 
@@ -211,7 +216,7 @@ The core knows no ecosystem, forge convention or company. Anything specific to G
 
 **Git.** The image pins a Git version. Use fully qualified refs and NUL-delimited plumbing for paths and records. Explicitly fetch the notes and [session refs](#published-sessions) that Git's default refspec skips. Use full history and blobs for the required refs. Merge bases and phase 1 need history back to the previous sync. A [blob-less clone](research/engine-measurements.md#blob-less-clone) would need credentials during replay. CI can reuse an existing clone.
 
-**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Repo commands never get credentials, and credentials stay scoped per remote (#82). `verify`, `regenerate` and `refresh` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags. The job picks the separation, with the same commands:
+**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Repo commands never get credentials, and credentials stay scoped per remote (#82). `verify`, `regenerate`, `refresh`, `analyze` and `triage` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags. The job picks the separation, with the same commands:
 - One container with every credential.
 - `sync --no-publish` with no secrets, then `publish` with forge credentials and no repo commands. A stage-2 agent step holds only the model key.
 - In Prow, where steps cannot hand a replayed tree on, an earlier step that runs no repo code mints two one-hour tokens. One pushes only to the rebase repo, and one is limited to dest's PRs and checks.
@@ -241,7 +246,7 @@ Decide whether a sync is needed **before** constructing a synthetic merge. Its f
 
 ### The check run
 
-The publisher posts the `rebasebot` check for the exact head verified. It passes only if all required inputs are available, no work is pending, no check failed and every flag is fixed or accepted. Count accepted flags by actor. Annotate lost, resurrected and conflicted lines and accepted flags, up to 50 annotations per request. Quote a lost line at its former location. Tide counts check runs [source: kubernetes-sigs/prow `checkRunToContext`]. A hand-pushed head needs `publish` or a presubmit running `rebasebot verify --pr <url>`. Without Checks write, post a commit status with the summary.
+The publisher posts the `rebasebot` check for the exact head verified. It passes only if all required inputs are available, no work is pending, no check failed and every flag is fixed or accepted. Count accepted flags by actor. Annotate lost, resurrected and conflicted lines and accepted flags, then analyzer notes at their head locations, up to 50 annotations per request. Quote a lost line at its former location. Tide counts check runs [source: kubernetes-sigs/prow `checkRunToContext`]. A hand-pushed head needs `publish` or a presubmit running `rebasebot verify --pr <url>`. Without Checks write, post a commit status with the summary.
 
 ### The PR record
 
@@ -265,7 +270,7 @@ Build the suite before the engine. Exercise small histories with the pinned Git 
 - *Upstream preserved.* Check missing and resurrected lines, including repeated text, known misses and the [clean Git counterexample](research/engine-measurements.md#exhaustive-check-of-the-counting-rule). Record where the model and Git differ.
 - *Intent preserved.* Keep a live carry after upstream applied and reverted it. Flag an edit moved from one function to another despite an equal patch ID. Flag a rule that empties a nonempty carry. Under `strategy: merge`, check downstream's delta per hunk.
 - *Clean replay, broken behavior.* Plant an early return that skips a carry, a change to the meaning of a field it reads and a new list missing a fork entry. Require a clean Git replay in each case. Run a focused test that passes before the change, fails on the broken result and passes after repair. A failing test blocks readiness even when analysis returns no findings.
-- *Advisory findings.* Give a clean carry two notes. Check that the PR shows both under the right original commit, triage runs once and `next` skips it. Shift a cited line during replay and check the annotation against the head. An unavailable analyzer leaves a visible diagnostic. With no findings, make no triage calls.
+- *Advisory findings.* Give a clean carry two notes. Check that the PR shows both under the right original commit, triage runs once and `next` skips it. Shift a cited line during replay and check the annotation against the head. An unavailable analyzer leaves a visible diagnostic, and hostile text from either command stays text in the PR body, the check, the hidden record and the terminal. With no findings, make no triage calls.
 - *Final tree verified.* A repeatable generator or refresh that erases a protected change must block readiness. A repo without generated content needs no regeneration command.
 - *Determinism.* The same pinned inputs produce the same unsigned commits, including dates and regenerated output. Isolate changes from external refresh inputs in a separate commit.
 - *The plan reproduces the fork.* Before applying new drops, replay the original inventory with recovered merge changes onto `source_old`. Account separately for generated paths and previous preparation output. Compare with dest and require evidence for each subsequent omission.
