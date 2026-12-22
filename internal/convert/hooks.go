@@ -187,13 +187,17 @@ func (c *converter) hook(name string) {
 		if c.f.has("--update-go-modules") {
 			before = " Put it in the regenerate: command before the go commands, since Python ran these hooks first."
 		}
+		without := " Until then a sync can be ready without what " + itThey(hooks) + "."
+		if mode, _ := c.f.first("--tag-policy").Static(); mode == "soft" || mode == "strict" {
+			without += " Commits an earlier run tagged UPSTREAM: <drop> are dropped and not made again, so those files can go back to an older version."
+		}
 		section, other := "regenerate:", "Use refresh: instead for a script that pulls in content from outside the repository."
 		if c.sameBranch() {
 			section, other = "refresh:", "regenerate: never runs here, since source and destination are the same branch."
 		}
 		c.not(name, "The Go CLI needs to know which files a command may change, and the command line does not say."+where,
 			c.put(hooks)+"Declare run: "+runs(hooks)+" under "+section+" with outputs: listing the files "+itThey(hooks)+". "+other+before+
-				" In the scripts, use $REBASEBOT_ONTO where they read refs/remotes/source/$REBASEBOT_SOURCE. They get no credentials.")
+				" In the scripts, use $REBASEBOT_ONTO where they read refs/remotes/source/$REBASEBOT_SOURCE. They get no credentials."+without)
 	case "--pre-rebase-hook":
 		c.leftHooks = true
 		c.not(name, "The Go CLI runs nothing before it plans the sync.",
