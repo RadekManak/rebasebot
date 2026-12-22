@@ -180,11 +180,12 @@ func markResolutions(r *report.Report, results []report.Result, t *fixTrace) {
 // flagID names a finding by its scope and everything about it. A finding
 // on a path is scoped by that path's tree entries, so it keeps its ID
 // while the trees change elsewhere. One with no path is scoped by whole
-// trees.
+// trees. Bytes that are not UTF-8 count as the saved record holds them,
+// so reading the record back changes no ID.
 func flagID(c report.Check, scope ...string) string {
 	h := sha256.New()
 	for _, s := range append(scope, c.Name, c.Kind, c.Path, strconv.Itoa(c.Line), c.Evidence, strings.Join(c.Lines, "\n")) {
-		h.Write([]byte(s))
+		h.Write([]byte(git.Text([]byte(s))))
 		h.Write([]byte{0})
 	}
 	return "f" + hex.EncodeToString(h.Sum(nil))[:10]

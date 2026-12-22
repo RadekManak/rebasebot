@@ -166,6 +166,36 @@ func TestFileReplacedByADirectorySyncs(t *testing.T) {
 	}
 }
 
+// The saved record holds text as UTF-8, so a finding on other text must
+// keep its ID, and its acceptance, once the session is read back.
+func TestFlagOnTextThatIsNotUTF8KeepsItsID(t *testing.T) {
+	t.Parallel()
+	base := tree{"a.txt": text("a", 9, nil)}
+	up := base.with(tree{"a.txt": text("a", 9, map[int]string{4: "upstream caf\xe9 \xff\xfe"})})
+	dir := repository(t, base, []tree{up}, []tree{base.with(tree{"a.txt": text("a", 9, map[int]string{4: "fork"})})})
+	r := syncUpstream(t, dir)
+	r = repair(t, dir, r, 0, []string{"checkout", "-q", "--theirs", "a.txt"}, []string{"add", "a.txt"})
+	wantOutcome(t, r, report.VerificationFailed)
+	var ids []string
+	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
+		if c.Open() {
+			ids = append(ids, c.ID)
+		}
+	}
+	v, err := engine.Verify(dir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(flags(r), flags(v)) {
+		t.Errorf("verify renames the findings:\n%s\nafter continue:\n%s", strings.Join(flags(v), "\n"), strings.Join(flags(r), "\n"))
+	}
+	a, err := engine.Accept(dir, "", "", "", ids, "the fork's line stands", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, a, report.Ready)
+}
+
 func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
 
 // Git leaves submodules set to ignore = all out of every listing of
