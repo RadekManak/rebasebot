@@ -122,7 +122,7 @@ rebasebot sync --onto "$actual" --to rebase/main --json
 
 A sync writes its report and runs configured notifications even on exit 1. Notification failure is logged and leaves the exit code unchanged. Read-only inspection and dry runs send no notifications. A dry run also leaves the saved session, repair worktree and remote refs unchanged. Use `sync --no-publish` to keep a local result for later publication.
 
-Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin, full as `--notify` sends it or compact as `--json` prints it, and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. A sender can be tested by hand on a saved report.
+Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin, full as `--notify` sends it or compact as `--json` prints it, and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. Text from the report [cannot mention anyone or add a link](design.md#text-the-tool-did-not-write). A sender can be tested by hand on a saved report.
 
 ### A human going through one carry at a time
 

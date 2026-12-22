@@ -137,7 +137,7 @@ Run the optional `analyze` command once per completed candidate after preparatio
 
 The [command contract](cli-design.md#analyzer-input-and-output) lets a language-specific tool attach a `note` to `CarryResult.checks`, even when the replay outcome is `Clean`. Under `strategy: merge` the target is the merge. A note appears in the [CLI report](cli-design.md#advisory-findings) and PR, separate from required repairs. It never affects readiness, exit codes, labels, publication decisions or the `next` queue. Other notes or triage text on an unchanged candidate update the PR text and check without a push. An optional agent can inspect the same grouped evidence. A repo that needs to enforce a rule uses `verify`.
 
-**Text from either command is untrusted.** Keep each message on one line, without control or formatting characters. In the PR body show it as inline code, so its Markdown, HTML, links and mentions stay text and it cannot form the markers of the managed section or the hidden record. In the terminal give triage's lines a mark of their own. Bound the notes' share of the PR body and count what is left out. Check-run annotations for notes come after those for required findings.
+**Text from either command is untrusted.** Keep each message on one line and show it by the rule for [text the tool did not write](#text-the-tool-did-not-write). In the terminal give triage's lines a mark of their own. Bound the notes' share of the PR body and count what is left out. Check-run annotations for notes come after those for required findings.
 
 **Line provenance.** Supply the pinned upstream range, candidate head, preparation commits and original-to-replayed mapping. Analyzers can query Git for the paths they need. The core records origins only for cited text ranges. Keep each location tied to its commit. A line number on the upstream tip may identify different code on the PR head.
 
@@ -251,6 +251,17 @@ The publisher posts the `rebasebot` check for the exact head verified. It passes
 ### The PR record
 
 A hidden comment in the managed PR body section records the labels the tool added, title, body section, check run, published head, sync ID, session revision, inputs and whether a resolver contributed. Reconcile only the fields the tool owns. Report other drift. Once the PR verifies, remove only the tool's own labels so a person's hold stays. On a PR without a record, replace the title only if it equals the template's. A Jira key a person added survives (#38).
+
+### Text the tool did not write
+
+Carry subjects, author names, reasons, paths, ref names and command output come from commits, repo commands and forges. Show each as written. None may notify anyone, link anywhere or change the page around it.
+
+- **PR body and check.** Put it in a code span, where GitHub reads no Markdown, HTML, mention or reference. Escape `|` in a table cell. Use a fence longer than any run of backticks inside. A reason made only of plain words may stay prose. A zero-width joiner splits `<!--` and `-->`, so no text can form the markers of the managed section or the hidden record.
+- **Commit messages the tool writes.** Git hosts link and notify from these too, and they have no code spans. A zero-width joiner after `@`, `#`, `GH-` and `://` keeps the text readable and inert. Replayed carries keep their own messages exactly.
+- **Slack.** Escape `&`, `<` and `>`, and show the text as code unless it is only plain words.
+- **Terminal.** Keep line breaks and tabs. Drop colour codes and show every other control or invisible formatting character as an escape such as `\x1b`. The printer does this in one place. `--json` stays exact.
+
+`pr.title` is the repo's own text and stays exact, because jobs parse it.
 
 ### The forge layer reconciles on every run
 
