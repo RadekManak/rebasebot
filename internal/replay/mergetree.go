@@ -86,6 +86,7 @@ func (m *merger) merge(base, ours, theirs string) (Pick, error) {
 		}
 		c.Stages = append(c.Stages, report.Stage{Stage: stage, Mode: parts[0], OID: parts[1]})
 	}
+	staged := len(order) > 0
 	for {
 		f, err := m.field()
 		if err != nil {
@@ -129,8 +130,13 @@ func (m *merger) merge(base, ours, theirs string) (Pick, error) {
 	for _, p := range order {
 		res.Conflicts = append(res.Conflicts, *byPath[p])
 	}
-	if res.Clean && len(res.Conflicts) > 0 {
-		return res, m.fail(fmt.Errorf("clean merge reported conflicts"))
+	if res.Clean {
+		// A clean merge has no conflicted path. Git may still name a file
+		// that a directory replaced in a conflict message.
+		if staged {
+			return res, m.fail(fmt.Errorf("clean merge reported conflicts"))
+		}
+		res.Conflicts = nil
 	}
 	if !res.Clean && len(res.Conflicts) == 0 {
 		return res, m.fail(fmt.Errorf("conflicted merge reported no conflicted paths"))

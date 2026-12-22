@@ -151,6 +151,21 @@ func TestMaintainerSettingsDoNotChangeASync(t *testing.T) {
 	}
 }
 
+// Git names a file that a directory replaced as a conflict even in a clean
+// merge, when upstream left that file alone and deleted another that the
+// fork replaced the same way.
+func TestFileReplacedByADirectorySyncs(t *testing.T) {
+	t.Parallel()
+	base := tree{"a.txt": text("a", 5, nil), "f": {modeFile, ""}, "gone.txt": text("gone", 5, nil)}
+	for name, other := range map[string]tree{"empty file": base, "file": base.with(tree{"f": text("f", 9, nil)})} {
+		r := syncUpstream(t, repository(t, other, []tree{other.with(tree{"a.txt": text("a", 6, nil), "gone.txt": {}})},
+			[]tree{other.with(tree{"f/inner.txt": text("inner", 5, nil), "gone.txt/inner.txt": text("other", 5, nil)})}))
+		if r.Outcome != report.Ready {
+			t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
+		}
+	}
+}
+
 func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
 
 // Git leaves submodules set to ignore = all out of every listing of
