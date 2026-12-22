@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Note each carry that edits a file upstream changed in the synced range.
+
+An example analyze command for rebasebot. Copy it into the repository and
+name it in .rebasebot.yaml:
+
+    analyze: ./hack/shared-files
+
+It reads one JSON object on stdin, asks Git about the commits named there
+and prints one JSON object. A note asks a reviewer to look and never
+blocks the sync. It needs Python 3 and Git, and nothing about the
+language the repository is written in.
+"""
+
+import json
+import re
+import subprocess
+import sys
+
+# rebasebot discards a response that is over any of its limits: 100 notes,
+# 10 locations in a note, 100 lines in a location, 2000 characters in a
+# message.
+MAX_NOTES = 100
+MAX_FILES = 5  # two locations each
+MAX_LINES = 100
+MAX_NAME = 200
+
+
+def git(*args):
+    out = subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+    return out.decode("utf-8", "surrogateescape")
+
+
+def changed_files(old, new):
+    """The regular files that differ between two commits and exist in new."""
+    fields = git("diff", "--raw", "-z", "--no-renames", "--diff-filter=AMT", old, new).split("\0")
+    # Each entry is ":<old mode> <new mode> ..." and then the path.
+    return {
+        path
+        for info, path in zip(fields[::2], fields[1::2])
+        if info.split()[1].startswith("100") and path.isprintable()
+    }
+
+
+def first_change(old, new, path):
+    """Where new first differs from old in a file, as a location, if it adds a line."""
+    diff = git("diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", old, new, "--", ":(literal)" + path)
+    for start, count in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        lines = int(count or 1)
+        if lines:
+            line = int(start)
+            return [{"commit": new, "path": path, "line": line, "end_line": line + min(lines, MAX_LINES) - 1}]
+    return []
+
+
+def main():
+    request = json.load(sys.stdin)
+    if request["version"] != 1:
+        sys.exit("this analyzer reads version 1")
+    merge = request["strategy"] == "merge"
+    old, new = request["source_old"], request["source_new"]
+    upstream = changed_files(old, new)
+
+    notes = []
+    for carry in request["carries"]:
+        replayed = carry["replayed_sha"]
+        # A merge has one entry, the downstream change on top of upstream.
+        before = new if merge else git("rev-parse", replayed + "^1").strip()
+        shared = sorted(upstream & changed_files(before, replayed))
+        if not shared:
+            continue
+        shown = shared[:MAX_FILES]
+        names = ", ".join(path[:MAX_NAME] for path in shown)
+        if len(shared) > len(shown):
+            names += " and %d more" % (len(shared) - len(shown))
+        evidence = []
+        for path in shown:
+            evidence += first_change(before, replayed, path) + first_change(old, new, path)
+        notes.append({
+            "target": "merge" if merge else carry["original_sha"],
+            "check": "shared-files",
+            "message": "Upstream also changed %s. Does this change still do its job there?" % names,
+            "evidence": evidence,
+        })
+    if len(notes) > MAX_NOTES:
+        print("%d carries have notes; only the first %d are returned" % (len(notes), MAX_NOTES), file=sys.stderr)
+    json.dump({"version": 1, "notes": notes[:MAX_NOTES]}, sys.stdout)
+
+
+main()
