@@ -31,7 +31,8 @@ Porcelain
 
   Onboard
     rebasebot init       write a commented skeleton .rebasebot.yaml (upstream, onto); infers nothing
-    rebasebot audit      rerun the upstream-preserved check over past syncs; list losses still on the branch
+    rebasebot audit      find past syncs in the branch and check what each merge sync lost or brought back
+                         (--sync <merge> checks one past sync of either strategy)
 
 Plumbing
 
@@ -45,7 +46,7 @@ Plumbing
     rebasebot report     render the report as Markdown or JSON
 ```
 
-`sync` prepares and verifies a result, then runs the publication steps when needed. `publish` uses the saved result, subject to the same checks. `verify --pr` retrieves the [published session](design.md#published-sessions) as `resume` does. It needs read access to the inputs and permission to write the check. `replay --sync` requires a historical synthetic merge with the upstream tree followed by the carries. Plain merge histories support `audit` instead.
+`sync` prepares and verifies a result, then runs the publication steps when needed. `publish` uses the saved result, subject to the same checks. `verify --pr` retrieves the [published session](design.md#published-sessions) as `resume` does. It needs read access to the inputs and permission to write the check. `replay --sync` and `audit --sync` take the merge that started a past sync: the synthetic merge with the upstream tree, or the one merge of a [merge sync](#past-merge-syncs).
 
 ### First local run
 
@@ -249,6 +250,23 @@ If a reviewer pushed a fix-up on top of a replay PR, `resume` preserves it, show
 
 For `strategy: merge`, the PR head is the merge commit, with Git's markers in each path no rule settled. `resume` lists a fix pushed on top of it and offers `rebasebot edit <dest> --fold-in <fix>`, which folds the fix into that one merge. A merge pushed in place of rebasebot's is taken as the resolution when its parents are the destination and `onto`, in that order, and the PR branch holds no other merge. `resume` records it as a decision credited to its author and verifies it as one merge. Any other merge is refused, and nothing is resumed. See [stage 2](design.md#32-pipeline) for concurrent pushes.
 
+### Past merge syncs
+
+`audit --sync <merge>` runs the checks of a live sync on a merge that landed and on the last commit of its sync. `replay --sync <merge>` redoes the merge from the same two commits and compares the trees. A conflict people resolved by hand stays open in the replay, which exits 2 and names the paths that differ. The rules are those of the destination commit's own `.rebasebot.yaml`. Neither command runs `verify`, `regenerate`, `refresh` or a merge driver from it.
+
+**Which parent is the destination.** Parent order proves nothing, since a person who resolves the conflict on a branch of upstream makes upstream the first parent. The first of these that decides is used, and the report says which:
+
+1. The upstream branch, from `--onto` or the `onto:` of the checked-out branch's policy, holds exactly one parent.
+2. The merge records its upstream range, as rebasebot's own merges do.
+3. The branch the PR landed on held exactly one parent before.
+4. The merge has the shape of a replay sync: its tree is its second parent's.
+
+When none does, the command stops and asks for `--onto`. It also refuses a squashed or rebased sync, which has one parent and so no record of what upstream brought, a merge that lands a PR or a feature branch, a merge of more than two parents, and a merge with several merge bases.
+
+**Which commits belong to the sync.** A PR's landing merge bounds it: the commits between the sync merge and the PR's head belong, and everything after the landing merge is later work. Each is listed as `regenerate`, `refresh`, `merge` (the PR branch was updated from its destination) or `follow-up`. A second merge of upstream in the same PR starts another sync. Without a landing merge only the commits rebasebot writes after its merge belong, unless `--landed <commit>` names the last one. A finding on the merge is one the sync's last commit still has. A finding a later commit brought in names that commit, and one a later commit settled becomes a note.
+
+**Finding syncs.** `audit` without `--sync` walks the history of the checked-out branch and takes each merge with exactly one parent in upstream's history, or with a recorded range. It audits the merge syncs, lists the replay syncs for `audit --sync`, and exits 3 when a merge sync has a finding or cannot be audited. A squashed sync leaves no merge to find.
+
 ### Help
 
 Each subcommand ends its help with runnable examples. Running `rebasebot` alone shows a scheduled run and a human repair. At each step, print the recommended next command first, followed by relevant alternatives. Fill in known URLs, paths and commit IDs. State when the task is complete. For errors, explain what was preserved and print a concrete recovery command.
@@ -307,7 +325,7 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 
 Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run in an isolated checkout without credentials or copied refs/tags, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
 
-`strategy: merge` plans one change: the destination's delta since its merge base with `onto`. The sync writes one merge commit with the destination and `onto` as parents, subject `Merge upstream <onto> (<sha>) into <dest branch>`, then the regenerate and refresh commits. Rules, verify, regenerate, refresh, the checks, `accept`, `resolve`, flag IDs and the PR work as under replay. On a conflict no rule settles, the merge commit keeps Git's markers in that path and the PR is marked as needing a resolver. A merge that needs more than one merge base is refused. `classify`, `subjects.recovered`, `--exclude-commits`, `--force-rebase`, `drop`, `arrange` and `--shape linear` are refused, since a merge never picks carries one by one. Revert a downstream commit in an ordinary PR to the destination instead. `next` opens the merge in a worktree based on `onto`, with Git's markers and unmerged entries in each unresolved path. The markers name their sides: upstream, the merge base and downstream. `continue` records the resolution and rewrites the merge commit, and a rerun of the same sync reapplies the saved resolution. `edit <dest>` reopens the merge, and `replay --stop-at conflicts|all|<dest>` opens it as the replay reaches it. The merge's two review commits sit on `onto`: Git's merge with markers, then the resolution, so their diff is the resolver's change. `audit` and `replay --sync` check replay syncs only.
+`strategy: merge` plans one change: the destination's delta since its merge base with `onto`. The sync writes one merge commit with the destination and `onto` as parents, subject `Merge upstream <onto> (<sha>) into <dest branch>`, then the regenerate and refresh commits. Rules, verify, regenerate, refresh, the checks, `accept`, `resolve`, flag IDs and the PR work as under replay. On a conflict no rule settles, the merge commit keeps Git's markers in that path and the PR is marked as needing a resolver. A merge that needs more than one merge base is refused. `classify`, `subjects.recovered`, `--exclude-commits`, `--force-rebase`, `drop`, `arrange` and `--shape linear` are refused, since a merge never picks carries one by one. Revert a downstream commit in an ordinary PR to the destination instead. `next` opens the merge in a worktree based on `onto`, with Git's markers and unmerged entries in each unresolved path. The markers name their sides: upstream, the merge base and downstream. `continue` records the resolution and rewrites the merge commit, and a rerun of the same sync reapplies the saved resolution. `edit <dest>` reopens the merge, and `replay --stop-at conflicts|all|<dest>` opens it as the replay reaches it. The merge's two review commits sit on `onto`: Git's merge with markers, then the resolution, so their diff is the resolver's change. `audit` and `replay --sync` read [past merge syncs](#past-merge-syncs).
 
 A `classify` entry matches a commit by `subject:` (a regular expression) or by `trailer:` (a Git trailer key, matched without regard to case), never both. An `upstream-pr` entry names the PRs a carry adapts: a `subject:` entry through `pr:` groups, a `trailer:` entry through the numbers in the trailer's values; a trailer without a number does not match. The plan finds, offline in `onto`'s history, the PRs upstream merged: a commit whose subject ends in `(#N)`, or a merge commit with two or more parents whose subject starts `Merge pull request #N from`. An `upstream-pr` carry with any listed PR merged there replays in the reproduction check, then is omitted from the sync with its diff and the merging commit in the report; the others stay in the replay with a note.
 

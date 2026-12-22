@@ -67,7 +67,17 @@ The checkout isolates file changes, but a check can still read your home directo
 
 ## Investigate a past sync
 
-Find the synthetic merge that started the sync. Its first parent is the old fork tip. Its second parent is the upstream commit, and the merge has that commit's tree. The later pull request merge includes the replayed carries.
+If the fork merges upstream, list its past syncs and what each one lost or brought back:
+
+```sh
+rebasebot audit --onto upstream/main
+rebasebot audit --sync <merge> --onto upstream/main
+rebasebot replay --sync <merge> --onto upstream/main
+```
+
+`--onto` names the upstream branch, which tells a sync from other merges and upstream's side of it from the fork's. The first command audits every merge sync in the current branch. The second shows one sync in full, with the commits its PR added after the merge. The third redoes the merge and compares it with what landed. A squashed sync leaves no merge and cannot be audited.
+
+If the fork replays its commits, find the synthetic merge that started the sync. Its first parent is the old fork tip. Its second parent is the upstream commit, and the merge has that commit's tree. The later pull request merge includes the replayed carries.
 
 For example, the September 2026 sync in `openshift/cloud-provider-aws` started at `f69bf03ad`. In a clone containing that history, run both checks.
 
