@@ -463,7 +463,7 @@ func TestAuditCountsLandedCommitsAndQuotesWildcardPaths(t *testing.T) {
 	r.mergeNoFF("sync", "land")
 
 	res := r.cli("audit", "--sync", m)
-	if res.code != 3 || !strings.Contains(res.stdout, "Audited 1 landed commit after") || !strings.Contains(res.stdout, "1 original carry did not land.") {
+	if res.code != 3 || !strings.Contains(res.stdout, "Audited 1 landed commit after") || !strings.Contains(res.stdout, "1 original carry has no landed commit of its own: 1 unexplained.") {
 		t.Fatalf("exit %d\n%s", res.code, res.stdout)
 	}
 	rep, _ := r.json("audit", "--sync", m)

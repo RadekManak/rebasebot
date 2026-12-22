@@ -81,7 +81,8 @@ type Check struct {
 	// Command names the repository check that ran or was skipped.
 	Command string `json:"command,omitempty"`
 	// Commit is the landed commit after a past merge sync that brought
-	// this finding in, when the merge itself did not have it.
+	// this finding in, when the merge itself did not have it. On an
+	// inventory check it is the landed commit that holds the original.
 	Commit string `json:"commit,omitempty"`
 	// ID names a flag or failure by its exact evidence, carry, parent
 	// tree and result tree, so any change gives it a new ID.
@@ -92,6 +93,45 @@ type Check struct {
 	// commit's file.
 	Cites []Cite `json:"cites,omitempty"`
 }
+
+// CheckInventory accounts for a commit an audit could not pair: an
+// original carry with no landed commit of its own, or a landed commit
+// that replays no single original.
+const CheckInventory = "inventory"
+
+// Kinds of an inventory check on an original carry. All but unexplained
+// are notes, since nothing of the original is missing.
+const (
+	// InventoryDrop says the destination's own policy omits it.
+	InventoryDrop = "classified-drop"
+	// InventoryUpstream says the new upstream already has its change.
+	InventoryUpstream = "already-upstream"
+	// InventoryFolded says another landed commit holds its change.
+	InventoryFolded = "folded"
+	// InventoryUndone says a later commit undid it before the sync.
+	InventoryUndone = "undone"
+	// InventorySuperseded says later commits replaced all of it before
+	// the sync.
+	InventorySuperseded = "superseded"
+	// InventoryUnexplained says part of it is missing, and names where.
+	InventoryUnexplained = "unexplained"
+)
+
+// Kinds of an inventory check on a landed commit. It is a flag when no
+// original vouches for the commit, and InventoryUnexplained when it says
+// none of these.
+const (
+	// InventorySquash holds the whole change of originals that did not
+	// land on their own. It is a note on a commit paired with another
+	// original, whose checks cover the rest.
+	InventorySquash = "squash"
+	// InventoryPick has a subject that names an upstream pull request.
+	InventoryPick = "upstream-pick"
+	// InventoryModules changes only Go module files and vendored modules.
+	InventoryModules = "modules"
+	// InventoryNew was written after the destination tip.
+	InventoryNew = "new"
+)
 
 // Acceptance says which decision accepted a flag, by whom and why.
 type Acceptance struct {
@@ -374,7 +414,8 @@ type Result struct {
 	// ArrangeOp is reword, squash or fixup when an arrangement shapes
 	// this carry's commit.
 	ArrangeOp string `json:"arrange_op,omitempty"`
-	// RewordedSubject is the first line of a reworded commit's message.
+	// RewordedSubject is the first line of a reworded commit's message:
+	// one an arrangement wrote, or one an audited commit landed under.
 	RewordedSubject string `json:"reworded_subject,omitempty"`
 }
 

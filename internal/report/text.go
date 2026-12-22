@@ -47,18 +47,14 @@ func (p *printer) sync() {
 		p.gap()
 		p.findings()
 	case r.Command == "audit":
-		landed, missing := 0, 0
+		landed := 0
 		for _, res := range r.Results {
 			if res.Landed != nil {
 				landed++
-			} else if res.Outcome == Dropped {
-				missing++
 			}
 		}
 		p.line("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), abbrev(r.SyncMerge))
-		if missing > 0 {
-			p.line("%s did not land.", capitalize(plural(missing, "original carry", "original carries")))
-		}
+		p.inventory()
 		p.findings()
 	default:
 		switch r.Command {
@@ -479,6 +475,56 @@ func (p *printer) plan() {
 	}
 }
 
+// inventory counts the commits an audit could not pair, by reason.
+func (p *printer) inventory() {
+	n := [2]int{}
+	kinds := [2]map[string]int{{}, {}}
+	for _, res := range p.r.Results {
+		for _, c := range res.Checks {
+			if c.Name != CheckInventory {
+				continue
+			}
+			side := 0
+			if res.Landed != nil {
+				if res.Carry.SHA != res.Landed.SHA {
+					continue
+				}
+				side = 1
+			}
+			n[side]++
+			kinds[side][c.Kind]++
+		}
+	}
+	reasons := func(side int, says [][3]string) string {
+		var ss []string
+		for _, s := range says {
+			if k := kinds[side][s[0]]; k > 0 {
+				ss = append(ss, plural(k, s[1], s[2]))
+			}
+		}
+		return strings.Join(ss, ", ")
+	}
+	if n[0] > 0 {
+		p.line("%s: %s.", plural(n[0], "original carry has no landed commit of its own", "original carries have no landed commit of their own"), reasons(0, [][3]string{
+			{InventoryFolded, "folded into another landed commit", "folded into another landed commit"},
+			{InventoryUpstream, "already in the new upstream", "already in the new upstream"},
+			{InventoryUndone, "undone before the sync", "undone before the sync"},
+			{InventorySuperseded, "superseded before the sync", "superseded before the sync"},
+			{InventoryDrop, "dropped by the policy", "dropped by the policy"},
+			{InventoryUnexplained, "unexplained", "unexplained"},
+		}))
+	}
+	if n[1] > 0 {
+		p.line("%s no original carry: %s.", plural(n[1], "landed commit replays", "landed commits replay"), reasons(1, [][3]string{
+			{InventorySquash, "squash", "squashes"},
+			{InventoryPick, "pick of an upstream pull request", "picks of upstream pull requests"},
+			{InventoryModules, "that changes only Go modules", "that change only Go modules"},
+			{InventoryNew, "written during the sync", "written during the sync"},
+			{InventoryUnexplained, "unexplained", "unexplained"},
+		}))
+	}
+}
+
 func (p *printer) findings() {
 	r := p.r
 	for _, res := range r.Results {
@@ -488,7 +534,11 @@ func (p *printer) findings() {
 		}
 		p.line("%s %s · %s", res.Outcome, abbrev(res.Carry.SHA), res.Carry.Subject)
 		if res.Landed != nil && r.Command == "audit" {
-			p.line("  landed as %s", abbrev(res.Landed.SHA))
+			if res.RewordedSubject != "" {
+				p.line("  landed as %s · %s", abbrev(res.Landed.SHA), res.RewordedSubject)
+			} else {
+				p.line("  landed as %s", abbrev(res.Landed.SHA))
+			}
 		}
 		for _, c := range res.Conflicts {
 			p.line("  conflict in %s (%s)", c.Path, strings.Join(c.Types, ", "))

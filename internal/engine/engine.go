@@ -255,7 +255,10 @@ func compareLanded(g git.Repo, r *report.Report) error {
 		return err
 	}
 	cmp := &report.Comparison{SyncMerge: m, LandedTip: tip, UnmatchedOriginal: []string{}, UnmatchedLanded: []report.Result{}}
-	pairs, rest := pair(orderedCarries(r), landed)
+	pairs, rest, err := pairCarries(g, orderedCarries(r), landed)
+	if err != nil {
+		return err
+	}
 	for i, res := range r.Results {
 		l, ok := pairs[i]
 		if !ok {
@@ -278,7 +281,7 @@ func compareLanded(g git.Repo, r *report.Report) error {
 	}
 	for _, l := range rest {
 		cmp.UnmatchedLanded = append(cmp.UnmatchedLanded, report.Result{Carry: report.CarryRef{SHA: l.sha, Subject: l.subject},
-			Outcome: report.Proposed, ReplayedSHA: l.sha, Evidence: "landed with no original carry of the same subject and author",
+			Outcome: report.Proposed, ReplayedSHA: l.sha, Evidence: noOriginal,
 			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 	}
 	r.Comparison = cmp
@@ -325,7 +328,14 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 	}
 	defer v.Close()
 	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
-	pairs, _ := pair(r.Plan.Carries, landed)
+	pairs, _, err := pairCarries(g, r.Plan.Carries, landed)
+	if err != nil {
+		return nil, err
+	}
+	u, err := explainUnpaired(g, v, r, pairs, landed, tip)
+	if err != nil {
+		return nil, err
+	}
 	byLanded := map[string]int{}
 	for i, l := range pairs {
 		byLanded[l.sha] = i
@@ -345,8 +355,7 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 		if !ok {
 			res.Carry = report.CarryRef{SHA: l.sha, Subject: l.subject}
 			res.Outcome = report.Proposed
-			res.Evidence = "landed with no original carry of the same subject and author"
-			res.Checks = []report.Check{{Name: "inventory", Result: report.Flag, Evidence: "no original carry pairs with this landed commit, so its changes are unverified"}}
+			res.Checks = []report.Check{u.landed[l.sha]}
 			r.Results = append(r.Results, res)
 			continue
 		}
@@ -375,15 +384,24 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 		if res.Checks, err = v.Carry(orig, parent, l.tree); err != nil {
 			return nil, err
 		}
+		if k, ok := u.landed[l.sha]; ok {
+			res.Checks = append(res.Checks, k)
+		}
+		if l.subject != c.Subject {
+			res.RewordedSubject = l.subject
+		}
 		r.Results = append(r.Results, res)
 	}
 	for i, c := range r.Plan.Carries {
 		if _, ok := pairs[i]; ok {
 			continue
 		}
-		r.Results = append(r.Results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
-			Evidence: "no landed commit has this carry's subject and author", Conflicts: []report.Conflict{}, BlockedBy: []string{},
-			Checks: []report.Check{{Name: "inventory", Result: report.Flag, Evidence: "the original carry has no landed counterpart, so its omission is unexplained"}}})
+		res := report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
+			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{u.originals[i]}}
+		if !res.Checks[0].Open() {
+			res.Evidence = res.Checks[0].Evidence
+		}
+		r.Results = append(r.Results, res)
 	}
 	r.Head = tip
 	if r.FinalTree, err = g.Tree(tip); err != nil {
@@ -1226,10 +1244,6 @@ func sessionFor(r *report.Report, syncMerge string) *report.Session {
 	return &report.Session{ID: id, Ref: "refs/rebasebot/sessions/" + id}
 }
 
-type landedCommit struct {
-	sha, tree, subject, email string
-}
-
 // landingTip finds the head of the sync PR that landed m: the second
 // parent of the first first-parent merge on a local branch that contains m.
 func landingTip(g git.Repo, m, explicit string) (string, error) {
@@ -1276,49 +1290,6 @@ func landingTip(g git.Repo, m, explicit string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no branch merges %s as a pull request; pass the landed PR head with --landed <commit>", short(m))
-}
-
-func landedCommits(g git.Repo, m, tip string) ([]landedCommit, error) {
-	out, err := g.Run(nil, []string{"log", "-z", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%T%x1f%s%x1f%ae", tip, "^" + m})
-	if err != nil {
-		return nil, err
-	}
-	var ls []landedCommit
-	for _, rec := range strings.Split(string(out), "\x00") {
-		f := strings.Split(rec, "\x1f")
-		if len(f) == 4 {
-			ls = append(ls, landedCommit{f[0], f[1], f[2], f[3]})
-		}
-	}
-	return ls, nil
-}
-
-// pair matches original carries with landed commits by subject and author
-// email, taking the first remaining landed match in order.
-func pair(carries []report.Carry, landed []landedCommit) (map[int]landedCommit, []landedCommit) {
-	used := make([]bool, len(landed))
-	pairs := map[int]landedCommit{}
-	for i, c := range carries {
-		if c.Kind != report.KindCommit {
-			continue
-		}
-		_, email, _ := strings.Cut(c.Author, " <")
-		email = strings.TrimSuffix(email, ">")
-		for j, l := range landed {
-			if !used[j] && l.subject == c.Subject && l.email == email {
-				used[j] = true
-				pairs[i] = l
-				break
-			}
-		}
-	}
-	var rest []landedCommit
-	for j, l := range landed {
-		if !used[j] {
-			rest = append(rest, l)
-		}
-	}
-	return pairs, rest
 }
 
 func diffPaths(g git.Repo, a, b string) ([]string, error) {

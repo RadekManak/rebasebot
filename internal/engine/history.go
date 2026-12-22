@@ -420,12 +420,13 @@ func strategyOf(g git.Repo, s *pastSync, landed string, recorded bool) (string, 
 	}
 	for _, c := range own {
 		carries[c.subject+"\x00"+c.email] = true
+		carries[c.date+"\x00"+c.email] = true
 	}
 	after, err := landedCommits(g, s.merge, tip)
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(after, func(c landedCommit) bool { return carries[c.subject+"\x00"+c.email] }) {
+	if slices.ContainsFunc(after, func(c landedCommit) bool { return carries[c.subject+"\x00"+c.email] || carries[c.date+"\x00"+c.email] }) {
 		return policy.StrategyReplay, nil
 	}
 	return policy.StrategyMerge, nil
