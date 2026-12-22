@@ -78,6 +78,9 @@ type Check struct {
 	Kind string `json:"kind,omitempty"`
 	// Command names the repository check that ran or was skipped.
 	Command string `json:"command,omitempty"`
+	// Commit is the landed commit after a past merge sync that brought
+	// this finding in, when the merge itself did not have it.
+	Commit string `json:"commit,omitempty"`
 	// ID names a flag or failure by its exact evidence, carry, parent
 	// tree and result tree, so any change gives it a new ID.
 	ID string `json:"id,omitempty"`
@@ -447,6 +450,57 @@ type Comparison struct {
 	UnmatchedLanded   []Result `json:"unmatched_landed"`
 }
 
+// Kinds of SyncCommit.
+const (
+	// SyncRegenerate and SyncRefresh are commits rebasebot wrote from the
+	// policy's commands.
+	SyncRegenerate = "regenerate"
+	SyncRefresh    = "refresh"
+	// SyncFollowUp is a commit someone pushed to the sync's PR.
+	SyncFollowUp = "follow-up"
+	// SyncUpdate is a merge made in the sync's PR, such as one that
+	// brings the PR up to date with its branch.
+	SyncUpdate = "merge"
+)
+
+// SyncCommit is a commit after a past sync merge that belongs to the sync.
+type SyncCommit struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
+	Author  string `json:"author"`
+	Kind    string `json:"kind"`
+}
+
+// Landing says how a past merge sync reached its branch, which parent of
+// its merge is the destination, and which later commits belong to it.
+type Landing struct {
+	// Branch is the branch whose history shows the landing. It is empty
+	// when no branch holds the merge and --landed named its tip.
+	Branch string `json:"branch,omitempty"`
+	// Merge is the merge that brought the sync's PR into the branch. It
+	// is empty when the sync merge sits on the branch's own line.
+	Merge string `json:"merge,omitempty"`
+	// Via is the merge on Branch's own line that brought in the line
+	// Merge is on, as when a release branch merged main.
+	Via string `json:"via,omitempty"`
+	// Tip is the last commit of the sync, or the sync merge itself.
+	Tip string `json:"tip"`
+	// Destination says what in the history tells the destination parent
+	// from the upstream one.
+	Destination string `json:"destination"`
+	// Base is the destination commit the sync's tip was last brought up
+	// to date with, when that is newer than the merge's own parent.
+	Base string `json:"base,omitempty"`
+	// Commits are the sync's commits after its merge, oldest first.
+	Commits []SyncCommit `json:"commits"`
+	// NextSync is a later merge of upstream in the same PR. It is a sync
+	// of its own, so this one ends before it.
+	NextSync string `json:"next_sync,omitempty"`
+	// Later counts the commits after the sync on the line it landed on.
+	// They are ordinary later work, which the audit leaves out.
+	Later int `json:"later"`
+}
+
 // Session locates saved local state.
 type Session struct {
 	ID  string `json:"id"`
@@ -482,11 +536,13 @@ type Report struct {
 	Preparation   []Prep      `json:"preparation,omitempty"`
 	FinalChecks   []Check     `json:"final_checks"`
 	Comparison    *Comparison `json:"comparison,omitempty"`
-	Session       *Session    `json:"session,omitempty"`
-	Published     bool        `json:"published"`
-	Decisions     []Decision  `json:"decisions,omitempty"`
-	Repair        *Repair     `json:"repair,omitempty"`
-	Stop          *Stop       `json:"stop,omitempty"`
+	// Landing is set for audit and replay --sync of a past merge sync.
+	Landing   *Landing   `json:"landing,omitempty"`
+	Session   *Session   `json:"session,omitempty"`
+	Published bool       `json:"published"`
+	Decisions []Decision `json:"decisions,omitempty"`
+	Repair    *Repair    `json:"repair,omitempty"`
+	Stop      *Stop      `json:"stop,omitempty"`
 	// Publication is the session's publish target and last publication.
 	Publication *Publication `json:"publication,omitempty"`
 	// Publish says what this publish, push or sync --to did. It is not

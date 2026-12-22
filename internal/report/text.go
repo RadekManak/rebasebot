@@ -41,6 +41,11 @@ func (p *printer) sync() {
 		p.findings()
 	case r.Command == "plan":
 		p.plan()
+	case r.Command == "audit" && r.Plan.Merge():
+		p.line("Audited merge sync %s: upstream %s into %s, since the merge base %s.", abbrev(r.SyncMerge), abbrev(r.Inputs.Onto), abbrev(r.Inputs.DestTip), abbrev(r.Plan.SourceOld))
+		p.landing()
+		p.gap()
+		p.findings()
 	case r.Command == "audit":
 		landed, missing := 0, 0
 		for _, res := range r.Results {
@@ -96,7 +101,10 @@ func (p *printer) sync() {
 		}
 		p.preparation()
 		p.findings()
-		if r.Comparison != nil {
+		if r.Comparison != nil && r.Plan.Merge() {
+			p.landedMerge()
+			p.landing()
+		} else if r.Comparison != nil {
 			cmp := r.Comparison
 			p.line("Compared with what landed after %s: %d of %d carries paired, %d with the same tree.", abbrev(cmp.SyncMerge), cmp.Matched, len(r.Results), cmp.SameTree)
 			if n := len(cmp.UnmatchedOriginal); n > 0 {
@@ -132,6 +140,93 @@ func (p *printer) sync() {
 		p.line("Published PR #%d (%s), revision %d at %s.", r.Publication.Number, r.Publication.PR, r.Publication.Revision, abbrev(r.Publication.PublishedHead))
 	}
 	p.next()
+}
+
+// landing says how a past merge sync reached its branch and which
+// commits after the merge belong to it.
+func (p *printer) landing() {
+	l := p.r.Landing
+	branch := l.Branch
+	if branch == "" {
+		branch = "a branch"
+	}
+	p.line("Destination: %s.", l.Destination)
+	switch {
+	case l.Via != "":
+		p.line("Landed by merge %s, which %s got through merge %s.", abbrev(l.Merge), branch, abbrev(l.Via))
+	case l.Merge != "":
+		p.line("Landed in %s by merge %s.", branch, abbrev(l.Merge))
+	case l.Branch != "":
+		p.line("Made or pushed straight on %s, with no PR merge.", branch)
+	}
+	if n := len(l.Commits); n == 0 {
+		p.line("No commit after the merge belongs to the sync.")
+	} else {
+		belong := "commits after the merge belong"
+		if n == 1 {
+			belong = "commit after the merge belongs"
+		}
+		p.line("%d %s to the sync:", n, belong)
+		for i, c := range l.Commits {
+			if i == 20 {
+				p.line("  ... and %d more; --json lists every commit", n-i)
+				break
+			}
+			p.line("  %s [%s] %s", abbrev(c.SHA), c.Kind, clip(c.Subject))
+		}
+	}
+	if l.NextSync != "" {
+		p.line("It ends before %s, a later merge of upstream in the same PR.", abbrev(l.NextSync))
+	}
+	if l.Base != "" {
+		p.line("Its last commit is checked against %s, the newest destination commit merged into the PR.", abbrev(l.Base))
+	}
+	if l.Later > 0 {
+		s := plural(l.Later, "later commit", "later commits")
+		if l.Via == "" {
+			s += " on " + branch
+		} else {
+			s += " on the branch it landed on"
+		}
+		verb := "are"
+		if l.Later == 1 {
+			verb = "is"
+		}
+		p.line("%s %s not part of it.", s, verb)
+	}
+}
+
+// landedMerge says whether the replayed merge has the landed merge's tree.
+func (p *printer) landedMerge() {
+	res := p.r.Results[0]
+	if res.Landed == nil {
+		return
+	}
+	m, paths := abbrev(res.Landed.SHA), res.Landed.DifferingPaths
+	if res.Landed.TreeEqual {
+		p.line("The replayed merge has the same tree as %s, the merge that landed.", m)
+		return
+	}
+	s := fmt.Sprintf("The landed merge %s differs from the replayed one in %s: %s", m, plural(len(paths), "path", "paths"), strings.Join(limit(paths, 8), ", "))
+	if n := len(paths) - 8; n > 0 {
+		s += fmt.Sprintf(" and %d more", n)
+	}
+	open := 0
+	for _, c := range res.Conflicts {
+		for _, d := range paths {
+			if c.Path == d && res.Outcome == Pending {
+				open++
+				break
+			}
+		}
+	}
+	if open > 0 {
+		s += fmt.Sprintf(". %d of them conflict here and hold Git's markers", open)
+		if open == 1 {
+			s = strings.Replace(s, "1 of them conflict here and hold", "1 of them conflicts here and holds", 1)
+		}
+	}
+	p.line("%s.", s)
 }
 
 // outcome writes the verdict line.
@@ -383,6 +478,13 @@ func (p *printer) checks(cs []Check) {
 			label, st = "accepted "+c.ID, dim
 		}
 		p.write("  " + p.paint(label, st) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
+		if c.Commit != "" && p.r.Landing != nil {
+			for _, lc := range p.r.Landing.Commits {
+				if lc.SHA == c.Commit {
+					p.line("    since %s · %s", abbrev(lc.SHA), clip(lc.Subject))
+				}
+			}
+		}
 		if a := c.Accepted; a != nil {
 			p.line("    accepted by %s <%s> (%s, decision %s): %s", a.Actor.Name, a.Actor.Email, a.Actor.Kind, a.Decision, a.Reason)
 		}

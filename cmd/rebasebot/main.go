@@ -53,8 +53,8 @@ Onboard
 Inspect
   plan      show which commits replay and in which order (--explain for why)
   replay    replay every carry (--stop-at conflicts|all|<carry> opens one to step through;
-            --sync <merge> replays a past sync and compares)
-  audit     check the carries that landed after a past sync for lost upstream lines
+            --sync <merge> redoes a past sync and compares it with what landed)
+  audit     check what a past sync that landed lost or brought back
   verify    rerun every check against the saved local session
             (--regenerate reruns regenerate and diffs its output;
             --pr <url> checks a PR's head against its published session and posts its check)
@@ -109,7 +109,7 @@ Examples
   rebasebot edit <carry> --fold-in <commit> --dry-run
   rebasebot plan --onto upstream/main --explain
   rebasebot replay --onto upstream/main --stop-at conflicts
-  rebasebot audit --sync <synthetic-merge> --json
+  rebasebot audit --sync <merge> --json
   rebasebot report --json --full > report.json
 
 rebasebot help <command> shows a command's flags and examples;
@@ -119,8 +119,8 @@ rebasebot help --all shows them for every command.
 var examples = map[string]string{
 	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --to rebase/main --json > report.json\n  rebasebot sync --to rebase/main --json --notify 'rebasebot-notify-slack --webhook-file /secrets/slack' > report.json\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
 	"plan":     "  rebasebot plan --onto upstream/main --explain\n  rebasebot plan",
-	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <synthetic-merge> --json",
-	"audit":    "  rebasebot audit --sync <synthetic-merge>\n  rebasebot audit --sync <synthetic-merge> --landed <pr-head> --json",
+	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <merge> --json\n  rebasebot replay --sync <merge> --onto upstream/main",
+	"audit":    "  rebasebot audit --sync <merge>\n  rebasebot audit --sync <merge> --onto upstream/main\n  rebasebot audit --sync <merge> --landed <last-commit> --json",
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json\n  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run\n  rebasebot verify --pr local:///srv/fork.git/pull/1 --json",
 	"report":   "  rebasebot report\n  rebasebot report --json\n  rebasebot report --json --full",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
@@ -218,15 +218,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		onto = fs.String("onto", "", "upstream commit or ref to plan onto (default: what the destination's onto: selects)")
 		explain = fs.Bool("explain", false, "show why each commit is a carry and how it is ordered")
 	case "replay":
-		onto = fs.String("onto", "", "upstream commit or ref to replay onto (default: what the destination's onto: selects)")
-		syncRev = fs.String("sync", "", "replay a past synthetic sync merge and compare with what landed")
-		landed = fs.String("landed", "", "with --sync: the head of the PR that landed the sync, when no branch shows it")
+		onto = fs.String("onto", "", "upstream commit or ref to replay onto (default: what the destination's onto: selects); with --sync, the upstream branch that tells the merge's destination parent from its upstream one")
+		syncRev = fs.String("sync", "", "redo a past sync from the parents of its sync merge and compare with what landed; runs no repository command or merge driver")
+		landed = fs.String("landed", "", "with --sync: the sync's last commit, such as its PR's head, when no branch shows it")
 		stopAt = fs.String("stop-at", "", "stop at the first conflict (conflicts), at every carry in turn (all), or at one carry by SHA or prefix, and open it in a repair worktree; continue goes on to the next stop")
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this replay, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "audit":
-		syncRev = fs.String("sync", "", "the past synthetic sync merge to audit (required)")
-		landed = fs.String("landed", "", "the head of the PR that landed the sync, when no branch shows it")
+		onto = fs.String("onto", "", "upstream branch whose history tells the destination parent of a merge sync from the upstream one (default: what the onto: of HEAD's policy selects)")
+		syncRev = fs.String("sync", "", "the past sync merge to audit, of either strategy (required)")
+		landed = fs.String("landed", "", "with --sync: the sync's last commit, such as its PR's head, when no branch shows it or the merge was pushed straight to the branch")
 	case "init":
 		upstream = fs.String("upstream", "", "write this upstream repository URL instead of a commented placeholder")
 		onto = fs.String("onto", "", "write this upstream ref or commit to replay onto instead of a commented placeholder")
@@ -385,21 +386,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		r, err = engine.Plan(dir, *onto)
 	case "replay":
 		switch {
-		case *syncRev != "" && *onto != "":
-			err = errors.New("use either --onto or --sync, not both")
 		case *syncRev != "" && *stopAt != "":
 			err = errors.New("--stop-at steps through a replay --onto; replay --sync compares a past sync and does not stop")
 		case *syncRev != "":
-			r, err = engine.ReplaySync(dir, *syncRev, *landed)
+			r, err = engine.ReplaySync(dir, engine.PastOptions{Sync: *syncRev, Landed: *landed, Onto: *onto})
 		default:
 			r, err = engine.Sync(dir, *onto, "replay", engine.SyncOptions{Exclude: exclude, Reason: *reason, StopAt: strings.TrimSpace(*stopAt)})
 		}
 	case "audit":
 		if *syncRev == "" {
-			err = errors.New("--sync <synthetic-merge> is required")
-		} else {
-			r, err = engine.Audit(dir, *syncRev, *landed)
+			err = errors.New("--sync <merge> is required")
+			break
 		}
+		r, err = engine.Audit(dir, engine.PastOptions{Sync: *syncRev, Landed: *landed, Onto: *onto})
 	case "verify":
 		switch {
 		case *prURL != "" && *stateDir != "":

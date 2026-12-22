@@ -8,6 +8,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/verify"
 )
 
 // ScopeActions keeps follow-up commands on the selected session when
@@ -178,6 +179,9 @@ func syncActions(r *report.Report) []report.Action {
 }
 
 func auditActions(r *report.Report) []report.Action {
+	if r.Plan.Merge() {
+		return auditMergeActions(r)
+	}
 	var as []report.Action
 	for _, res := range r.Results {
 		for _, c := range res.Checks {
@@ -189,6 +193,36 @@ func auditActions(r *report.Report) []report.Action {
 		}
 	}
 	return as
+}
+
+// auditMergeActions suggests a diff for the first finding of each kind on
+// a past merge sync: against the side that lost something, or the commit
+// that brought the finding in.
+func auditMergeActions(r *report.Report) []report.Action {
+	var as []report.Action
+	m, dest, onto := short(r.SyncMerge), short(r.Inputs.DestTip), short(r.Inputs.Onto)
+	seen := map[string]bool{}
+	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
+		if !c.Open() || c.Path == "" || seen[c.Name+c.Commit] {
+			continue
+		}
+		path := " -- " + quote(pathspec(c.Path))
+		switch {
+		case c.Commit != "":
+			as = append(as, report.Action{Command: "git show " + short(c.Commit) + path, Description: "show what " + short(c.Commit) + " did to it"})
+		case seen[c.Name]:
+			continue
+		case c.Name == verify.CheckUpstream:
+			as = append(as, report.Action{Command: "git diff " + onto + " " + m + path, Description: "compare upstream's version with the landed merge's"})
+		case c.Name == verify.CheckIntent:
+			as = append(as, report.Action{Command: "git diff " + dest + " " + m + path, Description: "compare the destination's version with the landed merge's"})
+		}
+		seen[c.Name+c.Commit], seen[c.Name] = true, true
+	}
+	if r.Outcome != report.Ready && !r.Results[0].Landed.TreeEqual {
+		as = append(as, report.Action{Command: "rebasebot replay --sync " + m, Description: "redo the merge and compare it with what landed"})
+	}
+	return limit(as, 5)
 }
 
 // pathspec names exactly one path. Git reads *, ?, [ and \ as wildcards

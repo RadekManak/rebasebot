@@ -37,6 +37,7 @@ type CompactReport struct {
 	RefreshCommit string         `json:"refresh_commit,omitempty"`
 	Preparation   []Prep         `json:"preparation,omitempty"`
 	Comparison    *Comparison    `json:"comparison,omitempty"`
+	Landing       *Landing       `json:"landing,omitempty"`
 	Session       *Session       `json:"session,omitempty"`
 	Published     bool           `json:"published"`
 	Repair        *Repair        `json:"repair,omitempty"`
@@ -71,6 +72,7 @@ func Compact(r *Report) CompactReport {
 		RefreshCommit: r.RefreshCommit,
 		Preparation:   r.Preparation,
 		Comparison:    r.Comparison,
+		Landing:       r.Landing,
 		Session:       r.Session,
 		Published:     r.Published,
 		Repair:        r.Repair,

@@ -127,13 +127,19 @@ func prepSubject(r *report.Report, name string) (string, error) {
 	return p.RefreshSubject(r.Inputs.Onto, r.Inputs.DestTip)
 }
 
+// prepNote opens the body of the commit prepCommit writes for a command.
+// audit knows a past sync's commits by it.
+func prepNote(name string) string {
+	return "Written by rebasebot from the policy's " + name + " command:"
+}
+
 // prepCommit writes tree on parent as a preparation commit with the
 // pinned committer as author and committer, so the same inputs give the
 // same commit.
 func prepCommit(g git.Repo, who report.Committer, c policy.NamedCommand, subject, tree, parent string) (string, error) {
 	ident := fmt.Sprintf("%s <%s> %s", who.Name, who.Email, who.Date)
 	cmd := "    " + strings.ReplaceAll(strings.TrimRight(c.Run, "\n"), "\n", "\n    ")
-	msg := fmt.Sprintf("%s\n\nWritten by rebasebot from the policy's %s command:\n\n%s\n", subject, c.Name, cmd)
+	msg := fmt.Sprintf("%s\n\n%s\n\n%s\n", subject, prepNote(c.Name), cmd)
 	raw := fmt.Sprintf("tree %s\nparent %s\nauthor %s\ncommitter %s\n\n%s", tree, parent, ident, ident, msg)
 	out, err := g.Run([]byte(raw), []string{"hash-object", "-t", "commit", "-w", "--stdin"})
 	if err != nil {

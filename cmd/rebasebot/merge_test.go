@@ -256,18 +256,16 @@ func TestMergeStrategyChecksPreservation(t *testing.T) {
 // under strategy: merge, each naming what to do instead.
 func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	t.Parallel()
-	r, dest, _, _ := mergeFork(t, "",
+	r, dest, onto, _ := mergeFork(t, "",
 		map[string]string{"f.txt": lines("a")},
 		map[string]string{"fork.txt": lines("fork")},
 		map[string]string{"up.txt": lines("up")})
-	past := r.syncMerge(dest, "upstream")
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--exclude-commits", dest[:12], "--reason", "x"}, "--exclude-commits does not apply under strategy: merge, which merges downstream as one change; revert those commits in an ordinary PR"},
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--force-rebase"}, "--force-rebase does not apply under strategy: merge"},
-		{[]string{"audit", "--sync", past, "--landed", past}, "audit checks a sync made by strategy: replay, and the policy of " + dest[:12] + " picks strategy: merge"},
 	} {
 		if out := r.cli(c.args...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
 			t.Errorf("%v: exit %d, want %q\n%s", c.args, out.code, c.want, out.stderr)
@@ -275,6 +273,14 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	}
 	if rep, code := r.json("plan", "--onto", "upstream"); code != 0 || rep.Plan.Strategy != "merge" || rep.Plan.Reproduction.Result != report.Pass {
 		t.Fatalf("plan exit %d %+v", code, rep.Plan)
+	}
+	// A past merge that took upstream's tree whole looks like a replay
+	// sync's. The policy says it was a merge, so what it lost is flagged.
+	past := r.syncMerge(dest, "upstream")
+	rep, code := r.json("audit", "--sync", past, "--landed", past)
+	res := wantMergeAudit(t, rep, past, dest, onto)
+	if in := checksNamed(res.Checks, "intent-preserved"); code != 3 || len(in) != 1 || in[0].Path != "fork.txt" || in[0].Result != report.Flag {
+		t.Fatalf("audit exit %d checks %+v", code, res.Checks)
 	}
 }
 

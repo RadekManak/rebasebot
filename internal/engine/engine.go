@@ -169,16 +169,6 @@ func refuseUnderMerge(o SyncOptions) error {
 	return nil
 }
 
-// refuseHistorical refuses replay --sync and audit on a destination whose
-// policy picks strategy: merge. Both read a synthetic merge followed by
-// replayed carries, which a merge sync never writes.
-func refuseHistorical(r *report.Report, command string) error {
-	if !r.Plan.Merge() {
-		return nil
-	}
-	return fmt.Errorf("%s checks a sync made by strategy: replay, and the policy of %s picks strategy: merge", command, short(r.Inputs.DestTip))
-}
-
 // keepRefs records the refs under prefix and returns a function that
 // puts them back as they were, for a dry run that must leave the
 // saved sessions unchanged.
@@ -213,16 +203,23 @@ func keepRefs(g git.Repo, prefix string) (func(), error) {
 	}, nil
 }
 
-// ReplaySync replays a historical sync from its own inputs and compares
-// each carry with the commit that landed.
-func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
+// ReplaySync replays a historical sync from its own inputs. It compares
+// each carry of a replay sync with the commit that landed, and the merge
+// of a merge sync with the landed merge.
+func ReplaySync(dir string, o PastOptions) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
-	m, dest, onto, err := syncMerge(g, merge)
+	s, err := findSync(g, "replay", o)
 	if err != nil {
 		return nil, err
 	}
-	tip, err := landingTip(g, m, landedTip)
-	if err != nil {
+	var l *report.Landing
+	var tip string
+	if s.strategy == policy.StrategyMerge {
+		if l, err = s.landing(g, o.Landed); err != nil {
+			return nil, err
+		}
+		tip = l.Tip
+	} else if tip, err = landingTip(g, s.merge, o.Landed); err != nil {
 		return nil, err
 	}
 	unlock, err := lockSessions(g)
@@ -230,15 +227,17 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 		return nil, err
 	}
 	defer unlock()
-	r, err := start(&g, "replay", dest, onto)
+	var r *report.Report
+	if l != nil {
+		r, err = startPast(&g, "replay", s, l)
+	} else {
+		r, err = start(&g, "replay", s.dest, s.onto)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseHistorical(r, "replay --sync"); err != nil {
-		return nil, err
-	}
-	r.Comparison = &report.Comparison{SyncMerge: m, LandedTip: tip}
-	if err := run(g, r, m, nil, ""); err != nil {
+	r.Comparison = &report.Comparison{SyncMerge: s.merge, LandedTip: tip}
+	if err := run(g, r, s.merge, nil, ""); err != nil {
 		return nil, err
 	}
 	return r, save(g, r)
@@ -247,6 +246,9 @@ func ReplaySync(dir, merge, landedTip string) (*report.Report, error) {
 // compareLanded updates the historical comparison after each replay,
 // including replays caused by a local repair or drop.
 func compareLanded(g git.Repo, r *report.Report) error {
+	if r.Plan.Merge() {
+		return compareMerge(g, r)
+	}
 	m, tip := r.Comparison.SyncMerge, r.Comparison.LandedTip
 	landed, err := landedCommits(g, m, tip)
 	if err != nil {
@@ -283,23 +285,30 @@ func compareLanded(g git.Repo, r *report.Report) error {
 	return nil
 }
 
-// Audit checks the carries that landed after a historical sync merge
-// against the originals they replayed, on their actual parents.
-func Audit(dir, merge, landedTip string) (*report.Report, error) {
+// Audit checks a sync that landed. For a merge sync that is its merge
+// and the commits that belong to it. For a replay sync it is the carries
+// that landed after the sync merge, against the originals they replayed,
+// on their actual parents.
+func Audit(dir string, o PastOptions) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
-	m, dest, onto, err := syncMerge(g, merge)
+	s, err := findSync(g, "audit", o)
 	if err != nil {
 		return nil, err
 	}
-	tip, err := landingTip(g, m, landedTip)
+	if s.strategy == policy.StrategyMerge {
+		l, err := s.landing(g, o.Landed)
+		if err != nil {
+			return nil, err
+		}
+		return auditMerge(g, s, l)
+	}
+	m := s.merge
+	tip, err := landingTip(g, m, o.Landed)
 	if err != nil {
 		return nil, err
 	}
-	r, err := start(&g, "audit", dest, onto)
+	r, err := start(&g, "audit", s.dest, s.onto)
 	if err != nil {
-		return nil, err
-	}
-	if err := refuseHistorical(r, "audit"); err != nil {
 		return nil, err
 	}
 	r.SyncMerge = m
@@ -1059,6 +1068,12 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 		if fork, err = v.Downstream(r.Inputs.DestTip, r.Inputs.Onto); err != nil {
 			return nil, err
 		}
+		if r.Command == "audit" && r.Landing.Base != "" {
+			// The branch's newer changes reached the sync's last commit.
+			if fork.Tree, err = g.Tree(r.Landing.Base); err != nil {
+				return nil, err
+			}
+		}
 	case r.Plan.SourceOld == "":
 		if fork.Tree, dropped, err = destFork(g, r); err != nil {
 			return nil, err
@@ -1204,28 +1219,6 @@ type landedCommit struct {
 	sha, tree, subject, email string
 }
 
-// syncMerge validates a historical synthetic sync merge.
-func syncMerge(g git.Repo, rev string) (string, string, string, error) {
-	m, err := g.Commit(rev)
-	if err != nil {
-		return "", "", "", fmt.Errorf("cannot resolve --sync %s: %w", rev, err)
-	}
-	f, err := g.Lines("rev-list", "--no-walk", "--parents", "-n1", m)
-	if err != nil {
-		return "", "", "", err
-	}
-	ps := strings.Fields(f[0])[1:]
-	if len(ps) != 2 {
-		return "", "", "", fmt.Errorf("%s is not a synthetic sync merge: it has %d parents", short(m), len(ps))
-	}
-	mt, _ := g.Tree(m)
-	pt, _ := g.Tree(ps[1])
-	if mt != pt {
-		return "", "", "", fmt.Errorf("%s is not a synthetic sync merge: its tree differs from its second parent's", short(m))
-	}
-	return m, ps[0], ps[1], nil
-}
-
 // landingTip finds the head of the sync PR that landed m: the second
 // parent of the first first-parent merge on a local branch that contains m.
 func landingTip(g git.Repo, m, explicit string) (string, error) {
@@ -1334,7 +1327,7 @@ func diffPaths(g git.Repo, a, b string) ([]string, error) {
 	return ps, nil
 }
 
-func limit(xs []string, n int) []string {
+func limit[T any](xs []T, n int) []T {
 	if len(xs) > n {
 		return xs[:n]
 	}
