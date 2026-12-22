@@ -166,6 +166,17 @@ func TestFileReplacedByADirectorySyncs(t *testing.T) {
 	}
 }
 
+// An originally empty carry has no change to preserve, so whatever a
+// repair adds to it needs a review.
+func TestEditToAnEmptyCarryIsFlagged(t *testing.T) {
+	t.Parallel()
+	base := tree{"a.txt": text("a", 5, nil), "b.txt": text("b", 5, nil)}
+	dir := repository(t, base, []tree{base.with(tree{"a.txt": text("a", 6, nil)})}, []tree{base})
+	r := syncUpstream(t, dir)
+	wantOutcome(t, r, report.Ready)
+	wantOutcome(t, repair(t, dir, r, 0, []string{"rm", "-q", "b.txt"}), report.VerificationFailed)
+}
+
 // The saved record holds text as UTF-8, so a finding on other text must
 // keep its ID, and its acceptance, once the session is read back.
 func TestFlagOnTextThatIsNotUTF8KeepsItsID(t *testing.T) {

@@ -303,7 +303,7 @@ func (v *Verifier) Markers(parent, result string) ([]report.Check, error) {
 }
 
 func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool) ([]report.Check, error) {
-	if len(origCh) == 0 {
+	if len(origCh) == 0 && s.parent == s.result {
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the original change is empty"}}, nil
 	}
 	gitTree, clean, conflicted, err := gitMerge(v.g, s.orig.Base, s.parent, s.orig.Tree)
