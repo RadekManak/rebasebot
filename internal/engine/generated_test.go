@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
+	"github.com/openshift-eng/rebasebot/internal/forge"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -171,6 +172,7 @@ func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	c.verified(r)
 	c.audited(r)
 	c.resolved(r)
+	c.dropped(r)
 }
 
 func (c *checker) errorf(format string, args ...any) {
@@ -308,6 +310,7 @@ func (c *checker) sound(command string, r *report.Report) {
 			c.errorf("no open finding of %s names what is lost:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
+	c.shown(command, r)
 	if command == "sync" && clean(r) && r.Outcome != report.Ready && !c.excused(r) {
 		if len(c.differences(r, nil)) > 0 {
 			c.saw("Git's clean merge lost a line")
@@ -315,6 +318,33 @@ func (c *checker) sound(command string, r *report.Report) {
 		}
 		c.errorf("a clean sync is %s:\n%s", r.Outcome, evidence(r))
 	}
+}
+
+// shown checks that the check a publish would post has an annotation on
+// each path of every open finding, and names the finding in its text. What
+// only waits for a conflict to be settled needs no words there.
+func (c *checker) shown(command string, r *report.Report) {
+	c.t.Helper()
+	post := engine.CheckRun(r)
+	look := func(cs []report.Check, listed bool) {
+		for _, k := range cs {
+			if !k.Open() {
+				continue
+			}
+			if listed && k.Name != "dependencies-resolved" && !strings.Contains(post.Summary, k.ID+" · "+k.Name) && !strings.Contains(post.Summary, "not shown here") {
+				c.errorf("the check after %s lacks %s %s:\n%s", command, k.Name, k.Evidence, post.Summary)
+			}
+			for _, p := range append(slices.Clone(k.Paths), k.Path) {
+				if p != "" && !slices.ContainsFunc(post.Annotations, func(a forge.Annotation) bool { return a.Path == p && strings.Contains(a.Message, k.Name) }) {
+					c.errorf("the check after %s has no annotation on %q for %s", command, p, k.Name)
+				}
+			}
+		}
+	}
+	for _, res := range r.Results {
+		look(res.Checks, true)
+	}
+	look(r.FinalChecks, r.Outcome != report.NeedsResolver)
 }
 
 // unnamed lists the losses that no open finding shows: by its lines, or by
@@ -948,6 +978,31 @@ func (c *checker) resolved(r *report.Report) {
 		}
 	}
 	c.verified(r)
+}
+
+// dropped drops one carry of several. Where a kept one changed the same
+// lines, the check has to say so.
+func (c *checker) dropped(r *report.Report) {
+	c.t.Helper()
+	if r.Plan.Merge() || len(r.Results) < 2 || c.t.Failed() {
+		return
+	}
+	carry := r.Results[c.rng.IntN(len(r.Results))].Carry.SHA
+	d, err := c.guard("drop", func() (*report.Report, error) {
+		return engine.Drop(c.dir, "", carry, "no longer needed", false, false)
+	})
+	if err != nil {
+		// A resolution that could not be saved is still open.
+		if !strings.Contains(err.Error(), "has unsaved edits") {
+			c.errorf("drop failed: %v", err)
+		}
+		return
+	}
+	c.outcome("drop", d)
+	if slices.ContainsFunc(d.FinalChecks, func(k report.Check) bool { return k.Kind == "overlap" && k.Open() }) {
+		c.saw("a kept carry overlaps a dropped one")
+	}
+	c.shown("drop", d)
 }
 
 // edit settles every conflicted path in a repair worktree by picking a

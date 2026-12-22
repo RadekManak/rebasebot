@@ -432,7 +432,8 @@ func (d forkDelta) account(checks, excused []report.Check, advisory func(string)
 		switch len(own) {
 		case len(c.Lines):
 		case 0:
-			c.Result = report.Note
+			// Without a kind it is no optional note: the flag asks for it.
+			c.Result, c.Kind = report.Note, ""
 			c.Evidence += "; drops-accounted asks for this review, since some may be the dropped carry's own"
 		default:
 			c.Evidence += fmt.Sprintf("; drops-accounted lists %d of them, which may be the dropped carry's own", len(c.Lines)-len(own))

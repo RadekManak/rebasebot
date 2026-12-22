@@ -496,9 +496,9 @@ func noteText(r *report.Report, res report.Result) string {
 	for _, c := range res.Checks {
 		switch {
 		case c.Accepted != nil:
-			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
 		case c.Open():
-			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
 		}
 	}
 	return b.String()
@@ -524,9 +524,9 @@ func foldedText(r *report.Report, res report.Result) string {
 		for _, c := range o.Checks {
 			switch {
 			case c.Accepted != nil:
-				fmt.Fprintf(&b, "  accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+				fmt.Fprintf(&b, "  accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
 			case c.Open():
-				fmt.Fprintf(&b, "  %s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+				fmt.Fprintf(&b, "  %s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
 			}
 		}
 	}
@@ -550,9 +550,9 @@ func prepNoteText(r *report.Report, pr report.Prep) string {
 		}
 		switch {
 		case c.Accepted != nil:
-			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Reason)
+			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
 		case c.Open():
-			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, c.Path)
+			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
 		}
 	}
 	return b.String()
@@ -1199,7 +1199,7 @@ func prReviewsFor(ep *endpoint, repo, base string, rv []review) prReviews {
 }
 
 // prText is the managed section of the PR body: what needs attention,
-// the exact resume command, decisions, preparation commits, then
+// the exact resume command, open findings, decisions, preparation commits, then
 // per-carry outcomes with their review commits, the rule or resolver
 // behind each settled path, the optional review notes, and upstream's
 // delta on owned paths. It stays within maxPRText, cutting the later
@@ -1231,6 +1231,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	}
 	if len(pending) > 0 {
 		b.WriteString("Paths needing a resolver:\n\n" + strings.Join(pending, "\n") + "\n\n")
+	}
+	if s := openFindings(r); s != "" {
+		b.WriteString(s + "\n")
 	}
 	var ds []string
 	for _, d := range r.Decisions {
@@ -1475,8 +1478,11 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 		if res != nil {
 			msg = short(res.Carry.SHA) + " · " + report.OneLine(res.Carry.Subject) + ": " + msg
 		}
-		if ck.Path != "" {
-			c.Annotations = append(c.Annotations, forge.Annotation{Path: ck.Path, Line: ck.Line, Level: level, Message: msg})
+		for _, l := range shownLines(ck) {
+			msg += "\n| " + report.OneLine(l)
+		}
+		for _, p := range about(ck) {
+			c.Annotations = append(c.Annotations, forge.Annotation{Path: p, Line: ck.Line, Level: level, Message: msg})
 		}
 	}
 	for i := range r.Results {
@@ -1500,7 +1506,13 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 	for _, name := range report.SortedKeys(byActor) {
 		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), codeSpan(name))
 	}
+	if n := len(us); n > 0 {
+		fmt.Fprintf(&b, " %s to no carry.", plural(n, "commit on the branch belongs", "commits on the branch belong"))
+	}
 	if s := strings.TrimSpace(noAnalysis(r)); s != "" {
+		b.WriteString("\n\n" + s)
+	}
+	if s := strings.TrimSpace(openFindings(r)); s != "" {
 		b.WriteString("\n\n" + s)
 	}
 	if len(us) > 0 {

@@ -65,7 +65,9 @@ func hostileReport() (*report.Report, prReviews) {
 			res.Conflicts[j].Path = hostile
 		}
 		res.Checks = append(res.Checks, report.Check{Name: "upstream-preserved", ID: "f1", Result: report.Flag, Path: hostile, Evidence: hostile,
-			Accepted: &report.Acceptance{Reason: hostile, Actor: report.Actor{Name: hostile, Kind: "person"}}})
+			Accepted: &report.Acceptance{Reason: hostile, Actor: report.Actor{Name: hostile, Kind: "person"}}},
+			report.Check{Name: "drops-accounted", ID: "f2", Result: report.Flag, Paths: []string{hostile, hostile}, Evidence: hostile, Lines: []string{hostile, "two\nlines"}},
+			report.Check{Name: "repository-check", ID: "f3", Result: report.Fail, Command: hostile, Evidence: hostile, Lines: []string{hostile}})
 	}
 	pending := r.Results[1]
 	pending.Outcome = report.Pending
@@ -111,7 +113,7 @@ func TestUntrustedTextIsInertOnGitHub(t *testing.T) {
 		}
 	}
 	for _, a := range ck.Annotations {
-		if strings.ContainsAny(a.Message, "\n\x1b\u202e") {
+		if strings.ContainsAny(a.Message, "\x1b\u202e") || strings.Count(a.Message, "\n") != strings.Count(a.Message, "\n| ") {
 			t.Errorf("annotation %q", a.Message)
 		}
 	}

@@ -290,13 +290,14 @@ func TestCheckRunDetailsURL(t *testing.T) {
 	}
 }
 
-// Without Checks write, the check becomes a commit status whose
-// description fits GitHub's 140 characters, posted once.
+// Without Checks write, the check becomes a commit status, posted once.
+// Its description is the summary's first paragraph, which fits GitHub's
+// 140 characters.
 func TestCommitStatusWithoutChecksWrite(t *testing.T) {
 	s := fake(t)
 	s.ChecksForbidden = true
 	f := open(t, "acme/fork")
-	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: "aaa111", Conclusion: forge.Fail, Summary: strings.Repeat("needs-resolver ", 20),
+	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: "aaa111", Conclusion: forge.Fail, Summary: strings.Repeat("needs-resolver ", 5) + "\n\nFindings:\n\n- one",
 		Annotations: []forge.Annotation{{Path: "f.go", Line: 3, Level: "failure", Message: "x"}}}
 	for range 2 {
 		if _, err := forge.Post(f, c, false); err != nil {
@@ -309,8 +310,15 @@ func TestCommitStatusWithoutChecksWrite(t *testing.T) {
 		t.Fatalf("fresh forge reposted: %v %v", wrote, err)
 	}
 	st := s.Statuses()
-	if len(st) != 1 || st[0].State != "failure" || st[0].Context != forge.CheckName || len([]rune(st[0].Description)) > 140 ||
+	if len(st) != 1 || st[0].State != "failure" || st[0].Context != forge.CheckName || st[0].Description != strings.Repeat("needs-resolver ", 5) ||
 		!strings.HasPrefix(st[0].TargetURL, "https://github.test/acme/fork/commit/aaa111#rebasebot-") || len(s.Checks()) != 0 {
+		t.Fatalf("%+v", st)
+	}
+	c.Summary = strings.Repeat("needs-resolver ", 20)
+	if _, err := forge.Post(g, c, false); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Statuses(); len(st) != 2 || len([]rune(st[1].Description)) > 140 {
 		t.Fatalf("%+v", st)
 	}
 }

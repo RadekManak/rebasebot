@@ -3,7 +3,13 @@ package engine
 import (
 	"os"
 	"time"
+
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
+
+// CheckRun is the check that publishing r would post on its head.
+func CheckRun(r *report.Report) forge.CheckRun { return checkRun(r, r.Head, "") }
 
 // OnWrite calls f before each change to a session's files.
 func OnWrite(f func(path string)) { beforeWrite = f }

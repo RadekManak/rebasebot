@@ -146,7 +146,7 @@ func resolutionMessage(r *report.Report, res report.Result) string {
 	}
 	for _, c := range res.Checks {
 		if c.Accepted != nil {
-			fmt.Fprintf(&b, "Accepted: %s %s %s by %s (%s): %s\n", c.Name, c.ID, quiet(c.Path), quiet(c.Accepted.Actor.Name), c.Accepted.Actor.Kind, quiet(c.Accepted.Reason))
+			fmt.Fprintf(&b, "Accepted: %s %s %s by %s (%s): %s\n", c.Name, c.ID, place(c, quiet), quiet(c.Accepted.Actor.Name), c.Accepted.Actor.Kind, quiet(c.Accepted.Reason))
 		}
 	}
 	return b.String()

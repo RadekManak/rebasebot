@@ -358,7 +358,7 @@ const (
 
 // PostCheck creates a completed check run with the check's summary and
 // annotations. Without Checks write it posts a commit status instead,
-// with the summary cut to GitHub's 140 characters.
+// with the summary's first paragraph cut to GitHub's 140 characters.
 func (f *Forge) PostCheck(c forge.CheckRun) error {
 	digest := forge.Digest(c)
 	conclusion, state := "failure", "failure"
@@ -391,7 +391,8 @@ func (f *Forge) PostCheck(c forge.CheckRun) error {
 		f.statuses = true
 	}
 	target := "https://" + f.Repo.Host + "/" + f.Repo.FullName() + "/commit/" + c.HeadSHA + statusAnchor + digest
-	body := map[string]any{"state": state, "context": c.Name, "description": cut(c.Summary, maxDescriptor), "target_url": target}
+	first, _, _ := strings.Cut(c.Summary, "\n\n")
+	body := map[string]any{"state": state, "context": c.Name, "description": cut(first, maxDescriptor), "target_url": target}
 	return f.c.do("POST", f.path("/statuses/"+c.HeadSHA), body, nil)
 }
 
