@@ -84,8 +84,9 @@ type history struct {
 	shapes map[string]int
 	log    []string
 	nodes  []*node
-	// oldUp is the upstream the fork last synced with.
-	dest, onto, oldUp *node
+	// oldUp is the upstream the fork last synced with, and undone a carry
+	// that the fork reverted.
+	dest, onto, oldUp, undone *node
 
 	rng    *rand.Rand
 	tokens int
@@ -565,9 +566,52 @@ func generate(seed uint64) *history {
 	if h.rng.IntN(4) == 0 {
 		up, fork = h.previousSync(up, fork)
 	}
+	clash := h.rng.IntN(4) == 0
+	if clash {
+		fork, clash = h.repeats(fork)
+	}
 	h.onto = h.upstream(up, first, fork)
+	if clash && h.onto.tree["clash.txt"].mode != "" {
+		h.onto = h.clash("u", h.onto, h.onto.tree)
+	}
 	h.dest = fork
 	return h
+}
+
+// repeats adds a carry that will conflict in one file and that adds or
+// deletes lines in another whose text repeats. The person who settles the
+// conflict may then miscount the lines in the second file.
+func (h *history) repeats(tip *node) (*node, bool) {
+	t := maps.Clone(tip.tree)
+	f := t["repeat.txt"]
+	ls := strings.SplitAfter(f.data, "\n")
+	if !f.text() || len(ls) < 12 || t["clash.txt"].mode == "" {
+		return tip, false
+	}
+	i := h.rng.IntN(len(ls) - 4)
+	if h.rng.IntN(2) == 0 {
+		ls = slices.Insert(ls, i, h.line("f")+"\n", "common line\n", "}\n")
+		h.saw("added-copies")
+	} else {
+		// A line of its own and a copy, where there are such neighbours.
+		for j := 1; j < len(ls)-1; j++ {
+			if occurs(ls, ls[j]) > 1 && strings.TrimSpace(ls[j]) != "" && occurs(ls, ls[j-1]) == 1 {
+				i = j - 1
+			}
+		}
+		ls = slices.Delete(ls, i, i+2)
+		h.saw("deleted-copies")
+	}
+	f.data = strings.Join(ls, "")
+	t["repeat.txt"] = f
+	return h.clash("f", tip, t), true
+}
+
+// clash commits t on parent with clash.txt as side writes it.
+func (h *history) clash(side string, parent *node, t tree) *node {
+	t = maps.Clone(t)
+	t.put("clash.txt", file{modeFile, h.body(side, 1)})
+	return h.commit(fmt.Sprintf("%s: clash\n", side), t, parent)
 }
 
 // baseTree has every kind of entry, one of them hot.
@@ -578,6 +622,7 @@ func (h *history) baseTree() tree {
 	}
 	t.put("run.sh", file{modeExec, h.body("b", 6)})
 	t.put("repeat.txt", file{modeFile, strings.Repeat("common line\n}\n\n", 4) + h.body("b", 3) + strings.Repeat("common line\n}\n\n", 3)})
+	t.put("clash.txt", file{modeFile, h.body("b", 1)})
 	t.put("empty", file{modeFile, ""})
 	t.put("crlf.txt", file{modeFile, strings.ReplaceAll(h.body("b", 8), "\n", "\r\n")})
 	t.put("noeol.txt", file{modeFile, strings.TrimSuffix(h.body("b", 8), "\n")})
@@ -598,11 +643,60 @@ func (h *history) baseTree() tree {
 	case 5:
 		h.policy = "rules:\n  - {paths: ['*.txt', 'dir/**'], as: prefer-fork}\n"
 		h.saw("rule-prefer-fork")
+	case 6, 7:
+		h.policy = generatedPolicy
+		h.saw("rule-generated")
 	}
 	if h.policy != "" {
 		t.put(".rebasebot.yaml", file{modeFile, h.policy})
 	}
 	return t
+}
+
+// generatedPolicy writes gen/ from the releases in released/, whose lines
+// start with "# " so that Git does not pair the two directories' files.
+const generatedPolicy = `rules:
+  - {paths: ['gen/**'], as: generated}
+regenerate:
+  run: |
+    for f in released/*; do
+      test -f "$f" || continue
+      mkdir -p gen
+      rm -rf "gen/${f#released/}"
+      sed 's/^# //' "$f" > "gen/${f#released/}"
+    done
+  outputs: ['gen/**']
+`
+
+// release moves a file, one the fork patched if it can, into gen/, sometimes
+// with an edit. Regenerate writes it as upstream released it, or leaves it alone.
+func (h *history) release(up, fork *node) *node {
+	t := maps.Clone(up.tree)
+	keep := func(f file) bool { return f.mode == modeFile && f.text() && f.data != "" }
+	p := h.target(t, keep)
+	if ps := slices.DeleteFunc(t.paths(keep), func(p string) bool { return fork.tree[p] == t[p] || !fork.tree[p].text() }); len(ps) > 0 {
+		p = h.pick(ps)
+	}
+	if p == "" {
+		return up
+	}
+	h.saw("moved-to-generated")
+	f := t[p]
+	delete(t, p)
+	if h.rng.IntN(2) == 0 {
+		f.data += h.line("u") + "\n"
+	}
+	t.put("gen/moved.txt", f)
+	if h.rng.IntN(2) == 0 {
+		return h.commit("move a file\n", t, up)
+	}
+	body, final := strings.CutSuffix(f.data, "\n")
+	f.data = "# " + strings.ReplaceAll(body, "\n", "\n# ")
+	if final {
+		f.data += "\n"
+	}
+	t.put("released/moved.txt", f)
+	return h.commit("release a file\n", t, up)
 }
 
 // fork adds the fork's commits on tip in one of several shapes.
@@ -631,6 +725,7 @@ func (h *history) fork(tip *node) *node {
 			change := h.change("f", tip)
 			mid := h.change("f", change)
 			tip = h.commit("Revert \"a carry\"\n", h.combine(change.tree, mid.tree, tip.tree), mid)
+			h.undone = change
 			h.saw("reverted-carry")
 		case 4:
 			tip = h.commit("empty carry\n", tip.tree, tip)
@@ -658,8 +753,8 @@ func (h *history) fork(tip *node) *node {
 }
 
 // previousSync lands a sync of fork onto a newer upstream, as this tool
-// writes it: a synthetic merge, the carries' copies, and a landing merge
-// or a fast-forward. It then adds more fork commits.
+// writes it: a synthetic merge, the carries' copies, and a landing merge,
+// a fast-forward or a squash. It then adds more fork commits.
 func (h *history) previousSync(up, fork *node) (*node, *node) {
 	h.saw("previous-sync")
 	next := h.change("u", up)
@@ -673,8 +768,15 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 		tip = h.commit(c.message, h.combine(base.tree, tip.tree, c.tree), tip)
 		base = c
 	}
-	if h.rng.IntN(2) == 0 {
+	switch h.rng.IntN(6) {
+	case 0, 1, 2:
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
+	case 3:
+		// The squash holds upstream's changes as the fork's, and only the
+		// merge a person makes next says which upstream the fork is on.
+		h.saw("squashed-sync")
+		tip = h.commit("Merge upstream/main into main (#1)\n", tip.tree, fork)
+		tip = h.commit("Merge branch 'upstream'\n", tip.tree, tip, next)
 	}
 	for range h.rng.IntN(3) {
 		tip = h.change("f", tip)
@@ -687,6 +789,11 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 // it shares with the fork, or a history that was force-moved.
 func (h *history) upstream(up, first, fork *node) *node {
 	shared := h.oldUp
+	if n := h.undone; n != nil && h.rng.IntN(2) == 0 {
+		// The revert now takes out what upstream has.
+		up = h.commit(n.message, h.combine(n.parents[0].tree, up.tree, n.tree), up)
+		h.saw("absorbed-reverted-carry")
+	}
 	switch h.rng.IntN(14) {
 	case 0:
 		if up != first {
@@ -721,6 +828,9 @@ func (h *history) upstream(up, first, fork *node) *node {
 			continue
 		}
 		up = h.change("u", up)
+	}
+	if h.policy == generatedPolicy && h.rng.IntN(4) > 0 {
+		up = h.release(up, fork)
 	}
 	return up
 }

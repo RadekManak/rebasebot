@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -291,7 +292,8 @@ func clean(r *report.Report) bool {
 }
 
 // sound checks a verdict against what each side changed. A ready result
-// may miss nothing. A clean one may raise nothing, unless Git's own merge
+// may miss nothing, and otherwise an open finding names what is missing.
+// A clean one may raise nothing, unless Git's own merge
 // lost something: when one side renames a file to a name the other side
 // added, it may keep either file.
 func (c *checker) sound(command string, r *report.Report) {
@@ -301,8 +303,13 @@ func (c *checker) sound(command string, r *report.Report) {
 			c.errorf("%s is ready, but:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
+	if r.Outcome == report.VerificationFailed {
+		if lost := c.unnamed(r); len(lost) > 0 {
+			c.errorf("no open finding of %s names what is lost:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
+		}
+	}
 	if command == "sync" && clean(r) && r.Outcome != report.Ready && !c.excused(r) {
-		if len(c.losses(r)) > 0 {
+		if len(c.differences(r, nil)) > 0 {
 			c.saw("Git's clean merge lost a line")
 			return
 		}
@@ -310,9 +317,54 @@ func (c *checker) sound(command string, r *report.Report) {
 	}
 }
 
+// unnamed lists the losses that no open finding shows: by its lines, or by
+// the path of a file that has the text. The path is enough when the finding
+// has no lines, only a carry in between has the text, or a carry deleted,
+// added or moved the line itself.
+func (c *checker) unnamed(r *report.Report) []string {
+	c.t.Helper()
+	var open []report.Check
+	for _, res := range r.Results {
+		open = append(open, res.Checks...)
+	}
+	open = slices.DeleteFunc(append(open, r.FinalChecks...), func(k report.Check) bool { return !k.Open() })
+	trees := []tree{readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree, c.h.onto.tree, readTree(c.t, c.dir, r.Head)}
+	var edits []string
+	for _, k := range r.Plan.Carries {
+		out := run(c.t, c.dir, nil, "diff-tree", "-p", "-U0", "--no-renames", "--text", k.BaseTree, k.Tree)
+		edits = append(edits, slices.DeleteFunc(strings.Split(out, "\n"), func(l string) bool { return !strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "-") })...)
+	}
+	// A finding gives the hash of binary content in place of its lines.
+	binary := map[string]string{}
+	for _, t := range trees {
+		for _, f := range t {
+			if f.binary() {
+				sum := sha256.Sum256([]byte(f.data))
+				binary["binary content "+hex.EncodeToString(sum[:8])] = f.data
+			}
+		}
+	}
+	return slices.DeleteFunc(c.losses(r), func(loss string) bool {
+		k := tokenRE.FindString(strings.TrimPrefix(loss, "  the final tree has "))
+		pathIsEnough := !slices.ContainsFunc(trees[:3], func(t tree) bool { return tokens(t)[k]+tokens(t)[k+" with CRLF"] > 0 }) ||
+			slices.ContainsFunc(edits, func(l string) bool { return strings.Contains(l, k) })
+		return !strings.HasPrefix(loss, "  the final tree has T") || slices.ContainsFunc(open, func(f report.Check) bool {
+			lines := len(f.Lines) > 0 && f.Name != "empty-replay"
+			return lines && slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) || strings.Contains(binary[l], k) }) ||
+				slices.ContainsFunc(slices.Concat(f.Paths, f.Lines, []string{f.Path}), func(p string) bool {
+					return slices.ContainsFunc(trees, func(t tree) bool {
+						return strings.Contains(t[p].data, k) && (!lines || pathIsEnough)
+					})
+				})
+		})
+	})
+}
+
 // excused reports whether every open finding of a clean sync is one that
 // belongs there: the fork itself commits marker lines, its attributes make
-// Git keep both sides of a conflict, or Git kept a file the fork removed.
+// Git keep both sides of a conflict, Git kept a file the fork removed, a
+// revert took out what upstream has, or regenerate wrote upstream's version
+// of a file that the fork patched where it was before.
 func (c *checker) excused(r *report.Report) bool {
 	c.t.Helper()
 	_, upstream := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
@@ -328,7 +380,32 @@ func (c *checker) excused(r *report.Report) bool {
 		_, has := dest[from]
 		return ok && !has && !fork[from] && k.Kind == "lost-kind" && k.Name == "intent-preserved"
 	}
+	// reverted: under that name the final tree has fewer of the line than
+	// upstream put there, more than upstream left, or the file that upstream
+	// changed as a whole. The fork's text may still have copies elsewhere.
+	base, up, final := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.onto.tree, readTree(c.t, c.dir, r.Head)
+	reverted := func(k report.Check) bool {
+		n := func(t tree, l string) int { return occurs(strings.Split(t[k.Path].data, "\n"), l) }
+		all := func(ok func(l string) bool) bool {
+			return len(k.Lines) > 0 && !slices.ContainsFunc(k.Lines, func(l string) bool { return !ok(l) })
+		}
+		switch {
+		case k.Name != "upstream-preserved":
+			return false
+		case k.Kind == "lost":
+			return all(func(l string) bool { return n(up, l) > max(n(base, l), n(final, l)) })
+		case k.Kind == "resurrected":
+			return all(func(l string) bool { return n(up, l) < min(n(base, l), n(final, l)) })
+		}
+		return k.Kind == "lost-kind" && up[k.Path].mode != base[k.Path].mode && final[k.Path].mode != up[k.Path].mode && c.h.dest.tree[k.Path] == base[k.Path]
+	}
+	rebuilt := func(k report.Check) bool {
+		return k.Name == "intent-preserved" && strings.HasPrefix(k.Path, "gen/") && final[k.Path] == up[k.Path]
+	}
 	flagged := func(k report.Check) bool {
+		if c.h.shapes["reverted-carry"] > 0 && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
+			return false
+		}
 		paths := []string{k.Path}
 		if k.Name == "empty-replay" {
 			paths = k.Lines
@@ -352,10 +429,24 @@ func (c *checker) union(path string) bool {
 	return strings.HasSuffix(out, "\x00merge\x00union\x00")
 }
 
-// losses compares the final tree with the old upstream, the destination
-// and the new upstream, and lists what one side changed and the result
-// does not have, or has again.
+// losses lists what the final tree misses, or has again, that a person
+// must hear of.
 func (c *checker) losses(r *report.Report) []string {
+	c.t.Helper()
+	if r.Plan.Merge() {
+		return c.differences(r, nil)
+	}
+	var steps [][2]tree
+	for _, k := range r.Plan.Carries {
+		steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
+	}
+	return c.differences(r, steps)
+}
+
+// differences compares the final tree with the old upstream, the
+// destination and the new upstream, and lists what one side changed and the
+// result does not have, or has again. See missing for steps.
+func (c *checker) differences(r *report.Report, steps [][2]tree) []string {
 	c.t.Helper()
 	b, d := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree
 	o, f := c.h.onto.tree, readTree(c.t, c.dir, r.Head)
@@ -364,14 +455,6 @@ func (c *checker) losses(r *report.Report) []string {
 	fresh := tokens(up)
 	for k, n := range tokens(down) {
 		fresh[k] = max(fresh[k], n)
-	}
-	lost := missing(b, d, o, f, fresh, nil)
-	if len(lost) == 0 || r.Plan.Merge() {
-		return lost
-	}
-	var steps [][2]tree
-	for _, k := range r.Plan.Carries {
-		steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
 	}
 	return missing(b, d, o, f, fresh, steps)
 }
@@ -395,15 +478,17 @@ func (c *checker) renamed(a, b string, t tree) (tree, map[string]string) {
 	return files, from
 }
 
-// missing does the comparison. A carry may undo what upstream took from
+// missing does the comparison. A carry may rewrite what upstream took from
 // an earlier one, which the destination no longer shows, so with steps,
 // the trees before and after each carry, the result may also be as the
-// destination has it where a carry changed that. fresh counts the tokens in
+// destination has it where a carry changed that and the destination has
+// something of its own there (see beside). Where it has nothing, the
+// carries undid each other, and upstream's text is lost. fresh counts the tokens in
 // new files that Git does not pair with a removed one. One side may have
 // moved text there that the other deleted, but nothing tells such a file
 // from an unrelated one.
 func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
-	lowered, raised, touched := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	lowered, raised := map[string]bool{}, map[string]bool{}
 	for _, s := range steps {
 		was, is := tokens(s[0]), tokens(s[1])
 		for k := range was {
@@ -411,11 +496,6 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 		}
 		for k := range is {
 			raised[k] = raised[k] || is[k] > was[k]
-		}
-		for i := range s {
-			for p := range s[i] {
-				touched[p] = touched[p] || s[0][p] != s[1][p]
-			}
 		}
 	}
 	added, stayed := tree{}, tree{}
@@ -443,20 +523,11 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 		maps.Copy(all, m)
 	}
 	for _, k := range slices.Sorted(maps.Keys(all)) {
-		lo, hi := min(nd[k], no[k]), max(nd[k], no[k])
-		both := max(0, nd[k]+no[k]-nb[k])
-		switch {
-		case nd[k] == nb[k]:
-			lo, hi = no[k], no[k]
-		case no[k] == nb[k]:
-			lo, hi = nd[k], nd[k]
-		default:
-			lo, hi = min(lo, both), max(hi, both)
-		}
-		if lowered[k] {
+		lo, hi := span(nb[k], nd[k], no[k])
+		if lowered[k] && nf[k] < lo && beside(k, o, f, nb, nd) {
 			lo = min(lo, nd[k])
 		}
-		if raised[k] {
+		if raised[k] && nf[k] > hi && (beside(k, f, o, nb, nd) || putBack(k, b, d, f)) {
 			hi = max(hi, nd[k])
 		}
 		// Upstream may copy text to a new file and then cut it from the
@@ -467,7 +538,7 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 		hi = max(hi, fresh[k])
 		// More copies than either side has are no loss: Git keeps both
 		// files when each side rewrote and renamed one.
-		if nf[k] < lo || nf[k] > 0 && hi == 0 && (nb[k] > 0 || nf[k] > spare[k]) {
+		if (nf[k] < lo || nf[k] > 0 && hi == 0 && (nb[k] > 0 || nf[k] > spare[k])) && !inPlace(k, b, d, o, f) {
 			lost = append(lost, fmt.Sprintf("  the final tree has %s %d times: old upstream %d, destination %d, new upstream %d", k, nf[k], nb[k], nd[k], no[k]))
 		}
 	}
@@ -482,8 +553,8 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 	}
 	for _, p := range slices.Sorted(maps.Keys(paths)) {
 		eb, ed, eo, ef := b[p], d[p], o[p], f[p]
-		if touched[p] && ef == ed {
-			continue
+		if len(steps) > 0 && ed == eb && ef == ed && plain(ef) == plain(eo) {
+			continue // The checks do not count blank lines.
 		}
 		switch {
 		case ed == eb && ef != eo:
@@ -495,6 +566,103 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 		}
 	}
 	return lost
+}
+
+// span is how often the result may hold a token that the old upstream, the
+// destination and the new upstream hold this often.
+func span(b, d, o int) (lo, hi int) {
+	switch both := max(0, d+o-b); {
+	case d == b:
+		return o, o
+	case o == b:
+		return d, d
+	default:
+		return min(d, o, both), max(d, o, both)
+	}
+}
+
+// inPlace reports whether every path has token k as often as the changes to
+// that path allow. A copy one side made and a deletion on the other can
+// cancel out in the whole tree.
+func inPlace(k string, b, d, o, f tree) bool {
+	paths := map[string]bool{}
+	for _, t := range []tree{b, d, o, f} {
+		for p := range t {
+			paths[p] = true
+		}
+	}
+	for p := range paths {
+		n := func(t tree) int { return tokens(tree{p: t[p]})[k] }
+		lo, hi := span(n(b), n(d), n(o))
+		if n(f) < lo || n(f) > hi {
+			return false
+		}
+	}
+	return true
+}
+
+// beside reports whether the fork's own text is where token k is in the
+// trees of have and not in those of lack: within or next to the lines
+// around k that lack does not have, or in what lack has in their place. nb
+// and nd count the tokens of the old upstream and the destination.
+func beside(k string, have, lack tree, nb, nd map[string]int) bool {
+	own := func(l string) bool {
+		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return nd[t] != nb[t] })
+	}
+	name, _, _ := strings.Cut(k, " with CRLF")
+	other := tokens(lack)
+	in := func(l string, count map[string]int) bool {
+		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return count[t] > 0 })
+	}
+	for p, f := range have {
+		ls := strings.Split(f.data, "\n")
+		i := slices.IndexFunc(ls, func(l string) bool { return strings.Contains(l, name) })
+		if i < 0 {
+			continue
+		}
+		lo, hi := i, i
+		for lo > 0 && !in(ls[lo], other) {
+			lo--
+		}
+		for hi < len(ls)-1 && !in(ls[hi], other) {
+			hi++
+		}
+		if slices.ContainsFunc(ls[lo:hi+1], own) {
+			return true
+		}
+		// What the other version has between the same two lines.
+		os := strings.Split(lack[p].data, "\n")
+		from, to := slices.Index(os, ls[lo]), slices.Index(os, ls[hi])
+		if from < 0 {
+			from = 0
+		}
+		if to < from {
+			to = len(os) - 1
+		}
+		if slices.ContainsFunc(os[from:to+1], own) {
+			return true
+		}
+	}
+	return false
+}
+
+// putBack reports whether token k stands in a file of the fork's that the
+// old upstream does not have. When a carry adds such a file, its text is
+// the fork's, wherever else that text was before.
+func putBack(k string, b, d, f tree) bool {
+	return slices.ContainsFunc(f.paths(func(e file) bool { return tokens(tree{"": e})[k] > 0 }), func(p string) bool {
+		_, ok := b[p]
+		return !ok && d[p] == f[p]
+	})
+}
+
+// plain is f without the blank lines and the final newline.
+func plain(f file) file {
+	if !f.text() {
+		return f
+	}
+	ls := slices.DeleteFunc(strings.Split(f.data, "\n"), func(l string) bool { return strings.TrimSpace(l) == "" })
+	return file{f.mode, strings.Join(ls, "\n")}
 }
 
 func brief(f file) string {
@@ -713,7 +881,20 @@ func (c *checker) audited(r *report.Report) {
 		return
 	}
 	c.outcome("audit", a)
-	if a.Outcome != r.Outcome {
+	// An audit runs no repository command, so what regenerate committed
+	// stays unverified there.
+	regenerated := r.Outcome == report.Ready && a.Outcome == report.VerificationFailed && slices.ContainsFunc(a.Results, func(res report.Result) bool {
+		return res.Carry.Subject == "rebasebot: regenerate"
+	})
+	for _, res := range a.Results {
+		for _, k := range res.Checks {
+			regenerated = regenerated && (!k.Open() || res.Carry.Subject == "rebasebot: regenerate" && k.Name == report.CheckInventory)
+		}
+	}
+	for _, k := range a.FinalChecks {
+		regenerated = regenerated && !k.Open()
+	}
+	if a.Outcome != r.Outcome && !regenerated {
 		c.errorf("audit is %s, the sync was %s\n--- audit\n%s--- sync\n%s", a.Outcome, r.Outcome, evidence(a), evidence(r))
 	}
 }
@@ -740,7 +921,7 @@ func (c *checker) resolved(r *report.Report) {
 			c.errorf("next opened no repair")
 			return
 		}
-		c.edit(n.Repair)
+		planted := c.edit(n.Repair, r.Plan)
 		k, err := c.guard("continue", func() (*report.Report, error) { return engine.Continue(c.dir, "", true) })
 		if err != nil {
 			if !known(err) {
@@ -750,6 +931,7 @@ func (c *checker) resolved(r *report.Report) {
 		}
 		c.outcome("continue", k)
 		c.sound("continue", k)
+		c.named(planted, k)
 		if c.t.Failed() {
 			return
 		}
@@ -769,8 +951,9 @@ func (c *checker) resolved(r *report.Report) {
 }
 
 // edit settles every conflicted path in a repair worktree by picking a
-// side, and sometimes damages one more path.
-func (c *checker) edit(rep *report.Repair) {
+// side, and sometimes damages one more path. It returns what miscount
+// planted.
+func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 	c.t.Helper()
 	wt := rep.Worktree
 	stages := map[string][4]file{}
@@ -802,19 +985,124 @@ func (c *checker) edit(rep *report.Repair) {
 		}
 		set(p, pick)
 	}
-	if len(stages) == 0 || c.rng.IntN(4) == 0 {
+	var planted *plant
+	if len(stages["clash.txt"][2].mode) > 0 || c.rng.IntN(2) == 0 {
+		planted = c.miscount(rep, plan, stages, set)
+	}
+	if planted == nil && (len(stages) == 0 || c.rng.IntN(4) == 0) {
 		c.damage(wt, stages, set)
 	}
 	if info.Len() == 0 {
-		return
+		return nil
 	}
 	if _, err := try(wt, []byte(info.String()), "update-index", "--add", "--replace", "-z", "--index-info"); err != nil {
 		// Two sides of a file and directory conflict cannot both stay.
 		c.saw("resolution impossible in the index")
-		return
+		return nil
 	}
 	tree := strings.TrimSpace(run(c.t, wt, nil, "write-tree"))
 	run(c.t, wt, nil, "read-tree", "--reset", "-u", tree)
+	return planted
+}
+
+// plant is one line that a resolution got wrong. It is hard when the file
+// has a copy of the line that could stand in for it.
+type plant struct {
+	what, carry, path, line string
+	hard                    bool
+}
+
+// miscount changes how often a line stands in a file that Git merged and
+// that at most one side had changed: it drops one of several copies, or
+// puts back a line that the side deleted. Nothing excuses either. The
+// lines hardest to place come first: a copy beside one that the side
+// added, and a deleted line of which the file still has another.
+func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[string][4]file, set func(string, file)) *plant {
+	c.t.Helper()
+	i := slices.IndexFunc(plan.Carries, func(k report.Carry) bool { return k.SHA == rep.Carry })
+	if i < 0 {
+		return nil
+	}
+	b, d := readTree(c.t, c.dir, plan.Carries[i].BaseTree), readTree(c.t, c.dir, plan.Carries[i].Tree)
+	p := readTree(c.t, c.dir, rep.ParentTree)
+	type change struct {
+		plant
+		data string
+	}
+	var all []change
+	for _, name := range p.paths(file.text) {
+		if _, bad := conflicted[name]; bad || b[name].data != d[name].data && b[name].data != p[name].data || !b[name].text() || !d[name].text() {
+			continue
+		}
+		data := d[name].data
+		if b[name].data == data {
+			data = p[name].data
+		}
+		was, is := strings.SplitAfter(b[name].data, "\n"), strings.SplitAfter(data, "\n")
+		for i, l := range is {
+			if strings.TrimSpace(l) != "" && occurs(is, l) > 1 {
+				all = append(all, change{plant{"dropped a copy of", rep.Carry, name, l, occurs(was, l) > 0 && occurs(is, l) > occurs(was, l)}, strings.Join(slices.Delete(slices.Clone(is), i, i+1), "")})
+			}
+		}
+		// The block that changed, when none of its lines stayed.
+		lo, hi := 0, 0
+		for lo < min(len(was), len(is)) && was[lo] == is[lo] {
+			lo++
+		}
+		for hi < min(len(was), len(is))-lo && was[len(was)-1-hi] == is[len(is)-1-hi] {
+			hi++
+		}
+		gone, now := was[lo:len(was)-hi], is[lo:len(is)-hi]
+		for _, l := range gone {
+			if strings.TrimSpace(l) != "" && strings.HasSuffix(l, "\n") && !slices.ContainsFunc(now, func(n string) bool { return occurs(gone, n) > 0 }) {
+				all = append(all, change{plant{"put back", rep.Carry, name, l, occurs(is, l) > 0}, strings.Join(slices.Insert(slices.Clone(is), lo, l), "")})
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	c.rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	m := all[0]
+	if i := slices.IndexFunc(all, func(m change) bool { return m.hard }); i >= 0 {
+		m = all[i]
+	}
+	c.saw(fmt.Sprintf("planted: %s a line (hard %t)", m.what, m.hard))
+	set(m.path, file{p[m.path].mode, strings.TrimSpace(run(c.t, c.dir, []byte(m.data), "hash-object", "-w", "--stdin"))})
+	return &m.plant
+}
+
+// occurs counts the lines equal to l, with or without a line ending.
+func occurs(ls []string, l string) int {
+	n := 0
+	for _, o := range ls {
+		if strings.TrimRight(o, "\r\n") == strings.TrimRight(l, "\r\n") {
+			n++
+		}
+	}
+	return n
+}
+
+// named checks that an open finding names a planted line, or says that the
+// file differs from Git's clean merge or still has conflict markers.
+func (c *checker) named(p *plant, r *report.Report) {
+	c.t.Helper()
+	if p == nil {
+		return
+	}
+	line := strings.TrimRight(p.line, "\r\n")
+	names := func(k report.Check) bool {
+		return k.Open() && k.Path == p.path && (k.Kind == "differs-from-git" || k.Name == "no-new-markers" || slices.ContainsFunc(k.Lines, func(l string) bool { return strings.TrimRight(l, "\r") == line }))
+	}
+	checks := slices.Clone(r.FinalChecks)
+	for _, res := range r.Results {
+		if res.Carry.SHA == p.carry {
+			checks = append(checks, res.Checks...)
+		}
+	}
+	if !slices.ContainsFunc(checks, names) {
+		c.errorf("the resolution %s %q in %q, and no open finding names it:\n%s", p.what, line, p.path, evidence(r))
+	}
 }
 
 // bothSides keeps both sides of a conflicted file and writes it as a blob.
