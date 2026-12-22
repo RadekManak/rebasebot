@@ -57,7 +57,7 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 		return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to verify", pr.Number)
 	}
 	remote, branch, base := ep.remote, pr.HeadBranch, pr.BaseBranch
-	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), recordRef(branch))
+	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), branchRef(base), recordRef(branch))
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +100,9 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 	tmp := fmt.Sprintf("%s%d-%d/", verifyPRRefs, os.Getpid(), time.Now().UnixNano())
 	defer dropRefs(g, tmp)
 	specs := []string{"+" + branchRef(branch) + ":" + tmp + "head"}
+	if refs[branchRef(base)] != "" && refs[branchRef(branch)] != m.PublishedHead {
+		specs = append(specs, "+"+branchRef(base)+":"+tmp+"base")
+	}
 	for _, ref := range report.SortedKeys(m.Inputs) {
 		specs = append(specs, "+"+ref+":"+tmp+strings.TrimPrefix(ref, "refs/"))
 	}
@@ -136,8 +139,12 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 		if err := recheck(g, r, observed, o.Regenerate); err != nil {
 			return nil, err
 		}
-	} else if err := moved(g, r, m.PublishedHead, observed); err != nil {
-		return nil, err
+	} else {
+		// A base branch that is gone has no commits to leave out.
+		baseSHA, _ := g.Commit(tmp + "base")
+		if err := moved(g, r, m.PublishedHead, observed, baseSHA); err != nil {
+			return nil, err
+		}
 	}
 
 	f, err := prForge(url, o)
@@ -231,18 +238,21 @@ func recheck(g git.Repo, r *report.Report, head string, regenerate bool) (err er
 
 // moved records that the PR branch is no longer the head rebasebot
 // published. Its checks no longer describe the branch, so the PR needs a
-// resolver to fold each new commit into a carry and publish again.
-func moved(g git.Repo, r *report.Report, published, observed string) error {
-	us, rewritten, err := findUnmapped(g, r, published, observed)
+// resolver to fold each new commit into a carry and publish again. base is
+// the tip of the PR's base branch, or "".
+func moved(g git.Repo, r *report.Report, published, observed, base string) error {
+	byHand, err := findHandPushed(g, r, published, observed, base, publishedCarries(r))
 	if err != nil {
 		return err
 	}
+	us := byHand.unmapped
 	r.Publication.Unmapped = us
+	r.Summary = append(r.Summary, byHand.lines...)
 	r.Outcome = report.NeedsResolver
 	switch {
 	case len(us) > 0:
 		r.Reason = fmt.Sprintf("%s on the PR branch %s not part of any carry", plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1])
-	case rewritten:
+	case byHand.rewritten:
 		r.Reason = fmt.Sprintf("the PR branch was rewritten: the published head %s is no longer on it", short(published))
 	default:
 		r.Reason = fmt.Sprintf("the PR branch moved from the published head %s to %s", short(published), short(observed))
@@ -284,17 +294,14 @@ func dropRefs(g git.Repo, prefix string) {
 
 // verifySummary says what verify --pr found and posted.
 func verifySummary(r *report.Report, pr *forge.PR, cr forge.CheckRun, posted, dryRun bool) {
-	pub := r.Publication
-	r.Summary = append(r.Summary, fmt.Sprintf("Verified PR #%d (%s), revision %d, from its published session. The branch %s/%s is at %s.", pr.Number, pr.URL, pub.Revision, pub.Remote, pub.Branch, short(pub.ExpectedHead)))
+	pub, byHand := r.Publication, r.Summary
+	r.Summary = append([]string(nil), fmt.Sprintf("Verified PR #%d (%s), revision %d, from its published session. The branch %s/%s is at %s.", pr.Number, pr.URL, pub.Revision, pub.Remote, pub.Branch, short(pub.ExpectedHead)))
 	if pub.ExpectedHead != pub.PublishedHead {
 		r.Summary = append(r.Summary, fmt.Sprintf("Revision %d published %s; its checks do not cover the commits pushed since, so none were rerun.", pub.Revision, short(pub.PublishedHead)))
 	}
+	r.Summary = append(r.Summary, byHand...)
 	for _, u := range pub.Unmapped {
-		line := fmt.Sprintf("Someone pushed %s · %s to the PR branch. No carry accounts for it. It changes %s.", short(u.SHA), u.Subject, strings.Join(limit(u.Paths, 5), ", "))
-		if len(u.Candidates) > 0 {
-			line += " Carries touching the same paths: " + shorts(u.Candidates) + "."
-		}
-		r.Summary = append(r.Summary, line)
+		r.Summary = append(r.Summary, unmappedLine(u))
 	}
 	switch {
 	case dryRun && posted:

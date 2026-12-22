@@ -210,3 +210,43 @@ func TestPublishToABranchKeepsWorkPublishedMeanwhile(t *testing.T) {
 		t.Errorf("publish replaced the resolution on the branch with conflict markers: %q", r.Summary)
 	}
 }
+
+// A person pushes an empty commit to run the PR's CI again, or rewords a
+// commit. Publish asks to fold it into a carry, so that has to work.
+func TestCommitWithoutAChangeDoesNotBlockThePR(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		commit []string
+		// carries are those the commit could be folded into.
+		carries []int
+	}{
+		{"run CI again", []string{"--allow-empty", "-m", "Run CI again"}, []int{0, 1, 2}},
+		{"reword", []string{"--amend", "-m", "Say it better"}, []int{2}},
+	} {
+		commit, carries := c.commit, c.carries
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := crashFork(t)
+			published(t, dir)
+			c := checkout(t, dir, "person")
+			run(t, c, nil, "checkout", "-q", "sync")
+			run(t, c, nil, append([]string{"commit", "-q"}, commit...)...)
+			run(t, c, nil, "push", "-q", "-f", "origin", "sync")
+			r := must(t, dir, "resume")
+			_, err := command(dir, "publish")
+			if err == nil {
+				return
+			}
+			sha := strings.TrimSpace(run(t, c, nil, "rev-parse", "HEAD"))
+			for _, i := range carries {
+				_, ferr := engine.FoldIn(dir, "", r.Results[i].Carry.SHA, sha, false, false)
+				if ferr == nil {
+					return
+				}
+				t.Logf("%v", ferr)
+			}
+			t.Errorf("nothing can clear this: %v", err)
+		})
+	}
+}

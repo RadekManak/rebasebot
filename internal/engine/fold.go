@@ -75,6 +75,9 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 		return nil, err
 	}
 	if pick.Tree == res.FinalTree && pick.Clean {
+		if k := slices.IndexFunc(openUnmapped(r), func(u report.Unmapped) bool { return u.SHA == fix }); k >= 0 {
+			return s.alreadyFolded(res, fix, subject, dryRun)
+		}
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s already holds the change of %s; nothing to fold in; nothing changed", sha, short(fix)),
 			Choices: []report.Action{{Command: "rebasebot show " + sha, Description: "inspect the carry"}}}
 	}
@@ -164,6 +167,24 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 	}
 	s.extra(out)
 	return out, nil
+}
+
+// alreadyFolded takes fix off the commits that publishing waits for, since
+// the carry of res makes the same change already.
+func (s *session) alreadyFolded(res report.Result, fix, subject string, dryRun bool) (*report.Report, error) {
+	r := s.r
+	line := fmt.Sprintf("%s · %s already holds the change of %s · %s, so there is nothing to fold in.", short(res.Carry.SHA), res.Carry.Subject, short(fix), subject)
+	if dryRun {
+		r.Summary = append(r.Summary, line+" Publishing would no longer wait for it. Nothing changed.")
+		return r, nil
+	}
+	r.Publication.Unmapped = slices.DeleteFunc(slices.Clone(r.Publication.Unmapped), func(u report.Unmapped) bool { return u.SHA == fix })
+	if err := save(s.g, r); err != nil {
+		return nil, err
+	}
+	r.Summary = append(r.Summary, line+" Publishing no longer waits for it.")
+	r.NextActions = append(publishActions(r), report.Action{Command: "rebasebot status", Description: "see saved progress"})
+	return r, nil
 }
 
 // foldCommit resolves the commit to fold in. Its change is the diff from

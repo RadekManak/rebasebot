@@ -126,6 +126,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		return nil, fmt.Errorf("cannot fetch the published session of %s from %s: %w", name, remote, err)
 	}
 	r := m.Session
+	carries := publishedCarries(r)
 	var need []string
 	for _, c := range r.Plan.Carries {
 		need = append(need, c.SHA)
@@ -224,11 +225,11 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 			moveDest = &report.Action{Command: "rebasebot resume " + quote(again) + " --dest " + baseSHA, Description: "move this session onto the new " + remote + "/" + base}
 		}
 	}
-	us, rewritten, err := findUnmapped(g, r, from, observed)
+	byHand, err := findHandPushed(g, r, from, observed, baseSHA, carries)
 	if err != nil {
 		return nil, err
 	}
-	r.Publication.Unmapped = us
+	r.Publication.Unmapped = byHand.unmapped
 	r.Publication.PRChecks, r.Publication.PRChecksHead, r.Publication.PRChecksError = nil, observed, ""
 	if pr == nil {
 		r.Publication.PRChecksHead = ""
@@ -242,7 +243,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	summary = append(summary, pruneSuperseded(g, dir, r)...)
-	resumeSummary(r, pr, summary, rewritten)
+	resumeSummary(r, pr, summary, byHand)
 	if moveDest != nil {
 		r.NextActions = append(r.NextActions, *moveDest)
 	}
@@ -724,71 +725,13 @@ func moveSession(g git.Repo, old *report.Report, dest, onto, name string, seen m
 	return r, local.lines(r, name), nil
 }
 
-// findUnmapped lists the commits on the PR branch that the published
-// session does not account for, oldest first, with the carries that
-// touch the same paths. rewritten is set when the published head is no
-// longer on the branch.
-func findUnmapped(g git.Repo, r *report.Report, published, observed string) ([]report.Unmapped, bool, error) {
-	if observed == published {
-		return nil, false, nil
-	}
-	onBranch, err := g.IsAncestor(published, observed)
-	if err != nil {
-		return nil, false, err
-	}
-	shas, err := g.Lines("rev-list", "--reverse", "--topo-order", observed, "^"+published, "^"+r.Inputs.DestTip, "^"+r.Inputs.Onto)
-	if err != nil {
-		return nil, false, err
-	}
-	var out []report.Unmapped
-	for _, sha := range shas {
-		subject, err := g.Out("show", "-s", "--format=%s", sha)
-		if err != nil {
-			return nil, false, err
-		}
-		paths, err := diffPaths(g, sha+"^", sha)
-		if err != nil {
-			return nil, false, err
-		}
-		diff, err := g.Run(nil, []string{"show", "--format=", "--no-color", "--no-ext-diff", "--first-parent", sha})
-		if err != nil {
-			return nil, false, err
-		}
-		if len(diff) > maxUnmappedDiff {
-			diff = append(diff[:maxUnmappedDiff], []byte(fmt.Sprintf("\n... cut; run git show %s\n", short(sha)))...)
-		}
-		u := report.Unmapped{SHA: sha, Subject: subject, Paths: paths, Diff: string(diff), Candidates: []string{}}
-		if r.Plan.Merge() {
-			// Every change on a merge's PR branch folds into the merge.
-			u.Candidates = append(u.Candidates, r.Plan.Carries[0].SHA)
-			out = append(out, u)
-			continue
-		}
-		for i, res := range r.Results {
-			if res.Outcome == report.Dropped {
-				continue
-			}
-			c := carryOf(r, i)
-			touched, err := diffPaths(g, c.BaseTree, c.Tree)
-			if err != nil {
-				return nil, false, err
-			}
-			if slices.ContainsFunc(touched, func(p string) bool { return slices.Contains(paths, p) }) {
-				u.Candidates = append(u.Candidates, c.SHA)
-			}
-		}
-		out = append(out, u)
-	}
-	return out, !onBranch, nil
-}
-
 // takeReplacement takes a merge a person pushed to the PR branch of a
 // strategy: merge session in place of the published merge as the merge's
 // resolution, and replays and verifies the session with it. Such a merge
 // has the session's destination and onto as its parents, in that order.
 // Any other merge beyond the published head is refused, since the result
 // must stay one merge commit. It returns the commit the PR branch builds
-// on from here, for findUnmapped, and a summary line when it took one.
+// on from here, for findHandPushed, and a summary line when it took one.
 func takeReplacement(g git.Repo, r *report.Report, published, observed string) (string, string, error) {
 	if !r.Plan.Merge() || observed == published {
 		return published, "", nil
@@ -840,7 +783,7 @@ func takeReplacement(g git.Repo, r *report.Report, published, observed string) (
 }
 
 // resumeSummary says what resume rebuilt and what to run next.
-func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten bool) {
+func resumeSummary(r *report.Report, pr *forge.PR, extra []string, byHand handPushed) {
 	pub := r.Publication
 	what := fmt.Sprintf("%s/%s, which has no open PR", pub.Remote, pub.Branch)
 	if pr != nil {
@@ -853,17 +796,14 @@ func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten boo
 		r.Summary = append(r.Summary, fmt.Sprintf("Refresh commit %s on %s.", short(r.RefreshCommit), short(r.Inputs.DestTip)))
 	}
 	r.Summary = append(r.Summary, extra...)
-	if rewritten {
+	if byHand.rewritten {
 		r.Summary = append(r.Summary, fmt.Sprintf("The PR branch was rewritten: the published head %s is no longer on it.", short(pub.PublishedHead)))
 	}
+	r.Summary = append(r.Summary, byHand.lines...)
 	r.Summary = append(r.Summary, checksLines(pub, true)...)
 	us := openUnmapped(r)
 	for _, u := range us {
-		line := fmt.Sprintf("Someone pushed %s · %s to the PR branch. No carry accounts for it. It changes %s.", short(u.SHA), u.Subject, strings.Join(limit(u.Paths, 5), ", "))
-		if len(u.Candidates) > 0 {
-			line += " Carries touching the same paths: " + shorts(u.Candidates) + "."
-		}
-		r.Summary = append(r.Summary, line)
+		r.Summary = append(r.Summary, unmappedLine(u))
 	}
 	if len(us) > 0 {
 		into := "a carry"

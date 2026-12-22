@@ -96,7 +96,7 @@ func publishedWhere(pub *report.Publication) string {
 	return pub.Remote + "/" + pub.Branch
 }
 
-// unpublished says what local work the PR does not show yet, or "".
+// unpublished says how the PR differs from the session, or "".
 func unpublished(r *report.Report) string {
 	pub := r.Publication
 	switch {
@@ -108,6 +108,8 @@ func unpublished(r *report.Report) string {
 		return fmt.Sprintf("the session moved to destination %s and upstream %s, which %s does not show yet", short(r.Inputs.DestTip), short(r.Inputs.Onto), publishedWhere(pub))
 	case contentHash(r, pub, pub.Repo) != pub.Content:
 		return fmt.Sprintf("local work differs from revision %d on %s", pub.Revision, publishedWhere(pub))
+	case pub.ExpectedHead != pub.PublishedHead:
+		return fmt.Sprintf("%s/%s is at %s and not at the published head %s", pub.Remote, pub.Branch, short(pub.ExpectedHead), short(pub.PublishedHead))
 	}
 	return ""
 }

@@ -32,7 +32,8 @@ const publishingSeeds = 10
 //   - no decision that applied on the remote is gone, unless the PR ended,
 //     or the person whose command removed it had it in their session and was
 //     told;
-//   - no commit a person pushed by hand is gone, unless it was folded in;
+//   - no commit a person pushed by hand is gone, unless it was folded in, and
+//     none they removed is back, unless the person who published it was told;
 //   - no decision anybody made is lost from their checkout;
 //   - the job replaces its own untouched output and changes nothing else.
 //
@@ -143,8 +144,10 @@ type person struct {
 	read []string
 	// resolved are the carries they resolved themselves.
 	resolved map[string]bool
-	// made are the decisions ever seen in their sessions, by identity.
-	made map[string]string
+	// made are the decisions ever seen in their sessions, by identity, and
+	// undone those they took back.
+	made   map[string]string
+	undone map[string]bool
 }
 
 // story is one random interleaving.
@@ -159,8 +162,10 @@ type story struct {
 	ci     string
 	log    []string
 	n      int
-	// hand are the commits people pushed to the branch themselves.
-	hand []string
+	// hand are the commits people pushed to the branch themselves, and
+	// removed those they took off it. held are the added ones whose change a
+	// carry had already.
+	hand, removed, held []string
 	// closed is the session record the branch had when its PR was closed.
 	closed string
 }
@@ -276,7 +281,7 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"ann", "bob"} {
-		s.people = append(s.people, &person{name: name, dir: checkout(t, dir, name), resolved: map[string]bool{}, made: map[string]string{}})
+		s.people = append(s.people, &person{name: name, dir: checkout(t, dir, name), resolved: map[string]bool{}, made: map[string]string{}, undone: map[string]bool{}})
 	}
 	s.ci = checkout(t, dir, "ci")
 	for i := range s.favor {
@@ -309,7 +314,7 @@ func (s *story) step() {
 	case k < 26:
 		s.world()
 		return
-	case k < 30:
+	case k < 34:
 		s.pushByHand(p)
 		return
 	}
@@ -643,15 +648,35 @@ func (s *story) keepsPublished(before, after remoteState, p *person, r *report.R
 		if before.head == "" || s.git("merge-base", sha, before.head) != sha {
 			continue
 		}
-		if after.head != "" && s.git("merge-base", sha, after.head) == sha || folded[sha] {
+		if after.head != "" && s.git("merge-base", sha, after.head) == sha || folded[sha] || slices.Contains(s.held, sha[:12]) {
 			continue
 		}
 		s.errorf("commit %s, pushed by hand, is gone from the branch", sha)
 	}
+	s.removed = slices.DeleteFunc(s.removed, func(sha string) bool {
+		if before.head == "" || after.head == "" || after.head == before.head || s.git("merge-base", sha, before.head) == sha {
+			return false
+		}
+		back := s.git("merge-base", sha, after.head) == sha
+		if back && p == nil {
+			s.errorf("an unattended command put back %s, which a person removed", sha)
+		}
+		told := p != nil && slices.ContainsFunc(p.read, func(l string) bool { return strings.HasPrefix(l, "Someone removed "+sha[:12]) })
+		if back && !told {
+			s.errorf("%s put back %s, which was removed by hand, without a word", p.name, sha)
+		}
+		if back {
+			s.seen.add("told that a removed commit is back")
+		}
+		// Whoever publishes knowing of it settles it. The same commit can
+		// come back later, when a drop before it is undone.
+		return told
+	})
 }
 
 // keepsLocal checks that every decision p ever made is in one of their
-// sessions or in a published revision, with its resolution.
+// sessions or in a published revision, with its resolution, unless they took
+// it back before anybody published it.
 func (s *story) keepsLocal(p *person) {
 	s.t.Helper()
 	have := map[string]bool{}
@@ -669,6 +694,7 @@ func (s *story) keepsLocal(p *person) {
 		for _, d := range r.Decisions {
 			add(d)
 			p.made[identity(d)] = d.ID + " in session " + r.Session.ID
+			p.undone[identity(d)] = d.Status == report.DecisionUndone
 			if d.Kind == report.DecisionResolve {
 				if got, err := try(p.dir, nil, "rev-parse", d.Saved+"^{tree}"); err != nil || strings.TrimSpace(got) != d.Tree {
 					s.errorf("%s's session %s: %s holds %.12s, not the resolution %s with tree %.12s", p.name, r.Session.ID, d.Saved, got, d.ID, d.Tree)
@@ -691,6 +717,10 @@ func (s *story) keepsLocal(p *person) {
 		}
 	}
 	for _, id := range missing() {
+		if p.undone[id] {
+			// Made and taken back without a publication: nothing is left of it.
+			continue
+		}
 		s.errorf("%s lost %s: %s", p.name, p.made[id], id)
 	}
 }
@@ -856,21 +886,36 @@ func (s *story) publish(p *person) {
 	}
 }
 
-// pushByHand adds a commit to the branch with plain Git.
+// pushByHand changes the branch with plain Git: it adds a fix or an empty
+// commit, or removes the last commit.
 func (s *story) pushByHand(p *person) {
 	st := s.state()
 	if st.head == "" || st.pr == nil || st.pr.State != forge.Open {
 		return
 	}
 	run(s.t, p.dir, nil, "fetch", "-q", "origin")
-	tree := strings.TrimSpace(run(s.t, p.dir, []byte(text("b", 20, map[int]string{15: fmt.Sprint(p.name, " by hand ", s.next())}).data), "hash-object", "-w", "--stdin"))
-	ls := regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(run(s.t, p.dir, nil, "ls-tree", st.head), "100644 blob "+tree+"\tb.txt")
-	made := strings.TrimSpace(run(s.t, p.dir, []byte(ls), "mktree"))
-	c := strings.TrimSpace(run(s.t, p.dir, nil, "commit-tree", made, "-p", st.head, "-m", p.name+" fixes it by hand"))
-	run(s.t, p.dir, nil, "push", "-q", "origin", c+":refs/heads/sync")
-	s.hand = append(s.hand, c)
-	s.say("%s pushes %.12s by hand", p.name, c)
-	s.seen.add("pushed by hand")
+	git := func(stdin string, args ...string) string {
+		return strings.TrimSpace(run(s.t, p.dir, []byte(stdin), args...))
+	}
+	switch k := s.rnd.IntN(100); {
+	case k < 20:
+		git("", "push", "-q", "origin", git("", "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "Run CI again")+":refs/heads/sync")
+		s.say("%s pushes an empty commit", p.name)
+		s.seen.add("pushed an empty commit")
+	case k < 50 && strings.Count(git("", "rev-list", "-n1", "--parents", st.head), " ") == 1:
+		git("", "push", "-q", "-f", "origin", st.head+"^:refs/heads/sync")
+		s.removed = append(s.removed, st.head)
+		s.say("%s removes %.12s from the branch", p.name, st.head)
+		s.seen.add("removed the last commit by hand")
+	default:
+		blob := git(text("b", 20, map[int]string{15: fmt.Sprint(p.name, " by hand ", s.next())}).data, "hash-object", "-w", "--stdin")
+		ls := regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(run(s.t, p.dir, nil, "ls-tree", st.head), "100644 blob "+blob+"\tb.txt")
+		c := git("", "commit-tree", git(ls, "mktree"), "-p", st.head, "-m", p.name+" fixes it by hand")
+		git("", "push", "-q", "origin", c+":refs/heads/sync")
+		s.hand = append(s.hand, c)
+		s.say("%s pushes %.12s by hand", p.name, c)
+		s.seen.add("pushed by hand")
+	}
 }
 
 // finish lets each person publish what they have, by the commands that
@@ -958,6 +1003,11 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		}
 		if err != nil {
 			s.errorf("%s was told to run %s, which fails: %v", p.name, cmd, err)
+		}
+		if slices.ContainsFunc(r.Summary, func(l string) bool { return strings.Contains(l, "nothing to fold in") }) {
+			s.held = append(s.held, m[2])
+			s.seen.add("folded what the carry had")
+			return true
 		}
 		p.resolved[r.Repair.Carry] = true
 		r, err = engine.Continue(p.dir, "", true)
