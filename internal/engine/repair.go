@@ -1182,7 +1182,7 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 // focus collects the evidence about carry i.
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
-	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}
+	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Triage: r.TriageOf(r.GroupOf(res)), Rules: res.Rules}
 	if c.Kind == report.KindCommit {
 		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
 		if err != nil {
@@ -1866,6 +1866,8 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		case p.c.Result == report.Fail:
 			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s failed %s on %s, and acceptance cannot clear a failed check; fix it and run rebasebot continue; nothing changed", p.c.ID, p.c.Name, where),
 				Choices: []report.Action{{Command: "rebasebot show " + strings.TrimPrefix(where, "the final tree"), Description: "inspect the failure"}}}
+		case p.c.Result == report.Note:
+			return nil, fmt.Errorf("%s is an advisory note on %s, which needs no acceptance; accept applies only to flags; nothing changed", p.c.ID, where)
 		case p.i >= 0 && r.Results[p.i].Outcome == report.Pending:
 			return nil, fmt.Errorf("%s still has a pending conflict, and acceptance cannot clear it; resolve it with rebasebot next; nothing changed", where)
 		case p.c.Name == "dependencies-resolved":

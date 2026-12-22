@@ -1,6 +1,7 @@
 // Package policy reads the repository policy, .rebasebot.yaml, from a
-// pinned destination commit and runs its verify, regenerate and refresh
-// commands on a candidate, and its merge drivers during replay.
+// pinned destination commit and runs its verify, regenerate, refresh,
+// analyze and triage commands on a candidate, and its merge drivers during
+// replay.
 //
 // Trust boundary. The policy and every local script a command names
 // directly come from the destination before the sync, never from the
@@ -65,13 +66,17 @@ type Policy struct {
 	Refresh    *Command `json:"refresh,omitempty"`
 	// PR titles and marks the PR the tool publishes.
 	PR *PR `json:"pr,omitempty"`
+	// Analyze writes advisory notes on a complete candidate, and Triage
+	// explains a group of findings. Neither changes the outcome.
+	Analyze string `json:"analyze,omitempty"`
+	Triage  string `json:"triage,omitempty"`
 }
 
-// Script is a local file a verify, regenerate, refresh or driver command runs directly, with every tree
-// entry Git or the kernel passes through to reach it: each directory,
-// each symlink and its target, and the file. A script that is changed
-// directly, through a symlink or through a symlinked directory has a
-// different chain.
+// Script is a local file one of the policy's commands runs directly, with
+// every tree entry Git or the kernel passes through to reach it: each
+// directory, each symlink and its target, and the file. A script that is
+// changed directly, through a symlink or through a symlinked directory has
+// a different chain.
 type Script struct {
 	Path  string `json:"path"`
 	Chain []Link `json:"chain"`
@@ -99,16 +104,13 @@ func (e *Error) Error() string {
 	return File + ": " + e.Msg
 }
 
-// supported settings, and settings the design defines that this build
-// cannot apply yet. Both lists are closed: anything else is unknown.
-var (
-	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr"}
-	unsupported = []string{"analyze", "triage"}
-)
+// supported is every setting. The list is closed: anything else is
+// unknown.
+var supported = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr", "analyze", "triage"}
 
-// Parse reads a policy strictly. Unknown keys, unsupported settings,
-// duplicate keys, aliases and values of the wrong type are errors, so no
-// requirement is silently dropped.
+// Parse reads a policy strictly. Unknown keys, duplicate keys, aliases
+// and values of the wrong type are errors, so no requirement is silently
+// dropped.
 func Parse(data []byte) (Policy, error) {
 	p := Policy{File: File}
 	if len(data) > maxSize {
@@ -171,12 +173,12 @@ func Parse(data []byte) (Policy, error) {
 			p.Refresh, err = commandEntry(k.Value, k, v)
 		case "pr":
 			p.PR, err = prEntries(v)
+		case "analyze":
+			p.Analyze, err = command(k.Value, v)
+		case "triage":
+			p.Triage, err = command(k.Value, v)
 		default:
-			msg := fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))
-			if slices.Contains(unsupported, k.Value) {
-				msg = fmt.Sprintf("%s is not supported by this build, so the policy cannot be applied; remove it or use a build that applies it", k.Value)
-			}
-			err = &Error{Line: k.Line, Msg: msg}
+			err = &Error{Line: k.Line, Msg: fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))}
 		}
 		if err != nil {
 			return p, err
@@ -210,6 +212,15 @@ func text(name string, v *yaml.Node) (string, error) {
 	return v.Value, nil
 }
 
+// command reads one shell command.
+func command(name string, v *yaml.Node) (string, error) {
+	s, err := text(name, v)
+	if err == nil && strings.ContainsRune(s, 0) {
+		err = &Error{Line: v.Line, Msg: name + " contains a NUL byte"}
+	}
+	return s, err
+}
+
 func commands(v *yaml.Node) ([]string, error) {
 	if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
 		return nil, &Error{Line: v.Line, Msg: "verify must list at least one shell command"}
@@ -228,8 +239,8 @@ func commands(v *yaml.Node) ([]string, error) {
 }
 
 // Load reads and parses the policy at commit, and records the entry of
-// every script its verify, regenerate, refresh and driver commands name. A commit
-// without the file has an empty policy.
+// every script its commands name. A commit without the file has an empty
+// policy.
 func Load(g git.Repo, commit string) (Policy, error) {
 	entry, err := Entry(g, commit, File)
 	if err != nil || entry == "" {
@@ -287,12 +298,17 @@ func Load(g git.Repo, commit string) (Policy, error) {
 }
 
 // Commands lists every command the policy runs on a candidate: verify,
-// then regenerate and refresh. Each script they name is pinned the same
-// way.
+// regenerate, refresh, analyze and triage. Each script they name is pinned
+// the same way.
 func (p Policy) Commands() []string {
 	cmds := slices.Clone(p.Verify)
 	for _, c := range p.Preparation() {
 		cmds = append(cmds, c.Run)
+	}
+	for _, c := range []string{p.Analyze, p.Triage} {
+		if c != "" {
+			cmds = append(cmds, c)
+		}
 	}
 	return cmds
 }

@@ -57,7 +57,7 @@ verify:
   - go test ./...
 ```
 
-Rebasebot reads this file from the destination commit at the start of the sync. Changes in the candidate are flagged. This build applies `verify`, `strategy`, `upstream`, `onto`, `classify`, `rules`, `subjects`, `regenerate`, `refresh` and `pr`. The [CLI design](docs/design/cli-design.md#4-repo-configuration) describes each and shows an example. Any other setting stops the run, including `analyze` and `triage`, which the design defines but this build cannot apply yet.
+Rebasebot reads this file from the destination commit at the start of the sync. Changes in the candidate are flagged. This build applies `verify`, `strategy`, `upstream`, `onto`, `classify`, `rules`, `subjects`, `regenerate`, `refresh`, `analyze`, `triage` and `pr`. The [CLI design](docs/design/cli-design.md#4-repo-configuration) describes each and shows an example. Any other setting stops the run.
 
 `onto` picks the upstream ref from those already fetched, so `plan`, `sync` and `replay` need no `--onto` when it is set. The flag overrides it for one run.
 

@@ -28,7 +28,10 @@ type CompactReport struct {
 	// Counts tallies the carries by replay outcome.
 	Counts map[CarryOutcome]int `json:"counts,omitempty"`
 	// OpenChecks counts the failed checks and unaccepted flags.
-	OpenChecks    int            `json:"open_checks,omitempty"`
+	OpenChecks int `json:"open_checks,omitempty"`
+	// ReviewNotes counts the advisory notes, which need no action.
+	ReviewNotes   int            `json:"review_notes,omitempty"`
+	Analysis      *Analysis      `json:"analysis,omitempty"`
 	SyncMerge     string         `json:"sync_merge,omitempty"`
 	Head          string         `json:"head"`
 	FinalTree     string         `json:"final_tree,omitempty"`
@@ -64,6 +67,8 @@ func Compact(r *Report) CompactReport {
 			ExcludeCommits: slices.Clone(r.Inputs.ExcludeCommits),
 		},
 		OpenChecks:    r.OpenChecks(),
+		ReviewNotes:   r.ReviewNotes(),
+		Analysis:      r.Analysis,
 		SyncMerge:     r.SyncMerge,
 		Head:          r.Head,
 		FinalTree:     r.FinalTree,

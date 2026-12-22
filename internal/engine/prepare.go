@@ -230,12 +230,16 @@ func preparationChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode ch
 			return nil, err
 		}
 		for i := range cs {
-			cs[i].Evidence += " (" + pr.Name + " commit " + short(pr.Commit) + ")"
+			cs[i].Evidence += " " + prepTag(pr)
 		}
 		checks = append(checks, cs...)
 	}
 	return checks, nil
 }
+
+// prepTag ends the evidence of each finding on a preparation commit and
+// names the commit.
+func prepTag(pr report.Prep) string { return "(" + pr.Name + " commit " + short(pr.Commit) + ")" }
 
 // refreshOnly runs refresh on a destination that already contains onto.
 // An empty refresh leaves the sync up to date. A nonempty one is work: a

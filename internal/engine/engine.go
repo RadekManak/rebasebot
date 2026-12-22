@@ -624,6 +624,7 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	}
 	if old != nil {
 		r.Decisions, r.Repair, prev = old.Decisions, old.Repair, old.Results
+		r.Analysis, r.Triage = old.Analysis, old.Triage
 	}
 	if len(excluded) > 0 {
 		who, err := actor(g)
@@ -836,8 +837,8 @@ func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
 // checkAll reruns the checks from the written commits, reusing a check
 // list from prev only for an identical carry, outcome, parent and tree.
 // Once the candidate is complete it runs regenerate and refresh, then the
-// final checks on the prepared head. It then names each flag and applies
-// recorded acceptances. The staging ref holds any commit it writes until
+// final checks on the prepared head. It then names each flag, applies
+// recorded acceptances and asks the advisory commands. The staging ref holds any commit it writes until
 // the caller promotes the head; on an error it drops that ref.
 func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	defer func() {
@@ -845,6 +846,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			dropStaging(g, r)
 		}
 	}()
+	was := savedAdvice(r, prev)
 	v, err := verify.Open(g)
 	if err != nil {
 		return err
@@ -863,7 +865,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		var keep []report.Check
 		for _, c := range res.Checks {
 			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" ||
-				c.Name == checkSquashed || c.Kind == checkSquashed {
+				c.Name == report.CheckAnalysis || c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
 			c.ID, c.Accepted = "", nil
@@ -978,7 +980,10 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
-	return applyAcceptances(g, r)
+	if err := applyAcceptances(g, r); err != nil {
+		return err
+	}
+	return advise(g, r, mode, was)
 }
 
 // original is the change carry sha made: its commit's change, or under

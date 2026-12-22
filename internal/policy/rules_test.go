@@ -119,8 +119,6 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"verify: [make]\nsubjects: {}\n", "line 2: subjects must set at least one of regenerate, refresh, recovered"},
 		{"include-prs:\n  - author: bot\n", "line 1: unknown setting include-prs"},
 		{"pr:\n  titel: x\n", "line 2: unknown key titel in pr"},
-		{"analyze: ./x\n", "analyze is not supported"},
-		{"triage: ./x\n", "triage is not supported"},
 	} {
 		_, err := Parse([]byte(c.in))
 		var pe *Error

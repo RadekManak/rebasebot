@@ -88,6 +88,9 @@ type Check struct {
 	ID string `json:"id,omitempty"`
 	// Accepted is set when a recorded decision accepts this flag.
 	Accepted *Acceptance `json:"accepted,omitempty"`
+	// Cites are the locations an analyzer's note names, each in its own
+	// commit's file.
+	Cites []Cite `json:"cites,omitempty"`
 }
 
 // Acceptance says which decision accepted a flag, by whom and why.
@@ -237,6 +240,7 @@ type Focus struct {
 	Upstream     []string     `json:"upstream_commits,omitempty"`
 	Dependents   []string     `json:"dependents,omitempty"`
 	Checks       []Check      `json:"checks"`
+	Triage       *Triage      `json:"triage,omitempty"`
 	Rules        []PathRule   `json:"rules,omitempty"`
 	Decisions    []Decision   `json:"decisions,omitempty"`
 	// Unsaved lists worktree changes the session has not saved yet, since
@@ -533,11 +537,15 @@ type Report struct {
 	StepsCommit string `json:"steps_commit,omitempty"`
 	// RegenCommit and RefreshCommit are the trailing preparation commits,
 	// and Preparation records how each command ran or why it did not.
-	RegenCommit   string      `json:"regen_commit,omitempty"`
-	RefreshCommit string      `json:"refresh_commit,omitempty"`
-	Preparation   []Prep      `json:"preparation,omitempty"`
-	FinalChecks   []Check     `json:"final_checks"`
-	Comparison    *Comparison `json:"comparison,omitempty"`
+	RegenCommit   string  `json:"regen_commit,omitempty"`
+	RefreshCommit string  `json:"refresh_commit,omitempty"`
+	Preparation   []Prep  `json:"preparation,omitempty"`
+	FinalChecks   []Check `json:"final_checks"`
+	// Analysis and Triage are the policy's optional advisory commands.
+	// Nothing they say changes the outcome.
+	Analysis   *Analysis   `json:"analysis,omitempty"`
+	Triage     []Triage    `json:"triage,omitempty"`
+	Comparison *Comparison `json:"comparison,omitempty"`
 	// Landing is set for audit and replay --sync of a past merge sync.
 	Landing   *Landing   `json:"landing,omitempty"`
 	Session   *Session   `json:"session,omitempty"`

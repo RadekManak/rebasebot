@@ -109,8 +109,10 @@ func TestParsePreparationFailsClosed(t *testing.T) {
 		{"extends: x\n", "unknown setting extends; this build reads verify, strategy, "},
 		{"rules:\n  - {paths: [a], as: driver}\n", "a driver rule needs driver:"},
 		{"include-prs: []\n", "unknown setting include-prs; this build reads verify"},
-		{"analyze: x\n", "analyze is not supported"},
-		{"triage: x\n", "triage is not supported"},
+		{"analyze: ''\n", "line 1: analyze must be a nonempty string"},
+		{"triage: [x]\n", "line 1: triage must be a nonempty string"},
+		{"analyze: \"a\\0b\"\n", "line 1: analyze contains a NUL byte"},
+		{"analyze: x\nanalyze: y\n", "line 2: analyze is set twice"},
 		{"pr: {}\n", "line 1: pr must set at least one of"},
 	} {
 		_, err := Parse([]byte(c.in))

@@ -140,6 +140,7 @@ func (p *printer) sync() {
 		p.line("Published PR #%d (%s), revision %d at %s.", r.Publication.Number, r.Publication.PR, r.Publication.Revision, abbrev(r.Publication.PublishedHead))
 	}
 	p.next()
+	p.reviewNotes()
 }
 
 // landing says how a past merge sync reached its branch and which
@@ -240,6 +241,101 @@ func (p *printer) outcome() {
 		st = []style{bold, red}
 	}
 	p.write(p.paint("Outcome: "+string(r.Outcome)+".", st...) + " " + p.prose(capitalize(r.Reason)+"."))
+	p.advisory()
+}
+
+// advisory counts the notes and says what became of the analysis, apart
+// from the verdict neither changes.
+func (p *printer) advisory() {
+	r := p.r
+	if r.Command == "audit" || r.Comparison != nil {
+		return
+	}
+	if n := r.ReviewNotes(); n > 0 {
+		p.line("%s.", plural(n, "optional review note", "optional review notes"))
+	}
+	a := r.Analysis
+	if a == nil {
+		return
+	}
+	switch a.Status {
+	case AdvisoryDeferred:
+		p.line("Analysis deferred: %s.", a.Reason)
+	case AdvisoryUnavailable:
+		p.line("Analysis unavailable: %s.", a.Reason)
+		for _, l := range a.Output[max(0, len(a.Output)-5):] {
+			p.raw("  | " + l)
+		}
+	}
+}
+
+// reviewNotes lists the advisory notes by carry, after the next action,
+// each with what triage said unless its findings already show that.
+func (p *printer) reviewNotes() {
+	r := p.r
+	if r.Command == "audit" || r.Comparison != nil || r.ReviewNotes() == 0 {
+		return
+	}
+	p.heading("Optional review notes")
+	group := func(name string, cs []Check, groups ...string) bool {
+		n, total := 0, 0
+		for _, c := range cs {
+			if c.Advisory() {
+				total++
+			}
+		}
+		if total == 0 {
+			return false
+		}
+		p.line("%s", name)
+		for _, c := range cs {
+			if !c.Advisory() {
+				continue
+			}
+			if n++; n > 8 {
+				p.line("  ... and %d more; --json --full lists every note", total-8)
+				break
+			}
+			text := c.Evidence
+			if c.Path != "" {
+				text = c.Path + ": " + text
+			}
+			p.line("  %s", text)
+		}
+		p.triage(groups...)
+		return true
+	}
+	for _, res := range r.Results {
+		if group(abbrev(res.Carry.SHA)+" · "+res.Carry.Subject, res.Checks, r.GroupOf(res)) {
+			p.line("  Inspect the evidence with rebasebot show %s", abbrev(res.Carry.SHA))
+		}
+	}
+	group("Final tree "+abbrev(r.FinalTree), r.FinalChecks, GroupRegenerate, GroupRefresh, GroupFinal)
+}
+
+// triage writes what triage said about each group, once per report. Its
+// lines keep a mark, so none reads as the tool's own.
+func (p *printer) triage(groups ...string) {
+	for _, g := range groups {
+		t := p.r.TriageOf(g)
+		if t == nil || p.triaged[g] {
+			continue
+		}
+		p.triaged[g] = true
+		about := "Triage"
+		if len(groups) > 1 && g != GroupFinal {
+			about += " of " + g
+		}
+		switch {
+		case t.Status == AdvisoryUnavailable:
+			p.line("  %s unavailable: %s.", about, t.Reason)
+		case t.Text != "":
+			p.line("  %s:", about)
+			for _, l := range strings.Split(t.Text, "\n") {
+				p.raw("    | " + l)
+			}
+		}
+	}
 }
 
 // next writes the recommended command and then the others. A finished
@@ -404,6 +500,9 @@ func (p *printer) findings() {
 			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
 		p.checks(res.Checks)
+		if w := Worst(res.Checks); w == Flag || w == Fail {
+			p.triage(r.GroupOf(res))
+		}
 	}
 	p.finalChecks()
 }
@@ -435,6 +534,7 @@ func (p *printer) finalChecks() {
 		p.line("Final tree %s", abbrev(r.FinalTree))
 	}
 	p.checks(r.FinalChecks)
+	p.triage(GroupRegenerate, GroupRefresh, GroupFinal)
 }
 
 func (p *printer) checks(cs []Check) {
@@ -545,6 +645,13 @@ func (p *printer) notes(cs []Check) {
 			loc = " " + loc
 		}
 		p.write("  " + p.paint("note", dim) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
+		for _, ct := range c.Cites {
+			at := fmt.Sprintf("    %s at %s, %s", ct.Where(), abbrev(ct.Commit), ct.Origin(abbrev))
+			if h := ct.Head; h != nil && ct.Commit != p.r.Head {
+				at += "; " + h.Where() + " in the head"
+			}
+			p.line("%s", at)
+		}
 		for _, l := range limit(c.Lines, 3) {
 			p.raw("    | " + strings.TrimSpace(l))
 		}
@@ -702,6 +809,9 @@ func (p *printer) focus(f *Focus) {
 	if r.Command != "status" && hasNotes(f.Checks) {
 		p.line("Advisory notes on %s:", abbrev(f.Carry))
 		p.notes(f.Checks)
+	}
+	if t := f.Triage; t != nil && r.Command != "status" {
+		p.triage(t.Group)
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return

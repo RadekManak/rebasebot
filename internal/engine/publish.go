@@ -532,7 +532,7 @@ func prepNoteText(r *report.Report, pr report.Prep) string {
 	if pr.Evidence != "" {
 		fmt.Fprintf(&b, "evidence: %s\n", pr.Evidence)
 	}
-	tag := "(" + pr.Name + " commit " + short(pr.Commit) + ")"
+	tag := prepTag(pr)
 	for _, c := range r.FinalChecks {
 		if !strings.Contains(c.Evidence, tag) && c.Command != pr.Command {
 			continue

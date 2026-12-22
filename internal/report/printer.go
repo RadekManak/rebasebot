@@ -33,13 +33,15 @@ type printer struct {
 	o     TextOptions
 	r     *Report
 	known map[string]bool
+	// triaged holds the groups whose triage is written.
+	triaged map[string]bool
 	// blank is true after a blank line or before any output, so gap
 	// never writes two blank lines in a row or a leading one.
 	blank bool
 }
 
 func newPrinter(w io.Writer, r *Report, o TextOptions) *printer {
-	p := &printer{w: w, o: o, r: r, known: map[string]bool{}, blank: true}
+	p := &printer{w: w, o: o, r: r, known: map[string]bool{}, triaged: map[string]bool{}, blank: true}
 	if r != nil {
 		for _, s := range commitsOf(r) {
 			if len(s) >= 12 {
