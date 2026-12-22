@@ -495,11 +495,11 @@ func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
 	before := f.remoteState()
-	reason, _ := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/upstream", "--json"))
-	if !strings.Contains(reason, "rebasebot did not publish it") || f.remoteState() != before {
-		t.Fatalf("sync --to a foreign branch: %s", reason)
+	reason, actions := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/upstream", "--json"))
+	if !strings.Contains(reason, "rebasebot did not publish it") || !hasAction(actions, "git push origin --delete upstream") || f.remoteState() != before {
+		t.Fatalf("sync --to a foreign branch: %s %v", reason, actions)
 	}
-	reason, actions := failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/main", "--json"))
+	reason, actions = failure(t, f.cli("sync", "--onto", "upstream", "--to", "origin/main", "--json"))
 	if !strings.Contains(reason, "merge main into itself") || !hasAction(actions, "rebasebot publish --to origin/rebase-main") || f.remoteState() != before {
 		t.Fatalf("sync --to the base branch: %s %v", reason, actions)
 	}

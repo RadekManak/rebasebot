@@ -612,11 +612,15 @@ func unmappedError(us []report.Unmapped) error {
 		plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1]), Choices: as}
 }
 
-// foreignError refuses to overwrite a branch rebasebot never published.
+// foreignError refuses to overwrite a branch rebasebot never published. A
+// job that moves from another tool meets it once, on that tool's branch.
 func foreignError(pub *report.Publication, observed string) error {
 	return &AmbiguousError{Msg: fmt.Sprintf("%s/%s already exists at %s and rebasebot did not publish it (no %s); rebasebot never overwrites it; nothing pushed",
 		pub.Remote, pub.Branch, short(observed), recordRef(pub.Branch)),
-		Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/<another-branch>"), Description: "publish to a branch of its own"}}}
+		Choices: []report.Action{
+			{Command: "rebasebot publish --to " + quote(pub.Remote+"/<another-branch>"), Description: "publish to a branch of its own"},
+			{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "only if another tool left the branch behind and its PR has merged or closed: delete it, then run this command again"},
+		}}
 }
 
 // staleError says the remote branch moved and how to pick it up.
