@@ -50,7 +50,7 @@ var pinned = []string{
 	"diff.relative=false", "diff.submodule=short", "diff.suppressBlankEmpty=false", "diff.orderFile=" + os.DevNull,
 	"log.showRoot=true", "log.showSignature=false", "color.ui=false",
 	"i18n.commitEncoding=UTF-8", "i18n.logOutputEncoding=UTF-8",
-	"core.autocrlf=false", "core.eol=lf", "core.attributesFile=" + os.DevNull, "core.hooksPath=" + os.DevNull,
+	"core.autocrlf=false", "core.safecrlf=false", "core.eol=lf", "core.attributesFile=" + os.DevNull, "core.hooksPath=" + os.DevNull,
 	"submodule.recurse=false",
 }
 
@@ -208,6 +208,25 @@ func (r Repo) RunEnv(env []string, stdin []byte, args []string, ok ...int) ([]by
 		return nil, &Error{Args: args, Code: code, Stderr: errb.String()}
 	}
 	return out.Bytes(), nil
+}
+
+// Autocrlf is core.autocrlf as whoever runs rebasebot set it, or "false".
+// Every command here runs without it, but that person's own Git may have
+// written a file with it, and then only the same setting reads it back.
+func (r Repo) Autocrlf() (string, error) {
+	out, err := r.RunEnv([]string{"GIT_CONFIG_NOSYSTEM=" + os.Getenv("GIT_CONFIG_NOSYSTEM")}, nil,
+		[]string{"config", "--show-scope", "--null", "--get-all", "core.autocrlf"})
+	if err != nil {
+		return "", err
+	}
+	set := "false"
+	for f := strings.Split(string(out), "\x00"); len(f) > 1; f = f[2:] {
+		// The command scope holds the pinned setting.
+		if f[0] != "command" {
+			set = f[1]
+		}
+	}
+	return set, nil
 }
 
 // Out runs git and returns trimmed stdout.

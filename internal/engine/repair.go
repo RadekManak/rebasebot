@@ -687,7 +687,13 @@ func state(rep *report.Repair) (wtState, error) {
 	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
 		return st, err
 	}
-	if _, err := wg.RunEnv(env, nil, []string{"add", "-u"}); err != nil {
+	// The person's own Git may have written these files, as git checkout
+	// --theirs does.
+	crlf, err := wg.Autocrlf()
+	if err != nil {
+		return st, err
+	}
+	if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
 		return st, err
 	}
 	if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
