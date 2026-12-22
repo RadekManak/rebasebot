@@ -380,7 +380,7 @@ func (f *Forge) PostCheck(c forge.CheckRun) error {
 			anns = append(anns, map[string]any{"path": a.Path, "start_line": line, "end_line": line, "annotation_level": level, "message": cut(a.Message, maxMessage)})
 		}
 		body := map[string]any{"name": c.Name, "head_sha": c.HeadSHA, "status": "completed", "conclusion": conclusion, "external_id": digest,
-			"output": map[string]any{"title": "rebasebot: " + string(c.Conclusion), "summary": cut(summary, maxSummary), "annotations": anns}}
+			"output": map[string]any{"title": "rebasebot: " + string(c.Conclusion), "summary": cutLines(summary, maxSummary), "annotations": anns}}
 		if c.DetailsURL != "" {
 			body["details_url"] = c.DetailsURL
 		}
@@ -414,4 +414,14 @@ func cut(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"
+}
+
+// cutLines is cut at the end of a line, so the cut leaves no code span
+// open for the text inside it to become Markdown.
+func cutLines(s string, n int) string {
+	c := cut(s, n)
+	if i := strings.LastIndexByte(c, '\n'); c != s && i >= 0 {
+		return c[:i+1] + "…"
+	}
+	return c
 }

@@ -448,3 +448,14 @@ func TestErrorsNeverHoldTheToken(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLongCheckSummaryEndsAtALine(t *testing.T) {
+	line := "- 0123456789ab `<b>@someone</b>`\n"
+	got := cutLines(strings.Repeat(line, 10), 5*len(line)-4)
+	if want := strings.Repeat(line, 4) + "…"; got != want {
+		t.Errorf("cut summary\n%s\nwant\n%s", got, want)
+	}
+	if got := cutLines(line, len(line)); got != line {
+		t.Errorf("a summary that fits became %q", got)
+	}
+}
