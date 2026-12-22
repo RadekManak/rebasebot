@@ -1132,7 +1132,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 		fork.Tree = delta.tree
 	}
 	v.DriverSettled = allDriverSettledPaths(r.Results)
-	checks, err := v.Final(fork, ontoTree, r.FinalTree)
+	checks, err := v.Final(fork, carriedSteps(v, r), ontoTree, r.FinalTree)
 	if err != nil {
 		return nil, err
 	}
@@ -1149,6 +1149,29 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	checks = append(checks, prep...)
 	repo, err := repositoryChecks(g, r, mode)
 	return append(checks, repo...), err
+}
+
+// carriedSteps returns the original changes of the carries r keeps, for
+// the final checks to explain a carry that rewrote what upstream took
+// from an earlier one. A merge sync has one change and no steps.
+func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change, error) {
+	if r.Plan.Merge() {
+		return nil
+	}
+	return func() ([]verify.Change, error) {
+		var steps []verify.Change
+		for _, c := range r.Plan.Carries {
+			if slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped }) {
+				continue
+			}
+			orig, err := v.Original(c.SHA)
+			if err != nil {
+				return nil, err
+			}
+			steps = append(steps, orig)
+		}
+		return steps, nil
+	}
 }
 
 // unnamed refuses a report whose conflicts or findings are on a path that

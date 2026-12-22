@@ -386,8 +386,12 @@ func (v *Verifier) allRegenerated(cs []change) bool {
 
 // Final checks the final tree against the fork's whole delta and upstream:
 // fork is the old upstream to the old destination, upstream is the new
-// upstream tree and final the candidate tree.
-func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, error) {
+// upstream tree and final the candidate tree. steps returns the changes
+// the fork made one after another, or is nil when fork is one change. A
+// later step may rewrite what upstream took from an earlier one, which
+// the whole delta does not show, so a deletion or addition of any step
+// explains one in final. It is called only when there is one to explain.
+func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, final string) ([]report.Check, error) {
 	out, err := changes(v.g, upstream, final)
 	if err != nil {
 		return nil, err
@@ -397,6 +401,7 @@ func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, e
 		return nil, err
 	}
 	s := v.scope(fork, upstream, final, forkCh, out)
+	s.steps = steps
 	checks, marked, err := s.markers(out, true, "the final tree has no conflict markers beyond upstream's and the destination's")
 	if err != nil {
 		return nil, err
@@ -501,6 +506,10 @@ type scope struct {
 	// byUpstream and byOriginal are the renames from the original's base
 	// to the parent and to the original's result, once read.
 	byUpstream, byOriginal *renamed
+	// steps returns the changes orig is made of, if any. stepped holds
+	// what each one changed, once read.
+	steps   func() ([]Change, error)
+	stepped [][]change
 }
 
 // move is one file that a rename took to another path: its path in the
@@ -620,10 +629,75 @@ func (s *scope) follow(names []string, version int) (string, error) {
 	return names[0], nil
 }
 
+// explain adds to q what each step of the original deleted, added and
+// turned the file into, under any of its names.
+func (s *scope) explain(names []string, q *quad) error {
+	if s.stepped == nil {
+		steps, err := s.steps()
+		if err != nil {
+			return err
+		}
+		s.stepped = [][]change{}
+		for _, st := range steps {
+			cs, err := changes(s.v.g, st.Base, st.Tree)
+			if err != nil {
+				return err
+			}
+			s.stepped = append(s.stepped, cs)
+		}
+	}
+	q.deleted, q.added, q.kinds = bag{}, bag{}, map[string]bool{}
+	for _, cs := range s.stepped {
+		// A step that takes the file from one name to another changes one
+		// file: it does not delete the lines that moved along.
+		var pairs [][2]entry
+		var gone, come []entry
+		for _, c := range cs {
+			if !slices.Contains(names, c.Path) {
+				continue
+			}
+			old, now := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)
+			switch {
+			case now.oid == "":
+				gone = append(gone, old)
+			case old.oid == "":
+				come = append(come, now)
+			default:
+				pairs = append(pairs, [2]entry{old, now})
+			}
+		}
+		for i := range max(len(gone), len(come)) {
+			var pair [2]entry
+			if i < len(gone) {
+				pair[0] = gone[i]
+			}
+			if i < len(come) {
+				pair[1] = come[i]
+			}
+			pairs = append(pairs, pair)
+		}
+		for _, pair := range pairs {
+			old, now := pair[0], pair[1]
+			sq, err := s.v.quad([4]entry{old, now})
+			if err != nil {
+				return err
+			}
+			hs := diff(sq.b, sq.c)
+			q.deleted.join(removedLines(sq.b, hs))
+			q.added.join(addedLines(sq.c, hs))
+			if old.mode != now.mode {
+				q.kinds[now.mode] = true
+			}
+		}
+	}
+	return nil
+}
+
 // judge runs check on each path of cs and returns what it finds. A file
 // that was renamed is checked once, followed to its new path: neither
-// path alone shows what its lines were.
-func (s *scope) judge(cs []change, marked map[string]bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
+// path alone shows what its lines were. With steps, a finding must also
+// hold once the original's own steps are known.
+func (s *scope) judge(cs []change, marked map[string]bool, steps bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
 	var found []report.Check
 	later := 0
 	followed := map[string]bool{}
@@ -635,7 +709,7 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 			later++
 			continue
 		}
-		path, q := c.Path, s.files[c.Path]
+		path, names, q := c.Path, []string{c.Path}, s.files[c.Path]
 		m, err := s.moved(path)
 		if err != nil {
 			return nil, 0, err
@@ -645,12 +719,19 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 				continue
 			}
 			followed[m.to] = true
-			path = m.to
+			path, names = m.to, m.names
 			if q, err = s.v.quad(m.e); err != nil {
 				return nil, 0, err
 			}
 		}
-		found = append(found, check(path, q)...)
+		fs := check(path, q)
+		if len(fs) > 0 && steps && s.steps != nil {
+			if err := s.explain(names, q); err != nil {
+				return nil, 0, err
+			}
+			fs = check(path, q)
+		}
+		found = append(found, fs...)
 	}
 	return found, later, nil
 }
@@ -797,7 +878,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, upstreamPreserved)
+	found, later, err := s.judge(cs, marked, true, upstreamPreserved)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +896,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, editsPresent)
+	found, later, err := s.judge(cs, marked, false, editsPresent)
 	if err != nil {
 		return nil, err
 	}
@@ -855,10 +936,15 @@ func dropPassIfFound(cs []report.Check) []report.Check {
 // result (c), and the replay's parent (p) and result (r). When the replay
 // starts and ends where the original did (b equals p and c equals r) every
 // line check passes by construction, so same is set and no content is read.
+//
+// deleted, added and kinds hold what the original's steps did to the path,
+// when it was made of several.
 type quad struct {
-	same       bool
-	e          [4]entry
-	b, c, p, r []string
+	same           bool
+	e              [4]entry
+	b, c, p, r     []string
+	deleted, added bag
+	kinds          map[string]bool
 }
 
 func (v *Verifier) quad(es [4]entry) (*quad, error) {
@@ -924,6 +1010,20 @@ func (m bag) take(s string) bool {
 		return true
 	}
 	return false
+}
+
+// cover raises m's counts to at least those of o.
+func (m bag) cover(o bag) bag {
+	for s, n := range o {
+		m[s] = max(m[s], n)
+	}
+	return m
+}
+
+func (m bag) join(o bag) {
+	for s, n := range o {
+		m[s] += n
+	}
 }
 
 func removedLines(a []string, hs []hunk) bag {
@@ -1037,7 +1137,7 @@ func upstreamPreserved(path string, q *quad) []report.Check {
 	}
 	cs := upstreamLines(path, q)
 	b, c, p, r := q.e[0].mode, q.e[1].mode, q.e[2].mode, q.e[3].mode
-	if len(cs) > 0 || p == b || r == p || r == c && c != b {
+	if len(cs) > 0 || p == b || r == p || r == c && c != b || q.kinds[r] {
 		return cs
 	}
 	return append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
@@ -1051,8 +1151,8 @@ func upstreamLines(path string, q *quad) []report.Check {
 	}
 	rep := diff(q.p, q.r)
 	orig := diff(q.b, q.c)
-	origDel := removedLines(q.b, orig)
-	origAdd := addedLines(q.c, orig)
+	origDel := removedLines(q.b, orig).cover(q.deleted)
+	origAdd := addedLines(q.c, orig).cover(q.added)
 	var lost, resurrected []int
 	for _, u := range up {
 		readd := bag{}

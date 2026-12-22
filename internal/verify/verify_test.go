@@ -118,7 +118,7 @@ func TestFinalPassesWhenUpstreamMadeTheForksChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	checks, err := v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[2])
+	checks, err := v.Final(Change{Base: ts[0], Tree: ts[1]}, nil, ts[2], ts[2])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 			t.Fatalf("a carry judges no regenerate output: %+v", c)
 		}
 	}
-	checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+	checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, nil, ts[2], ts[3])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,10 +501,10 @@ func TestRegenerateOutputsAreJudgedOnTheFinalTree(t *testing.T) {
 	if got := run(func() ([]report.Check, error) { return v.Carry(orig, ts[2], ts[4]) }); !slices.Contains(got, "no-new-markers  go.mod") {
 		t.Fatalf("markers must fail before regenerate: %v", got)
 	}
-	if got := run(func() ([]report.Check, error) { return v.Final(orig, ts[2], ts[5]) }); len(got) != 0 {
+	if got := run(func() ([]report.Check, error) { return v.Final(orig, nil, ts[2], ts[5]) }); len(got) != 0 {
 		t.Fatalf("the regenerated tree is flagged: %v", got)
 	}
-	if got := run(func() ([]report.Check, error) { return v.Final(orig, ts[2], ts[6]) }); !slices.Contains(got, "intent-preserved lost-addition go.mod") {
+	if got := run(func() ([]report.Check, error) { return v.Final(orig, nil, ts[2], ts[6]) }); !slices.Contains(got, "intent-preserved lost-addition go.mod") {
 		t.Fatalf("the fork line regenerate lost must flag: %v", got)
 	}
 }
@@ -537,7 +537,7 @@ func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
 		if name == "carry" {
 			checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 		} else {
-			checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
+			checks, err = v.Final(Change{Base: ts[0], Tree: ts[1]}, nil, ts[2], ts[3])
 		}
 		if err != nil {
 			t.Fatal(err)

@@ -480,6 +480,30 @@ func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
 	wantOutcome(t, a, report.Ready)
 }
 
+// Upstream took a carry that a later carry rewrites. Every commit replays
+// as written, so the final tree owes no explanation for the lines and
+// modes upstream has and the fork no longer does.
+func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	exec := func(f file) file { return file{modeExec, f.data} }
+	base := tree{"a.txt": body(nil), "b.txt": text("b", 9, nil), "run.sh": text("run", 9, nil)}
+	for name, c := range map[string]struct{ taken, later tree }{
+		"rewritten line": {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(map[int]string{5: "second try"})}},
+		"reverted line":  {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(nil)}},
+		"reverted mode":  {tree{"run.sh": exec(base["run.sh"])}, tree{"run.sh": base["run.sh"]}},
+		"reverted file":  {tree{"new.txt": text("new", 5, nil)}, tree{"new.txt": {}}},
+		"renamed again":  {tree{"a.txt": {}, "c.txt": body(nil)}, tree{"a.txt": {}, "c.txt": {}, "d.txt": body(map[int]string{5: "fork"})}},
+		"submodule":      {tree{"sub": submodule(2)}, tree{"sub": submodule(3)}},
+	} {
+		up := base.with(c.taken).with(tree{"b.txt": text("b", 10, nil)})
+		r := syncUpstream(t, repository(t, base, []tree{up}, []tree{base.with(c.taken), base.with(c.later)}))
+		if r.Outcome != report.Ready {
+			t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
+		}
+	}
+}
+
 // A file name that is not UTF-8 replays like any other. A decision about
 // one could not be saved, so a sync that needs one is refused and leaves
 // nothing behind.

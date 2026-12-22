@@ -853,7 +853,7 @@ func introducedBy(g git.Repo, v *verify.Verifier, r *report.Report, change verif
 		}
 	}
 	seen := func(tree string, fork verify.Change, commit string) error {
-		cs, err := v.Final(fork, ontoTree, tree)
+		cs, err := v.Final(fork, nil, ontoTree, tree)
 		if err != nil {
 			return err
 		}
