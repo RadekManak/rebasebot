@@ -103,7 +103,7 @@ func (e *Error) Error() string {
 // cannot apply yet. Both lists are closed: anything else is unknown.
 var (
 	supported   = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr"}
-	unsupported = []string{"extends", "include-prs", "analyze", "triage"}
+	unsupported = []string{"analyze", "triage"}
 )
 
 // Parse reads a policy strictly. Unknown keys, unsupported settings,

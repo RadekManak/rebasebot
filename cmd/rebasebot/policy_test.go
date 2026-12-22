@@ -423,7 +423,7 @@ func TestInvalidPolicyFailsClosed(t *testing.T) {
 		{lines("verify:", "  - touch "+marker, "verify:", "  - true"), ".rebasebot.yaml line 3: verify is set twice"},
 		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: [x.json], as: driver, driver: ./merge %X}"), ".rebasebot.yaml line 4: driver uses %X, which is not a merge-driver placeholder"},
 		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: ['vendor/'], as: generated}"), `.rebasebot.yaml line 4: path pattern "vendor/" ends in /`},
-		{lines("verify:", "  - touch "+marker, "extends: git:x@main:y.yaml"), ".rebasebot.yaml line 3: extends is not supported by this build"},
+		{lines("verify:", "  - touch "+marker, "triage: ./triage"), ".rebasebot.yaml line 3: triage is not supported by this build"},
 		{lines("verfy:", "  - touch "+marker), ".rebasebot.yaml line 1: unknown setting verfy"},
 		{lines("verify: touch " + marker), "verify must list at least one shell command"},
 	} {

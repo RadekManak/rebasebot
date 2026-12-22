@@ -106,9 +106,9 @@ func TestParsePreparationFailsClosed(t *testing.T) {
 		// rebasebot's own default entry drops is refused, and the error
 		// names that entry rather than a line.
 		{"regenerate:\n  run: x\n  outputs: [a]\nsubjects:\n  recovered: 'rebasebot: regenerate'\n", "line 5: subjects.recovered renders as \"rebasebot: regenerate\", and rebasebot's default classify entry /^rebasebot: regenerate$/, for the commits it writes, tags it drop; recovered merge changes must stay carries"},
-		{"extends: x\n", "extends is not supported"},
+		{"extends: x\n", "unknown setting extends; this build reads verify, strategy, "},
 		{"rules:\n  - {paths: [a], as: driver}\n", "a driver rule needs driver:"},
-		{"include-prs: []\n", "include-prs is not supported"},
+		{"include-prs: []\n", "unknown setting include-prs; this build reads verify"},
 		{"analyze: x\n", "analyze is not supported"},
 		{"triage: x\n", "triage is not supported"},
 		{"pr: {}\n", "line 1: pr must set at least one of"},

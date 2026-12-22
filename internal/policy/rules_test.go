@@ -117,7 +117,7 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"subjects:\n  recovered: '{{'\n", "subjects.recovered is not a valid template"},
 		{"subjects:\n  rebase: x\n", "unknown key rebase in subjects"},
 		{"verify: [make]\nsubjects: {}\n", "line 2: subjects must set at least one of regenerate, refresh, recovered"},
-		{"include-prs:\n  - author: bot\n", "line 1: include-prs is not supported"},
+		{"include-prs:\n  - author: bot\n", "line 1: unknown setting include-prs"},
 		{"pr:\n  titel: x\n", "line 2: unknown key titel in pr"},
 		{"analyze: ./x\n", "analyze is not supported"},
 		{"triage: ./x\n", "triage is not supported"},

@@ -37,7 +37,7 @@ func TestParseFailsClosed(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"verify:\n  - make\nverify:\n  - true\n", "line 3: verify is set twice"},
 		{"verfy:\n  - make\n", "line 1: unknown setting verfy"},
-		{"extends: git:x@main:y.yaml\n", "extends is not supported"},
+		{"extends: git:x@main:y.yaml\n", "line 1: unknown setting extends"},
 		{"strategy: other\n", "line 1: strategy \"other\" is not replay or merge"},
 		{"classify:\n  - {subject: '^x', as: drop}\nstrategy: merge\n", "line 1: classify does not apply under strategy: merge"},
 		{"strategy: merge\nsubjects:\n  recovered: 'carry: {{.Merge.Short}}'\n", "line 3: subjects.recovered does not apply under strategy: merge"},
