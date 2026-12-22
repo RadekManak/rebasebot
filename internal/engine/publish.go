@@ -561,12 +561,19 @@ func prepNoteText(r *report.Report, pr report.Prep) string {
 // resolverWork reports whether a person or agent recorded a decision
 // that the session keeps.
 func resolverWork(r *report.Report) bool {
-	for _, d := range r.Decisions {
-		if d.Status == report.DecisionActive && !strings.HasPrefix(d.Note, "excluded with --exclude-commits") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(r.Decisions, isResolverWork)
+}
+
+func isResolverWork(d report.Decision) bool {
+	return d.Status == report.DecisionActive && !strings.HasPrefix(d.Note, "excluded with --exclude-commits")
+}
+
+// lacksDecisions reports whether other keeps a person's or agent's decision
+// that r never had. One that r superseded or found stale is not lacking.
+func lacksDecisions(r, other *report.Report) bool {
+	return slices.ContainsFunc(other.Decisions, func(d report.Decision) bool {
+		return isResolverWork(d) && !slices.ContainsFunc(r.Decisions, func(own report.Decision) bool { return own.ID == d.ID })
+	})
 }
 
 // openUnmapped lists unmapped commits that no saved resolution folds in.
@@ -637,9 +644,9 @@ func staleError(pub *report.Publication, observed, expected string) error {
 }
 
 // publish pushes r and, unless PushOnly, reconciles its PR and check.
-// stage1 is sync --to: it never overwrites a PR that holds resolver
-// work. The session is saved after the push and again after the PR
-// update, never on a dry run.
+// stage1 is sync --to: it never overwrites a PR that holds resolver work.
+// Neither does a session that lacks that work. The session is saved after
+// the push and again after the PR update, never on a dry run.
 func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error {
 	if r.Head == "" {
 		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; nothing to publish; run rebasebot plan --onto %s --explain", r.Session.ID, quote(r.Inputs.Onto))
@@ -690,13 +697,26 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return err
 		}
 	}
-	if stage1 && look.Open != nil && !o.IgnorePause {
+	// A session that never read the branch may know nothing of what people
+	// did on its PR, as when a job runs sync --no-publish and then publish.
+	// It respects a pause, and decisions it does not hold, as sync --to does.
+	unread := !o.PushOnly && !o.PROnly && pub.ExpectedHead == ""
+	if (stage1 || unread) && look.Open != nil && !o.IgnorePause {
 		if i := slices.IndexFunc(look.Open.Labels, func(l string) bool { return slices.Contains(r.Inputs.Policy.PauseLabels(), l) }); i >= 0 {
 			return paused(r, pub, look.Open, look.Open.Labels[i])
 		}
 	}
 	if stage1 && look.Open != nil && (rec == nil || rec.HasResolverWork || observed != rec.PublishedHead) {
 		return leaveAlone(r, pub, look.Open, rec)
+	}
+	if unread && look.Open != nil && rec != nil && rec.HasResolverWork && observedRecord != "" {
+		m, err := readManifest(g, ep.env, pub.Remote, recordRef(pub.Branch), observedRecord)
+		if err != nil {
+			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
+		}
+		if lacksDecisions(r, m.Session) {
+			return leaveAlone(r, pub, look.Open, rec)
+		}
 	}
 	if stage1 && look.Open != nil && !r.Inputs.Policy.RebuildWhenDestMoves() &&
 		rec.Onto == r.Inputs.Onto && r.RefreshCommit == "" && rec.DestTip != r.Inputs.DestTip {
@@ -955,21 +975,21 @@ func pushChoices(pub *report.Publication) []report.Action {
 	}
 }
 
-// paused is stage 1 meeting an open PR that carries a pause label. It
-// changes nothing.
+// paused is a sync, or a session that never read the PR, meeting an open
+// PR that carries a pause label. It changes nothing.
 func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label string) error {
 	res := r.Publish
 	res.Action = "paused"
 	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
 	r.Outcome = report.Paused
 	r.Reason = fmt.Sprintf("PR #%d carries the pause label %s", pr.Number, label)
-	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so sync left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
+	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so rebasebot left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
 	onto := r.Inputs.OntoArg
 	if onto == "" {
 		onto = r.Inputs.Onto
 	}
 	r.NextActions = []report.Action{
-		{Command: "rebasebot resume " + quote(pr.URL), Description: "work on the paused PR; resume and publish ignore pause labels"},
+		{Command: "rebasebot resume " + quote(pr.URL), Description: "work on the paused PR; publish updates it after a resume"},
 		{Command: "rebasebot sync --onto " + quote(onto) + " --to " + quote(pub.Remote+"/"+pub.Branch) + " --ignore-pause", Description: "or update the PR anyway with this sync"},
 	}
 	return nil
@@ -989,8 +1009,8 @@ func waitForUpstream(r *report.Report, pub *report.Publication, pr *forge.PR, re
 	return nil
 }
 
-// leaveAlone is stage 1 meeting a PR with resolver work. It changes
-// nothing and says whether upstream moved.
+// leaveAlone is a sync, or a session that never read the PR, meeting one
+// with resolver work it does not hold. It changes nothing and says whether upstream moved.
 func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, rec *forge.Record) error {
 	res := r.Publish
 	res.Action = "left-alone"
