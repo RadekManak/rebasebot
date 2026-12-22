@@ -80,7 +80,7 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 		if why != "" {
 			pr.Status, pr.Evidence = string(policy.Blocked), "not run: "+why
 		} else {
-			res, out, err := policy.Prepare(g, head, step, commandInputs(r), timeout)
+			res, out, err := policy.Prepare(g, head, step, c.Outputs, commandInputs(r), timeout)
 			if err != nil {
 				return err
 			}
@@ -88,21 +88,21 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 			switch {
 			case res.Status != policy.Passed:
 				pr.Status, pr.Evidence, pr.Output = string(res.Status), resultCheck(res, head).Evidence, res.Output
-			case out == tree:
+			case out.Tree == tree:
 				pr.Status = report.PrepEmpty
-				pr.Evidence = fmt.Sprintf("exited 0 after %s%s and changed nothing", res.Duration, where)
+				pr.Evidence = fmt.Sprintf("exited 0 after %s%s and changed nothing", res.Duration, where) + ignoredFiles(out)
 			default:
 				if pr.Subject, err = prepSubject(r, c.Name); err != nil {
 					return err
 				}
-				if pr.Commit, err = prepCommit(g, r.Inputs.Committer, c, pr.Subject, out, head); err != nil {
+				if pr.Commit, err = prepCommit(g, r.Inputs.Committer, c, pr.Subject, out.Tree, head); err != nil {
 					return err
 				}
 				if err := holdCandidate(g, r, pr.Commit); err != nil {
 					return err
 				}
 				pr.Status = report.PrepCommitted
-				pr.Evidence = fmt.Sprintf("exited 0 after %s%s; its changes are commit %s", res.Duration, where, short(pr.Commit))
+				pr.Evidence = fmt.Sprintf("exited 0 after %s%s; its changes are commit %s", res.Duration, where, short(pr.Commit)) + ignoredFiles(out)
 				head = pr.Commit
 				if c.Name == policy.Regenerate {
 					r.RegenCommit = pr.Commit
@@ -119,6 +119,29 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 	r.Head = head
 	r.FinalTree, err = g.Tree(head)
 	return err
+}
+
+// ignoredFiles names the files a preparation command wrote that
+// .gitignore matches: those its commit has all the same, and those it may
+// be missed for not having. Prep.Ignored reads it back from the evidence.
+func ignoredFiles(w policy.Written) string {
+	var out string
+	add := func(why string, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		var names []string
+		for _, p := range limit(paths, 5) {
+			names = append(names, quoted(p))
+		}
+		out += report.IgnoredMark + why + strings.Join(names, ", ")
+		if n := len(paths) - len(names); n > 0 {
+			out += fmt.Sprintf(" and %d more", n)
+		}
+	}
+	add("Committed because outputs: names them, although .gitignore matches them: ", w.Ignored)
+	add("Not committed, because .gitignore matches them and outputs: does not name them: ", w.LeftOut)
+	return out
 }
 
 func prepSubject(r *report.Report, name string) (string, error) {
@@ -424,7 +447,7 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	if err != nil {
 		return c, err
 	}
-	res, got, err := policy.Prepare(g, pr.Parent, step, commandInputs(r), timeout)
+	res, written, err := policy.Prepare(g, pr.Parent, step, cmd.Outputs, commandInputs(r), timeout)
 	if err != nil {
 		return c, err
 	}
@@ -433,6 +456,7 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 		c.Evidence = "rerunning regenerate from " + short(pr.Parent) + ": " + resultCheck(res, pr.Parent).Evidence
 		return c, nil
 	}
+	got := written.Tree
 	want, saved := base, "the saved session, where it changed nothing,"
 	if pr.Commit != "" {
 		if want, err = g.Tree(pr.Commit); err != nil {

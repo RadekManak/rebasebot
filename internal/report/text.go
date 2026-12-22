@@ -419,6 +419,9 @@ func (p *printer) preparation() {
 				p.raw("  " + l)
 			}
 		}
+		if files := pr.Ignored(); files != "" {
+			p.line("  %s.", files)
+		}
 	}
 }
 

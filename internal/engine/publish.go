@@ -1240,6 +1240,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 			if pr.Commit != "" {
 				line += fmt.Sprintf(": %s · %s", short(pr.Commit), codeSpan(pr.Subject))
 			}
+			if files := pr.Ignored(); files != "" {
+				line += "\n  - " + codeSpan(files)
+			}
 			ps = append(ps, line)
 		}
 		b.WriteString("Preparation:\n\n" + strings.Join(ps, "\n") + "\n\n")

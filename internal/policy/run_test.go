@@ -3,6 +3,7 @@ package policy
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,11 +113,11 @@ func TestPreparePassesPinnedInputs(t *testing.T) {
 	t.Setenv("REBASEBOT_BASE", "ambient-base")
 
 	step := Step{Command: `printf '%s %s %s\n' "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "${REBASEBOT_BASE-UNSET}" > out.txt`}
-	res, tree, err := Prepare(g, dest, step, Inputs{Onto: onto, Dest: dest, Base: base}, time.Minute)
-	if err != nil || res.Status != Passed || tree == "" {
-		t.Fatalf("Prepare: res=%+v tree=%q err=%v", res, tree, err)
+	res, w, err := Prepare(g, dest, step, nil, Inputs{Onto: onto, Dest: dest, Base: base}, time.Minute)
+	if err != nil || res.Status != Passed || w.Tree == "" {
+		t.Fatalf("Prepare: res=%+v written=%+v err=%v", res, w, err)
 	}
-	got, err := g.Out("cat-file", "blob", tree+":out.txt")
+	got, err := g.Out("cat-file", "blob", w.Tree+":out.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,15 +125,81 @@ func TestPreparePassesPinnedInputs(t *testing.T) {
 		t.Fatalf("out.txt = %q, want %q", got, want)
 	}
 
-	res, tree, err = Prepare(g, dest, step, Inputs{Onto: onto, Dest: dest}, time.Minute)
-	if err != nil || res.Status != Passed || tree == "" {
-		t.Fatalf("Prepare without Base: res=%+v tree=%q err=%v", res, tree, err)
+	res, w, err = Prepare(g, dest, step, nil, Inputs{Onto: onto, Dest: dest}, time.Minute)
+	if err != nil || res.Status != Passed || w.Tree == "" {
+		t.Fatalf("Prepare without Base: res=%+v written=%+v err=%v", res, w, err)
 	}
-	got, err = g.Out("cat-file", "blob", tree+":out.txt")
+	got, err = g.Out("cat-file", "blob", w.Tree+":out.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := onto + " " + dest + " UNSET"; got != want {
 		t.Fatalf("out.txt without Base = %q, want %q", got, want)
+	}
+}
+
+// Which files that .gitignore matches a command's tree has: those its
+// outputs name. It mentions the others only when they look meant for the
+// repository.
+func TestPrepareTakesIgnoredFilesItsOutputsName(t *testing.T) {
+	t.Parallel()
+	g, _, dest, _ := initTestRepo(t)
+	ignore := func(rules string) string {
+		return "printf '" + strings.ReplaceAll(rules, "\n", `\n`) + "' > .gitignore; "
+	}
+	vendored := "mkdir -p vendor/x/bin && touch vendor/x/a.go vendor/x/bin/tool.go"
+	for name, c := range map[string]struct {
+		run     string
+		outputs []string
+		// has are the paths the tree gains, besides .gitignore.
+		has, ignored, leftOut []string
+	}{
+		"a file in an ignored directory": {ignore("bin/\n") + vendored, []string{".gitignore", "vendor/**"},
+			[]string{"vendor/x/a.go", "vendor/x/bin/tool.go"}, []string{"vendor/x/bin/tool.go"}, nil},
+		"a whole ignored directory": {ignore("vendor/\n") + vendored, []string{".gitignore", "vendor/**"},
+			[]string{"vendor/x/a.go", "vendor/x/bin/tool.go"}, []string{"vendor/x/a.go", "vendor/x/bin/tool.go"}, nil},
+		"one ignored file by name": {ignore("*.sum\n") + "touch go.work.sum 'odd[1].sum'", []string{".gitignore", "go.work.sum"},
+			[]string{"go.work.sum"}, []string{"go.work.sum"}, []string{"odd[1].sum"}},
+		"wildcards alone name nothing": {ignore("bin/\n*.log\n") + "mkdir bin && touch bin/tool x.log", []string{"**"},
+			nil, nil, []string{"x.log"}},
+		"build caches are not mentioned": {ignore("bin/\nnode_modules/\n") + "mkdir -p bin node_modules/p && touch bin/tool node_modules/p/i.js", []string{".gitignore"},
+			nil, nil, nil},
+		"what the command added to Git is": {ignore("bin/\ndist/\n") + "mkdir bin dist && touch bin/tool bin/cache dist/a && git add -f bin/tool && git add -f dist/a && git -c user.name=T -c user.email=t@example.com commit -qm x && git read-tree --empty && git add -f bin/tool", []string{".gitignore"},
+			nil, nil, []string{"bin/tool", "dist/a"}},
+		"a damaged index hides nothing": {ignore("bin/\n") + vendored + " && echo > .git/index && rm .git/HEAD && echo ref: refs/heads/none > .git/HEAD", []string{".gitignore", "vendor/**"},
+			[]string{"vendor/x/a.go", "vendor/x/bin/tool.go"}, []string{"vendor/x/bin/tool.go"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, w, err := Prepare(g, dest, Step{Command: c.run}, c.outputs, Inputs{}, time.Minute)
+			if err != nil || res.Status != Passed {
+				t.Fatalf("Prepare: %+v err=%v", res, err)
+			}
+			has, err := g.Lines("diff-tree", "-r", "--name-only", "--diff-filter=A", dest, w.Tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has = slices.DeleteFunc(has, func(p string) bool { return p == ".gitignore" })
+			for _, cmp := range []struct {
+				what      string
+				got, want []string
+			}{{"tree gained", has, c.has}, {"Ignored", w.Ignored, c.ignored}, {"LeftOut", w.LeftOut, c.leftOut}} {
+				slices.Sort(cmp.got)
+				if !slices.Equal(cmp.got, cmp.want) {
+					t.Errorf("%s %q, want %q", cmp.what, cmp.got, cmp.want)
+				}
+			}
+		})
+	}
+}
+
+// A command can commit in its checkout, with the identity it is given.
+func TestCommandsCommitWithTheGivenIdentity(t *testing.T) {
+	t.Parallel()
+	g, _, dest, _ := initTestRepo(t)
+	in := Inputs{Name: "Ann O'Bot", Email: "ann@example.com"}
+	step := Step{Command: `touch new && git add new && git commit -qm new && test "$(git log -1 --format='%an <%ae> %cn <%ce>')" = "Ann O'Bot <ann@example.com> Ann O'Bot <ann@example.com>"`}
+	res, err := Run(g, dest, []Step{step}, in, time.Minute)
+	if err != nil || res[0].Status != Passed {
+		t.Errorf("Run: %+v err=%v", res, err)
 	}
 }

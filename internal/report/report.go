@@ -484,6 +484,21 @@ type Prep struct {
 	Output   []string `json:"output,omitempty"`
 }
 
+// IgnoredMark comes before each sentence about ignored files in the
+// evidence of a command that ran. How the command ended comes first and
+// does not contain it.
+const IgnoredMark = ". "
+
+// Ignored says which files matched by .gitignore the command's commit has,
+// and which it left out, or nothing.
+func (p Prep) Ignored() string {
+	if !p.Ran() {
+		return ""
+	}
+	_, files, _ := strings.Cut(p.Evidence, IgnoredMark)
+	return files
+}
+
 // Ran reports whether the command ran to completion.
 func (p Prep) Ran() bool { return p.Status == PrepCommitted || p.Status == PrepEmpty }
 

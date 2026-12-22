@@ -13,12 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/pathmatch"
 )
 
 // DefaultTimeout bounds each verify command. REBASEBOT_VERIFY_TIMEOUT
@@ -72,8 +75,10 @@ type Result struct {
 var ErrInterrupted = errors.New("interrupted while running a repository command; its processes were stopped")
 
 // env is the whole environment a command gets: enough to find tools and
-// caches, and nothing that carries credentials, Git's location or a
-// session such as SSH_AUTH_SOCK.
+// caches. Variables that carry credentials, Git's location or a session
+// such as SSH_AUTH_SOCK are left out so that no command uses them by
+// accident. That is no barrier: the command runs as the caller's user and
+// can read the caller's files and processes.
 var env = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM",
 	"XDG_CACHE_HOME", "GOPATH", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN", "GOFLAGS"}
 
@@ -90,10 +95,10 @@ type Step struct {
 	Scripts []Script
 }
 
-// Inputs are the sync's pinned commit SHAs passed to every command on a
-// candidate in the environment. Empty fields are omitted.
-// Each non-empty value must be a full commit SHA that resolves in the
-// isolated checkout.
+// Inputs are what every command on a candidate gets from the sync: its
+// pinned commits, in the environment, and its Git identity, in the
+// checkout's configuration. Empty fields are omitted. Each commit must be
+// a full SHA that resolves in the isolated checkout.
 type Inputs struct {
 	// Onto is the pinned upstream commit (REBASEBOT_ONTO).
 	Onto string
@@ -102,6 +107,9 @@ type Inputs struct {
 	// Base is the previous upstream commit the plan reproduced on
 	// (REBASEBOT_BASE).
 	Base string
+	// Name and Email are the caller's Git identity, for a command that
+	// commits in its checkout.
+	Name, Email string
 }
 
 func (in Inputs) vars() [][2]string {
@@ -169,28 +177,43 @@ func Run(g git.Repo, commit string, steps []Step, in Inputs, timeout time.Durati
 	return out, nil
 }
 
+// Written is what a preparation command left in its checkout.
+type Written struct {
+	// Tree holds its files. It is empty unless the command passed.
+	Tree string
+	// Ignored are the files in Tree that .gitignore matches, taken because
+	// the command declares them as outputs.
+	Ignored []string
+	// LeftOut are files that .gitignore matches and no output names, so
+	// they are not in Tree. Only those that look meant for the repository
+	// are listed: the command added them to Git itself, or they lie in a
+	// directory with files of the tree. A build cache or a tool's directory
+	// is neither.
+	LeftOut []string
+}
+
 // Prepare checks out commit fresh into a temporary directory outside the
 // repository, runs one preparation step there as Run does, and records
-// every file the command leaves as a tree in g's object store. It returns
-// the tree only when the command passed. The checkout is removed before
+// the files the command leaves as a tree in g's object store. outputs are
+// the path patterns the command declares. The checkout is removed before
 // Prepare returns.
-func Prepare(g git.Repo, commit string, st Step, in Inputs, timeout time.Duration) (Result, string, error) {
+func Prepare(g git.Repo, commit string, st Step, outputs []string, in Inputs, timeout time.Duration) (Result, Written, error) {
 	box, why := isolate(g, commit, in)
 	defer box.remove()
 	if why != "" {
-		return broken([]Step{st}, why)[0], "", nil
+		return broken([]Step{st}, why)[0], Written{}, nil
 	}
 	res, err := box.run(g, st, timeout)
 	if err != nil || res.Status != Passed {
-		return res, "", err
+		return res, Written{}, err
 	}
-	tree, err := box.snapshot(g, commit)
+	w, err := box.snapshot(g, commit, outputs)
 	if err != nil {
 		res.Status, res.ExitCode = Broken, -1
 		res.Detail = "exited 0, but its files could not be recorded: " + err.Error()
-		return res, "", nil
+		return res, Written{}, nil
 	}
-	return res, tree, nil
+	return res, w, nil
 }
 
 // sandbox is one isolated checkout: src holds the files, tmp is the
@@ -249,33 +272,92 @@ func (b sandbox) ask(g git.Repo, st Step, t *talk, timeout time.Duration) (Resul
 // store. It starts from commit's index, so a command that changed the
 // checkout's index or HEAD cannot hide a file, and reads no global
 // configuration, excludes or attributes, so the tree holds the bytes the
-// command left. Files the checkout's committed .gitignore ignores stay
-// out, unless commit tracks them.
-func (b sandbox) snapshot(g git.Repo, commit string) (string, error) {
+// command left. A file the checkout's .gitignore ignores stays out, unless
+// commit tracks it or one of outputs names it.
+func (b sandbox) snapshot(g git.Repo, commit string, outputs []string) (Written, error) {
 	objects, err := g.Out("rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
-		return "", err
+		return Written{}, err
 	}
 	empty, err := g.EmptyTree()
 	if err != nil {
-		return "", err
+		return Written{}, err
 	}
-	env := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_OBJECT_DIRECTORY=" + objects,
-		"GIT_DIR=" + filepath.Join(b.src, ".git"), "GIT_WORK_TREE=" + b.src, "GIT_INDEX_FILE=" + filepath.Join(b.root, "index")}
+	quiet := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+	env := append(slices.Clone(quiet), "GIT_OBJECT_DIRECTORY="+objects,
+		"GIT_DIR="+filepath.Join(b.src, ".git"), "GIT_WORK_TREE="+b.src, "GIT_INDEX_FILE="+filepath.Join(b.root, "index"))
 	co := git.Repo{Dir: b.src, AttrSource: empty}
+	noExcludes := []string{"-c", "core.excludesFile=" + os.DevNull}
+	list := func(env []string, args ...string) ([]string, error) {
+		out, err := co.RunEnv(env, nil, args)
+		if err != nil || len(out) == 0 {
+			return nil, err
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+	}
 	for _, args := range [][]string{
 		{"read-tree", commit},
-		{"-c", "core.excludesFile=" + os.DevNull, "add", "-A", "--", "."},
+		append(slices.Clone(noExcludes), "add", "-A", "--", "."),
 	} {
 		if _, err := co.RunEnv(env, nil, args); err != nil {
-			return "", err
+			return Written{}, err
+		}
+	}
+	ignored, err := list(env, append(slices.Clone(noExcludes), "ls-files", "-z", "--others", "--ignored", "--exclude-standard")...)
+	if err != nil {
+		return Written{}, err
+	}
+	var w Written
+	var rest []string
+	named := namesPath(outputs)
+	for _, p := range ignored {
+		if pathmatch.Any(named, p) {
+			w.Ignored = append(w.Ignored, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	if len(w.Ignored) > 0 {
+		add := []string{"add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"}
+		if _, err := co.RunEnv(env, []byte(strings.Join(w.Ignored, "\x00")), add); err != nil {
+			return Written{}, err
+		}
+	}
+	if len(rest) > 0 {
+		meant := map[string]bool{}
+		taken, err := list(env, "ls-files", "-z")
+		if err != nil {
+			return Written{}, err
+		}
+		for _, p := range taken {
+			meant[path.Dir(p)+"/"] = true
+		}
+		// What the command added to Git itself is in its index or its HEAD.
+		// Either may be gone or damaged, which hides nothing from the tree.
+		staged, _ := list(quiet, "ls-files", "-z")
+		committed, _ := list(quiet, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+		for _, p := range append(staged, committed...) {
+			meant[p] = true
+		}
+		for _, p := range rest {
+			if meant[p] || meant[path.Dir(p)+"/"] {
+				w.LeftOut = append(w.LeftOut, p)
+			}
 		}
 	}
 	out, err := co.RunEnv(env, nil, []string{"write-tree"})
 	if err != nil {
-		return "", err
+		return Written{}, err
 	}
-	return strings.TrimSpace(string(out)), nil
+	w.Tree = strings.TrimSpace(string(out))
+	return w, nil
+}
+
+// namesPath returns the patterns that name something. One made of
+// wildcards alone, such as **, allows the command to change anything, but
+// taking every ignored file for it would commit caches and built tools.
+func namesPath(patterns []string) []string {
+	return slices.DeleteFunc(slices.Clone(patterns), func(p string) bool { return strings.Trim(p, "*?/") == "" })
 }
 
 func broken(steps []Step, detail string) []Result {
@@ -349,8 +431,8 @@ func blobID(b []byte, hexLen int) string {
 // global and system config are off and attributes come from the empty
 // tree, so no filter, hook or line-ending conversion runs and the files
 // are the committed bytes. The commands can use Git and resolve the
-// pinned input commits in in by SHA, while none of the caller's refs,
-// tags or config are copied in.
+// pinned input commits in in by SHA, and commit with the identity in in.
+// None of the caller's refs, tags or other config are copied in.
 func checkout(g git.Repo, commit, dst string, in Inputs) error {
 	objects, err := g.Out("rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
@@ -371,6 +453,14 @@ func checkout(g git.Repo, commit, dst string, in Inputs) error {
 	for _, kv := range in.vars() {
 		if _, err := co.RunEnv(quiet, nil, []string{"cat-file", "-e", kv[1] + "^{commit}"}); err != nil {
 			return fmt.Errorf("%s=%s does not resolve as a commit in the isolated checkout: %w", kv[0], kv[1], err)
+		}
+	}
+	for _, kv := range [][2]string{{"user.name", in.Name}, {"user.email", in.Email}} {
+		if kv[1] == "" {
+			continue
+		}
+		if _, err := co.RunEnv(quiet, nil, []string{"config", kv[0], kv[1]}); err != nil {
+			return err
 		}
 	}
 	if _, err := co.RunEnv(quiet, nil, []string{"update-ref", "--no-deref", "HEAD", commit}); err != nil {
