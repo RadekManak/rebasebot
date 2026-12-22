@@ -140,7 +140,7 @@ func (v *Verifier) Original(sha string) (Change, error) {
 		base, err := v.g.Tree(f[1])
 		return Change{Base: base, Tree: tree}, err
 	case 3:
-		out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", f[1], f[2]}, 1)
+		out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", f[1], f[2]}, 1)
 		if err != nil && git.ExitCode(err) != 1 {
 			return Change{}, err
 		}

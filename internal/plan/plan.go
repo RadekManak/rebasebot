@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -218,9 +219,9 @@ func carry(g git.Repo, c commit, fp, topo int, reason string) (report.Carry, err
 // when Git's merge of the parents equals the merge's tree.
 func recovered(g git.Repo, c commit, fp, topo int) (*report.Carry, error) {
 	if len(c.parents) != 2 {
-		return nil, fmt.Errorf("merge %s has %d parents; octopus merges are not supported", short(c.sha), len(c.parents))
+		return nil, fmt.Errorf("merge %s (%s) has %d parents, and replaying the fork's commits supports merges of two; replace it with one merge per branch, or set strategy: merge in %s to merge upstream without replaying them", short(c.sha), c.subject, len(c.parents), policy.File)
 	}
-	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", c.parents[0], c.parents[1]}, 1)
+	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", c.parents[0], c.parents[1]}, 1)
 	if err != nil && git.ExitCode(err) != 1 {
 		return nil, err
 	}

@@ -196,6 +196,61 @@ func TestFlagOnTextThatIsNotUTF8KeepsItsID(t *testing.T) {
 	wantOutcome(t, a, report.Ready)
 }
 
+// The fork merged a project that shares no history with it.
+func TestMergeOfUnrelatedHistorySyncs(t *testing.T) {
+	t.Parallel()
+	h := &history{shapes: map[string]int{}}
+	base := tree{"a.txt": text("a", 9, nil)}
+	first := h.commit("base\n", base)
+	h.onto = h.commit("upstream\n", base.with(tree{"a.txt": text("a", 9, map[int]string{1: "upstream"})}), first)
+	other := h.commit("another project\n", tree{"lib/x.txt": text("x", 5, nil)})
+	h.dest = h.commit("Merge another project\n", base.with(other.tree), first, other)
+	dir := filepath.Join(t.TempDir(), "repo")
+	mkdir(t, dir)
+	h.write(t, dir)
+	r := syncUpstream(t, dir)
+	wantOutcome(t, r, report.Ready)
+	if got := readTree(t, dir, r.Head); !maps.Equal(got, h.onto.tree.with(other.tree)) {
+		t.Errorf("the result lacks a side: %v", slices.Sorted(maps.Keys(got)))
+	}
+}
+
+// An octopus merge is refused before anything is written, with a way on.
+func TestOctopusMergeIsRefusedWithAWayOn(t *testing.T) {
+	t.Parallel()
+	h := &history{shapes: map[string]int{}}
+	base := tree{"a.txt": text("a", 9, nil)}
+	first := h.commit("base\n", base)
+	h.onto = h.commit("upstream\n", base.with(tree{"a.txt": text("a", 9, map[int]string{1: "upstream"})}), first)
+	x := h.commit("x\n", base.with(tree{"x.txt": text("x", 3, nil)}), first)
+	y := h.commit("y\n", base.with(tree{"y.txt": text("y", 3, nil)}), first)
+	h.dest = h.commit("Merge x and y\n", base.with(x.tree).with(y.tree), first, x, y)
+	dir := filepath.Join(t.TempDir(), "repo")
+	mkdir(t, dir)
+	h.write(t, dir)
+	_, err := engine.Sync(dir, "upstream", "sync", engine.SyncOptions{})
+	if err == nil {
+		t.Fatal("the sync did not refuse")
+	}
+	for _, want := range []string{h.dest.sha[:12], "3 parents", "strategy: merge"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not mention %q: %v", want, err)
+		}
+	}
+	if refs := run(t, dir, nil, "for-each-ref", "refs/rebasebot"); refs != "" {
+		t.Errorf("the refused sync wrote %s", refs)
+	}
+	if ds, _ := filepath.Glob(filepath.Join(dir, ".git", "rebasebot", "[^.]*")); len(ds) > 0 {
+		t.Errorf("the refused sync wrote %v", ds)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte("strategy: merge\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, nil, "add", ".rebasebot.yaml")
+	run(t, dir, nil, "commit", "-qm", "merge upstream instead")
+	wantOutcome(t, syncUpstream(t, dir), report.Ready)
+}
+
 func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
 
 // Git leaves submodules set to ignore = all out of every listing of
