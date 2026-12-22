@@ -121,3 +121,33 @@ func TestPlanFindsALandedReplayBranch(t *testing.T) {
 		t.Errorf("landing %s bridge %q, want %s and none", rep.Plan.LandingMerge, rep.Plan.Bridge, landing)
 	}
 }
+
+// A person replays the carries on newer upstream and merges the fork into
+// the branch at the end, keeping the branch's tree. Another pull request
+// lands before theirs does. The branch replaced the destination it merged,
+// and the later pull request's change is still a carry of its own.
+func TestPlanFindsAReplayBranchThatLandedLate(t *testing.T) {
+	t.Parallel()
+	f := newHandSync(t, 3)
+	f.git("checkout", "-q", "-B", "hand", f.u2)
+	f.commit("carry: fork edit again", map[string]string{"up.txt": numbered(10, map[int]string{2: "fork", 3: "u2"})})
+	f.tick++
+	f.git("merge", "-q", "-s", "ours", "-m", "Merge branch 'main' into hand", "main")
+	bridge := f.git("rev-parse", "HEAD")
+
+	f.git("checkout", "-q", "-b", "owners", "main")
+	f.commit("carry: owners", map[string]string{"OWNERS": lines("a")})
+	f.git("checkout", "-q", "main")
+	f.mergeNoFF("owners", "Merge pull request #3 from person/owners")
+
+	rep, got := f.land(t)
+	if want := []string{"carry: fork edit again", "carry: owners", "carry: edit u2's line"}; !slices.Equal(got, want) {
+		t.Errorf("carries %q, want %q", got, want)
+	}
+	if rep.Plan.Bridge != bridge {
+		t.Errorf("bridge %q, want %s", rep.Plan.Bridge, bridge)
+	}
+	if got := f.blob(rep.Head, "OWNERS"); got != lines("a") {
+		t.Errorf("OWNERS is %q", got)
+	}
+}

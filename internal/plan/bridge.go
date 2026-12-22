@@ -15,17 +15,20 @@ import (
 // A landing merge L on dest's first parent counts when its second parent
 // B is a merge whose second parent is L's first parent, and L, B and B's
 // first parent all have one tree. The replay branch is then B's first
-// parent. A person can also land a replay branch with no bridge: L's
-// second parent is the branch, and L has its tree. The branch must hold no
-// merges since its merge base with onto, that base must be the only one
-// and the only merge base of dest and onto, and the old destination must
-// not contain it. Exactly one landing may qualify. Nothing here reads a
-// subject.
+// parent. When other pull requests landed between B and L, B's second
+// parent is an ancestor of L's first parent instead, and L's tree also
+// holds their changes. A person can also land a replay branch with no
+// bridge: L's second parent is the branch, and L has its tree. The branch
+// must hold no merges since its merge base with onto, that base must be
+// the only one and the only merge base of dest and onto, and the old
+// destination must not contain it. Exactly one landing may qualify.
+// Nothing here reads a subject.
 //
 // The carries are the replay branch since the base, then dest's
-// first-parent commits after L. The old destination's own history is not
-// replayed; the bridge replaced its tree. The caller uses this plan only
-// when the usual plan fails and this one reproduces dest exactly.
+// first-parent commits since the old destination, except L. The old
+// destination's own history is not replayed; the bridge replaced its tree.
+// The caller uses this plan only when the usual plan fails and this one
+// reproduces dest exactly.
 func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
 	base, err := g.MergeBase(dest, onto)
@@ -51,18 +54,23 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 			return p, err
 		}
 		b := bs[0]
-		if b.tree != l.tree {
+		f := found{landing: l, tip: b.sha, old: l.parents[0]}
+		if len(b.parents) == 2 {
+			f.bridge, f.tip, f.old = b.sha, b.parents[0], b.parents[1]
+			if landed, err := g.IsAncestor(f.old, l.parents[0]); err != nil {
+				return p, err
+			} else if !landed {
+				continue
+			}
+		} else if b.merge() {
 			continue
 		}
-		f := found{landing: l, tip: b.sha, old: l.parents[0]}
-		if len(b.parents) == 2 && b.parents[1] == l.parents[0] {
-			f.bridge, f.tip = b.sha, b.parents[0]
-		} else if b.merge() {
+		if f.old == l.parents[0] && b.tree != l.tree {
 			continue
 		}
 		if t, err := g.Tree(f.tip); err != nil {
 			return p, err
-		} else if t != l.tree {
+		} else if t != b.tree {
 			continue
 		}
 		bb, err := g.MergeBase(f.tip, onto)
@@ -112,19 +120,23 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		cr.Phase = 1
 		phase1 = append(phase1, cr)
 	}
-	neg := []string{"^" + l.sha, "^" + onto}
-	after, err := firstParent(g, dest, neg)
-	if err != nil {
-		return p, err
-	}
-	for i, c := range after {
-		group, err := expand(g, c, i, neg)
+	merged := 0
+	for _, span := range []struct{ from, to string }{{f.old, l.parents[0]}, {l.sha, dest}} {
+		neg := []string{"^" + span.from, "^" + onto}
+		since, err := firstParent(g, span.to, neg)
 		if err != nil {
 			return p, err
 		}
-		for _, cr := range group {
-			cr.Phase = 2
-			phase2 = append(phase2, cr)
+		for _, c := range since {
+			group, err := expand(g, c, merged, neg)
+			if err != nil {
+				return p, err
+			}
+			merged++
+			for _, cr := range group {
+				cr.Phase = 2
+				phase2 = append(phase2, cr)
+			}
 		}
 	}
 	p.Carries = append(append(p.Carries, phase1...), phase2...)
