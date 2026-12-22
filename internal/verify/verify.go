@@ -492,7 +492,8 @@ func what(c change) string {
 }
 
 // scope is one comparison: an original change, and the parent and result
-// trees of its replay. It caches each path's four versions.
+// trees of its replay. It reads a file's content only while a check looks
+// at it, because the files a sync vendors can come to a gigabyte.
 type scope struct {
 	v              *Verifier
 	orig           Change
@@ -500,7 +501,6 @@ type scope struct {
 	// listed holds what the two diff listings say about a path: the
 	// original's fills slots 0 and 1, the replay's slots 2 and 3.
 	listed map[string]*listing
-	files  map[string]*quad
 	// beforeRegen is set when result comes before regenerate, as a
 	// carry's does: the line checks then leave regenerate's outputs to
 	// the final tree.
@@ -513,10 +513,10 @@ type scope struct {
 	// to the parent and to the original's result, once read.
 	byUpstream, byOriginal *renamed
 	// steps returns the changes orig is made of, if any. Once read,
-	// stepped holds the paths each one changed, and byStep the renames
+	// stepped holds what each one changed by path, and byStep the renames
 	// they made one after another.
 	steps   func() ([]Change, error)
-	stepped [][]change
+	stepped []map[string]change
 	byStep  *renamed
 }
 
@@ -659,7 +659,11 @@ func (s *scope) readSteps() error {
 		if err != nil {
 			return err
 		}
-		s.stepped = append(s.stepped, cs)
+		byPath := make(map[string]change, len(cs))
+		for _, c := range cs {
+			byPath[c.Path] = c
+		}
+		s.stepped = append(s.stepped, byPath)
 		if !slices.ContainsFunc(cs, func(c change) bool { return c.OldMode == modeNone }) ||
 			!slices.ContainsFunc(cs, func(c change) bool { return c.NewMode == modeNone }) {
 			continue
@@ -699,13 +703,15 @@ func (s *scope) readSteps() error {
 // turned the file into, under any of its names.
 func (s *scope) explain(names []string, q *quad) error {
 	q.deleted, q.added, q.kinds = bag{}, bag{}, map[string]bool{}
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	for _, cs := range s.stepped {
 		// A step that takes the file from one name to another changes one
 		// file: it does not delete the lines that moved along.
 		var pairs [][2]entry
 		var gone, come []entry
-		for _, c := range cs {
-			if !slices.Contains(names, c.Path) {
+		for _, name := range names {
+			c, ok := cs[name]
+			if !ok {
 				continue
 			}
 			old, now := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)
@@ -753,7 +759,7 @@ func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
 		return nil, nil, err
 	}
 	if m == nil {
-		return &move{from: path, to: path, names: []string{path}}, s.files[path], nil
+		m = &move{from: path, to: path, names: []string{path}, e: s.listed[path].e}
 	}
 	q, err := s.v.quad(m.e)
 	return m, q, err
@@ -826,7 +832,7 @@ type listing struct {
 }
 
 func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []change) *scope {
-	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, files: map[string]*quad{}}
+	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}}
 	for pair, cs := range [2][]change{origCh, rep} {
 		for _, c := range cs {
 			l := s.listed[c.Path]
@@ -872,27 +878,13 @@ func (s *scope) list(paths []string) error {
 	return nil
 }
 
-// prepare reads the four versions of every path. It reads content only
-// where the replay differs from the original.
+// prepare finds the four versions of every path.
 func (s *scope) prepare(cs []change) error {
 	paths := make([]string, len(cs))
 	for i, c := range cs {
 		paths[i] = c.Path
 	}
-	if err := s.list(paths); err != nil {
-		return err
-	}
-	for _, c := range cs {
-		if s.files[c.Path] != nil {
-			continue
-		}
-		q, err := s.v.quad(s.listed[c.Path].e)
-		if err != nil {
-			return err
-		}
-		s.files[c.Path] = q
-	}
-	return nil
+	return s.list(paths)
 }
 
 // markers checks the changed paths for conflict markers the result has
@@ -915,8 +907,8 @@ func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.
 	var found []report.Check
 	marked := map[string]bool{}
 	for _, c := range cs {
-		q := s.files[c.Path]
-		r, err := s.v.text(q, 3)
+		e := s.listed[c.Path].e
+		r, err := s.v.text(e[3])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -925,11 +917,11 @@ func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.
 		if n == 0 {
 			continue
 		}
-		p, err := s.v.text(q, 2)
+		p, err := s.v.text(e[2])
 		if err != nil {
 			return nil, nil, err
 		}
-		o, err := s.v.text(q, 1)
+		o, err := s.v.text(e[1])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1034,16 +1026,12 @@ func (v *Verifier) quad(es [4]entry) (*quad, error) {
 	var ls [4][]string
 	read := map[entry][]string{}
 	for i, e := range es {
-		if e.oid == "" {
-			continue
-		}
 		l, ok := read[e]
 		if !ok {
-			data, err := v.obj.content(e)
-			if err != nil {
+			var err error
+			if l, err = v.text(e); err != nil {
 				return nil, err
 			}
-			l = lines(data)
 			read[e] = l
 		}
 		ls[i] = l
@@ -1051,16 +1039,12 @@ func (v *Verifier) quad(es [4]entry) (*quad, error) {
 	return &quad{e: es, b: ls[0], c: ls[1], p: ls[2], r: ls[3]}, nil
 }
 
-// text returns version i of a path (0 b, 1 c, 2 p, 3 r), reading it when
-// the quad skipped content.
-func (v *Verifier) text(q *quad, i int) ([]string, error) {
-	if !q.same {
-		return [][]string{q.b, q.c, q.p, q.r}[i], nil
-	}
-	if q.e[i].oid == "" {
+// text returns the lines of a file, or none when there is no file.
+func (v *Verifier) text(e entry) ([]string, error) {
+	if e.oid == "" {
 		return nil, nil
 	}
-	data, err := v.obj.content(q.e[i])
+	data, err := v.obj.content(e)
 	return lines(data), err
 }
 
