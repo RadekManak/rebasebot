@@ -504,6 +504,38 @@ func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
 	}
 }
 
+// One carry renames a file and a later one changes it so much, or copies it
+// too, that the whole delta no longer pairs its two names. Each carry
+// alone still does, so upstream's edit under the old name is no finding.
+// A line of the fork's that a resolver drops there still is one.
+func TestRenameThatOnlyTheCarriesShow(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	long := strings.Repeat("fork's own words ", 200)
+	base := tree{"a.txt": body(nil)}
+	without := file{modeFile, strings.Replace(body(nil).data, "line 3\n", "", 1)}
+	moved := base.with(tree{"a.txt": {}, "b.txt": body(nil)})
+	copied := moved.with(tree{"c.txt": body(nil)})
+	for name, fork := range map[string][]tree{
+		"rewritten": {moved, base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{15: long})})},
+		"copied":    {copied, copied.with(tree{"b.txt": body(map[int]string{15: "fork"})})},
+	} {
+		for what, up := range map[string]file{"a deletion": without, "an edit": body(map[int]string{3: "upstream"})} {
+			r := syncUpstream(t, repository(t, base, []tree{base.with(tree{"a.txt": up})}, fork))
+			if r.Outcome != report.Ready {
+				t.Errorf("%s, %s: %s\n%s", name, what, r.Outcome, evidence(r))
+			}
+		}
+	}
+	dir := repository(t, base, []tree{base.with(tree{"a.txt": without})}, []tree{moved, base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{9: "fork", 15: long})})})
+	r := repairWith(t, dir, syncUpstream(t, dir), 1, tree{"b.txt": {modeFile, strings.Replace(body(map[int]string{15: long}).data, "line 3\n", "", 1)}})
+	if !slices.ContainsFunc(r.FinalChecks, func(c report.Check) bool {
+		return c.Open() && c.Path == "b.txt" && slices.Equal(c.Lines, []string{"fork"})
+	}) {
+		t.Errorf("the fork's dropped line has no final flag of its own\n%s", evidence(r))
+	}
+}
+
 // A file name that is not UTF-8 replays like any other. A decision about
 // one could not be saved, so a sync that needs one is refused and leaves
 // nothing behind.

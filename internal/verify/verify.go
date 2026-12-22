@@ -210,7 +210,7 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 		if have == want {
 			continue
 		}
-		if m, err := s.moved(c.Path); err != nil {
+		if m, err := s.moved(c.Path, nil); err != nil {
 			return nil, err
 		} else if m != nil {
 			b, want, have = m.e[0], m.e[1], m.e[2]
@@ -361,7 +361,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		if origPaths[c.Path] || s.deferred(c.Path) {
 			continue
 		}
-		m, err := s.moved(c.Path)
+		m, err := s.moved(c.Path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -387,10 +387,10 @@ func (v *Verifier) allRegenerated(cs []change) bool {
 // Final checks the final tree against the fork's whole delta and upstream:
 // fork is the old upstream to the old destination, upstream is the new
 // upstream tree and final the candidate tree. steps returns the changes
-// the fork made one after another, or is nil when fork is one change. A
-// later step may rewrite what upstream took from an earlier one, which
-// the whole delta does not show, so a deletion or addition of any step
-// explains one in final. It is called only when there is one to explain.
+// the fork made one after another, or is nil when fork is one change. They
+// show what the whole delta does not: that a later step rewrote what
+// upstream took from an earlier one, or that a file rewritten since is one
+// a step renamed. It is called only when there is something to explain.
 func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, final string) ([]report.Check, error) {
 	out, err := changes(v.g, upstream, final)
 	if err != nil {
@@ -510,10 +510,12 @@ type scope struct {
 	// byUpstream and byOriginal are the renames from the original's base
 	// to the parent and to the original's result, once read.
 	byUpstream, byOriginal *renamed
-	// steps returns the changes orig is made of, if any. stepped holds
-	// what each one changed, once read.
+	// steps returns the changes orig is made of, if any. Once read,
+	// stepped holds the paths each one changed, and byStep the renames
+	// they made one after another.
 	steps   func() ([]Change, error)
 	stepped [][]change
+	byStep  *renamed
 }
 
 // move is one file that a rename took to another path: its path in the
@@ -529,8 +531,9 @@ type move struct {
 // the original renamed it, and nil when neither did. Where both renamed
 // it, the original's name counts. It also returns nil when a tree holds
 // another file at one of the names, because the renames then do not tell
-// which file is which. Each path then stands for itself.
-func (s *scope) moved(path string) (*move, error) {
+// which file is which. Each path then stands for itself. byOriginal is the
+// original's renames, or nil for those its whole change shows.
+func (s *scope) moved(path string, byOriginal *renamed) (*move, error) {
 	e := s.listed[path].e
 	// Finding renames costs a listing of all that a side changed, so ask
 	// only for a side that has this path where the base lacks it, or
@@ -542,8 +545,11 @@ func (s *scope) moved(path string) (*move, error) {
 		return err
 	}
 	original := func() (err error) {
-		if s.byOriginal == nil {
+		if byOriginal == nil && s.byOriginal == nil {
 			s.byOriginal, err = renames(s.v.g, s.orig.Base, s.orig.Tree)
+		}
+		if byOriginal == nil {
+			byOriginal = s.byOriginal
 		}
 		return err
 	}
@@ -556,7 +562,7 @@ func (s *scope) moved(path string) (*move, error) {
 			if err := original(); err != nil {
 				return nil, err
 			}
-			from = s.byOriginal.from[path]
+			from = byOriginal.from[path]
 		}
 		if from == "" && e[2].oid != "" {
 			if err := upstream(); err != nil {
@@ -572,7 +578,7 @@ func (s *scope) moved(path string) (*move, error) {
 		if err := original(); err != nil {
 			return nil, err
 		}
-		if or, err = s.follow(s.byOriginal.to[from], 1); err != nil {
+		if or, err = s.follow(byOriginal.to[from], 1); err != nil {
 			return nil, err
 		}
 	}
@@ -633,23 +639,63 @@ func (s *scope) follow(names []string, version int) (string, error) {
 	return names[0], nil
 }
 
-// explain adds to q what each step of the original deleted, added and
-// turned the file into, under any of its names.
-func (s *scope) explain(names []string, q *quad) error {
-	if s.stepped == nil {
-		steps, err := s.steps()
+// readSteps reads what each step of the original changed, and follows the
+// files that steps renamed through all of them.
+func (s *scope) readSteps() error {
+	if s.byStep != nil {
+		return nil
+	}
+	steps, err := s.steps()
+	if err != nil {
+		return err
+	}
+	// from holds the path in the original's base of each renamed file, by
+	// its path after the steps so far.
+	from := map[string]string{}
+	for _, st := range steps {
+		cs, err := changes(s.v.g, st.Base, st.Tree)
 		if err != nil {
 			return err
 		}
-		s.stepped = [][]change{}
-		for _, st := range steps {
-			cs, err := changes(s.v.g, st.Base, st.Tree)
-			if err != nil {
-				return err
+		s.stepped = append(s.stepped, cs)
+		if !slices.ContainsFunc(cs, func(c change) bool { return c.OldMode == modeNone }) ||
+			!slices.ContainsFunc(cs, func(c change) bool { return c.NewMode == modeNone }) {
+			continue
+		}
+		by, err := renames(s.v.g, st.Base, st.Tree)
+		if err != nil {
+			return err
+		}
+		next := maps.Clone(from)
+		for old := range by.to {
+			delete(next, old)
+		}
+		for name, old := range by.from {
+			next[name] = old
+			if first, ok := from[old]; ok {
+				next[name] = first
 			}
-			s.stepped = append(s.stepped, cs)
+		}
+		from = next
+	}
+	names := slices.Sorted(maps.Keys(from))
+	if err := s.list(slices.Concat(names, slices.Collect(maps.Values(from)))); err != nil {
+		return err
+	}
+	s.byStep = &renamed{to: map[string][]string{}, from: map[string]string{}}
+	for _, name := range names {
+		first := from[name]
+		if name != first && s.listed[first].e[0].oid != "" && s.listed[name].e[1].oid != "" {
+			s.byStep.to[first] = append(s.byStep.to[first], name)
+			s.byStep.from[name] = first
 		}
 	}
+	return nil
+}
+
+// explain adds to q what each step of the original deleted, added and
+// turned the file into, under any of its names.
+func (s *scope) explain(names []string, q *quad) error {
 	q.deleted, q.added, q.kinds = bag{}, bag{}, map[string]bool{}
 	for _, cs := range s.stepped {
 		// A step that takes the file from one name to another changes one
@@ -697,14 +743,38 @@ func (s *scope) explain(names []string, q *quad) error {
 	return nil
 }
 
+// file is what the checks compare for path: the path itself, or the file
+// that a rename took from it or to it.
+func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
+	m, err := s.moved(path, byOriginal)
+	if err != nil {
+		return nil, nil, err
+	}
+	if m == nil {
+		return &move{from: path, to: path, names: []string{path}}, s.files[path], nil
+	}
+	q, err := s.v.quad(m.e)
+	return m, q, err
+}
+
 // judge runs check on each path of cs and returns what it finds. A file
 // that was renamed is checked once, followed to its new path: neither
-// path alone shows what its lines were. With steps, a finding must also
-// hold once the original's own steps are known.
-func (s *scope) judge(cs []change, marked map[string]bool, steps bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
+// path alone shows what its lines were. A finding must also hold once the
+// original's own steps are known.
+func (s *scope) judge(cs []change, marked map[string]bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
 	var found []report.Check
 	later := 0
 	followed := map[string]bool{}
+	first := func(m *move) bool {
+		if len(m.names) == 1 {
+			return true
+		}
+		if followed[m.to] || marked[m.to] || s.deferred(m.to) {
+			return false
+		}
+		followed[m.to] = true
+		return true
+	}
 	for _, c := range cs {
 		if marked[c.Path] {
 			continue
@@ -713,27 +783,29 @@ func (s *scope) judge(cs []change, marked map[string]bool, steps bool, check fun
 			later++
 			continue
 		}
-		path, names, q := c.Path, []string{c.Path}, s.files[c.Path]
-		m, err := s.moved(path)
+		m, q, err := s.file(c.Path, nil)
 		if err != nil {
 			return nil, 0, err
 		}
-		if m != nil {
-			if followed[m.to] || marked[m.to] || s.deferred(m.to) {
+		if !first(m) {
+			continue
+		}
+		fs := check(m.to, q)
+		if len(fs) > 0 && s.steps != nil {
+			if err := s.readSteps(); err != nil {
+				return nil, 0, err
+			}
+			by, q, err := s.file(c.Path, s.byStep)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !slices.Equal(by.names, m.names) && !first(by) {
 				continue
 			}
-			followed[m.to] = true
-			path, names = m.to, m.names
-			if q, err = s.v.quad(m.e); err != nil {
+			if err := s.explain(by.names, q); err != nil {
 				return nil, 0, err
 			}
-		}
-		fs := check(path, q)
-		if len(fs) > 0 && steps && s.steps != nil {
-			if err := s.explain(names, q); err != nil {
-				return nil, 0, err
-			}
-			fs = check(path, q)
+			fs = check(by.to, q)
 		}
 		found = append(found, fs...)
 	}
@@ -882,7 +954,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, true, func(path string, q *quad) []report.Check {
+	found, later, err := s.judge(cs, marked, func(path string, q *quad) []report.Check {
 		return upstreamPreserved(path, q, s.ofCarry)
 	})
 	if err != nil {
@@ -902,7 +974,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, false, editsPresent)
+	found, later, err := s.judge(cs, marked, editsPresent)
 	if err != nil {
 		return nil, err
 	}
