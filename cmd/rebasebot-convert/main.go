@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/convert"
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 const usage = `rebasebot-convert turns a Python rebasebot configuration into the Go CLI's
@@ -77,7 +78,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	policyOnly := fs.Bool("policy", false, "print only the .rebasebot.yaml of a single conversion, and a summary on stderr")
 	fs.Usage = func() {}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "rebasebot-convert: %v\n", err)
+		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-convert: %v\n", err)))
 		return exitError
 	}
 	// Python flags given without the word rebasebot are a common slip, and
@@ -152,7 +153,7 @@ func (o output) print(stdout, stderr io.Writer, asJSON, policyOnly bool) error {
 		return enc.Encode(o)
 	}
 	for _, e := range o.Errors {
-		fmt.Fprintf(stderr, "rebasebot-convert: %s: %s\n", e.Source, e.Error)
+		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-convert: %s: %s\n", e.Source, e.Error)))
 	}
 	if policyOnly {
 		switch n := len(o.Conversions); {
@@ -173,7 +174,7 @@ func (o output) print(stdout, stderr io.Writer, asJSON, policyOnly bool) error {
 		if i > 0 {
 			fmt.Fprintf(stdout, "\n%s\n\n", strings.Repeat("=", 72))
 		}
-		fmt.Fprint(stdout, c.Text())
+		fmt.Fprint(stdout, report.Printable(c.Text()))
 	}
 	return nil
 }

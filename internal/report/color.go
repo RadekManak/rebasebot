@@ -13,7 +13,8 @@ const (
 	cyan   style = "36"
 )
 
-// paint wraps s in the styles when color is on.
+// paint wraps s in the styles when color is on. write turns esc into the
+// escape sequence.
 func (p *printer) paint(s string, ss ...style) string {
 	if !p.o.Color || s == "" || len(ss) == 0 {
 		return s
@@ -22,5 +23,5 @@ func (p *printer) paint(s string, ss ...style) string {
 	for _, x := range ss[1:] {
 		code += ";" + string(x)
 	}
-	return "\x1b[" + code + "m" + s + "\x1b[0m"
+	return p.esc + code + "m" + s + p.esc + "0m"
 }

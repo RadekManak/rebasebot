@@ -61,17 +61,17 @@ func notify(cmds []string, cmd string, r *report.Report, runErr error, stderr io
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		fmt.Fprintf(stderr, "rebasebot %s: warning: no notifications sent: %v\n", cmd, err)
+		say(stderr, "rebasebot %s: warning: no notifications sent: %v\n", cmd, err)
 		return
 	}
 	data = append(data, '\n')
 	timeout, err := notifyTimeout()
 	if err != nil {
-		fmt.Fprintf(stderr, "rebasebot %s: warning: %v; using %s\n", cmd, err, timeout)
+		say(stderr, "rebasebot %s: warning: %v; using %s\n", cmd, err, timeout)
 	}
 	for i, c := range cmds {
 		if err := runNotify(c, data, timeout, stderr); err != nil {
-			fmt.Fprintf(stderr, "rebasebot %s: warning: notify command %d of %d %v; the exit code is unchanged\n", cmd, i+1, len(cmds), err)
+			say(stderr, "rebasebot %s: warning: notify command %d of %d %v; the exit code is unchanged\n", cmd, i+1, len(cmds), err)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"regexp"
@@ -38,10 +39,13 @@ type printer struct {
 	// blank is true after a blank line or before any output, so gap
 	// never writes two blank lines in a row or a leading one.
 	blank bool
+	// esc stands for the start of the printer's own styles until write,
+	// so no text from a report can pass for one.
+	esc string
 }
 
 func newPrinter(w io.Writer, r *Report, o TextOptions) *printer {
-	p := &printer{w: w, o: o, r: r, known: map[string]bool{}, triaged: map[string]bool{}, blank: true}
+	p := &printer{w: w, o: o, r: r, known: map[string]bool{}, triaged: map[string]bool{}, blank: true, esc: rand.Text()}
 	if r != nil {
 		for _, s := range commitsOf(r) {
 			if len(s) >= 12 {
@@ -116,8 +120,14 @@ func (p *printer) line(format string, a ...any) {
 // raw writes one line as is, for diffs, command output and bodies.
 func (p *printer) raw(s string) { p.write(s) }
 
+// write is the only way out to the terminal, so everything on it is
+// printable but the printer's own styles.
 func (p *printer) write(s string) {
-	fmt.Fprintln(p.w, s)
+	parts := strings.Split(s, p.esc)
+	for i := range parts {
+		parts[i] = Printable(parts[i])
+	}
+	fmt.Fprintln(p.w, strings.Join(parts, "\x1b["))
 	p.blank = s == ""
 }
 

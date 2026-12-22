@@ -511,13 +511,19 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Fprintln(stdout, string(b))
 	}
-	fmt.Fprintf(stderr, "rebasebot %s: %v\n", cmd, err)
+	say(stderr, "rebasebot %s: %v\n", cmd, err)
 	if amb != nil {
 		for _, a := range amb.Choices {
-			fmt.Fprintf(stderr, "  %s\n    %s\n", capitalize(a.Description), a.Command)
+			say(stderr, "  %s\n    %s\n", capitalize(a.Description), a.Command)
 		}
 	}
 	return 1
+}
+
+// say writes a message that may hold text from Git, a repository command
+// or a remote.
+func say(w io.Writer, format string, a ...any) {
+	fmt.Fprint(w, report.Printable(fmt.Sprintf(format, a...)))
 }
 
 // errorReport is the report object of a command that could not run.

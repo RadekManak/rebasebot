@@ -25,7 +25,7 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 	editor, err := editorCommand(dir)
 	if err != nil {
 		report.WriteTextWith(stdout, r, o)
-		fmt.Fprintf(stderr, "rebasebot %s: %v. The repair worktree %s is open and saved; edit it there, then run rebasebot continue.\n", cmd, err, wt)
+		say(stderr, "rebasebot %s: %v. The repair worktree %s is open and saved; edit it there, then run rebasebot continue.\n", cmd, err, wt)
 		return 1
 	}
 	paths := editPaths(r)
@@ -33,13 +33,13 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 	for i, p := range paths {
 		shown[i] = displayPath(dir, p)
 	}
-	fmt.Fprintf(stdout, "Opening %s in %s. Save and quit the editor to come back here.\n", strings.Join(shown, ", "), displayPath(dir, editor))
+	say(stdout, "Opening %s in %s. Save and quit the editor to come back here.\n", strings.Join(shown, ", "), displayPath(dir, editor))
 	if err := runEditor(editor, dir, paths, stdout, stderr); err != nil {
 		reopen := "rebasebot " + cmd + " --edit"
 		if cmd == "edit" && len(r.Repair.Carry) >= 12 {
 			reopen = "rebasebot edit " + r.Repair.Carry[:12] + " --edit"
 		}
-		fmt.Fprintf(stderr, "rebasebot %s: the editor %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
+		say(stderr, "rebasebot %s: the editor %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
 		return 1
 	}
 	st, err := engine.Status(dir, r.Session.Dir)
@@ -64,10 +64,10 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 	unmerged := unmergedPaths(r.Repair.Worktree)
 	if len(unmerged) == 0 {
 		report.WriteTextWith(stdout, r, o)
-		fmt.Fprintf(stderr, "rebasebot %s: --mergetool found no unmerged conflicts in %s; use --edit to open files in your editor, or run rebasebot continue.\n", cmd, wt)
+		say(stderr, "rebasebot %s: --mergetool found no unmerged conflicts in %s; use --edit to open files in your editor, or run rebasebot continue.\n", cmd, wt)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Launching git mergetool on %s in %s.\n", strings.Join(unmerged, ", "), wt)
+	say(stdout, "Launching git mergetool on %s in %s.\n", strings.Join(unmerged, ", "), wt)
 	if err := runMergetool(r.Repair.Worktree, tool, stdout, stderr); err != nil {
 		reopen := "rebasebot " + cmd + " --mergetool"
 		if cmd == "edit" && len(r.Repair.Carry) >= 12 {
@@ -76,7 +76,7 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 		if tool != "" {
 			reopen += " --tool=" + tool
 		}
-		fmt.Fprintf(stderr, "rebasebot %s: git mergetool %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
+		say(stderr, "rebasebot %s: git mergetool %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
 		return 1
 	}
 	st, err := engine.Status(dir, r.Session.Dir)
