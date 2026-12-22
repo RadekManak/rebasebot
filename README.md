@@ -2,7 +2,25 @@
 
 Rebasebot replays a fork's commits onto a new upstream commit. It checks which upstream changes survived and whether each fork change still applies. A fork commit that needs to survive the sync is called a *carry*.
 
-This Go build works locally. It saves candidate commits and decisions in Git's shared directory. Repairs use a separate worktree. The original branch, index and working files stay in place. Rebasebot never pushes or opens a pull request.
+It saves candidate commits and decisions in Git's shared directory. Repairs use a separate worktree. The original branch, index and working files stay in place. Nothing leaves the checkout until `sync --to`, `publish` or `push`.
+
+## Install
+
+No release or image is published yet, so build from a clone. The programs need Git 2.49 or later at run time.
+
+```sh
+go build -o ~/.local/bin/ ./cmd/...   # rebasebot, rebasebot-notify-slack and rebasebot-convert
+rebasebot version
+```
+
+`rebasebot version` prints the release, commit and Go version. For jobs, build the container image. It holds `rebasebot`, `rebasebot-notify-slack` and the Git, Go, make, jq and Python that a repository's commands usually call.
+
+```sh
+podman build -t localhost/rebasebot -f packaging/Containerfile .
+hack/try-image.sh localhost/rebasebot   # a whole sync, offline, as a random user
+```
+
+`hack/release.sh <empty dir>` builds reproducible static binaries for Linux and macOS. [Packaging](docs/packaging.md) covers the image's contents, how to extend it and what publishing has to do.
 
 ## Try a conflict
 
@@ -16,14 +34,7 @@ The script builds rebasebot and prints two commands to start a local sync in a d
 
 ## Inspect a fork
 
-Build the binary and put it on your path.
-
-```sh
-go build -o .scratch/bin/rebasebot ./cmd/rebasebot
-export PATH="$PWD/.scratch/bin:$PATH"
-```
-
-In the fork, check out the destination branch. Choose an upstream ref or commit already present in the repository. These commands use `upstream/main`.
+[Install](#install) rebasebot. In the fork, check out the destination branch. Choose an upstream ref or commit already present in the repository. These commands use `upstream/main`.
 
 **Use trusted repositories.** A sync can run the destination's [required checks](#required-checks) on code from both branches with your local permissions. Use an isolated environment without credentials for unfamiliar code.
 
@@ -97,7 +108,6 @@ rebasebot audit --sync f69bf03ad
 `rebasebot-convert` turns a job of the Python rebasebot into a `.rebasebot.yaml` and the matching `rebasebot sync` command. It reads ci-operator configs, GitHub Actions workflows, OADP `rebase-configs/*.env.sh` files, shell code and plain command lines, and never runs what it reads.
 
 ```sh
-go build -o .scratch/bin/rebasebot-convert ./cmd/rebasebot-convert
 rebasebot-convert ci-operator/config/openshift/foo/openshift-foo-main__periodics.yaml
 rebasebot-convert --policy job.sh > .rebasebot.yaml
 ```
