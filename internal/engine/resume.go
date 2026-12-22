@@ -608,8 +608,8 @@ func takeReplacement(g git.Repo, r *report.Report, published, observed string) (
 	}
 	name, email, _ := strings.Cut(ident, "\x00")
 	id := nextDecisionID(r)
-	saved := "refs/rebasebot/saved/" + r.Session.ID + "/" + id
-	if _, err := g.Run(nil, []string{"update-ref", saved, m}); err != nil {
+	saved, err := keepResolution(g, r, id, m)
+	if err != nil {
 		return "", "", err
 	}
 	r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: res.Carry.SHA, Subject: res.Carry.Subject,

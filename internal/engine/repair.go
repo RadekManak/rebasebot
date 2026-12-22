@@ -1423,13 +1423,13 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 			return nil, err
 		}
 		id := nextDecisionID(r)
-		saved := "refs/rebasebot/saved/" + r.Session.ID + "/" + id
 		msg := fmt.Sprintf("rebasebot resolution %s of %s\n", id, short(rep.Carry))
 		c, err := s.g.Run([]byte(msg), []string{"commit-tree", st.tree, "-p", rep.Start})
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.g.Run(nil, []string{"update-ref", saved, strings.TrimSpace(string(c))}); err != nil {
+		saved, err := keepResolution(s.g, r, id, strings.TrimSpace(string(c)))
+		if err != nil {
 			return nil, err
 		}
 		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,

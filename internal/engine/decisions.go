@@ -490,6 +490,31 @@ func nextDecisionID(r *report.Report) string {
 	return "d" + strconv.Itoa(len(r.Decisions)+1)
 }
 
+// keepResolution points a ref under the session's saved refs at commit c,
+// the resolution decision id records, and returns the ref. A command that
+// was stopped before its save, or an earlier session with the same inputs,
+// may have used the ID already. Its resolution keeps its ref.
+func keepResolution(g git.Repo, r *report.Report, id, c string) (string, error) {
+	base := "refs/rebasebot/saved/" + r.Session.ID + "/" + id
+	for n := 1; ; n++ {
+		ref := base
+		if n > 1 {
+			ref += "-" + strconv.Itoa(n)
+		}
+		if old, err := g.Commit(ref); err == nil {
+			same, err := g.Lines("rev-parse", old+"^{tree}", old+"^@", c+"^{tree}", c+"^@")
+			if err != nil {
+				return "", err
+			}
+			if half := len(same) / 2; !slices.Equal(same[:half], same[half:]) {
+				continue
+			}
+		}
+		_, err := g.Run(nil, []string{"update-ref", ref, c})
+		return ref, err
+	}
+}
+
 // actor is the Git identity of whoever runs the command. Kind is person
 // unless REBASEBOT_ACTOR_KIND says agent.
 func actor(g git.Repo) (report.Actor, error) {
