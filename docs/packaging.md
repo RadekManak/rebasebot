@@ -47,7 +47,7 @@ An image with a toolchain of its own needs only the static `rebasebot` binary an
 
 The image runs as user 1001 in group 0, or as any user and group the host picks, as OpenShift does. `/working`, the working directory, and the home directory `/home/rebasebot` are writable by all. With a read-only root, mount something writable on both and on `/tmp`, and let programs run from `/tmp`, where Go builds its tests.
 
-The job sets the Git identity with `git config --global` or Git's environment variables. Git refuses a repository that belongs to someone else, so clone inside the container, or mount a clone the container's user owns. With rootless podman, that takes `--userns keep-id --user "$(id -u)"`.
+The job sets the Git identity with `git config`, in the clone or with `--global`, or with `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. rebasebot commits under it, and so do repository commands that run `git commit`. Git refuses a repository that belongs to someone else, so clone inside the container, or mount a clone the container's user owns. With rootless podman, that takes `--userns keep-id --user "$(id -u)"`.
 
 `hack/try-image.sh <image>` shows this at work. It runs as a random user without capabilities, network or a writable root, makes a fork whose commands use make, Go and Python, syncs it, publishes to a [local forge](design/design.md#5-a-fresh-general-purpose-rebasebot-in-go) and verifies the result.
 

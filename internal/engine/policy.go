@@ -126,13 +126,16 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	return checks, nil
 }
 
-// commandInputs returns the sync's pinned commit SHAs to expose to
-// verify, regenerate and refresh commands.
+// commandInputs returns what every repository command gets from the sync:
+// its pinned commits and its Git identity.
 func commandInputs(r *report.Report) policy.Inputs {
 	return policy.Inputs{
 		Onto: r.Inputs.Onto,
 		Dest: r.Inputs.DestTip,
 		Base: r.Plan.SourceOld,
+
+		Name:  r.Inputs.Committer.Name,
+		Email: r.Inputs.Committer.Email,
 	}
 }
 
