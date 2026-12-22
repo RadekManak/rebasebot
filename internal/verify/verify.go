@@ -1300,7 +1300,7 @@ func lineEditsPresent(path string, q *quad) []report.Check {
 	}
 	for _, s := range slices.Sorted(maps.Keys(cb)) {
 		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) && openDel()[s] ||
-			origAdd[s] > 0 && origDel[s] > 0 && !movedOutOf(s, q.b, orig, q.r) {
+			origAdd[s] > 0 && origDel[s] > 0 && !movedOutOf(s, q, orig) {
 			missingDel = append(missingDel, s)
 		}
 	}
@@ -1353,18 +1353,27 @@ func unsettled(hs []hunk, block func(hunk) []string, mine, other bag, done func(
 // movedOutOf reports whether every block that deleted s is gone from its
 // old place: it no longer sits next to either of its old neighbours. A
 // line the original both deleted and added moved, and counts cannot tell
-// whether it left its old place, so this decides by position. Where it
-// arrived is placement's question.
-func movedOutOf(s string, b []string, hs []hunk, r []string) bool {
+// whether it left its old place, so this decides by position. Where text
+// repeats, the same block may keep such neighbours elsewhere, so the
+// result may show it as often as the original's own result does, and
+// where upstream added it. Where it arrived is placement's question.
+func movedOutOf(s string, q *quad, hs []hunk) bool {
 	for _, h := range hs {
-		block := b[h.OldStart:h.OldEnd]
-		if slices.Contains(block, s) {
-			before, after := nearest(b, h.OldStart-1, -1), nearest(b, h.OldEnd, 1)
-			if slices.ContainsFunc(occurrences(block, r), func(i int) bool {
-				return nearest(r, i-1, -1) == before || nearest(r, i+len(block), 1) == after
-			}) {
-				return false
+		block := q.b[h.OldStart:h.OldEnd]
+		if !slices.Contains(block, s) {
+			continue
+		}
+		before, after := nearest(q.b, h.OldStart-1, -1), nearest(q.b, h.OldEnd, 1)
+		near := func(ls []string) (n int) {
+			for _, i := range occurrences(block, ls) {
+				if nearest(ls, i-1, -1) == before || nearest(ls, i+len(block), 1) == after {
+					n++
+				}
 			}
+			return n
+		}
+		if near(q.r) > near(q.c)+max(0, near(q.p)-near(q.b)) {
+			return false
 		}
 	}
 	return true

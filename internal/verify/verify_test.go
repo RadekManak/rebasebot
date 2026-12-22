@@ -180,6 +180,22 @@ func TestMoveIsJudgedByPosition(t *testing.T) {
 	}
 }
 
+// The blocks of this file repeat, so where the carry moved a line away,
+// another block still shows it between the same neighbours, as the carry's
+// own result does.
+func TestMoveAmongRepeatedBlocksPasses(t *testing.T) {
+	t.Parallel()
+	const block = "call()\n}\n\n"
+	rest := "tail 1\ntail 2\n" + block + block
+	b := map[string]string{"f.txt": block + block + block + block + rest, "h.txt": "1\n2\n3\n"}
+	c := map[string]string{"f.txt": "call()\n}\n}\n\ncall()\n\n" + block + block + rest, "h.txt": "1\ncarry\n3\n"}
+	p := map[string]string{"f.txt": "\n" + block + block + block + "call()\n}\n" + rest, "h.txt": "1\nupstream\n3\n"}
+	r := map[string]string{"f.txt": "call()\n}\n}\n\ncall()\n\n" + block + "call()\n}\n" + rest, "h.txt": "1\nupstream\ncarry\n3\n"}
+	if got := flagsOn(carry(t, b, c, p, r), "f.txt"); len(got) != 0 {
+		t.Errorf("flagged %v", got)
+	}
+}
+
 // ownersRewrite is a file the carry rewrote whole while upstream
 // reordered it: diffing base to carry pairs "  - matzew" and "approvers:"
 // differently from diffing upstream to the carry's file.
