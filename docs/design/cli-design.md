@@ -241,7 +241,7 @@ A line under the outcome says `Analysis deferred` or `Analysis unavailable` with
 
 ### What `continue` accepts
 
-`continue` reads tracked files from the repair worktree. You can leave text edits unstaged. Stage new files to include them. For a conflict without text markers, `next` shows both versions and the exact `git add` or `git rm` command to confirm the choice. The tool shows the proposed diff and runs the same checks for all resolutions.
+`continue` reads tracked files from the repair worktree. You can leave text edits unstaged. Stage new files to include them. For a conflict without text markers, `next` shows both versions and the exact `git add` or `git rm` command to confirm the choice. A submodule is not checked out, so for one that both sides moved, `continue` prints a command that takes each side's commit. The tool shows the proposed diff and runs the same checks for all resolutions.
 
 | What the resolver did | `continue` |
 |---|---|
