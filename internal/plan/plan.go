@@ -329,7 +329,7 @@ func commits(g git.Repo, args []string) ([]commit, error) {
 		return nil, err
 	}
 	var cs []commit
-	for _, rec := range strings.Split(string(out), "\x00") {
+	for _, rec := range strings.Split(git.Text(out), "\x00") {
 		if rec == "" {
 			continue
 		}

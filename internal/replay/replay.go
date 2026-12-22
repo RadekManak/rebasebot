@@ -504,21 +504,30 @@ func groupMessage(g git.Repo, carries []report.Carry, results []report.Result, s
 	return author, msg, nil
 }
 
-// metadata returns the raw author line and message for a carry's commit.
+// metadata returns the raw author line and message for a carry's commit,
+// in UTF-8 when the commit declares another encoding.
 func metadata(g git.Repo, c report.Carry) (string, string, error) {
 	raw, err := g.Run(nil, []string{"cat-file", "commit", c.SHA})
 	if err != nil {
 		return "", "", err
 	}
 	head, msg, _ := strings.Cut(string(raw), "\n\n")
-	author := ""
+	author, encoded := "", false
 	for _, l := range strings.Split(head, "\n") {
 		if a, ok := strings.CutPrefix(l, "author "); ok {
 			author = a
 		}
+		encoded = encoded || strings.HasPrefix(l, "encoding ")
 	}
 	if author == "" {
 		return "", "", fmt.Errorf("commit %s has no author", c.SHA)
+	}
+	if encoded {
+		out, err := g.Run(nil, []string{"log", "-1", "--encoding=UTF-8", "--date=raw", "--format=%an <%ae> %ad%x00%B", c.SHA})
+		if err != nil {
+			return "", "", err
+		}
+		author, msg, _ = strings.Cut(strings.TrimSuffix(string(out), "\n"), "\x00")
 	}
 	if c.Kind == report.KindRecovered {
 		msg = fmt.Sprintf("%s\n\nRecovered by rebasebot from merge %s.\n", c.Subject, c.SHA)

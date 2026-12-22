@@ -192,3 +192,28 @@ func TestIgnoredSubmoduleIsStillCompared(t *testing.T) {
 		}
 	}
 }
+
+// A replayed commit has the original's message and author as text, though
+// the original stored them in another encoding. Its audit pairs them.
+func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
+	t.Parallel()
+	base := tree{"a.txt": text("a", 9, nil), "b.txt": text("b", 9, nil)}
+	dir := repository(t, base, []tree{base.with(tree{"a.txt": text("a", 10, nil)})}, []tree{base.with(tree{"b.txt": text("b", 10, nil)})})
+	message := filepath.Join(t.TempDir(), "message")
+	if err := os.WriteFile(message, []byte("Caf\xe9 au lait\n\nTr\xe8s bon.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, nil, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--amend", "-F", message, "--author", "Ren\xe9 <rene@example.com>")
+	r := syncUpstream(t, dir)
+	wantOutcome(t, r, report.Ready)
+	const format = "--format=%an <%ae> %at%n%B"
+	want, got := run(t, dir, nil, "log", "-1", format, "main"), run(t, dir, nil, "log", "-1", format, r.Head)
+	if want != got || !strings.Contains(got, "Café au lait\n\nTrès bon.") {
+		t.Errorf("the replayed commit says %q, want %q", got, want)
+	}
+	a, err := engine.Audit(dir, engine.PastOptions{Sync: r.SyncMerge, Landed: r.Head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, a, report.Ready)
+}

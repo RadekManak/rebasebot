@@ -23,7 +23,7 @@ func landedCommits(g git.Repo, m, tip string) ([]landedCommit, error) {
 		return nil, err
 	}
 	var ls []landedCommit
-	for _, rec := range strings.Split(string(out), "\x00") {
+	for _, rec := range strings.Split(git.Text(out), "\x00") {
 		f := strings.Split(rec, "\x1f")
 		if len(f) == 5 {
 			ls = append(ls, landedCommit{f[0], f[1], f[2], signature{f[3], f[4]}})
@@ -53,7 +53,7 @@ func pairCarries(g git.Repo, carries []report.Carry, landed []landedCommit) (map
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, rec := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		for _, rec := range strings.Split(strings.TrimSpace(git.Text(out)), "\n") {
 			f := strings.Split(rec, "\x1f")
 			if len(f) != 3 {
 				return nil, nil, fmt.Errorf("git log: unexpected record %q", rec)

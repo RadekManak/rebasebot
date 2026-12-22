@@ -216,6 +216,10 @@ func (r Repo) Out(args ...string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
+// Text is b as the saved record can hold it: a byte that is not UTF-8,
+// which a commit message may have, becomes the replacement character.
+func Text(b []byte) string { return string([]rune(string(b))) }
+
 // Lines runs git and splits stdout into non-empty lines.
 func (r Repo) Lines(args ...string) ([]string, error) {
 	s, err := r.Out(args...)
