@@ -268,6 +268,8 @@ Give a Git user who has never used rebasebot a conflicted test PR and a checkout
 
 The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who uses each Python flag. Jobs [migrate](design.md#6-migration-in-units-that-each-prove-themselves) to subcommands and structured results. A few options retain their names.
 
+`rebasebot-convert`, a separate program, applies this table to an existing job. It reads the job's shell, workflow or ci-operator config without running it, and writes the `.rebasebot.yaml`, the `sync` command and a report that places every flag under converted exactly, converted with a behaviour difference, or not converted. A value only the running job knows is reported, never guessed. The core has no code for Python's flags, so the converter can be removed once no job needs it.
+
 | Today | New path | Why |
 |---|---|---|
 | Synthetic merge with the upstream tree | Keep | It matches OpenShift's `merge -s ours` and the kernel's rule to never rewrite published history. |

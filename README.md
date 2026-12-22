@@ -78,6 +78,18 @@ rebasebot audit --sync f69bf03ad
 
 `replay` builds a new candidate and compares it with what landed. `audit` checks the landed commits on their actual parents. If Git history does not identify the landing, add `--landed <last-commit-of-the-sync-branch>`. A matching tree alone cannot prove a resolution preserved upstream code.
 
+## Convert a Python configuration
+
+`rebasebot-convert` turns a job of the Python rebasebot into a `.rebasebot.yaml` and the matching `rebasebot sync` command. It reads ci-operator configs, GitHub Actions workflows, OADP `rebase-configs/*.env.sh` files, shell code and plain command lines, and never runs what it reads.
+
+```sh
+go build -o .scratch/bin/rebasebot-convert ./cmd/rebasebot-convert
+rebasebot-convert ci-operator/config/openshift/foo/openshift-foo-main__periodics.yaml
+rebasebot-convert --policy job.sh > .rebasebot.yaml
+```
+
+The report puts every flag in one of three groups: converted exactly, converted with a behaviour difference, or not converted, with what to do instead. Exit 0 means every setting was converted, 2 means at least one needs a person, and 1 means an input could not be read. `--json` prints the same as one document.
+
 ## Development
 
 Run `go test ./...` for the local Git fixtures. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression. The [historical replay runner](hack/replay-corpus/README.md) checks 36 cases against local Git history.
