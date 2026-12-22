@@ -104,7 +104,8 @@ class Git:
         return {p.decode(errors="surrogateescape") for p in raw.split(b"\0") if p}
 
     def renames(self, a, b):
-        raw = self.run("diff-tree", "-r", "-z", "-M", "--name-status", a, b).stdout.split(b"\0")
+        # A vendor update adds and deletes thousands of files. At its default limit Git then compares no contents.
+        raw = self.run("diff-tree", "-r", "-z", "-M", "-l7000", "--name-status", a, b).stdout.split(b"\0")
         out, i = {}, 0
         while i < len(raw) and raw[i]:
             st = raw[i].decode()
@@ -354,18 +355,25 @@ def vanished_lines(g, parent_tree, result_tree, original, paths):
     following the design must flag them as lost. Preexisting lines were already as frequent in the
     original's parent. Removing them goes beyond what the original did, so the path needs a finding, but
     any finding will do, an intent flag included. Owned and generated exemptions need config, and these
-    runs have none.
+    runs have none. A file that upstream or the original renamed is one file: its lines are listed under the
+    name the result has it at, and under the parent's name when the result lacks it.
     """
-    renamed = g.renames(f"{original}^", original)
+    # Finding renames compares all that a side changed, so ask only when a side lacks the name.
+    renamed = functools.cache(lambda: g.renames(f"{original}^", original))
+    upstream = functools.cache(lambda: {new: old for old, new in g.renames(f"{original}^", parent_tree).items()})
     added, preexisting = {}, {}
     for p in sorted(paths):
         before = text_lines(g.blob(parent_tree, p))
         if not before:
             continue
-        after = set(text_lines(g.blob(result_tree, p) if g.blob(result_tree, p) is not None
-                               else g.blob(result_tree, renamed.get(p, p))))
-        base = collections.Counter(text_lines(g.blob(f"{original}^", p)))
-        orig = collections.Counter(text_lines(g.blob(original, renamed.get(p, p))))
+        source = p if g.blob(f"{original}^", p) is not None else upstream().get(p, p)
+        name = source if g.blob(original, source) is not None else renamed().get(source, source)
+        result = g.blob(result_tree, p)
+        base = collections.Counter(text_lines(g.blob(f"{original}^", source)))
+        orig = collections.Counter(text_lines(g.blob(original, name)))
+        if result is None and g.blob(result_tree, name) is not None:
+            p, result = name, g.blob(result_tree, name)
+        after = set(text_lines(result))
         parent = collections.Counter(before)
         gone = {l for l in parent if l not in after and base[l] <= orig[l]}
         for into, lines in ((added, {l for l in gone if parent[l] > base[l]}),
@@ -1428,7 +1436,8 @@ def witness_controls(corpus, cases):
 def attribution_controls():
     """Line counts are (original's parent, original, landed parent, landed). A preexisting line that only the
     landed commit removed, (1,1,1,0), needs a finding of any kind. An upstream addition removed, (0,0,1,0),
-    needs a lost-line flag, so an intent flag alone must fail."""
+    needs a lost-line flag, so an intent flag alone must fail. A file that upstream or the original renamed
+    is one file under both names."""
     import tempfile
     tmp = tempfile.mkdtemp(prefix="replaycheck-attribution-")
     gd = os.path.join(tmp, "repo.git")
@@ -1437,9 +1446,13 @@ def attribution_controls():
     subprocess.run(["git", "init", "-q", "--bare", gd], check=True, env=env, capture_output=True)
     g = Git(gd, env)
 
-    def commit(text, *parents):
-        blob = g.run("hash-object", "-w", "--stdin", input=text.encode()).stdout.decode().strip()
-        tree = g.run("mktree", input=f"100644 blob {blob}\tf.go\n".encode()).stdout.decode().strip()
+    def commit(text, *parents, name="f.go"):
+        """A commit of one file, or of none when text is None."""
+        entry = ""
+        if text is not None:
+            blob = g.run("hash-object", "-w", "--stdin", input=text.encode()).stdout.decode().strip()
+            entry = f"100644 blob {blob}\t{name}\n"
+        tree = g.run("mktree", input=entry.encode()).stdout.decode().strip()
         return g.out("commit-tree", tree, *(a for p in parents for a in ("-p", p)), "-m", "c")
 
     base = commit("a\npre\nz\n")
@@ -1449,13 +1462,26 @@ def attribution_controls():
     drop_up = commit("a\npre\nmine\nz\n", parent)  # up: (0,0,1,0)
     intent = [{"name": "intent-preserved", "result": "flag", "kind": "outside-original", "path": "f.go"}]
     lost = [{"name": "upstream-preserved", "result": "flag", "kind": "lost", "path": "f.go"}]
+    deleted, gone = commit(None, base), commit(None, parent)
+    moved = commit("a\npre\nz\n", base, name="g.go")  # upstream renamed f.go
+    moved_up = commit("a\npre\nup\nz\n", base, name="g.go")
+    renamed = commit("a\npre\nmine\nz\n", base, name="g.go")  # the original renamed f.go
+    kept = commit("a\npre\nup\nmine\nz\n", parent, name="g.go")
+    lost_up = commit("a\npre\nmine\nz\n", parent, name="g.go")
+    at_new_name = [dict(lost[0], path="g.go")]
     bad = 0
-    for name, landed, checks, want in (("preexisting-intent-flag", drop_pre, intent, set()),
-                                       ("preexisting-no-finding", drop_pre, [], {"unreviewed_deletion"}),
-                                       ("upstream-intent-flag", drop_up, intent, {"unflagged_loss"}),
-                                       ("upstream-lost-flag", drop_up, lost, set())):
+    for name, orig, onto, landed, checks, want in (
+            ("preexisting-intent-flag", original, parent, drop_pre, intent, set()),
+            ("preexisting-no-finding", original, parent, drop_pre, [], {"unreviewed_deletion"}),
+            ("upstream-intent-flag", original, parent, drop_up, intent, {"unflagged_loss"}),
+            ("upstream-lost-flag", original, parent, drop_up, lost, set()),
+            ("deletion-follows-rename", deleted, moved, gone, [], set()),
+            ("deletion-of-renamed-change", original, moved_up, gone, [], {"unflagged_loss", "unreviewed_deletion"}),
+            ("rename-keeps-upstream", renamed, parent, kept, [], set()),
+            ("rename-loses-upstream", renamed, parent, lost_up, [], {"unflagged_loss"}),
+            ("rename-loss-at-new-name", renamed, parent, lost_up, at_new_name, set())):
         v = Verdict({"id": name})
-        added, preexisting = vanished_lines(g, parent, landed, original, {"f.go"})
+        added, preexisting = vanished_lines(g, onto, landed, orig, g.changed(onto, landed))
         check_losses(v, name, added, checks, preexisting)
         codes = {c for c, _ in v.failures}
         good = codes == want
