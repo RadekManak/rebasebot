@@ -70,6 +70,12 @@ Save each completed action before printing success. `status` is read-only and wo
 
 One publish target keeps one session. When `publish`, `sync --to` or `resume` saves a session that has published to a branch, it removes older sessions for the same repository and branch, such as the session of a replaced PR or the inputs before `resume --onto` or `--dest`. It keeps a session whose repair worktree is open and a record it cannot read. Their `refs/rebasebot/saved/` and `refs/rebasebot/backup/` refs stay, because carried decisions still name saved trees and backups belong to the maintainer. A dry run removes nothing.
 
+**Interrupted commands.** A command that is killed, or that cannot write because the disk is full, leaves the last saved session valid. Refs under `refs/rebasebot/in-progress/` hold the new commits first, then one rename replaces the record, then the session's refs move. The next command that changes sessions finishes a save that stopped after the rename, and deletes what one that stopped before it left. A repair worktree is removed only after the decision that holds its edits is saved. Rerun the command that was stopped. A killed run can also leave a checkout named `rebasebot-verify-*` in the temporary directory, which can be deleted once no rebasebot command runs.
+
+**Commands at the same time.** A command that changes a session locks the sessions of the repository until it ends. Another one waits up to two minutes, then stops without changing anything. `status`, `show` and `report` never wait. The system drops the lock with the process. A file system or platform without file locks uses the file `.git/rebasebot/.lock.held` instead, which a killed command leaves behind. The error then names the process that made it and the file to delete. rebasebot never deletes it itself, because the process may run on another host.
+
+**Damaged sessions.** A record that is edited, truncated or of another version, or that lost its checksum, is refused with the reason and never overwritten. `sync` and `resume` print the command that moves it aside, and then start the session without its decisions. The resolutions it recorded stay under `refs/rebasebot/saved/<sync-id>/`.
+
 A local restart finds the saved session and leaves edits in place. A fresh checkout recovers the last published revision. `resume` remembers the PR's head repo and branch. `publish` reuses that target and refuses to overwrite a newer head. On a stale lease, keep local work and print the exact `resume` command to reconcile it with the updated PR.
 
 ### Unattended run, in two stages
@@ -254,7 +260,7 @@ A line under the outcome says `Analysis deferred` or `Analysis unavailable` with
 | Committed in the worktree | Accepted if HEAD descends from where `next` left it. The commits fold into the carry, which keeps its message unless `--message` is given. |
 | Checked out another branch, reset to an unrelated commit, or left a rebase, merge or cherry-pick in progress | Refused, with `rebasebot next --reset <carry>`. |
 | Deleted the worktree | Refused. `rebasebot next` recreates it. |
-| Edited files in the state directory | Refused. Records are checksummed. |
+| Edited files in the state directory | Refused as a [damaged session](#saved-progress). Records are checksummed. |
 | Upstream moved during the session | No effect. The sync is pinned to its `onto` commit, and the resolution reaches the next sync through phase 1. |
 | The destination moved during the session | The session stays pinned to its destination. `resume` and `status` warn and offer `rebasebot resume <PR> --dest <new>`, which carries every non-overlapping decision forward. |
 
