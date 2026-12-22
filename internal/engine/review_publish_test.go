@@ -186,3 +186,27 @@ func TestLostLeaseSaysWhatMoved(t *testing.T) {
 		})
 	}
 }
+
+// The checkout that opened the PR with conflicts starts over with sync
+// --no-publish and then publishes to the same branch. Meanwhile someone
+// else resolved the conflicts and published them there.
+func TestPublishToABranchKeepsWorkPublishedMeanwhile(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	withRemote(t, dir)
+	must(t, dir, "sync")
+	must(t, dir, "publish")
+	other := checkout(t, dir, "other")
+	resolveFive(t, func() *report.Report { must(t, other, "resume"); return must(t, other, "next") }())
+	must(t, other, "continue")
+	must(t, other, "publish")
+
+	must(t, dir, "sync")
+	r, err := command(dir, "publish")
+	if err != nil {
+		t.Logf("refused, as it should be: %v", err)
+	}
+	if got := onRemote(t, dir, "refs/heads/sync:a.txt"); strings.Contains(got, "<<<<<<<") {
+		t.Errorf("publish replaced the resolution on the branch with conflict markers: %q", r.Summary)
+	}
+}

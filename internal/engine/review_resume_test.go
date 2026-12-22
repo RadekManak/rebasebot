@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,4 +58,66 @@ func TestResumeKeepsLocalResolutions(t *testing.T) {
 	if !keeps(t, dir, work) {
 		t.Error("no ref, worktree or backup holds the resolution made here")
 	}
+}
+
+// A person undoes a drop that the PR still has. Before they publish that,
+// someone else publishes, so they are told to resume. The undo must stay,
+// or resume must say that it went.
+func TestResumeKeepsAnUndoneDrop(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	published(t, dir)
+	carries := must(t, dir, "verify").Results
+	must(t, dir, "drop", carries[1].Carry.SHA)
+	must(t, dir, "publish")
+	other := checkout(t, dir, "other")
+	must(t, other, "resume")
+	must(t, other, "drop", carries[2].Carry.SHA)
+	must(t, other, "publish")
+
+	must(t, dir, "undrop", carries[1].Carry.SHA)
+	if _, err := command(dir, "publish"); err == nil {
+		t.Fatal("publish replaced the other checkout's revision")
+	}
+	r := must(t, dir, "resume")
+	for _, d := range r.Decisions {
+		if d.Kind == report.DecisionDrop && d.Carry == carries[1].Carry.SHA && d.Status == report.DecisionActive {
+			t.Errorf("the undone drop %s applies again, and resume says only %q", d.ID, r.Summary)
+		}
+	}
+}
+
+// A session's ID depends on its commits and on the name given for the
+// upstream. Work saved under another ID still belongs to the same branch.
+func TestResumeKeepsDecisionsOfAnotherSessionID(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	published(t, dir)
+	other := checkout(t, dir, "other")
+	carries := must(t, dir, "verify").Results
+	kept := func(dir, carry string) {
+		t.Helper()
+		was := must(t, dir, "drop", carry)
+		r := must(t, dir, "resume")
+		if r.Session.ID == was.Session.ID {
+			t.Fatal("the session ID did not change")
+		}
+		if !slices.ContainsFunc(r.Decisions, func(d report.Decision) bool {
+			return d.Kind == report.DecisionDrop && d.Carry == carry && d.Status == report.DecisionActive
+		}) {
+			t.Errorf("resume lost the local drop and says only %q", r.Summary)
+		}
+	}
+	// A session that was never published, on the same commits.
+	if _, err := engine.Sync(other, "origin/upstream", "sync", engine.SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	kept(other, carries[2].Carry.SHA)
+	// A published session that somebody else has replaced since.
+	newerUpstream(t, other)
+	must(t, other, "sync")
+	resolveFive(t, must(t, other, "next"))
+	must(t, other, "continue")
+	must(t, other, "publish")
+	kept(dir, carries[1].Carry.SHA)
 }
