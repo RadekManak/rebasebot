@@ -42,6 +42,8 @@ type Verifier struct {
 	obj *objects
 	// sizes caches each path's conflict-marker-size.
 	sizes map[string]int
+	// vendor caches the modules of each tree:vendor-directory.
+	vendor map[string]*modules
 	// Rules are the destination policy's path rules. Upstream's changes
 	// lost or restored on a path whose first matching rule is owned are
 	// notes, not flags, so they stay visible without needing a decision.
@@ -113,7 +115,7 @@ func Open(g git.Repo) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{g: g, obj: o, sizes: map[string]int{}}, nil
+	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}}, nil
 }
 
 // Close stops the verifier's git process.

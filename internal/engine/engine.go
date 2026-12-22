@@ -385,6 +385,10 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 		if res.Checks, err = v.Carry(orig, parent, l.tree); err != nil {
 			return nil, err
 		}
+		if res.Checks, err = v.Vendored(res.Checks, verify.Side{Name: "the landed commit", Tree: l.tree}, verify.Side{Name: "the original", Tree: orig.Tree},
+			verify.Side{Name: "the original's parent", Tree: orig.Base}, verify.Side{Name: "the landed commit's parent", Tree: parent}); err != nil {
+			return nil, err
+		}
 		if k, ok := u.landed[l.sha]; ok {
 			res.Checks = append(res.Checks, k)
 		}
@@ -412,9 +416,32 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, historical); err != nil {
 		return nil, err
 	}
+	if err := groupFinal(g, v, r); err != nil {
+		return nil, err
+	}
 	r.Decide()
 	r.NextActions = auditActions(r)
 	return r, nil
+}
+
+// groupFinal gathers the final tree's findings on vendored files that
+// only a module's version explains.
+func groupFinal(g git.Repo, v *verify.Verifier, r *report.Report) error {
+	fork, _, err := forkChange(g, v, r)
+	if err != nil {
+		return err
+	}
+	onto, err := g.Tree(r.Inputs.Onto)
+	if err != nil {
+		return err
+	}
+	base := "the old upstream"
+	if r.Plan.Merge() {
+		base = "their merge base"
+	}
+	r.FinalChecks, err = v.Vendored(r.FinalChecks, verify.Side{Name: "the final tree", Tree: r.FinalTree}, verify.Side{Name: "the new upstream", Tree: onto},
+		verify.Side{Name: "the destination", Tree: fork.Tree}, verify.Side{Name: base, Tree: fork.Base})
+	return err
 }
 
 // start pins the inputs. ontoRev is the --onto that names upstream, or
@@ -1104,32 +1131,9 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	if err != nil {
 		return nil, err
 	}
-	fork := verify.Change{Base: ontoTree}
-	var delta forkDelta
-	switch {
-	case r.Plan.Merge():
-		if fork, err = v.Downstream(r.Inputs.DestTip, r.Inputs.Onto); err != nil {
-			return nil, err
-		}
-		if r.Command == "audit" && r.Landing.Base != "" {
-			// The branch's newer changes reached the sync's last commit.
-			if fork.Tree, err = g.Tree(r.Landing.Base); err != nil {
-				return nil, err
-			}
-		}
-	case r.Plan.SourceOld == "":
-		if delta, err = destFork(g, r); err != nil {
-			return nil, err
-		}
-		fork.Tree = delta.tree
-	default:
-		if fork.Base, err = g.Tree(r.Plan.SourceOld); err != nil {
-			return nil, err
-		}
-		if delta, err = intendedDest(g, r); err != nil {
-			return nil, err
-		}
-		fork.Tree = delta.tree
+	fork, delta, err := forkChange(g, v, r)
+	if err != nil {
+		return nil, err
 	}
 	v.DriverSettled = allDriverSettledPaths(r.Results)
 	checks, err := v.Final(fork, carriedSteps(v, r), ontoTree, r.FinalTree)
@@ -1203,6 +1207,39 @@ func unnamed(r *report.Report) error {
 		}
 	}
 	return check("the final tree", r.FinalChecks)
+}
+
+// forkChange is the fork's whole delta, which the final tree must keep:
+// the old upstream to the destination without the carries this sync
+// drops. A strategy: merge sync has the merge base in place of the old
+// upstream.
+func forkChange(g git.Repo, v *verify.Verifier, r *report.Report) (verify.Change, forkDelta, error) {
+	var fork verify.Change
+	var delta forkDelta
+	var err error
+	switch {
+	case r.Plan.Merge():
+		if fork, err = v.Downstream(r.Inputs.DestTip, r.Inputs.Onto); err != nil {
+			return fork, delta, err
+		}
+		if r.Command == "audit" && r.Landing.Base != "" {
+			// The branch's newer changes reached the sync's last commit.
+			fork.Tree, err = g.Tree(r.Landing.Base)
+		}
+		return fork, delta, err
+	case r.Plan.SourceOld == "":
+		if fork.Base, err = g.Tree(r.Inputs.Onto); err != nil {
+			return fork, delta, err
+		}
+		delta, err = destFork(g, r)
+	default:
+		if fork.Base, err = g.Tree(r.Plan.SourceOld); err != nil {
+			return fork, delta, err
+		}
+		delta, err = intendedDest(g, r)
+	}
+	fork.Tree = delta.tree
+	return fork, delta, err
 }
 
 // driverSettledPaths returns the paths settled by a driver rule in res.

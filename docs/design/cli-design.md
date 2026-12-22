@@ -300,6 +300,18 @@ A commit with no partner gets an `inventory` check whose `kind` says why. The au
 
 A landed commit with no partner stays a flag even when its kind is known, because its content was compared with nothing.
 
+### Findings on vendored files
+
+When a sync moves a Go module to another version, every vendored file of it differs from upstream's copy or from the original's. An audit reports those files as one open `vendored-modules` flag for each vendor directory and commit. Its `lines` name each module, the version in each tree and the number of files, and its `paths` list every file. The flag says how to check the files, since the audit runs no command: `go mod vendor` on the result changes nothing when they match the published modules.
+
+A file joins the group only when what the trees record accounts for the difference. In every tree the audit compared, `go.mod`, or `go.work` and its modules, must agree with `vendor/modules.txt` on the file's module, and one of these must hold:
+
+- The trees name different versions or replacements of the module, and each tree at one version holds the same content.
+- A tree lacks the file and does not vendor the package it belongs to.
+- `go.mod` replaces the module with a directory of the repository, and the file is a copy of the one there.
+
+Every other file keeps its own findings: a file outside a vendor directory, `vendor/modules.txt` itself, one that belongs to no listed module, a patched file, and one that is missing while its package is still vendored. A path under `vendor/` proves nothing by itself.
+
 ### Help
 
 Each subcommand ends its help with runnable examples. Running `rebasebot` alone shows a scheduled run and a human repair. At each step, print the recommended next command first, followed by relevant alternatives. Fill in known URLs, paths and commit IDs. State when the task is complete. For errors, explain what was preserved and print a concrete recovery command.

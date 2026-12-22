@@ -763,6 +763,14 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		return nil, err
 	}
 	r.FinalChecks = withoutRepeats(r.FinalChecks, r.Results[0].Checks)
+	// Every step above compares findings path by path, so group last.
+	if err := groupFinal(g, v, r); err != nil {
+		return nil, err
+	}
+	if r.Results[0].Checks, err = v.Vendored(r.Results[0].Checks, verify.Side{Name: "the merge", Tree: merged}, verify.Side{Name: "upstream", Tree: ontoTree},
+		verify.Side{Name: "the destination", Tree: change.Tree}, verify.Side{Name: "their merge base", Tree: change.Base}); err != nil {
+		return nil, err
+	}
 	for _, lc := range l.Commits {
 		cmd := r.Inputs.Policy.Regenerate
 		if lc.Kind == report.SyncRefresh {
@@ -1024,21 +1032,36 @@ func auditOne(g git.Repo, p *report.PastSync, o PastOptions) (*report.Report, er
 	return auditMerge(g, s, p.Landing)
 }
 
-// findings counts a report's open checks, the same one on the merge and
-// on the final tree once, and lists their paths.
+// findings counts the open checks and lists the paths they name, those
+// with a finding of their own first. A finding the last commit shares with
+// the commit that brought it counts once.
 func findings(r *report.Report) (int, []string) {
+	n := 0
 	var seen []report.Check
-	var paths []string
-	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
-		if !c.Open() || slices.ContainsFunc(seen, func(s report.Check) bool { return sameFinding(s, c) }) {
-			continue
-		}
-		seen = append(seen, c)
-		if c.Path != "" && !slices.Contains(paths, c.Path) {
-			paths = append(paths, c.Path)
+	var paths, grouped []string
+	count := func(cs, before []report.Check) {
+		for _, c := range cs {
+			if !c.Open() || slices.ContainsFunc(before, func(s report.Check) bool { return sameFinding(s, c) && slices.Equal(s.Paths, c.Paths) }) {
+				continue
+			}
+			n++
+			seen = append(seen, c)
+			if c.Path != "" {
+				paths = append(paths, c.Path)
+			}
+			grouped = append(grouped, c.Paths...)
 		}
 	}
-	return len(seen), paths
+	for _, res := range r.Results {
+		count(res.Checks, nil)
+	}
+	count(r.FinalChecks, slices.Clone(seen))
+	listed := map[string]bool{}
+	return n, slices.DeleteFunc(append(paths, grouped...), func(p string) bool {
+		had := listed[p]
+		listed[p] = true
+		return had
+	})
 }
 
 // syncMerges lists the merges of upstream in head's history and not in
