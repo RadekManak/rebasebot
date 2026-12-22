@@ -16,6 +16,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/convert"
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/version"
 )
 
 const usage = `rebasebot-convert turns a Python rebasebot configuration into the Go CLI's
@@ -76,6 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the conversions as one JSON document")
 	policyOnly := fs.Bool("policy", false, "print only the .rebasebot.yaml of a single conversion, and a summary on stderr")
+	showVersion := fs.Bool("version", false, "print the release, commit and Go version it was built from")
 	fs.Usage = func() {}
 	fail := func(err error) int {
 		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-convert: %v\n", err)))
@@ -95,6 +97,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stderr, "see rebasebot-convert --help")
 		return exitError
+	}
+	if *showVersion {
+		fmt.Fprint(stdout, version.Text("rebasebot-convert"))
+		return 0
 	}
 	if *asJSON && *policyOnly {
 		return fail(errors.New("--json and --policy exclude each other; the JSON document holds the policy"))

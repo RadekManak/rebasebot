@@ -6,7 +6,7 @@ This Go build works locally. It saves candidate commits and decisions in Git's s
 
 ## Try a conflict
 
-Run this from the source checkout with Go 1.26 or later and Git. The local trials used Git 2.56.1.
+Run this from the source checkout with Go 1.26 or later and Git 2.49 or later.
 
 ```sh
 hack/try-repair.sh

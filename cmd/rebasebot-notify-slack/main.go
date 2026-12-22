@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/version"
 )
 
 const usage = `rebasebot-notify-slack posts a rebasebot report to a Slack incoming webhook.
@@ -57,6 +58,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	on := fs.String("on", defaultOn, "post only for these comma-separated outcomes: "+names(outcomes))
 	dryRun := fs.Bool("dry-run", false, "print the Slack payload on stdout and post nothing")
 	timeout := fs.Duration("timeout", 15*time.Second, "give up on the webhook after this long")
+	showVersion := fs.Bool("version", false, "print the release, commit and Go version it was built from")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
@@ -66,6 +68,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 0
 		}
 		return 1
+	}
+	if *showVersion {
+		fmt.Fprint(stdout, version.Text("rebasebot-notify-slack"))
+		return 0
 	}
 	if err := send(stdin, stdout, stderr, *webhookFile, *on, *dryRun, *timeout, fs.Args()); err != nil {
 		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-notify-slack: %v\n", err)))

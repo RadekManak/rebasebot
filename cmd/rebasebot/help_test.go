@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -141,6 +146,56 @@ func TestHelpExitCodes(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "\nExit codes\n  ") || !strings.Contains(out.String(), want) {
 			t.Errorf("help %s lacks the exit code note %q:\n%s", cmd, want, out.String())
+		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	res := r.cli("version")
+	if res.code != 0 || res.stderr != "" || !strings.HasPrefix(res.stdout, "rebasebot ") || !strings.Contains(res.stdout, "\ngo: "+strings.TrimPrefix(runtime.Version(), "go")+" ") {
+		t.Fatalf("version = %d, stderr %q:\n%s", res.code, res.stderr, res.stdout)
+	}
+	if flag := r.cli("--version"); flag != res {
+		t.Errorf("--version prints %+v, version %+v", flag, res)
+	}
+}
+
+// Every command refuses an old Git before it does anything, with --json
+// as well. Help and version need no Git.
+func TestOldGitIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho 'git version 2.47.3'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := func(args ...string) result {
+		cmd := exec.Command(binary, args...)
+		cmd.Dir, cmd.Env = r.dir, append(r.env(), "PATH="+bin)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		cmd.Run()
+		return result{out.String(), errb.String(), cmd.ProcessState.ExitCode()}
+	}
+	want := "rebasebot needs Git 2.49 or newer on PATH; " + filepath.Join(bin, "git") + " is 2.47.3"
+	for _, c := range commands {
+		args := []string{c}
+		if c == "edit" || c == "resume" {
+			args = append(args, "local:///srv/fork.git/pull/1")
+		}
+		if res := old(args...); res.code != 1 || res.stdout != "" || res.stderr != "rebasebot "+c+": "+want+"\n" {
+			t.Errorf("%s = %d, stdout %q, stderr %q", c, res.code, res.stdout, res.stderr)
+		}
+	}
+	var rep struct{ Outcome, Reason string }
+	if res := old("sync", "--json"); res.code != 1 || json.Unmarshal([]byte(res.stdout), &rep) != nil || rep.Outcome != "error" || rep.Reason != want {
+		t.Errorf("sync --json = %d:\n%s", res.code, res.stdout)
+	}
+	for _, args := range [][]string{{"version"}, {"help"}, {"help", "--all"}} {
+		if res := old(args...); res.code != 0 || res.stdout == "" {
+			t.Errorf("%v = %d, stderr %q", args, res.code, res.stderr)
 		}
 	}
 }

@@ -282,3 +282,9 @@ func TestWebhookFailures(t *testing.T) {
 		t.Fatalf("closed server: exit %d\n%s", o.code, o.stderr)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	if o := cli("", "--version"); o.code != 0 || !strings.HasPrefix(o.stdout, "rebasebot-notify-slack ") {
+		t.Errorf("--version = %d:\n%s", o.code, o.stdout)
+	}
+}

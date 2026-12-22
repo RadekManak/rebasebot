@@ -9,6 +9,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -86,6 +87,9 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	dir, err := os.Getwd()
+	if err == nil {
+		err = git.Supported()
+	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}

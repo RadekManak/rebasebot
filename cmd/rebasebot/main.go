@@ -15,7 +15,9 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/version"
 )
 
 const usage = `rebasebot keeps a fork equal to upstream plus its carries.
@@ -115,7 +117,8 @@ Examples
   rebasebot report --json --full > report.json
 
 rebasebot help <command> shows a command's flags and examples;
-rebasebot help --all shows them for every command.
+rebasebot help --all shows them for every command. rebasebot version
+shows the release, commit and Go version it was built from.
 `
 
 var examples = map[string]string{
@@ -177,6 +180,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if args[0] == "help" {
 		return help(args[1:], stdout, stderr)
+	}
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
+		fmt.Fprint(stdout, version.Text("rebasebot"))
+		return 0
 	}
 	cmd, rest := args[0], args[1:]
 	if publishing(cmd) {
@@ -326,6 +333,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	dir, err := os.Getwd()
+	if err == nil {
+		err = git.Supported()
+	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}

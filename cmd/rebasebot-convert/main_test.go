@@ -104,3 +104,9 @@ func TestJSON(t *testing.T) {
 		t.Errorf("no conversions are not an empty list:\n%s", stdout)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	if code, out, _ := call("", "--version"); code != 0 || !strings.HasPrefix(out, "rebasebot-convert ") {
+		t.Errorf("--version = %d:\n%s", code, out)
+	}
+}
