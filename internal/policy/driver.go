@@ -335,7 +335,7 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 		}
 	}
 	values := map[byte]string{'O': files['O'], 'A': files['A'], 'B': files['B'], 'P': path}
-	res, err := run(substitute(rule.Driver, values), d.box.src, filepath.Join(dir, "output"), d.box.tmp, nil, d.timeout)
+	res, err := run(substitute(rule.Driver, values), d.box.src, filepath.Join(dir, "output"), d.box.tmp, nil, nil, d.timeout)
 	if errors.Is(err, ErrInterrupted) {
 		return Merged{}, ErrDriverInterrupted
 	} else if err != nil {
