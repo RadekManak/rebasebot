@@ -340,7 +340,11 @@ func (c *checker) losses(r *report.Report) []string {
 	c.t.Helper()
 	b, d := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree
 	o, f := c.h.onto.tree, readTree(c.t, c.dir, r.Head)
-	lost := missing(b, d, o, f, nil)
+	fresh := tokens(c.unpaired(r.Plan.SourceOld, r.Inputs.Onto, o))
+	for k, n := range tokens(c.unpaired(r.Plan.SourceOld, r.Inputs.DestTip, d)) {
+		fresh[k] = max(fresh[k], n)
+	}
+	lost := missing(b, d, o, f, fresh, nil)
 	if len(lost) == 0 || r.Plan.Merge() {
 		return lost
 	}
@@ -348,14 +352,35 @@ func (c *checker) losses(r *report.Report) []string {
 	for _, k := range r.Plan.Carries {
 		steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
 	}
-	return missing(b, d, o, f, steps)
+	return missing(b, d, o, f, fresh, steps)
+}
+
+// unpaired returns the files that commit b, whose tree is t, has and a
+// lacks, without those Git finds renamed or copies of one it does.
+func (c *checker) unpaired(a, b string, t tree) tree {
+	c.t.Helper()
+	files, pairs := tree{}, map[file]bool{}
+	out := strings.Split(run(c.t, c.dir, nil, "diff-tree", "-r", "-z", "-M", "-l0", "--no-rename-empty", "--diff-filter=AR", "--name-status", a, b), "\x00")
+	for i := 0; i+1 < len(out); i += 2 {
+		if out[i] == "A" {
+			files[out[i+1]] = t[out[i+1]]
+			continue
+		}
+		i++
+		pairs[t[out[i+1]]] = true
+	}
+	maps.DeleteFunc(files, func(_ string, f file) bool { return pairs[f] })
+	return files
 }
 
 // missing does the comparison. A carry may undo what upstream took from
 // an earlier one, which the destination no longer shows, so with steps,
 // the trees before and after each carry, the result may also be as the
-// destination has it where a carry changed that.
-func missing(b, d, o, f tree, steps [][2]tree) []string {
+// destination has it where a carry changed that. fresh counts the tokens in
+// new files that Git does not pair with a removed one. One side may have
+// moved text there that the other deleted, but nothing tells such a file
+// from an unrelated one.
+func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 	lowered, raised, touched := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, s := range steps {
 		was, is := tokens(s[0]), tokens(s[1])
@@ -417,6 +442,7 @@ func missing(b, d, o, f tree, steps [][2]tree) []string {
 		if kept[k] > 0 {
 			hi = max(hi, copied[k])
 		}
+		hi = max(hi, fresh[k])
 		// More copies than either side has are no loss: Git keeps both
 		// files when each side rewrote and renamed one.
 		if nf[k] < lo || nf[k] > 0 && hi == 0 && (nb[k] > 0 || nf[k] > spare[k]) {
