@@ -572,7 +572,9 @@ func (c *converter) tagPolicy() {
 
 const autoText = "Python settled every conflict with -Xtheirs, which takes the fork's side and can lose upstream content without a word. " +
 	"The Go CLI has no equivalent, on purpose. A conflict that no rules: entry settles leaves a draft PR that waits for a person, where Python went on. " +
-	"The job still exits 0 then, unless sync has --exit-code."
+	"The job still exits 0 then, unless sync has --exit-code. " +
+	"List the files the fork decides on alone under rules: with as: owned, such as OWNERS and the upstream files the fork deleted. " +
+	"Until then each upstream change to one of them can stop a sync."
 
 func (c *converter) conflictPolicy() {
 	const name = "--conflict-policy"

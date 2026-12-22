@@ -106,7 +106,7 @@ func TestFlags(t *testing.T) {
 		{args: "--tag-policy soft", setting: "--tag-policy", group: "different", policy: []string{"'^UPSTREAM: <drop>:', as: drop", "as: upstream-pr, pr: $1", "!as: carry", "!recovered"}, item: []string{"does not know"}},
 		{args: "--tag-policy=strict", setting: "--tag-policy", group: "different", policy: []string{"'^UPSTREAM: ', as: carry", "'.*', as: drop", "recovered: 'UPSTREAM: <carry>:"}},
 		{args: "--tag-policy lax", setting: "--tag-policy", group: "not"},
-		{args: "", setting: "--conflict-policy auto", group: "different", item: []string{"-Xtheirs", "can lose upstream content", "draft PR", "exits 0"}},
+		{args: "", setting: "--conflict-policy auto", group: "different", item: []string{"-Xtheirs", "can lose upstream content", "draft PR", "exits 0", "as: owned", "OWNERS and the upstream files the fork deleted"}},
 		{args: "--conflict-policy", setting: "--conflict-policy", group: "different", item: []string{"-Xtheirs"}},
 		{args: "--conflict-policy auto", setting: "--conflict-policy", group: "different", item: []string{"-Xtheirs"}},
 		{args: "--conflict-policy=warn", setting: "--conflict-policy", group: "different", item: []string{"logged the upstream lines it lost"}},
