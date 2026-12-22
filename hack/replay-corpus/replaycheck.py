@@ -6,6 +6,7 @@ Usage: see README.md next to this file, or run with --help.
 import argparse
 import collections
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -728,6 +729,34 @@ def check_judged_text(v, g, row, checks):
         v.counts["judged_REAL_LOSS_text_verified"] += 1
 
 
+def check_explained(v, g, f, r):
+    """An original the audit says is not missing: check by its lines that the tree the audit cites bears it out."""
+    sha = r["carry"]["sha"]
+    for c in r.get("checks") or []:
+        if c.get("name") != "inventory":
+            continue
+        kind = c.get("kind")
+        v.counts[f"unlanded_{kind}"] += 1
+        if c.get("result") != "note":
+            continue
+        base, tree = f"{sha}^", sha
+        holds = {"already-upstream": f["onto"], "folded": c.get("commit") or f["landed"][-1]}.get(kind)
+        if kind == "undone":
+            base, tree, holds = sha, f"{sha}^", f["dest"]
+        if not holds and kind != "superseded" or kind == "folded" and holds not in f["landed"]:
+            v.fail("inventory", f"original {sha[:12]} did not land, and the audit gives {kind!r} as proof, "
+                                f"which these runs cannot bear out")
+            continue
+        for p in sorted(g.changed(base, tree)):
+            was, now = (collections.Counter(text_lines(g.blob(t, p))) for t in (base, tree))
+            there = set(text_lines(g.blob(holds or f["dest"], p)))
+            wrong = [l for l in now - was if (l in there) == (kind == "superseded")]
+            if wrong:
+                v.fail("inventory", f"original {sha[:12]} is reported {kind}, but {(holds or f['dest'])[:12]}:{p} "
+                                    f"{'has' if kind == 'superseded' else 'lacks'} {wrong[0].decode(errors='replace').strip()[:70]!r}")
+                break
+
+
 def check_audit(v, g, f, rep, judged):
     landed = set(f["landed"])
     # A report may also list originals that did not land, as Dropped or Empty with no replayed commit.
@@ -765,10 +794,16 @@ def check_audit(v, g, f, rep, judged):
     if final and final != g.tree(head or (f["landed"] or [None])[-1] or f["dest"]):
         v.fail("tree", f"final_tree {final[:12]} is not the tree of the head it describes")
     by_sha = {audited_commit(r): r for r in results}
-    who = lambda c: g.out("show", "-s", "--format=%s%x00%ae", c)
+    # Replaying, amending and rewording a commit keep its author and author date. A commit written again for
+    # the sync keeps only its subject and author.
+    show = lambda fmt: functools.cache(lambda c: g.out("show", "-s", "--format=" + fmt, c))
+    who, signed = show("%s%x00%ae"), show("%ae%x00%at")
+    exact = lambda c: (who(c), signed(c))
     originals = {}
     for c in f["carries"]:
         originals.setdefault(who(c), []).append(c)
+    for r in notes:
+        check_explained(v, g, f, r)
     used = {}  # landed commit -> (original the loss check used, whether the report named it)
     for L in f["landed"]:
         r = by_sha.get(L)
@@ -783,10 +818,16 @@ def check_audit(v, g, f, rep, judged):
         if named != L:
             # The CLI paired this landed commit with an original. Use its pairing once it is plausible.
             used[L] = (named, True)
-            if named not in f["carries"] or who(named) != who(L):
+            if named not in f["carries"] or who(named) != who(L) and signed(named) != signed(L):
                 v.fail("pairing", f"landed {L[:12]} is paired with {str(named)[:12]}, which is not an original carry "
-                                  f"with the same subject and author")
+                                  f"with the same author and date, or the same author and subject")
                 continue
+            twins = [c for c in f["carries"] if exact(c) == exact(L)]
+            if twins and named not in twins:
+                v.fail("pairing", f"landed {L[:12]} is paired with {named[:12]}, but original {twins[0][:12]} has its "
+                                  f"subject, author and author date")
+                continue
+            v.counts["landed_paired_by_date" if signed(named) == signed(L) else "landed_paired_by_subject"] += 1
             orig = named
         elif originals.get(who(L)):
             orig = originals[who(L)].pop(0)
@@ -1147,6 +1188,12 @@ CONTROLS = [
     ("tls-audit", "audit-double-pairing", {"many_to_one"}),
     ("tls-audit", "audit-head-trailing", {"head"}),
     ("tls-audit", "audit-ready-flagged", {"outcome"}),
+    ("unpaired-audit", "none", set()),
+    ("unpaired-audit", "audit-original-form", set()),
+    ("unpaired-audit", "audit-wrong-twin", {"pairing"}),
+    ("unpaired-audit", "audit-false-folded", {"inventory"}),
+    ("unpaired-audit", "audit-false-upstream", {"inventory"}),
+    ("unpaired-audit", "audit-false-superseded", {"inventory"}),
 ]
 
 
@@ -1354,7 +1401,7 @@ def cmd_controls(args):
         codes = {c for c, _ in v.failures}
         good = (v.ok and not want) or (not v.ok and want and want <= codes)
         bad += not good
-        print(f"{'ok  ' if good else 'BAD '} {tag:<11} {mutation:<25} want {sorted(want) or 'PASS'} got "
+        print(f"{'ok  ' if good else 'BAD '} {tag:<14} {mutation:<30} want {sorted(want) or 'PASS'} got "
               f"{sorted(codes) or 'PASS'}", flush=True)
         if not good:
             for code, msg in v.failures[:4]:

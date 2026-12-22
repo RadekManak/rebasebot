@@ -43,8 +43,16 @@ def previous_sync(dest, onto):
 
 
 def carries(dest, onto):
+    """The previous sync PR's carries, then each first-parent commit's own, topo within each."""
     prev = previous_sync(dest, onto)
-    return prev, lines("rev-list", "--reverse", "--topo-order", "--no-merges", dest, f"^{prev}^1", f"^{prev}^2")
+    cut = [f"^{prev}^1", f"^{prev}^2"]
+    topo = lambda *revs: lines("rev-list", "--reverse", "--topo-order", "--no-merges", *revs, *cut)
+    spine = lines("rev-list", "--reverse", "--first-parent", dest, *cut)
+    landing = next(f for f in spine if is_anc(prev, f) and not is_anc(prev, f"{f}^1"))
+    order = topo(f"{landing}^2", f"^{prev}")
+    for f in spine:
+        order += topo(f, f"^{f}^1")
+    return prev, list(dict.fromkeys(order))
 
 
 def commit(tree, parents, like=None, msg="rebasebot: sync"):
@@ -177,7 +185,7 @@ def audit(sync):
         r = {"carry": {"sha": L, "subject": out("show", "-s", "--format=%s", L)}, "outcome": "Clean",
              "final_tree": out("rev-parse", f"{L}^{{tree}}"), "conflicts": [], "blocked_by": [], "checks": checks}
         if MUTATION in ("audit-original-form", "audit-bad-pairing", "audit-dropped-and-paired",
-                        "audit-landed-as-dropped", "audit-double-pairing") and orig:
+                        "audit-landed-as-dropped", "audit-double-pairing", "audit-wrong-twin") and orig:
             named = cs[0] if MUTATION == "audit-bad-pairing" and orig != cs[0] else orig
             r["carry"]["sha"], r["replayed_sha"] = named, L
         results.append(r)
@@ -199,12 +207,24 @@ def audit(sync):
     if MUTATION == "audit-double-pairing":
         paired = [r for r in results if r.get("replayed_sha")]
         paired[1]["carry"] = dict(paired[0]["carry"])
+    if MUTATION == "audit-wrong-twin":
+        # Swap the originals of two landed commits that share a subject and author but not an author date.
+        one, two = next(([a, b] for a in results for b in results if a["carry"]["sha"] != b["carry"]["sha"]
+                         and a.get("replayed_sha") and b.get("replayed_sha")
+                         and key(a["carry"]["sha"]) == key(b["carry"]["sha"])))
+        one["carry"], two["carry"] = two["carry"], one["carry"]
     if MUTATION == "audit-landed-as-dropped":
         unlanded.append(next(r for r in results if r.get("replayed_sha"))["carry"]["sha"])
         results = [r for r in results if r["carry"]["sha"] != unlanded[-1]]
     results += [{"carry": {"sha": c, "subject": out("show", "-s", "--format=%s", c)}, "outcome": "Dropped",
                  "conflicts": [], "blocked_by": [], "checks": []} for c in unlanded]
-    flagged = any(c for r in results for c in r["checks"])
+    # Explain an original that is missing as one whose changes are elsewhere.
+    if MUTATION in ("audit-false-folded", "audit-false-upstream", "audit-false-superseded"):
+        why = {"audit-false-folded": {"kind": "folded", "commit": landed[-1]},
+               "audit-false-upstream": {"kind": "already-upstream"},
+               "audit-false-superseded": {"kind": "superseded"}}[MUTATION]
+        results[-1]["checks"] = [{"name": "inventory", "result": "note", "evidence": "its changes are accounted for", **why}]
+    flagged = any(c["result"] != "note" for r in results for c in r["checks"])
     if MUTATION == "audit-carry-swap":
         cs = [cs[1], cs[0], *cs[2:]]
     head = tip if MUTATION == "audit-head-trailing" else landed[-1]
