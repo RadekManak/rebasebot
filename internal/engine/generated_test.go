@@ -311,11 +311,30 @@ func (c *checker) sound(command string, r *report.Report) {
 }
 
 // excused reports whether every open finding of a clean sync is one that
-// belongs there: the fork itself commits marker lines, or its attributes
-// make Git keep both sides of a conflict.
+// belongs there: the fork itself commits marker lines, its attributes make
+// Git keep both sides of a conflict, or Git kept a file the fork removed.
 func (c *checker) excused(r *report.Report) bool {
+	c.t.Helper()
+	_, upstream := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
+	dest, fork := c.h.dest.tree, map[string]bool{}
+	_, by := c.renamed(r.Plan.SourceOld, r.Inputs.DestTip, dest)
+	for _, from := range by {
+		fork[from] = true
+	}
+	// stays: upstream renamed the file, and the fork emptied it before it
+	// renamed or deleted it. Git does not follow an empty file.
+	stays := func(k report.Check) bool {
+		from, ok := upstream[k.Path]
+		_, has := dest[from]
+		return ok && !has && !fork[from] && k.Kind == "lost-kind" && k.Name == "intent-preserved"
+	}
 	flagged := func(k report.Check) bool {
-		return k.Open() && !(k.Name == "no-new-markers" && c.h.shapes["marker-text"] > 0) && !c.union(k.Path)
+		paths := []string{k.Path}
+		if k.Name == "empty-replay" {
+			paths = k.Lines
+		}
+		return k.Open() && !(k.Name == "no-new-markers" && c.h.shapes["marker-text"] > 0) && !stays(k) &&
+			slices.ContainsFunc(paths, func(p string) bool { return !c.union(p) })
 	}
 	for _, res := range r.Results {
 		if slices.ContainsFunc(res.Checks, flagged) {
@@ -340,8 +359,10 @@ func (c *checker) losses(r *report.Report) []string {
 	c.t.Helper()
 	b, d := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree
 	o, f := c.h.onto.tree, readTree(c.t, c.dir, r.Head)
-	fresh := tokens(c.unpaired(r.Plan.SourceOld, r.Inputs.Onto, o))
-	for k, n := range tokens(c.unpaired(r.Plan.SourceOld, r.Inputs.DestTip, d)) {
+	up, _ := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, o)
+	down, _ := c.renamed(r.Plan.SourceOld, r.Inputs.DestTip, d)
+	fresh := tokens(up)
+	for k, n := range tokens(down) {
 		fresh[k] = max(fresh[k], n)
 	}
 	lost := missing(b, d, o, f, fresh, nil)
@@ -355,11 +376,12 @@ func (c *checker) losses(r *report.Report) []string {
 	return missing(b, d, o, f, fresh, steps)
 }
 
-// unpaired returns the files that commit b, whose tree is t, has and a
-// lacks, without those Git finds renamed or copies of one it does.
-func (c *checker) unpaired(a, b string, t tree) tree {
+// renamed splits the files that commit b, whose tree is t, has and a lacks:
+// new ones, and by their new path the old paths of those Git finds renamed.
+// A copy of a renamed file is in neither.
+func (c *checker) renamed(a, b string, t tree) (tree, map[string]string) {
 	c.t.Helper()
-	files, pairs := tree{}, map[file]bool{}
+	files, pairs, from := tree{}, map[file]bool{}, map[string]string{}
 	out := strings.Split(run(c.t, c.dir, nil, "diff-tree", "-r", "-z", "-M", "-l0", "--no-rename-empty", "--diff-filter=AR", "--name-status", a, b), "\x00")
 	for i := 0; i+1 < len(out); i += 2 {
 		if out[i] == "A" {
@@ -367,10 +389,10 @@ func (c *checker) unpaired(a, b string, t tree) tree {
 			continue
 		}
 		i++
-		pairs[t[out[i+1]]] = true
+		pairs[t[out[i+1]]], from[out[i+1]] = true, out[i]
 	}
 	maps.DeleteFunc(files, func(_ string, f file) bool { return pairs[f] })
-	return files
+	return files, from
 }
 
 // missing does the comparison. A carry may undo what upstream took from
