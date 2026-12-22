@@ -192,7 +192,8 @@ func (s *Server) Requests() []Request {
 func (s *Server) Writes() int {
 	n := 0
 	for _, r := range s.Requests() {
-		if r.Method != "GET" && !strings.Contains(r.Path, "/access_tokens") {
+		query := r.Path == "/graphql" && !strings.Contains(r.Body, `"query":"mutation`)
+		if r.Method != "GET" && !query && !strings.Contains(r.Path, "/access_tokens") {
 			n++
 		}
 	}
@@ -265,6 +266,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if owner, b, ok := strings.Cut(head, ":"); ok {
 			_, name, _ := strings.Cut(base, "/")
 			headRepo, ref = owner+"/"+name, b
+		}
+		if full := str(in["head_repo"]); full != "" {
+			headRepo = full
+		}
+		if s.HeadSHA != nil && s.HeadSHA(headRepo, ref) == "" {
+			fail(w, 422, "Validation Failed: head is invalid")
+			return
 		}
 		for _, x := range s.prs {
 			if x.Base == base && x.HeadRepo == headRepo && x.HeadRef == ref && x.State == "open" {
@@ -431,9 +439,12 @@ func (s *Server) listPulls(w http.ResponseWriter, r *http.Request, base string) 
 			continue
 		}
 		if h := q.Get("head"); h != "" {
+			// The base repository's owner stands for that repository, so
+			// GitHub leaves out the owner's other forks.
 			owner, ref, _ := strings.Cut(h, ":")
 			ho, _, _ := strings.Cut(pr.HeadRepo, "/")
-			if !strings.EqualFold(ho, owner) || pr.HeadRef != ref {
+			bo, _, _ := strings.Cut(base, "/")
+			if !strings.EqualFold(ho, owner) || pr.HeadRef != ref || strings.EqualFold(owner, bo) && pr.HeadRepo != base {
 				continue
 			}
 		}
@@ -476,6 +487,10 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (int, int) 
 func (s *Server) graphql(w http.ResponseWriter, in map[string]any) {
 	q := str(in["query"])
 	vars, _ := in["variables"].(map[string]any)
+	if strings.Contains(q, "pullRequests(headRefName: $branch") {
+		s.branchPulls(w, vars)
+		return
+	}
 	id := str(vars["id"])
 	for _, pr := range s.prs {
 		if nodeID(pr) != id {
@@ -498,6 +513,29 @@ func (s *Server) graphql(w http.ResponseWriter, in map[string]any) {
 		return
 	}
 	reply(w, 200, map[string]any{"errors": []any{map[string]any{"message": "no node " + id}}})
+}
+
+// branchPulls answers a query for the PRs whose head branch has a name, in
+// any repository. The cursor is the number of PRs already served.
+func (s *Server) branchPulls(w http.ResponseWriter, vars map[string]any) {
+	nodes := []map[string]any{}
+	for _, pr := range s.prs {
+		if pr.Base != str(vars["owner"])+"/"+str(vars["name"]) || pr.HeadRef != str(vars["branch"]) {
+			continue
+		}
+		rest := s.json(pr)
+		state := strings.ToUpper(pr.State)
+		if pr.Merged {
+			state = "MERGED"
+		}
+		nodes = append(nodes, map[string]any{"number": pr.Number, "url": rest["html_url"], "state": state, "isDraft": pr.Draft, "title": pr.Title, "body": pr.Body,
+			"headRefName": pr.HeadRef, "headRefOid": rest["head"].(map[string]any)["sha"], "baseRefName": pr.BaseRef,
+			"headRepository": map[string]any{"nameWithOwner": pr.HeadRepo}, "labels": map[string]any{"nodes": rest["labels"]}})
+	}
+	lo, _ := strconv.Atoi(str(vars["after"]))
+	hi := min(lo+min(s.PerPage, 100), len(nodes))
+	reply(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": hi < len(nodes), "endCursor": strconv.Itoa(hi)}, "nodes": nodes[lo:hi]}}}})
 }
 
 func (s *Server) find(m []string) *PR {

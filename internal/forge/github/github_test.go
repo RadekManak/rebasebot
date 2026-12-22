@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func fake(t *testing.T) *githubtest.Server {
 	t.Setenv("GH_HOST", "github.test")
 	t.Setenv("REBASEBOT_GITHUB_API_URL", s.URL)
 	t.Setenv("GITHUB_TOKEN", secret)
-	heads := map[string]string{"acme/fork:rebase-main": "aaa111", "bot/fork:rebase-main": "bbb222"}
+	heads := map[string]string{"acme/fork:rebase-main": "aaa111", "bot/fork:rebase-main": "bbb222", "acme/fork-rebase:rebase-main": "ccc333"}
 	s.HeadSHA = func(repo, branch string) string { return heads[repo+":"+branch] }
 	return s
 }
@@ -197,6 +198,55 @@ func TestForkPRsAcrossPages(t *testing.T) {
 		return r.Method == "POST" && strings.Contains(r.Body, `"head":"bot:rebase-main"`)
 	}) {
 		t.Fatal("a fork's head is not owner:branch")
+	}
+}
+
+// Two repositories of one owner share the owner:branch name, which GitHub
+// reads as the base repository's. The PR still opens from the right one,
+// and later runs find it, across pages and beside the base's own PR.
+func TestHeadRepositoryWithTheBaseOwner(t *testing.T) {
+	s := fake(t)
+	s.PerPage = 1
+	f := open(t, "acme/fork")
+	d := forge.Desired{HeadRepo: "acme/fork-rebase", HeadBranch: "rebase-main", BaseBranch: "main", Title: "Sync upstream",
+		Text: func(url string) string { return "text for " + url }, Draft: true, Labels: []string{"rebase/agent"},
+		Record: forge.Record{SyncID: "s1", InputsHash: "s1", PublishedHead: "ccc333"}}
+	apply := func() forge.Change {
+		t.Helper()
+		l, err := forge.Find(f, d.HeadRepo, d.HeadBranch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, err := forge.Apply(f, l, d, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	if _, err := f.Create(forge.PR{HeadRepo: "acme/fork", HeadBranch: "rebase-main", BaseBranch: "main", Title: "the base's own"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch := apply(); ch.Action != "created" || ch.PR.HeadRepo != "acme/fork-rebase" || ch.PR.HeadSHA != "ccc333" {
+		t.Fatalf("create: %s %+v", ch.Action, ch.PR)
+	}
+	writes := s.Writes()
+	if ch := apply(); ch.Action != "unchanged" || ch.PR.Number != 2 || s.Writes() != writes {
+		t.Fatalf("repeat: %s %+v, %d writes", ch.Action, ch.PR, s.Writes()-writes)
+	}
+	s.Edit(2, func(p *githubtest.PR) { p.State, p.Merged = "closed", true })
+	if ch := apply(); ch.Action != "created" || ch.PR.Number != 3 || ch.Replaces == nil || ch.Replaces.Number != 2 || ch.Replaces.State != forge.Merged {
+		t.Fatalf("after the merge: %s %+v replaces %+v", ch.Action, ch.PR, ch.Replaces)
+	}
+	rest, err := f.Get("https://github.test/acme/fork/pull/3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prs, err := f.PRs("acme/fork-rebase", "rebase-main")
+	if err != nil || len(prs) != 2 || prs[0].Number != 2 || !reflect.DeepEqual(prs[1], *rest) {
+		t.Fatalf("PRs %+v %v, want 2 and 3, as Get gives it: %+v", prs, err, rest)
+	}
+	if own, err := f.PRs("acme/fork", "rebase-main"); err != nil || len(own) != 1 || own[0].Number != 1 {
+		t.Fatalf("the base's own PRs %+v %v", own, err)
 	}
 }
 

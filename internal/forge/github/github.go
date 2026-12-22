@@ -86,6 +86,9 @@ func (p ghPR) pr() forge.PR {
 // repo, an owner/name that may be a fork, oldest first.
 func (f *Forge) PRs(repo, branch string) ([]forge.PR, error) {
 	owner, _, _ := strings.Cut(repo, "/")
+	if strings.EqualFold(owner, f.Repo.Owner) && !strings.EqualFold(repo, f.Repo.FullName()) {
+		return f.siblingPRs(repo, branch)
+	}
 	q := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"100"}}
 	var out []forge.PR
 	err := f.c.list(f.path("/pulls?"+q.Encode()), func(raw []byte) error {
@@ -103,6 +106,72 @@ func (f *Forge) PRs(repo, branch string) ([]forge.PR, error) {
 	})
 	slices.SortFunc(out, func(a, b forge.PR) int { return a.Number - b.Number })
 	return out, err
+}
+
+const branchPRs = `query($owner: String!, $name: String!, $branch: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number url state isDraft title body headRefName headRefOid baseRefName
+        headRepository { nameWithOwner }
+        labels(first: 100) { nodes { name } }
+      }
+    }
+  }
+}`
+
+// siblingPRs is PRs for another repository of the base's owner. The REST
+// list takes the head as owner:branch and reads that owner as the base
+// repository, so it never lists these. GraphQL finds them by branch name.
+func (f *Forge) siblingPRs(repo, branch string) ([]forge.PR, error) {
+	var out []forge.PR
+	vars := map[string]any{"owner": f.Repo.Owner, "name": f.Repo.Name, "branch": branch}
+	for {
+		var resp struct {
+			Repository struct {
+				PullRequests struct {
+					PageInfo struct {
+						HasNextPage bool
+						EndCursor   string
+					}
+					Nodes []struct {
+						Number                                                        int
+						URL, State, Title, Body, HeadRefName, HeadRefOid, BaseRefName string
+						IsDraft                                                       bool
+						HeadRepository                                                *struct{ NameWithOwner string }
+						Labels                                                        struct{ Nodes []struct{ Name string } }
+					}
+				}
+			}
+		}
+		if err := f.c.query(branchPRs, vars, &resp); err != nil {
+			return nil, err
+		}
+		page := resp.Repository.PullRequests
+		for _, n := range page.Nodes {
+			if n.HeadRepository == nil || !strings.EqualFold(n.HeadRepository.NameWithOwner, repo) || n.HeadRefName != branch {
+				continue
+			}
+			pr := forge.PR{URL: n.URL, Number: n.Number, HeadRepo: n.HeadRepository.NameWithOwner, HeadBranch: n.HeadRefName, BaseBranch: n.BaseRefName, HeadSHA: n.HeadRefOid,
+				State: forge.Closed, Draft: n.IsDraft, Title: n.Title, Body: n.Body, Labels: []string{}}
+			switch n.State {
+			case "OPEN":
+				pr.State = forge.Open
+			case "MERGED":
+				pr.State = forge.Merged
+			}
+			for _, l := range n.Labels.Nodes {
+				pr.Labels = append(pr.Labels, l.Name)
+			}
+			out = append(out, pr)
+		}
+		if !page.PageInfo.HasNextPage {
+			slices.SortFunc(out, func(a, b forge.PR) int { return a.Number - b.Number })
+			return out, nil
+		}
+		vars["after"] = page.PageInfo.EndCursor
+	}
 }
 
 func (f *Forge) get(n int) (*ghPR, error) {
@@ -132,13 +201,14 @@ func (f *Forge) Get(u string) (*forge.PR, error) {
 
 // Create opens a PR, as a draft when pr.Draft, and adds its labels.
 func (f *Forge) Create(pr forge.PR) (*forge.PR, error) {
-	head := pr.HeadBranch
+	body := map[string]any{"title": pr.Title, "body": pr.Body, "head": pr.HeadBranch, "base": pr.BaseBranch, "draft": pr.Draft}
 	if !strings.EqualFold(pr.HeadRepo, f.Repo.FullName()) {
+		// The owner alone does not tell two repositories of one owner
+		// apart, so name the repository too.
 		owner, _, _ := strings.Cut(pr.HeadRepo, "/")
-		head = owner + ":" + pr.HeadBranch
+		body["head"], body["head_repo"] = owner+":"+pr.HeadBranch, pr.HeadRepo
 	}
 	var made ghPR
-	body := map[string]any{"title": pr.Title, "body": pr.Body, "head": head, "base": pr.BaseBranch, "draft": pr.Draft}
 	if err := f.c.do("POST", f.path("/pulls"), body, &made); err != nil {
 		return nil, err
 	}
