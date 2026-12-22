@@ -72,11 +72,16 @@ func (v *Verifier) policy() policy.Policy {
 
 // regenerated turns each flag on a path regeneration rebuilds into a note
 // that names the rule and regenerate, so it stays visible without
-// needing a decision.
-func (v *Verifier) regenerated(cs []report.Check) []report.Check {
+// needing a decision. A file that had another path stays a flag unless
+// that path was generated too: regeneration does not rebuild what someone
+// wrote by hand.
+func (v *Verifier) regenerated(cs []report.Check, names map[string][]string) []report.Check {
 	p := v.policy()
 	for i, c := range cs {
-		if c.Result != report.Flag || c.Path == "" {
+		if c.Result != report.Flag || c.Path == "" || slices.ContainsFunc(names[c.Path], func(name string) bool {
+			_, ok := p.Generated(name)
+			return !ok
+		}) {
 			continue
 		}
 		if rule, ok := p.Generated(c.Path); ok {
@@ -90,14 +95,18 @@ func (v *Verifier) regenerated(cs []report.Check) []report.Check {
 
 // driverSettled turns each flag on a path settled by a driver rule into
 // an advisory note that names the rule, so line-level findings stay
-// visible without needing accept. Markers remain failures.
-func (v *Verifier) driverSettled(cs []report.Check) []report.Check {
+// visible without needing accept. The rule must cover every path the file
+// had, as in regenerated. Markers remain failures.
+func (v *Verifier) driverSettled(cs []report.Check, names map[string][]string) []report.Check {
 	if len(v.DriverSettled) == 0 {
 		return cs
 	}
 	p := v.policy()
 	for i, c := range cs {
-		if c.Result != report.Flag || c.Path == "" || !v.DriverSettled[c.Path] {
+		if c.Result != report.Flag || c.Path == "" || !v.DriverSettled[c.Path] || slices.ContainsFunc(names[c.Path], func(name string) bool {
+			_, ok := p.Driver(name)
+			return !ok
+		}) {
 			continue
 		}
 		if rule, ok := p.Driver(c.Path); ok {
@@ -340,7 +349,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		if len(cs) == 0 {
 			return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent, except in paths regenerate rebuilds, which are checked on the final tree"}}, nil
 		}
-		return v.regenerated(cs), nil
+		return v.regenerated(cs, nil), nil
 	}
 	if s.parent == s.result {
 		c := report.Check{Name: CheckIntent, Result: report.Flag, Kind: "empty-after-conflict",
@@ -372,7 +381,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 				Evidence: "the result changes a path the original carry did not touch"})
 		}
 	}
-	return dropPassIfFound(v.regenerated(cs)), nil
+	return dropPassIfFound(v.regenerated(cs, s.names)), nil
 }
 
 // allRegenerated reports whether regeneration rebuilds every path in cs.
@@ -518,6 +527,9 @@ type scope struct {
 	steps   func() ([]Change, error)
 	stepped []map[string]change
 	byStep  *renamed
+	// names holds every path of each file that judge followed through a
+	// rename, by its path in the result.
+	names map[string][]string
 }
 
 // move is one file that a rename took to another path: its path in the
@@ -798,6 +810,7 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		if len(m.names) == 1 {
 			return true
 		}
+		s.names[m.to] = m.names
 		if followed[m.to] || marked[m.to] || s.deferred(m.to) {
 			return false
 		}
@@ -882,7 +895,7 @@ type listing struct {
 }
 
 func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []change) *scope {
-	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}}
+	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, names: map[string][]string{}}
 	for pair, cs := range [2][]change{origCh, rep} {
 		for _, c := range cs {
 			l := s.listed[c.Path]
@@ -1010,7 +1023,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 			found[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, f.Evidence)
 		}
 	}
-	found = s.v.driverSettled(s.v.regenerated(found))
+	found = s.v.driverSettled(s.v.regenerated(found, s.names), s.names)
 	return orPass(found, CheckUpstream, skipped(passEvidence, marked, later)), nil
 }
 
@@ -1022,7 +1035,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err != nil {
 		return nil, err
 	}
-	found = s.v.driverSettled(s.v.regenerated(found))
+	found = s.v.driverSettled(s.v.regenerated(found, s.names), s.names)
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }
 

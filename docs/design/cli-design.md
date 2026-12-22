@@ -243,7 +243,7 @@ cdc0df2 · Show models and cost in the sidebar
 
 `show <carry>` works even for a clean commit. It leaves the active repair unchanged. It lists each cited range with the commit its line numbers belong to, its [origin](design.md#advisory-checks-on-clean-picks) and its place in the head, if it has one. `report --json --full` includes every note with the same details. `show` and `next` display advisory notes grouped by carry with what `triage` said, and `next --json` includes the findings and cited ranges for the carry it opens. Compact JSON counts the notes as `review_notes`.
 
-Advisory notes include analyzer notes, line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule or covered `generated` paths, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
+Advisory notes include analyzer notes, line-level `upstream-preserved` and `intent-preserved` findings on files that a `driver` rule settled or `regenerate` rebuilds under every path they had, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
 
 Each note starts with the check it comes from. A note from the analyzer starts with `analysis` and its own name in parentheses, here, in the PR and in annotations.
 
