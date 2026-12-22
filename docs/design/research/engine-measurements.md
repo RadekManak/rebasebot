@@ -71,6 +71,24 @@ Repeated text can hide a loss. If both sides added the same line nearby, a survi
 
 Both single and batch `git merge-tree` reported a clean merge. The model's `clean_merge` returned `None`, so the enumerator skipped the triple when checking clean results. The zero flags in the v2 row apply only to the model's clean results. The [invariant suite](../design.md#invariants-come-before-code) also needs real Git outputs.
 
+## Repeated text in generated merges
+
+200,000 small merges draw most of their lines from a few texts, so many files hold the same line more than once. In 153,752 of them the resolution is either correct or has one planted error [measured, `.scratch/loss-fixes/fuzz.sh`]. The columns give the errors that raise no finding, with diffs alone (v2) and with copies also [counted between lines that every version holds once](../design.md#32-pipeline).
+
+| Planted error in repeated text | Merges | Diffs alone | Copies counted |
+|---|---:|---:|---:|
+| Line of the base dropped | 18,115 | 5,325 | 581 |
+| Line the fork added dropped | 13,178 | 500 | 349 |
+| Line upstream added dropped | 13,081 | 2,498 | 766 |
+| Line the fork deleted put back | 13,159 | 5,182 | 570 |
+| Line upstream deleted put back | 10,925 | 4,652 | 822 |
+
+Of the 52,125 errors in lines that do not repeat, 919 went unseen before and 16 do now. Of 33,169 correct merges, 4,769 raised a finding before and 4,229 do now.
+
+Most of the 3,088 errors left cannot be told from a correct merge. The result equals the base with both sides' changes applied, or both sides changed the text and one of the two changes explains the count, or one stretch is short of a line that another has too many of. In about 800 the result has a copy more than either side, which neither side deleted. That is how a resolver's own text looks.
+
+When the correct resolution moves lines to another place, counting raises more findings: 34,765 of 88,659 correct merges against 31,290 before. It misses 4,318 of 80,699 planted errors there, against 10,654.
+
 ## Prototype against history
 
 The prototype engine agreed with history on clean against conflicted for 476 of 476 carries, on the rule outcome for 453 of 476, and on upstream-loss counts for 40 of 40 files, over 32 syncs in 4 repos [measured, `prototype/seam/REPORT.md`].

@@ -333,11 +333,14 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 	if clean && gitTree == s.result {
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent"}}, nil
 	}
+	diffs, err := changes(v.g, gitTree, s.result)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range diffs {
+		s.byHand[d.Path] = true
+	}
 	if clean {
-		diffs, err := changes(v.g, gitTree, s.result)
-		if err != nil {
-			return nil, err
-		}
 		var cs []report.Check
 		for _, d := range diffs {
 			if s.deferred(d.Path) {
@@ -530,6 +533,9 @@ type scope struct {
 	// names holds every path of each file that judge followed through a
 	// rename, by its path in the result.
 	names map[string][]string
+	// byHand holds the paths at which a carry's replay differs from Git's
+	// own merge, and so what a resolution decided.
+	byHand map[string]bool
 }
 
 // move is one file that a rename took to another path: its path in the
@@ -902,7 +908,7 @@ type listing struct {
 }
 
 func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []change) *scope {
-	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, names: map[string][]string{}}
+	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, names: map[string][]string{}, byHand: map[string]bool{}}
 	for pair, cs := range [2][]change{origCh, rep} {
 		for _, c := range cs {
 			l := s.listed[c.Path]
@@ -1019,7 +1025,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 		return nil, err
 	}
 	found, later, err := s.judge(cs, marked, func(path string, q *quad) []report.Check {
-		return upstreamPreserved(path, q, s.ofCarry)
+		return s.counted(path, CheckUpstream, q)
 	})
 	if err != nil {
 		return nil, err
@@ -1038,12 +1044,30 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, editsPresent)
+	found, later, err := s.judge(cs, marked, func(path string, q *quad) []report.Check {
+		return s.counted(path, CheckIntent, q)
+	})
 	if err != nil {
 		return nil, err
 	}
 	found = s.v.driverSettled(s.v.regenerated(found, s.names), s.names)
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
+}
+
+// counted runs a line check on a path, and adds what the line checks missed
+// where a resolution decided.
+func (s *scope) counted(path, check string, q *quad) []report.Check {
+	upstream := func() []report.Check { return upstreamPreserved(path, q, s.ofCarry) }
+	edits := func() []report.Check { return editsPresent(path, q) }
+	run, other := upstream, edits
+	if check == CheckIntent {
+		run, other = edits, upstream
+	}
+	found := run()
+	if q.same || !s.byHand[path] && !slices.ContainsFunc(s.names[path], func(p string) bool { return s.byHand[p] }) || woven(q) {
+		return found
+	}
+	return append(found, miscounted(path, check, q, slices.Concat(found, other()))...)
 }
 
 // skipped adds to a pass's evidence the paths the line checks left out:
@@ -1292,6 +1316,9 @@ func upstreamPreserved(path string, q *quad, whole bool) []report.Check {
 		return nil
 	}
 	cs := upstreamLines(path, q, whole)
+	if len(cs) > 0 && woven(q) {
+		cs = nil
+	}
 	b, c, p, r := q.e[0].mode, q.e[1].mode, q.e[2].mode, q.e[3].mode
 	if len(cs) > 0 || r == p || c != b && (r == c || p == b || q.kinds[r]) || q.kinds[r] && p == "" && q.e[0] != q.e[1] {
 		return cs
@@ -1477,6 +1504,13 @@ func editsPresent(path string, q *quad) []report.Check {
 		return nil
 	}
 	cs := lineEditsPresent(path, q)
+	if len(cs) > 0 && woven(q) {
+		// Upstream may have moved lines the original took out altogether.
+		left := counts(q.c)
+		cs = slices.DeleteFunc(cs, func(c report.Check) bool {
+			return c.Kind != "lost-deletion" || !slices.ContainsFunc(c.Lines, func(s string) bool { return left[s] == 0 })
+		})
+	}
 	if len(cs) == 0 && q.e[1].mode != q.e[0].mode && q.e[3].mode != q.e[1].mode {
 		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-kind",
 			Evidence: fmt.Sprintf("the original carry changed this path from %s to %s, and the result has %s", q.e[0].kind(), q.e[1].kind(), q.e[3].kind())})
