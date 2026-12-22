@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,6 +55,24 @@ func (r *repo) land(branch, title string) string {
 	r.t.Helper()
 	r.git("checkout", "-q", "main")
 	return r.mergeNoFF(branch, title)
+}
+
+// history runs audit without --sync and decodes its one result.
+func (r *repo) history(args ...string) (report.History, int) {
+	r.t.Helper()
+	var h report.History
+	args = append([]string{"audit"}, args...)
+	res := r.cli(append(args, "--json")...)
+	decodeOne(r.t, args, res, &h)
+	return h, res.code
+}
+
+func syncIDs(h report.History) []string {
+	var out []string
+	for _, s := range h.Syncs {
+		out = append(out, s.SyncMerge)
+	}
+	return out
 }
 
 func kinds(l *report.Landing) []string {
@@ -204,6 +223,11 @@ func TestAuditFlagsForkLinesAFollowUpDeleted(t *testing.T) {
 	if !strings.Contains(text, "since "+fixup[:7]+" · fix the upstream test") {
 		t.Fatalf("the text does not name the fix-up:\n%s", text)
 	}
+
+	h, code := r.history("--onto", "upstream")
+	if code != 3 || h.Outcome != report.VerificationFailed || len(h.Syncs) != 1 || h.Syncs[0].Findings != 1 || !slices.Equal(h.Syncs[0].Flagged, []string{"fork.txt"}) {
+		t.Fatalf("audit without --sync: exit %d %+v", code, h)
+	}
 }
 
 // People made conflicted merges on a branch of upstream, so upstream is
@@ -348,6 +372,73 @@ func TestSquashedSyncCannotBeAudited(t *testing.T) {
 			t.Fatalf("%s: exit %d\n%s", cmd, out.code, out.stderr)
 		}
 	}
+	h, code := f.history("--onto", "upstream")
+	if code != 0 || len(h.Syncs) != 0 || !strings.Contains(h.Reason, "no sync merges") {
+		t.Fatalf("exit %d %+v", code, h)
+	}
+	if text := f.cli("audit", "--onto", "upstream").stdout; !strings.Contains(text, "squash") {
+		t.Fatalf("text:\n%s", text)
+	}
+}
+
+// audit without --sync finds every merge of upstream, newest first, in
+// either parent order, and leaves out feature branches, the merges that
+// land them, and merges of main into them.
+func TestAuditFindsMergeSyncsInHistory(t *testing.T) {
+	t.Parallel()
+	f := cleanPastFork(t)
+	f.git("checkout", "-q", "-b", "sync1")
+	m1 := f.mergeNoFF("upstream", "Merge upstream/main into main")
+	pr1 := f.land("sync1", "Merge pull request #1 from bot/sync1")
+
+	f.git("checkout", "-q", "-b", "feature", f.dest)
+	f.commit("feature", map[string]string{"feature.txt": lines("feature")})
+	f.mergeNoFF("main", "Merge remote-tracking branch 'midstream/main' into feature")
+	f.land("feature", "Merge pull request #2 from dev/feature")
+
+	f.git("checkout", "-q", "upstream")
+	f.commit("upstream drops a line", map[string]string{"f.txt": numbered(12, map[int]string{6: "up 6", 10: "up 10"})})
+	onto2 := f.git("rev-parse", "HEAD")
+	f.git("checkout", "-q", "main")
+	dest2 := f.git("rev-parse", "HEAD")
+	m2 := f.mergeTree("sync2", "sync again", map[string]string{"up.txt": lines("up", "fork edit made in the merge")}, "upstream", "main")
+	pr2 := f.land("sync2", "Merge pull request #3 from dev/sync2")
+	f.commit("later work", map[string]string{"later.txt": lines("later")})
+
+	h, code := f.history("--onto", "upstream")
+	if got := syncIDs(h); !slices.Equal(got, []string{m2, m1}) {
+		t.Fatalf("found %v, want %v", got, []string{m2, m1})
+	}
+	if code != 3 || h.Outcome != report.VerificationFailed || h.Head != f.git("rev-parse", "main") || h.Branch != "main" || h.Onto != onto2 {
+		t.Fatalf("exit %d %+v", code, h)
+	}
+	two, one := h.Syncs[0], h.Syncs[1]
+	if two.DestTip != dest2 || two.Onto != onto2 || two.Landing == nil || two.Landing.Merge != pr2 || two.Clean || two.Outcome != report.VerificationFailed || !slices.Equal(two.Flagged, []string{"up.txt"}) {
+		t.Errorf("second sync %+v landing %+v", two, two.Landing)
+	}
+	if one.DestTip != f.dest || one.Onto != f.onto || one.Landing == nil || one.Landing.Merge != pr1 || !one.Clean || one.Outcome != report.Ready || one.Strategy != "merge" {
+		t.Errorf("first sync %+v landing %+v", one, one.Landing)
+	}
+	if out := f.sh(one.Command); out.code != 0 || !strings.Contains(out.stdout, "Audited merge sync "+m1[:7]) {
+		t.Errorf("%s: exit %d\n%s%s", one.Command, out.code, out.stdout, out.stderr)
+	}
+	text := f.cli("audit", "--onto", "upstream")
+	if text.code != 3 || !strings.Contains(text.stdout, "Found 2 sync merges") || !strings.Contains(text.stdout, m2[:7]) || strings.Contains(text.stdout, "feature") {
+		t.Errorf("exit %d text:\n%s", text.code, text.stdout)
+	}
+
+	// Without --onto the branch's own policy names upstream, and a branch
+	// with neither is refused with the choices.
+	if out := f.cli("audit"); out.code != 1 || !strings.Contains(out.stderr, "pass --onto") {
+		t.Errorf("audit with no upstream: exit %d\n%s", out.code, out.stderr)
+	}
+	f.commit("add a policy", map[string]string{".rebasebot.yaml": lines("strategy: merge", "onto: refs/heads/upstream")})
+	if h, _ := f.history(); !slices.Equal(syncIDs(h), []string{m2, m1}) {
+		t.Errorf("audit with onto: found %v", syncIDs(h))
+	}
+	if out := f.cli("audit", "--landed", m1); out.code != 1 || !strings.Contains(out.stderr, "--landed") {
+		t.Errorf("audit --landed alone: exit %d\n%s", out.code, out.stderr)
+	}
 }
 
 // A merge of a feature branch is not a sync when --onto names upstream,
@@ -373,6 +464,20 @@ func TestAuditRefusesMergesThatAreNotSyncs(t *testing.T) {
 		if out := f.cli(append([]string{"audit"}, c.args...)...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
 			t.Errorf("%v: exit %d, want %q\n%s", c.args, out.code, c.want, out.stderr)
 		}
+	}
+}
+
+// Replay syncs in the same history are listed as such and left to
+// audit --sync.
+func TestAuditListsReplaySyncs(t *testing.T) {
+	t.Parallel()
+	s := tlsFork(t, awsCarry, awsCarry)
+	h, code := s.history("--onto", "upstream")
+	if code != 0 || len(h.Syncs) != 1 || h.Syncs[0].SyncMerge != s.merge || h.Syncs[0].Strategy != "replay" || h.Syncs[0].Outcome != "" {
+		t.Fatalf("exit %d %+v", code, h)
+	}
+	if out := s.sh(h.Syncs[0].Command); out.code != 3 || !strings.Contains(out.stdout, "upstream-preserved (lost) aws.go") {
+		t.Fatalf("%s: exit %d\n%s", h.Syncs[0].Command, out.code, out.stdout)
 	}
 }
 
@@ -419,6 +524,10 @@ func TestCrissCrossMergeSyncIsRefused(t *testing.T) {
 		if out := f.cli(cmd, "--sync", m); out.code != 1 || !strings.Contains(out.stderr, "2 merge bases") {
 			t.Fatalf("%s: exit %d\n%s", cmd, out.code, out.stderr)
 		}
+	}
+	h, code := f.history("--onto", "upstream")
+	if code != 3 || len(h.Syncs) != 1 || h.Syncs[0].SyncMerge != m || !strings.Contains(h.Syncs[0].Error, "2 merge bases") || h.Syncs[0].Outcome != "" {
+		t.Fatalf("exit %d %+v", code, h)
 	}
 }
 
@@ -502,6 +611,9 @@ func TestAuditMergeSyncUpdatedFromItsBranch(t *testing.T) {
 	}
 	wantMergeAudit(t, rep, m, f.dest, f.onto)
 	wantLanding(t, rep, report.Landing{Branch: "main", Merge: pr, Tip: fix, Base: newer}, report.SyncUpdate+" "+update, report.SyncFollowUp+" "+fix)
+	if h, _ := f.history("--onto", "upstream"); !slices.Equal(syncIDs(h), []string{m}) {
+		t.Fatalf("found %v", syncIDs(h))
+	}
 }
 
 // Two merges of upstream in one PR are two syncs. The first ends where
@@ -529,6 +641,9 @@ func TestAuditTwoMergeSyncsInOnePR(t *testing.T) {
 	}
 	wantMergeAudit(t, rep, m2, fix, onto2)
 	wantLanding(t, rep, report.Landing{Branch: "main", Merge: pr, Tip: m2})
+	if h, code := f.history("--onto", "upstream"); code != 0 || !slices.Equal(syncIDs(h), []string{m2, m1}) {
+		t.Fatalf("exit %d found %v", code, syncIDs(h))
+	}
 }
 
 // A release branch holds main's sync through later merges of main. The
@@ -540,11 +655,11 @@ func TestAuditMergeSyncFromAReleaseBranch(t *testing.T) {
 	f.git("checkout", "-q", "-b", "sync")
 	m := f.mergeNoFF("upstream", "Merge upstream/main into main")
 	pr := f.land("sync", "Merge pull request #1 from bot/sync")
-	f.commit("work on main", map[string]string{"fork.txt": lines("changed on main")})
+	work := f.commit("work on main", map[string]string{"fork.txt": lines("changed on main")})
 	f.git("checkout", "-q", "release")
-	f.commit("release only", map[string]string{"release.txt": lines("release")})
+	releaseDest := f.commit("release only", map[string]string{"release.txt": lines("release")})
 	f.git("checkout", "-q", "-b", "sync-release")
-	f.mergeNoFF("main", "Merge main into release")
+	r := f.mergeNoFF("main", "Merge main into release")
 	f.git("checkout", "-q", "release")
 	f.mergeNoFF("sync-release", "Merge pull request #2 from bot/sync-release")
 
@@ -555,5 +670,26 @@ func TestAuditMergeSyncFromAReleaseBranch(t *testing.T) {
 	wantMergeAudit(t, rep, m, f.dest, f.onto)
 	if l := rep.Landing; l.Merge != pr || l.Tip != m || len(l.Commits) != 0 {
 		t.Fatalf("landing %+v, want merge %s", l, pr)
+	}
+	h, code := f.history("--onto", "main")
+	if code != 0 || !slices.Equal(syncIDs(h), []string{r}) || h.Syncs[0].DestTip != releaseDest || h.Syncs[0].Onto != work {
+		t.Fatalf("exit %d %+v", code, h)
+	}
+}
+
+// audit --json without --sync is one object with the documented keys.
+func TestAuditHistoryJSONIsOneObject(t *testing.T) {
+	t.Parallel()
+	f := cleanPastFork(t)
+	out := f.cli("audit", "--onto", "upstream", "--json")
+	var raw map[string]json.RawMessage
+	decodeOne(t, []string{"audit"}, out, &raw)
+	for _, k := range []string{"version", "command", "outcome", "reason", "head", "onto", "syncs", "next_actions"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("no %s in %s", k, out.stdout)
+		}
+	}
+	if string(raw["syncs"]) != "[]" {
+		t.Errorf("syncs %s, want an empty list", raw["syncs"])
 	}
 }

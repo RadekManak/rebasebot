@@ -931,3 +931,182 @@ func compareMerge(g git.Repo, r *report.Report) error {
 	}
 	return nil
 }
+
+// AuditHistory finds the syncs in the history of HEAD and audits each
+// merge sync among them. A sync is a merge with exactly one parent in the
+// history of onto, or one that records its upstream range. Merges of
+// feature branches have neither.
+func AuditHistory(dir, onto string) (*report.History, error) {
+	g := git.Repo{Dir: dir}
+	ref, err := ontoFor(g, onto, "rebasebot audit")
+	if err != nil {
+		return nil, auditOnto(err)
+	}
+	up, err := g.Commit(ref)
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve --onto %s: %w", ref, err)
+	}
+	h := &report.History{Version: report.Version, Command: "audit", Onto: up, OntoArg: ref, Syncs: []report.PastSync{}, NextActions: []report.Action{}}
+	if h.Head, err = g.Commit("HEAD"); err != nil {
+		return nil, fmt.Errorf("cannot resolve HEAD: %w", err)
+	}
+	h.Branch, _ = g.Out("symbolic-ref", "-q", "--short", "HEAD")
+	merges, err := syncMerges(g, h.Head, up)
+	if err != nil {
+		return nil, err
+	}
+	suffix := ""
+	if onto != "" {
+		suffix = " --onto " + quote(onto)
+	}
+	audited, review, refused := 0, 0, 0
+	for _, m := range merges {
+		p := report.PastSync{SyncMerge: m, Command: "rebasebot audit --sync " + short(m) + suffix}
+		if p.Subject, err = g.Out("show", "-s", "--format=%s", m); err != nil {
+			return nil, err
+		}
+		r, err := auditOne(g, &p, PastOptions{Sync: m, Onto: ref})
+		switch {
+		case err != nil:
+			p.Error = err.Error()
+			refused++
+		case r != nil:
+			audited++
+			p.Outcome, p.Reason, p.Clean = r.Outcome, r.Reason, r.Results[0].Landed.TreeEqual
+			p.Findings, p.Flagged = findings(r)
+			if r.Outcome != report.Ready {
+				review++
+			}
+		}
+		if p.Error != "" || p.Outcome != "" && p.Outcome != report.Ready {
+			h.NextActions = append(h.NextActions, report.Action{Command: p.Command, Description: "show the findings on " + short(m)})
+		}
+		h.Syncs = append(h.Syncs, p)
+	}
+	h.Outcome = report.Ready
+	switch {
+	case len(h.Syncs) == 0:
+		h.Reason = "no sync merges in the history of " + short(h.Head) + " that is not in " + refName(ref)
+	case review+refused > 0:
+		h.Outcome = report.VerificationFailed
+		var why []string
+		if review > 0 {
+			why = append(why, plural(review, "merge sync has findings to review", "merge syncs have findings to review"))
+		}
+		if refused > 0 {
+			why = append(why, plural(refused, "sync cannot be audited", "syncs cannot be audited"))
+		}
+		h.Reason = strings.Join(why, ", and ")
+	case audited == 0:
+		h.Reason = "every sync found is a replay sync, which audit --sync checks one at a time"
+	default:
+		h.Reason = "every merge sync passed all checks"
+	}
+	h.NextActions = limit(h.NextActions, 5)
+	return h, nil
+}
+
+// auditOne fills p from the sync merge o names and audits it, unless it
+// is a replay sync.
+func auditOne(g git.Repo, p *report.PastSync, o PastOptions) (*report.Report, error) {
+	s, err := findSync(g, "audit", o)
+	if err != nil {
+		return nil, err
+	}
+	p.DestTip, p.Onto, p.Strategy = s.dest, s.onto, s.strategy
+	if s.strategy != policy.StrategyMerge {
+		return nil, nil
+	}
+	if p.Landing, err = s.landing(g, ""); err != nil {
+		return nil, err
+	}
+	return auditMerge(g, s, p.Landing)
+}
+
+// findings counts a report's open checks, the same one on the merge and
+// on the final tree once, and lists their paths.
+func findings(r *report.Report) (int, []string) {
+	var seen []report.Check
+	var paths []string
+	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
+		if !c.Open() || slices.ContainsFunc(seen, func(s report.Check) bool { return sameFinding(s, c) }) {
+			continue
+		}
+		seen = append(seen, c)
+		if c.Path != "" && !slices.Contains(paths, c.Path) {
+			paths = append(paths, c.Path)
+		}
+	}
+	return len(seen), paths
+}
+
+// syncMerges lists the merges of upstream in head's history and not in
+// up's, newest first.
+func syncMerges(g git.Repo, head, up string) ([]string, error) {
+	out, err := g.Run(nil, []string{"log", "-z", "--topo-order", "--format=%H%x1f%P%x1f%b", head, "^" + up})
+	if err != nil {
+		return nil, err
+	}
+	type commit struct {
+		sha     string
+		parents []string
+		body    string
+	}
+	var cs []commit
+	own := map[string]bool{}
+	for _, rec := range strings.Split(string(out), "\x00") {
+		f := strings.SplitN(rec, "\x1f", 3)
+		if len(f) == 3 {
+			cs = append(cs, commit{f[0], strings.Fields(f[1]), f[2]})
+			own[f[0]] = true
+		}
+	}
+	var ms []string
+	for _, c := range cs {
+		if len(c.parents) != 2 {
+			continue
+		}
+		a, b := c.parents[0], c.parents[1]
+		if own[a] == own[b] {
+			if slices.Contains(c.parents, recordedOnto(c.body)) {
+				ms = append(ms, c.sha)
+			}
+			continue
+		}
+		dest, onto := a, b
+		if own[b] {
+			dest, onto = b, a
+		}
+		// A branch merged into the upstream commit it started from brings
+		// in no upstream. Only a replay sync merges upstream it already
+		// has, and its merge has upstream's tree.
+		if had, err := g.IsAncestor(onto, dest); err != nil {
+			return nil, err
+		} else if had {
+			if same, err := treesEqual(g, c.sha, onto); err != nil {
+				return nil, err
+			} else if !same {
+				continue
+			}
+		}
+		ms = append(ms, c.sha)
+	}
+	return ms, nil
+}
+
+// auditOnto words ontoFor's refusal for a command that replays nothing.
+func auditOnto(err error) error {
+	var amb *AmbiguousError
+	if !errors.As(err, &amb) {
+		return err
+	}
+	say := func(s string) string {
+		s = strings.Replace(s, "no upstream to replay onto", "no upstream to tell syncs from other merges", 1)
+		return strings.Replace(s, "replay onto ", "find the merges of ", 1)
+	}
+	out := &AmbiguousError{Msg: say(amb.Msg)}
+	for _, a := range amb.Choices {
+		out.Choices = append(out.Choices, report.Action{Command: a.Command, Description: say(a.Description)})
+	}
+	return out
+}

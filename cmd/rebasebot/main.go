@@ -54,7 +54,8 @@ Inspect
   plan      show which commits replay and in which order (--explain for why)
   replay    replay every carry (--stop-at conflicts|all|<carry> opens one to step through;
             --sync <merge> redoes a past sync and compares it with what landed)
-  audit     check what a past sync that landed lost or brought back
+  audit     find past syncs in the branch and check what each merge sync lost or
+            brought back (--sync <merge> checks one sync of either strategy)
   verify    rerun every check against the saved local session
             (--regenerate reruns regenerate and diffs its output;
             --pr <url> checks a PR's head against its published session and posts its check)
@@ -109,6 +110,7 @@ Examples
   rebasebot edit <carry> --fold-in <commit> --dry-run
   rebasebot plan --onto upstream/main --explain
   rebasebot replay --onto upstream/main --stop-at conflicts
+  rebasebot audit --onto upstream/main
   rebasebot audit --sync <merge> --json
   rebasebot report --json --full > report.json
 
@@ -120,7 +122,7 @@ var examples = map[string]string{
 	"sync":     "  rebasebot sync --onto refs/remotes/upstream/main --no-publish\n  rebasebot sync --to rebase/main --json > report.json\n  rebasebot sync --to rebase/main --json --notify 'rebasebot-notify-slack --webhook-file /secrets/slack' > report.json\n  rebasebot sync --onto <sha> --no-publish --exit-code --json > report.json\n  rebasebot sync --force-rebase --onto <release-sha> --no-publish\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --json\n  rebasebot sync --onto refs/remotes/upstream/main --to origin/rebase-main --dry-run\n  rebasebot sync --onto refs/remotes/upstream/main --to rebase/main --ignore-pause\n  rebasebot sync --onto <sha> --to rebase/main --github-app-id 12345 --github-app-key /secrets/app.pem --json",
 	"plan":     "  rebasebot plan --onto upstream/main --explain\n  rebasebot plan",
 	"replay":   "  rebasebot replay --onto upstream/main\n  rebasebot replay --onto upstream/main --stop-at conflicts\n  rebasebot replay --onto upstream/main --stop-at all\n  rebasebot replay --onto upstream/main --stop-at <carry>\n  rebasebot replay --sync <merge> --json\n  rebasebot replay --sync <merge> --onto upstream/main",
-	"audit":    "  rebasebot audit --sync <merge>\n  rebasebot audit --sync <merge> --onto upstream/main\n  rebasebot audit --sync <merge> --landed <last-commit> --json",
+	"audit":    "  rebasebot audit\n  rebasebot audit --onto upstream/main --json\n  rebasebot audit --sync <merge>\n  rebasebot audit --sync <merge> --onto upstream/main\n  rebasebot audit --sync <merge> --landed <last-commit> --json",
 	"verify":   "  rebasebot verify\n  rebasebot verify --regenerate\n  rebasebot verify --state-dir .git/rebasebot/<id> --json\n  rebasebot verify --pr https://github.com/org/repo/pull/123 --dry-run\n  rebasebot verify --pr local:///srv/fork.git/pull/1 --json",
 	"report":   "  rebasebot report\n  rebasebot report --json\n  rebasebot report --json --full",
 	"status":   "  rebasebot status\n  rebasebot status --json\n  rebasebot status --all",
@@ -154,7 +156,7 @@ var exitNotes = map[string]string{
 	"init":     "0 once it writes or previews the policy, 1 on error.",
 	"plan":     "returns the planned outcome code: 0 ready or up to date, 1 error, 2 a carry would need a resolver, 3 a check would need review.",
 	"replay":   "returns the replay's outcome code: 0 ready or up to date, 1 error, 2 resolver needed or stopped at a carry with --stop-at, 3 check needs review.",
-	"audit":    "returns the audit's outcome code: 0 ready, 1 error, 2 resolver needed, 3 check needs review.",
+	"audit":    "returns the audit's outcome code: 0 ready, 1 error, 2 resolver needed, 3 check needs review. Without --sync, 3 means a merge sync has findings or cannot be audited.",
 	"verify":   "returns the session or PR outcome code: 0 ready, 1 error, 2 resolver needed, 3 check needs review.",
 	"report":   "0 once it prints the session, 1 on error.",
 	"push":     "0 once it finished, 1 on error or stale lease.",
@@ -225,8 +227,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.Var(&exclude, "exclude-commits", "omit these carries from this replay, by SHA or prefix (repeat or separate with commas; needs --reason)")
 		reason = fs.String("reason", "", "why --exclude-commits omits them")
 	case "audit":
-		onto = fs.String("onto", "", "upstream branch whose history tells the destination parent of a merge sync from the upstream one (default: what the onto: of HEAD's policy selects)")
-		syncRev = fs.String("sync", "", "the past sync merge to audit, of either strategy (required)")
+		onto = fs.String("onto", "", "upstream branch whose history tells a sync from another merge, and the destination parent from the upstream one (default: what the onto: of HEAD's policy selects)")
+		syncRev = fs.String("sync", "", "audit only this past sync merge, of either strategy (default: every merge sync in the history of HEAD)")
 		landed = fs.String("landed", "", "with --sync: the sync's last commit, such as its PR's head, when no branch shows it or the merge was pushed straight to the branch")
 	case "init":
 		upstream = fs.String("upstream", "", "write this upstream repository URL instead of a commented placeholder")
@@ -345,6 +347,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return emit(stdout, stderr, cmd, *asJSON, l, func(w io.Writer) { report.WriteListing(w, l, textOptions(dir, nil, color)) })
 	}
 
+	if cmd == "audit" && *syncRev == "" {
+		if *landed != "" {
+			return fail(stdout, stderr, cmd, *asJSON, errors.New("--landed names the last commit of one sync; use it with --sync <merge>"))
+		}
+		h, err := engine.AuditHistory(dir, *onto)
+		if err != nil {
+			return fail(stdout, stderr, cmd, *asJSON, err)
+		}
+		if code := emit(stdout, stderr, cmd, *asJSON, h, func(w io.Writer) { report.WriteHistory(w, h, textOptions(dir, nil, color)) }); code != 0 {
+			return code
+		}
+		return h.Outcome.ExitCode()
+	}
+
 	var r *report.Report
 	codes := true
 	switch cmd {
@@ -394,10 +410,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			r, err = engine.Sync(dir, *onto, "replay", engine.SyncOptions{Exclude: exclude, Reason: *reason, StopAt: strings.TrimSpace(*stopAt)})
 		}
 	case "audit":
-		if *syncRev == "" {
-			err = errors.New("--sync <merge> is required")
-			break
-		}
 		r, err = engine.Audit(dir, engine.PastOptions{Sync: *syncRev, Landed: *landed, Onto: *onto})
 	case "verify":
 		switch {
