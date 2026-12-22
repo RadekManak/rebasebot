@@ -181,5 +181,9 @@ func (p *Picker) Pick(base, ours, theirs string, l Labels) (Pick, error) {
 	return pick, err
 }
 
+// Try is Pick for a caller that only asks what happens: the markers of a
+// conflicted tree keep Git's own labels.
+func (p *Picker) Try(base, ours, theirs string) (Pick, error) { return p.m.merge(base, ours, theirs) }
+
 // Close stops the picker.
 func (p *Picker) Close() error { return p.m.close() }

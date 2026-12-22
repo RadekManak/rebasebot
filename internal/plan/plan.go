@@ -23,10 +23,20 @@ type commit struct {
 
 func (c commit) merge() bool { return len(c.parents) > 1 }
 
+// Unplannable is a history that no plan reads.
+type Unplannable struct{ error }
+
+// Unwrap returns the reason.
+func (u Unplannable) Unwrap() error { return u.error }
+
 // Build plans a replay of dest's carries onto onto. Both are full commit IDs.
 func Build(g git.Repo, dest, onto string) (report.Plan, error) {
+	return build(g, dest, onto, &earlier{})
+}
+
+func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
-	prev, sync, why, err := PreviousSync(g, dest, onto)
+	prev, sync, why, err := previousSync(g, dest, onto, e)
 	if err != nil {
 		return p, err
 	}
@@ -38,8 +48,10 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 		p.Explain = append(p.Explain, fmt.Sprintf("Previous sync %s: a merge whose tree equals its %s parent %s, which does not contain its %s parent; %s.", short(prev), sync.kept, short(p.SourceOld), sync.replaced, why))
 	} else {
 		mb, err := g.Out("merge-base", dest, onto)
-		if err != nil {
-			return p, fmt.Errorf("dest %s and onto %s share no history: %w", short(dest), short(onto), err)
+		if git.ExitCode(err) == 1 {
+			return p, Unplannable{fmt.Errorf("dest %s and onto %s share no history: %w", short(dest), short(onto), err)}
+		} else if err != nil {
+			return p, err
 		}
 		p.SourceOld = mb
 		exclude = []string{mb}
@@ -47,8 +59,8 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 	}
 	exclude = append(exclude, onto)
 	neg := make([]string, len(exclude))
-	for i, e := range exclude {
-		neg[i] = "^" + e
+	for i, x := range exclude {
+		neg[i] = "^" + x
 	}
 
 	fp, err := firstParent(g, dest, neg)
@@ -226,23 +238,33 @@ func carry(g git.Repo, c commit, fp, topo int, reason string) (report.Carry, err
 // when Git's merge of the parents equals the merge's tree.
 func recovered(g git.Repo, c commit, fp, topo int) (*report.Carry, error) {
 	if len(c.parents) != 2 {
-		return nil, fmt.Errorf("merge %s (%s) has %d parents, and replaying the fork's commits supports merges of two; replace it with one merge per branch, or set strategy: merge in %s to merge upstream without replaying them", short(c.sha), c.subject, len(c.parents), policy.File)
+		return nil, Unplannable{fmt.Errorf("merge %s (%s) has %d parents, and replaying the fork's commits supports merges of two; replace it with one merge per branch, or set strategy: merge in %s to merge upstream without replaying them", short(c.sha), c.subject, len(c.parents), policy.File)}
 	}
-	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", c.parents[0], c.parents[1]}, 1)
-	if err != nil && git.ExitCode(err) != 1 {
+	auto, conflicts, err := autoMerge(g, c.parents[0], c.parents[1])
+	if err != nil {
 		return nil, err
 	}
-	auto, _, _ := strings.Cut(string(out), "\x00")
 	if auto == c.tree {
 		return nil, nil
 	}
 	how := "differs from"
-	if err != nil {
+	if conflicts {
 		how = "resolves conflicts in"
 	}
 	return &report.Carry{SHA: c.sha, Subject: "changes made in merge " + short(c.sha) + ": " + c.subject, Author: c.author,
 		Kind: report.KindRecovered, FirstParentIndex: fp, TopoIndex: topo, BaseTree: auto, Tree: c.tree,
 		Reason: "the merge's tree " + how + " Git's merge of its parents"}, nil
+}
+
+// autoMerge is the tree of Git's own merge of a and b, with conflict
+// markers where it has conflicts.
+func autoMerge(g git.Repo, a, b string) (tree string, conflicts bool, err error) {
+	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", a, b}, 1)
+	if err != nil && git.ExitCode(err) != 1 {
+		return "", false, err
+	}
+	tree, _, _ = strings.Cut(string(out), "\x00")
+	return tree, err != nil, nil
 }
 
 // syncSubject matches the subjects sync merges get: this tool's own
@@ -262,73 +284,126 @@ type Sync struct {
 // from onto, whose tree equals one parent's, where that parent does not
 // contain the other: it replaced dest's content with that parent's rather
 // than landing a branch built on dest. That parent must also be upstream.
-// For the second parent, which this tool and the Python rebasebot use, an
-// ancestor of onto shows it, or, when upstream moved to another release
-// line, the merge's subject being a sync subject. For the first parent,
-// which a person gets by merging the fork into upstream with -s ours, only
-// an ancestor of onto does. A PR that lands a sync fails both: its second
-// parent holds downstream commits, and its subject is the PR's.
+//
+// An ancestor of onto is upstream. The merge must then also differ from
+// Git's own merge of its parents, or have a sync subject: an ordinary merge
+// of a branch whose changes upstream has too gets upstream's tree as well,
+// and replaces nothing.
+//
+// When upstream moved to another release line, or was force-moved, the
+// second parent, which this tool and the Python rebasebot use, is no
+// ancestor of onto. A sync subject shows it then, unless the commits show a
+// branch of the fork (forkBranch): a person can land a replay of the
+// carries under such a subject.
+//
+// A person who merges the fork into upstream with -s ours keeps the first
+// parent, and only an ancestor of onto counts there. A PR that lands a sync
+// is no candidate that counts: its second parent holds downstream commits,
+// and its subject is the PR's.
 func PreviousSync(g git.Repo, dest, onto string) (string, Sync, string, error) {
-	out, err := g.Run(nil, []string{"log", "--merges", "--topo-order", "-z", "--format=%H %T %P%x1f%s", dest, "^" + onto})
+	return previousSync(g, dest, onto, &earlier{})
+}
+
+func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, string, error) {
+	cands, err := candidates(g, dest, "^"+onto)
 	if err != nil {
 		return "", Sync{}, "", err
 	}
-	type cand struct{ sha, tree, p1, p2, subject string }
-	var cands []cand
-	var req strings.Builder
+	for _, c := range cands {
+		if landed, err := g.IsAncestor(c.sync.Dest, c.sync.Upstream); err != nil {
+			return "", Sync{}, "", err
+		} else if landed {
+			continue
+		}
+		up, err := g.IsAncestor(c.sync.Upstream, onto)
+		if err != nil {
+			return "", Sync{}, "", err
+		}
+		why := ""
+		switch {
+		case c.titled && up:
+			why = "its subject is a sync subject"
+		case c.titled:
+			fork, err := forkBranch(g, c.sync, onto, e)
+			if err != nil {
+				return "", Sync{}, "", err
+			}
+			if fork {
+				continue
+			}
+			why = "its subject is a sync subject, and its second parent does not hold the fork's own changes"
+		case up:
+			auto, _, err := autoMerge(g, c.sync.Dest, c.sync.Upstream)
+			if err != nil {
+				return "", Sync{}, "", err
+			}
+			if auto == c.tree {
+				continue
+			}
+			why = "its " + c.sync.kept + " parent is an ancestor of onto"
+		default:
+			continue
+		}
+		return c.sha, c.sync, why, nil
+	}
+	return "", Sync{}, "", nil
+}
+
+// candidate is a two-parent merge whose tree equals one parent's.
+type candidate struct {
+	sha, tree string
+	sync      Sync
+	// titled says that it keeps its second parent under a sync subject.
+	titled bool
+}
+
+// candidates lists those of a range, newest first. A merge of two equal
+// trees is there once for each parent.
+func candidates(g git.Repo, revs ...string) ([]candidate, error) {
+	out, err := g.Run(nil, append([]string{"log", "--merges", "--topo-order", "-z", "--format=%H %T %P%x1f%s"}, revs...))
+	if err != nil {
+		return nil, err
+	}
+	var all []candidate
+	var parents []string
 	for _, rec := range strings.Split(string(out), "\x00") {
 		head, subject, _ := strings.Cut(rec, "\x1f")
 		f := strings.Fields(head)
 		if len(f) != 4 {
 			continue
 		}
-		cands = append(cands, cand{f[0], f[1], f[2], f[3], subject})
-		req.WriteString(f[2] + "^{tree}\n" + f[3] + "^{tree}\n")
+		all = append(all,
+			candidate{f[0], f[1], Sync{f[3], f[2], "second", "first"}, syncSubject.MatchString(subject)},
+			candidate{f[0], f[1], Sync{f[2], f[3], "first", "second"}, false})
+		parents = append(parents, f[3], f[2])
 	}
-	if len(cands) == 0 {
-		return "", Sync{}, "", nil
-	}
-	trees, err := g.Run([]byte(req.String()), []string{"cat-file", "--batch-check=%(objectname)"})
+	kept, err := trees(g, parents)
 	if err != nil {
-		return "", Sync{}, "", err
+		return nil, err
 	}
-	tl := strings.Split(strings.TrimSpace(string(trees)), "\n")
-	if len(tl) != 2*len(cands) {
-		return "", Sync{}, "", fmt.Errorf("git cat-file returned %d trees for the parents of %d merges", len(tl), len(cands))
-	}
-	for i, c := range cands {
-		for _, s := range []struct {
-			tree      string
-			sync      Sync
-			bySubject bool
-		}{
-			{tl[2*i+1], Sync{c.p2, c.p1, "second", "first"}, true},
-			{tl[2*i], Sync{c.p1, c.p2, "first", "second"}, false},
-		} {
-			if s.tree != c.tree {
-				continue
-			}
-			why := "its subject is a sync subject"
-			if !s.bySubject || !syncSubject.MatchString(c.subject) {
-				up, err := g.IsAncestor(s.sync.Upstream, onto)
-				if err != nil {
-					return "", Sync{}, "", err
-				}
-				if !up {
-					continue
-				}
-				why = "its " + s.sync.kept + " parent is an ancestor of onto"
-			}
-			landed, err := g.IsAncestor(s.sync.Dest, s.sync.Upstream)
-			if err != nil {
-				return "", Sync{}, "", err
-			}
-			if !landed {
-				return c.sha, s.sync, why, nil
-			}
+	var cs []candidate
+	for i, c := range all {
+		if kept[i] == c.tree {
+			cs = append(cs, c)
 		}
 	}
-	return "", Sync{}, "", nil
+	return cs, nil
+}
+
+// trees are the trees of revs, which are commits or trees, in one call.
+func trees(g git.Repo, revs []string) ([]string, error) {
+	if len(revs) == 0 {
+		return nil, nil
+	}
+	out, err := g.Run([]byte(strings.Join(revs, "^{tree}\n")+"^{tree}\n"), []string{"cat-file", "--batch-check=%(objectname)"})
+	if err != nil {
+		return nil, err
+	}
+	ts := strings.Fields(string(out))
+	if len(ts) != len(revs) {
+		return nil, fmt.Errorf("git cat-file named %d trees for %d objects", len(ts), len(revs))
+	}
+	return ts, nil
 }
 
 func commits(g git.Repo, args []string) ([]commit, error) {
