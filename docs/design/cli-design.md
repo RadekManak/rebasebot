@@ -59,7 +59,7 @@ Inspect the result with rebasebot report
 To publish to the rebase remote, run rebasebot publish --to rebase/main
 ```
 
-Use the current branch tip as dest. Without `.rebasebot.yaml`, default to replay, keep unclassified commits, and apply the built-in checks and delete-shaped handling. Assume no path ownership, external scripts, included PRs or preparation commands. If the upstream is unknown, show available local refs and a command using `--onto`. `init` can write a starter config when the maintainer wants recurring policy. Local runs need a target only at publication.
+Use the current branch tip as dest. Without `.rebasebot.yaml`, default to replay, keep unclassified commits, and apply the built-in checks. Assume no path ownership or preparation commands. If the upstream is unknown, show available local refs and a command using `--onto`. `init` can write a starter config when the maintainer wants recurring policy. Local runs need a target only at publication.
 
 ### Saved progress
 
@@ -277,7 +277,7 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 | Phase 2: `--topo-order` | First-parent merge order, then topo order | [design §3.2](design.md#32-pipeline) step 1 |
 | `--conflict-policy auto` (`-Xtheirs`, no check) | Choose per-path `rules` after inspecting replay evidence | `auto` can [lose upstream content](design.md#1-what-the-problem-actually-is). |
 | Probe with `--no-commit`, pick with `-Xtheirs`, check line sets (`strict`, `warn`) | Compare proposed changes with the original and the Git replay. Verify the final tree. | Rules and drivers can lose content. |
-| `_resolve_conflict` delete-shaped handling | Keep the built-in `delete-shaped` proposal and verify it | Deleting a path can erase a carry. |
+| `_resolve_conflict` delete-shaped handling | Drop. A modify/delete conflict waits for a resolver unless the path is `owned`. | Deleting a path can erase a carry. |
 | `_resolve_rebase_conflicts` recursion | Delete | It recurses while an error persists, and `merge-tree` removes its cause. |
 | Stop at the first conflict, with no PR | Publish pending work for repair and list every conflict | A fresh checkout can resume with the PR URL. |
 | OADP's dry-run, triage and real-run pipeline | `replay` offline, plus `rules` for the conflicts it expects | The triage step becomes data in the repo. |
@@ -290,8 +290,8 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 | `--exclude-commits` | [One-run exclusions or a manual drop](#dropping-a-carry) with a reason | A repair can omit an exact commit without changing future policy. |
 | `--bot-emails` squash | Drop. Bot commits replay in place, and generated ones go through `regenerate`. | Squashing moves bot commits to the end of the chain (`bot.py:582-631`), so later carries replay without them. |
 | `--force-rebase` | `sync --force-rebase` requests replay even if upstream is already reachable | Recover a reverted release while keeping verification, pause and lease checks. Replay strategy only. |
-| `--tag-policy`, `UPSTREAM:` tags | `classify:` rules in the repo's config, checked with `plan --explain` | The tags are the metadata patch-stack practice recommends, and OpenShift's grammar lives in a shared file. |
-| ART PR cherry-pick | `include-prs:` with an author and title pattern | Any fork can carry a bot's open PRs. |
+| `--tag-policy`, `UPSTREAM:` tags | `classify:` rules in the repo's config, checked with `plan --explain` | The tags are the metadata patch-stack practice recommends, and OpenShift's grammar is a few `classify` entries. |
+| ART PR cherry-pick | Drop. The PR merges on its own, before or after the sync. | It is one company's convention, and an unmerged PR is not part of the fork. |
 | `--working-dir` | Run in a checkout and select a saved session with `--state-dir` | A job can reuse a clone and keep sessions separate. |
 | `rebase/manual` label | `pause-labels` and `needs-resolver-labels` | Existing holds and agent triggers keep working. |
 | `--ignore-manual-label` | `sync --ignore-pause` | The override exists only where the pause applies. |
@@ -305,14 +305,13 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 
 ## 4. Repo configuration
 
-Recurring policy lives in `.rebasebot.yaml` on dest. This OpenShift example can inherit shared conventions through `extends`. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run in an isolated checkout without credentials or copied refs/tags, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
+Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run in an isolated checkout without credentials or copied refs/tags, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
 
 `strategy: merge` plans one change: the destination's delta since its merge base with `onto`. The sync writes one merge commit with the destination and `onto` as parents, subject `Merge upstream <onto> (<sha>) into <dest branch>`, then the regenerate and refresh commits. Rules, verify, regenerate, refresh, the checks, `accept`, `resolve`, flag IDs and the PR work as under replay. On a conflict no rule settles, the merge commit keeps Git's markers in that path and the PR is marked as needing a resolver. A merge that needs more than one merge base is refused. `classify`, `subjects.recovered`, `--exclude-commits`, `--force-rebase`, `drop`, `arrange` and `--shape linear` are refused, since a merge never picks carries one by one. Revert a downstream commit in an ordinary PR to the destination instead. `next` opens the merge in a worktree based on `onto`, with Git's markers and unmerged entries in each unresolved path. The markers name their sides: upstream, the merge base and downstream. `continue` records the resolution and rewrites the merge commit, and a rerun of the same sync reapplies the saved resolution. `edit <dest>` reopens the merge, and `replay --stop-at conflicts|all|<dest>` opens it as the replay reaches it. The merge's two review commits sit on `onto`: Git's merge with markers, then the resolution, so their diff is the resolver's change. `audit` and `replay --sync` check replay syncs only.
 
 A `classify` entry matches a commit by `subject:` (a regular expression) or by `trailer:` (a Git trailer key, matched without regard to case), never both. An `upstream-pr` entry names the PRs a carry adapts: a `subject:` entry through `pr:` groups, a `trailer:` entry through the numbers in the trailer's values; a trailer without a number does not match. The plan finds, offline in `onto`'s history, the PRs upstream merged: a commit whose subject ends in `(#N)`, or a merge commit with two or more parents whose subject starts `Merge pull request #N from`. An `upstream-pr` carry with any listed PR merged there replays in the reproduction check, then is omitted from the sync with its diff and the merging commit in the report; the others stay in the replay with a note.
 
 ```yaml
-extends: git:https://example.com/shared-config.git@main:openshift.yaml   # shared policy, pinned per run
 upstream: https://github.com/kubernetes/cloud-provider-aws
 onto: latest-branch:release-*          # or latest-tag:v*, a ref, or --onto "$(cmd)" at the CLI
 strategy: replay                       # or merge
@@ -320,9 +319,6 @@ classify:                              # first match wins; unmatched commits are
   - {subject: '^UPSTREAM: <drop>:', as: drop}
   - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
   - {trailer: Upstream-PR, as: upstream-pr}   # PR numbers from the trailer value, as in Upstream-PR: 25069
-include-prs:                           # open PRs replayed as carries
-  - author: openshift-bot
-    title: '^Updating .* images to be consistent with ART'
 rules:
   - {paths: [OWNERS, OWNERS_ALIASES, .ci-operator.yaml], as: owned}
   - {paths: [Makefile, "**/Dockerfile*"], as: prefer-fork}

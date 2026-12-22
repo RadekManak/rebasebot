@@ -36,7 +36,7 @@ Wrong carry sets and orders are the longest-lived bug class here: a dozen fixes 
 
 | # | Record | Status | Where |
 |---|---|---|---|
-| 6, 35 (part) | Delete-shaped conflicts | Kept | [§3.3](design.md#33-what-a-repo-declares) |
+| 6, 35 (part) | Delete-shaped conflicts | Changed | [§3.3](design.md#33-what-a-repo-declares) |
 | 100 | Keep upstream files on false rename/delete | Changed | [§3.2](design.md#32-pipeline) step 4.3 |
 | 77, 78, 85 | `-Xtheirs` drops upstream content; `--conflict-policy` | Changed | [§3.2](design.md#32-pipeline) step 4 |
 | 89 | **Open.** Pause on conflict or hook error, then continue | Changed | [Saved progress](cli-design.md#saved-progress), [repair walkthrough](cli-design.md#a-human-going-through-one-carry-at-a-time) |
@@ -50,7 +50,7 @@ Wrong carry sets and orders are the longest-lived bug class here: a dozen fixes 
 | 8, 34, 43, 48, 83 | Go module script details | Changed | [§5 core](design.md#5-a-fresh-general-purpose-rebasebot-in-go) |
 | 54, 57, 59 | Lifecycle hooks and failure handling | Changed | [Tag preflight](cli-design.md#preflight-for-pinned-releases), [preparation and final verification](design.md#32-pipeline), [exit codes](cli-design.md#exit-codes-and-outcomes) |
 | 56 | A failing hook must fail the run | Kept | [exit codes](cli-design.md#exit-codes-and-outcomes) |
-| 60 | Hook scripts from remote git repos | Kept | [§3.3](design.md#33-what-a-repo-declares) |
+| 60 | Hook scripts from remote git repos | Rejected | [§3.3](design.md#33-what-a-repo-declares) |
 | 58, 70 | Builtin CAPI manifest hook; go.mod normalizer | Rejected | [§5 core](design.md#5-a-fresh-general-purpose-rebasebot-in-go) |
 | 67, 92 | `--always-run-hooks`, carries on hook-only runs | Changed | [§3.2](design.md#32-pipeline) step 3 |
 | 108, 109 | Pre-push preparation and hooks in merge mode | Changed | [§3.4](design.md#34-replay-or-merge) |
@@ -89,7 +89,7 @@ Wrong carry sets and orders are the longest-lived bug class here: a dozen fixes 
 
 | # | Record | Status | Where |
 |---|---|---|---|
-| 41, 45 | Cherry-pick the open ART image PR | Changed | [Included PRs](cli-design.md#4-repo-configuration), [retaining original inputs](design.md#published-sessions) |
+| 41, 45 | Cherry-pick the open ART image PR | Rejected | [feature map](cli-design.md#3-features-keep-replace-or-drop) |
 | 27, 79, 80, 82 | In-memory credentials, scoped to remotes; workspace reuse | Changed | [§5 credentials](design.md#5-a-fresh-general-purpose-rebasebot-in-go) |
 | 36 | Working directories not removed | Not needed | [Saved progress](cli-design.md#saved-progress) |
 | 71, 76, 88 | **#71 open.** Python dependencies | Not needed | |
@@ -108,9 +108,9 @@ Wrong carry sets and orders are the longest-lived bug class here: a dozen fixes 
 
 | Status | Records |
 |---|---|
-| Kept | 25 |
-| Changed | 62 |
+| Kept | 23 |
+| Changed | 61 |
 | Not needed | 20 |
-| Rejected | 5 |
+| Rejected | 8 |
 
 Each record is counted once, under its main row. #35 and #103 also appear in a second row for the part they added.
