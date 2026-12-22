@@ -1,0 +1,18 @@
+tests:
+- as: rebasebot
+  cron: 40 12 * * Mon,Thu
+  steps:
+    test:
+    - as: rebasebot
+      commands: |
+        rebasebot --source https://github.com/kubernetes/cloud-provider-gcp:master \
+                  --dest openshift/cloud-provider-gcp:main \
+                  --rebase openshift-cloud-team/cloud-provider-gcp:rebase-bot-main \
+                  --update-go-modules \
+                  --slack-webhook /secrets/rebasebot/pixaa-alerts-slack-webhook \
+                  --github-app-key /secrets/rebasebot/cloud-team-rebase-bot-key \
+                  --github-cloner-key /secrets/rebasebot/cloud-team-bot-key \
+                  --git-username cloud-team-rebase-bot \
+                  --git-email cloud-team-rebase-bot@redhat.com \
+                  --tag-policy=strict \
+                  --conflict-policy=warn

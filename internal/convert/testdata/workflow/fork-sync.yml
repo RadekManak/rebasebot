@@ -1,0 +1,59 @@
+name: Fork sync
+
+env:
+  UPSTREAM: pingdotgg/t3code
+  SYNC_BRANCH: rebase
+  REBASEBOT_REF: fc1edb4e18f8d7e025ac6754449f637716610740
+
+jobs:
+  sync:
+    name: Sync newest nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install rebasebot
+        if: steps.pr.outputs.skip != 'true' && steps.done.outputs.skip != 'true'
+        run: pipx install "git+https://github.com/openshift-eng/rebasebot@$REBASEBOT_REF"
+
+      - id: bot
+        name: Replay carries
+        if: steps.pr.outputs.skip != 'true' && steps.done.outputs.skip != 'true'
+        env:
+          APP_ID: ${{ vars.SYNC_APP_ID }}
+          APP_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FORK_SYNC_TAG: ${{ steps.tag.outputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          key="$RUNNER_TEMP/app.pem"
+          (umask 077; printf '%s\n' "$APP_KEY" > "$key")
+          user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          echo "git_name=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
+          echo "git_email=${user_id}+${APP_SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+          fork=.github/fork
+          args=(
+            --source-repo "$UPSTREAM"
+            --source-ref-hook "$PWD/$fork/newest-nightly.sh"
+            --dest "$GITHUB_REPOSITORY:main"
+            --rebase "$GITHUB_REPOSITORY:$SYNC_BRANCH"
+            --github-app-id "$APP_ID" --github-app-key "$key"
+            --github-cloner-id "$APP_ID" --github-cloner-key "$key"
+            --git-username "${APP_SLUG}[bot]"
+            --git-email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+            --working-dir "$RUNNER_TEMP/rebasebot"
+            --conflict-policy strict
+            --pre-push-rebase-branch-hook "$PWD/$fork/rebasebot-pre-push.sh"
+          )
+          [[ "$FORCE" == true ]] && args+=(--force-rebase)
+          set +e
+          rebasebot "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/rebasebot.log"
+          status="${PIPESTATUS[0]}"
+          rm -f "$key"
+          if ((status == 0)); then
+            echo "outcome=ok" >> "$GITHUB_OUTPUT"
+          elif grep -q 'Manual intervention is needed' "$RUNNER_TEMP/rebasebot.log"; then
+            echo "outcome=hold" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi

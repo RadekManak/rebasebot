@@ -1,0 +1,183 @@
+package convert
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// words renders a command's arguments, one per element.
+func words(c Command) []string {
+	var out []string
+	for _, w := range c.Args {
+		out = append(out, w.String())
+	}
+	return out
+}
+
+func TestShellArguments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"continuation and quotes", "rebasebot --a 'x y' \\\n  --b \"z\"", []string{"--a", "x y", "--b", "z"}},
+		{"variable in the block", "V=1\nexport W=\"$V.2\"\nrebasebot --a ${W}", []string{"--a", "1.2"}},
+		{"unset variable", "rebasebot --a \"$X\" --b ${Y}z", []string{"--a", "$X", "--b", "${Y}z"}},
+		{"default and required", "rebasebot ${A:-d} ${B:?missing}", []string{"${A:-d}", "$B"}},
+		{"default on a known variable", "A=x\nB=\nrebasebot ${A:-$C} ${B:-d} ${A:+--y}", []string{"x", "d", "--y"}},
+		{"computed from unknown variables", "A=x\nrebasebot ${T#v} \"r:${T%-*}\" ${F:+--force} ${#T} ${T:0:40} ${T/a/b} ${A#$T} ${T^^}",
+			[]string{"${T#v}", "r:${T%-*}", "${F:+--force}", "${#T}", "${T:0:40}", "${T/a/b}", "${A#$T}", "${T^^}"}},
+		{"split variable", "A='--x 1 --y 2'\nrebasebot $A \"$A\"", []string{"--x", "1", "--y", "2", "--x 1 --y 2"}},
+		{"array", "args=(--a 1)\nargs+=(--b '2 3')\nrebasebot \"${args[@]}\"", []string{"--a", "1", "--b", "2 3"}},
+		{"prefix removal", "T=refs/tags/v1\nrebasebot ${T#refs/tags/}", []string{"v1"}},
+		{"image", "podman run --rm -v x:/y quay.io/org/rebasebot:latest --a b", []string{"--a", "b"}},
+		{"docker with a tag and environment", "docker run -e A=b rebasebot --a", []string{"--a"}},
+		{"path", "/usr/local/bin/rebasebot --a", []string{"--a"}},
+		{"env", "env X=1 rebasebot --a", []string{"--a"}},
+		{"pipeline", "set +e\nrebasebot --a 2>&1 | tee log", []string{"--a"}},
+		{"condition", "if ! rebasebot --a; then exit 1; fi", []string{"--a"}},
+		{"function", "go() { rebasebot --a; }\ngo", []string{"--a"}},
+		{"arithmetic", "N=2\nrebasebot --a $((N+1))", []string{"--a", "3"}},
+		{"unknown arithmetic", "M=$(date +%u)\nrebasebot --a $((M+1)) --b $((U+1))", []string{"--a", "$((M+1))", "--b", "$((U+1))"}},
+		{"cleared variable", "A=1\nA=\nrebasebot --a $A --b", []string{"--a", "--b"}},
+	} {
+		cmds, err := Read("job", []byte(tc.src), nil)
+		if err != nil || len(cmds) != 1 {
+			t.Errorf("%s: %d commands, %v", tc.name, len(cmds), err)
+			continue
+		}
+		if got := words(cmds[0]); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for name, src := range map[string]string{
+		"no call":         "echo rebasebot --a\npip install rebasebot",
+		"install by URL":  "pipx install git+https://github.com/openshift-eng/rebasebot",
+		"no arguments":    "rebasebot",
+		"other program":   "rebasebot-notify-slack --on error",
+		"syntax error":    "rebasebot --a 'x",
+		"empty YAML":      "jobs: {}\n",
+		"no shell at all": "tests:\n- as: x\n",
+	} {
+		if cmds, err := Read("job", []byte(src), nil); err == nil {
+			t.Errorf("%s: %d commands and no error", name, len(cmds))
+		}
+	}
+}
+
+func TestShellNeverRuns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := "V=$(touch " + dir + "/ran)\ntouch " + dir + "/ran\nrebasebot --a \"$V\" \"$(touch " + dir + "/ran)\" <(touch " + dir + "/ran) $((1+1)) *"
+	cmds, err := Read("job", []byte(src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cmds[0].Args[1]; w.Why() == "" {
+		t.Errorf("a command substitution gave %+v", w)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
+		t.Errorf("the code ran: %v %v", entries, err)
+	}
+}
+
+func TestCIOperator(t *testing.T) {
+	t.Parallel()
+	const src = `tests:
+- as: sync
+  steps:
+    env:
+      BRANCH: release-1
+    test:
+    - as: run
+      env:
+      - name: APP
+        default: "7"
+      - name: TEAM
+      commands: |
+        # A comment.
+        rebasebot --a $BRANCH --b $APP --c $TEAM
+- as: other
+  commands: make test
+- as: second
+  commands: rebasebot --a $BRANCH
+`
+	cmds, err := Read("stdin", []byte(src), nil)
+	if err != nil || len(cmds) != 2 {
+		t.Fatalf("%d commands, %v", len(cmds), err)
+	}
+	if got := words(cmds[0]); !slices.Equal(got, []string{"--a", "release-1", "--b", "7", "--c", "$TEAM"}) {
+		t.Errorf("arguments %q", got)
+	}
+	if cmds[0].Source != (Source{File: "stdin", Job: "sync/run", Line: 14}) {
+		t.Errorf("source %+v", cmds[0].Source)
+	}
+	if why := cmds[0].Args[5].Why(); !strings.Contains(why, "declares TEAM without a value") {
+		t.Errorf("why %q", why)
+	}
+	if got := words(cmds[1]); cmds[1].Source.Job != "second" || cmds[1].Source.Line != 18 || !slices.Equal(got, []string{"--a", "$BRANCH"}) {
+		t.Errorf("second %+v %q", cmds[1].Source, got)
+	}
+
+	// One block that does not parse leaves the other readable.
+	cmds, err = Read("x.yaml", []byte("tests:\n- as: a\n  commands: rebasebot 'x\n- as: b\n  commands: rebasebot --a\n"), nil)
+	if len(cmds) != 1 || err == nil || !strings.Contains(err.Error(), "line 3") {
+		t.Errorf("%d commands, %v", len(cmds), err)
+	}
+	if _, err := Read("x.yaml", []byte("a: [\n"), nil); err == nil || !strings.Contains(err.Error(), "cannot parse the YAML") {
+		t.Errorf("bad YAML: %v", err)
+	}
+}
+
+func TestWorkflow(t *testing.T) {
+	t.Parallel()
+	const src = `env: {UP: org/app, REF: "${{ inputs.ref }}"}
+jobs:
+  sync:
+    env: {DEST: o/app}
+    steps:
+      - name: Sync it
+        env:
+          UP: org/other
+        run: rebasebot --source $UP:$REF --dest $DEST:${{ github.ref_name }}
+`
+	cmds, err := Read(".github/workflows/x.yml", []byte(src), nil)
+	if err != nil || len(cmds) != 1 {
+		t.Fatalf("%d commands, %v", len(cmds), err)
+	}
+	c := cmds[0]
+	if got := words(c); !slices.Equal(got, []string{"--source", "org/other:$REF", "--dest", "o/app:${{ github.ref_name }}"}) || c.Source.Job != "sync/Sync it" || c.Source.Line != 9 {
+		t.Errorf("%q %+v", got, c.Source)
+	}
+	if why := c.Args[1].Why(); why != "GitHub Actions sets REF from ${{ inputs.ref }}" {
+		t.Errorf("why %q", why)
+	}
+	if why := c.Args[3].Why(); why != "GitHub Actions fills in ${{ github.ref_name }}" {
+		t.Errorf("why %q", why)
+	}
+}
+
+func TestOADPWithoutVersions(t *testing.T) {
+	t.Parallel()
+	const src = `TAG="${APP_TAG:?Missing APP_TAG}"
+SOURCE_UPSTREAM_REPO="https://github.com/up/app:$TAG"
+DESTINATION_DOWNSTREAM_REPO="o/app:oadp-1.9"
+REBASE_REPO="b/app:r"
+`
+	cmds, err := Read("app_oadp-1.9.env.sh", []byte(src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Convert(cmds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, it := where(t, c, "--source"); g != "not" || !strings.Contains(it.Why, "APP_TAG") {
+		t.Errorf("%s %+v", g, it)
+	}
+	if g, it := where(t, c, "--conflict-policy"); g != "different" || it.Value != "strict" {
+		t.Errorf("the runner's own flags are missing: %s %+v", g, it)
+	}
+}

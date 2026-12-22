@@ -1,0 +1,18 @@
+tests:
+- as: rebasebot
+  cron: 0 10,14 * * Mon-Fri
+  steps:
+    test:
+    - as: rebasebot
+      commands: |
+        rebasebot --source https://github.com/kubernetes-sigs/mcp-lifecycle-operator:main \
+                  --dest opendatahub-io/mcp-lifecycle-operator:main \
+                  --rebase opendatahub-io/mcp-lifecycle-operator:rebase-bot-main \
+                  --sync-mode merge \
+                  --slack-webhook /secrets/rebasebot/pixaa-alerts-slack-webhook \
+                  --github-app-id 3938801 \
+                  --github-app-key /secrets/rebasebot/openshift-rebasebot-key \
+                  --github-cloner-id 3938801 \
+                  --github-cloner-key /secrets/rebasebot/openshift-rebasebot-key \
+                  --git-username "openshift-rebasebot[bot]" \
+                  --git-email 289950310+openshift-rebasebot[bot]@users.noreply.github.com
