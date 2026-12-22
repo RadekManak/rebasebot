@@ -526,24 +526,43 @@ func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
 
 // Upstream took a carry that a later carry rewrites. Every commit replays
 // as written, so the final tree owes no explanation for the lines and
-// modes upstream has and the fork no longer does.
+// modes upstream has and the fork no longer does. When the later carry only
+// undoes the first, the fork's delta no longer says anything about that
+// place, and what upstream has there is gone: a person decides.
 func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
 	t.Parallel()
 	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	exec := func(f file) file { return file{modeExec, f.data} }
 	base := tree{"a.txt": body(nil), "b.txt": text("b", 9, nil), "run.sh": text("run", 9, nil)}
-	for name, c := range map[string]struct{ taken, later tree }{
-		"rewritten line": {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(map[int]string{5: "second try"})}},
-		"reverted line":  {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(nil)}},
-		"reverted mode":  {tree{"run.sh": exec(base["run.sh"])}, tree{"run.sh": base["run.sh"]}},
-		"reverted file":  {tree{"new.txt": text("new", 5, nil)}, tree{"new.txt": {}}},
-		"renamed again":  {tree{"a.txt": {}, "c.txt": body(nil)}, tree{"a.txt": {}, "c.txt": {}, "d.txt": body(map[int]string{5: "fork"})}},
-		"submodule":      {tree{"sub": submodule(2)}, tree{"sub": submodule(3)}},
+	added := body(map[int]string{5: "line 5\nfirst\nsecond\nthird"})
+	for name, c := range map[string]struct {
+		taken, later tree
+		// path and lines are what the finding names, if there is one.
+		path  string
+		lines []string
+	}{
+		"rewritten line":               {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(map[int]string{5: "second try"})}, "", nil},
+		"removed line":                 {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": {modeFile, strings.Replace(body(nil).data, "line 5\n", "", 1)}}, "", nil},
+		"shortened block":              {tree{"a.txt": added}, tree{"a.txt": body(map[int]string{5: "line 5\nfirst\nthird"})}, "", nil},
+		"renamed again":                {tree{"a.txt": {}, "c.txt": body(nil)}, tree{"a.txt": {}, "c.txt": {}, "d.txt": body(map[int]string{5: "fork"})}, "", nil},
+		"submodule":                    {tree{"sub": submodule(2)}, tree{"sub": submodule(3)}, "", nil},
+		"reverted line":                {tree{"a.txt": body(map[int]string{5: "first try"})}, tree{"a.txt": body(nil)}, "a.txt", []string{"first try"}},
+		"reverted block":               {tree{"a.txt": added}, tree{"a.txt": body(nil)}, "a.txt", []string{"first", "second", "third"}},
+		"reverted deletion":            {tree{"a.txt": {modeFile, strings.Replace(body(nil).data, "line 5\n", "", 1)}}, tree{"a.txt": body(nil)}, "a.txt", []string{"line 5"}},
+		"reverted beside another edit": {tree{"a.txt": added}, tree{"a.txt": body(map[int]string{4: "fork 4"})}, "a.txt", []string{"first", "second", "third"}},
+		"reverted mode":                {tree{"run.sh": exec(base["run.sh"])}, tree{"run.sh": base["run.sh"]}, "run.sh", nil},
+		"reverted file":                {tree{"new.txt": text("new", 2, nil)}, tree{"new.txt": {}}, "new.txt", []string{"new 0", "new 1"}},
 	} {
 		up := base.with(c.taken).with(tree{"b.txt": text("b", 10, nil)})
 		r := syncUpstream(t, repository(t, base, []tree{up}, []tree{base.with(c.taken), base.with(c.later)}))
-		if r.Outcome != report.Ready {
-			t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
+		if c.path == "" {
+			if r.Outcome != report.Ready {
+				t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
+			}
+			continue
+		}
+		if !slices.ContainsFunc(r.FinalChecks, func(k report.Check) bool { return k.Open() && k.Path == c.path && slices.Equal(k.Lines, c.lines) }) {
+			t.Errorf("%s: %s, and no finding names %q\n%s", name, r.Outcome, c.lines, evidence(r))
 		}
 	}
 }

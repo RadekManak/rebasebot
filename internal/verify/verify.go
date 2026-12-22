@@ -733,7 +733,8 @@ func (s *scope) readSteps() error {
 // explain adds to q what each step of the original deleted, added and
 // turned the file into, under any of its names.
 func (s *scope) explain(names []string, q *quad) error {
-	q.deleted, q.added, q.kinds = bag{}, bag{}, map[string]bool{}
+	q.deleted, q.added, q.cut, q.kinds = bag{}, bag{}, bag{}, map[string]bool{}
+	base := counts(q.b)
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	for _, cs := range s.stepped {
 		// A step that takes the file from one name to another changes one
@@ -771,9 +772,15 @@ func (s *scope) explain(names []string, q *quad) error {
 			if err != nil {
 				return err
 			}
-			hs := diff(sq.b, sq.c)
-			q.deleted.join(removedLines(sq.b, hs))
-			q.added.join(addedLines(sq.c, hs))
+			for _, h := range diff(sq.b, sq.c) {
+				hs := []hunk{h}
+				if slices.ContainsFunc(sq.c[h.NewStart:h.NewEnd], func(l string) bool { return !blank(l) && base[l] == 0 }) {
+					q.deleted.join(removedLines(sq.b, hs))
+					q.added.join(addedLines(sq.c, hs))
+				} else {
+					q.cut.join(removedLines(sq.b, hs))
+				}
+			}
 			if old.mode != now.mode {
 				q.kinds[now.mode] = true
 			}
@@ -1072,14 +1079,16 @@ func dropPassIfFound(cs []report.Check) []report.Check {
 // starts and ends where the original did (b equals p and c equals r) every
 // line check passes by construction, so same is set and no content is read.
 //
-// deleted, added and kinds hold what the original's steps did to the path,
-// when it was made of several.
+// The rest holds what the original's steps did to the path, when it was
+// made of several: the lines deleted and added where a step wrote text the
+// base does not have, those deleted where a step wrote nothing or put text
+// of the base back, and the kinds a step turned the path into.
 type quad struct {
-	same           bool
-	e              [4]entry
-	b, c, p, r     []string
-	deleted, added bag
-	kinds          map[string]bool
+	same                bool
+	e                   [4]entry
+	b, c, p, r          []string
+	deleted, added, cut bag
+	kinds               map[string]bool
 }
 
 func (v *Verifier) quad(es [4]entry) (*quad, error) {
@@ -1139,12 +1148,26 @@ func (m bag) take(s string) bool {
 	return false
 }
 
-// cover raises m's counts to at least those of o.
-func (m bag) cover(o bag) bag {
-	for s, n := range o {
-		m[s] = max(m[s], n)
+// beyond returns what m holds more of than o.
+func (m bag) beyond(o bag) bag {
+	d := bag{}
+	for s, n := range m {
+		if n > o[s] {
+			d[s] = n - o[s]
+		}
 	}
-	return m
+	return d
+}
+
+// common returns what both m and o hold.
+func (m bag) common(o bag) bag {
+	d := bag{}
+	for s, n := range m {
+		if n = min(n, o[s]); n > 0 {
+			d[s] = n
+		}
+	}
+	return d
 }
 
 func (m bag) join(o bag) {
@@ -1255,7 +1278,10 @@ func markerLines(ls []string, size int) (int, int) {
 // replay removed or restored. A removed line is lost unless the replay
 // adds the same text back in that region or the original carry deleted
 // that text. A restored line upstream deleted is flagged unless the
-// original carry added it. When no line tells, upstream's change of the
+// original carry added it. A line that only a step of the original deleted
+// or put back is excused where the original as a whole has something of
+// its own in that place (see claims). Elsewhere its steps cancel out, and
+// what upstream has must stay. When no line tells, upstream's change of the
 // file's kind (its mode, its type, or whether it exists) must survive too,
 // unless the original changed the kind to what the result has. With whole,
 // what neither side changed must survive as well: a line of the parent
@@ -1267,7 +1293,7 @@ func upstreamPreserved(path string, q *quad, whole bool) []report.Check {
 	}
 	cs := upstreamLines(path, q, whole)
 	b, c, p, r := q.e[0].mode, q.e[1].mode, q.e[2].mode, q.e[3].mode
-	if len(cs) > 0 || r == p || q.kinds[r] || c != b && (r == c || p == b) {
+	if len(cs) > 0 || r == p || c != b && (r == c || p == b || q.kinds[r]) || q.kinds[r] && p == "" && q.e[0] != q.e[1] {
 		return cs
 	}
 	ev := fmt.Sprintf("upstream changed this path from %s to %s, and the result has %s", q.e[0].kind(), q.e[2].kind(), q.e[3].kind())
@@ -1287,8 +1313,12 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 	}
 	rep := diff(q.p, q.r)
 	orig := diff(q.b, q.c)
-	origDel := removedLines(q.b, orig).cover(q.deleted)
-	origAdd := addedLines(q.c, orig).cover(q.added)
+	origDel, origAdd := removedLines(q.b, orig), addedLines(q.c, orig)
+	stepDel, stepAdd, stepCut := q.deleted.beyond(origDel), q.added.beyond(origAdd), q.cut.beyond(origDel)
+	var mine claims
+	if len(q.deleted)+len(q.added)+len(q.cut) > 0 {
+		mine = q.claims(orig)
+	}
 	// short counts the copies the result misses that no deletion of the
 	// original explains.
 	short := counts(q.p)
@@ -1298,17 +1328,20 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 		}
 	}
 	var lost, resurrected, dropped []int
+	undone := false
 	for _, u := range up {
 		readd := bag{}
 		var gone []int
 		back := bag{}
 		var restored []int
+		by := map[int]hunk{} // the replay's hunk of each line in gone and restored
 		for _, g := range rep {
 			if g.OldStart < u.NewEnd && g.OldEnd > u.NewStart ||
 				g.OldStart == g.OldEnd && g.OldStart >= u.NewStart && g.OldStart <= u.NewEnd {
 				for i := max(g.OldStart, u.NewStart); i < min(g.OldEnd, u.NewEnd); i++ {
 					if !blank(q.p[i]) {
 						gone = append(gone, i)
+						by[i] = g
 					}
 				}
 				for _, s := range q.r[g.NewStart:g.NewEnd] {
@@ -1326,20 +1359,26 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 				for j := g.NewStart; j < g.NewEnd; j++ {
 					if s := q.r[j]; !blank(s) && deleted.take(s) {
 						restored = append(restored, j)
+						by[-1-j] = g
 					}
 				}
 			}
 		}
 		for _, i := range gone {
 			s := q.p[i]
-			if !readd.take(s) && !origDel.take(s) {
-				lost = append(lost, i)
-				short.take(s)
+			if readd.take(s) || origDel.take(s) {
+				continue
 			}
+			if g := by[i]; mine.rewrote(g) && stepDel.take(s) || mine.cut(g, u) && (stepCut.take(s) || stepDel.take(s)) {
+				continue
+			}
+			lost = append(lost, i)
+			short.take(s)
+			undone = undone || stepDel[s]+stepCut[s] > 0
 		}
 		for _, j := range restored {
 			s := q.r[j]
-			if !back.take(s) && !origAdd.take(s) {
+			if !back.take(s) && !origAdd.take(s) && !(mine.rewrote(by[-1-j]) && stepAdd.take(s)) {
 				resurrected = append(resurrected, j)
 			}
 		}
@@ -1353,9 +1392,13 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 	}
 	var cs []report.Check
 	if len(lost) > 0 {
+		why := "the original carry did not delete them"
+		if undone {
+			why = "though one carry deletes such a line, the carries together leave its place as it was"
+		}
 		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost",
 			Line: lost[0] + 1, Lines: texts(q.p, lost),
-			Evidence: fmt.Sprintf("%s upstream changed since the original carry's parent missing from the result, and the original carry did not delete them (line numbers refer to the parent)", count(len(lost), "line"))})
+			Evidence: fmt.Sprintf("%s upstream changed since the original carry's parent missing from the result, and %s (line numbers refer to the parent)", count(len(lost), "line"), why)})
 	}
 	if len(dropped) > 0 {
 		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "dropped",
@@ -1368,6 +1411,50 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 			Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry did not add them", count(len(resurrected), "line"))})
 	}
 	return cs
+}
+
+// claims says where the result holds something of the original's own: ours
+// marks the result's lines that the original added, and emptied holds the
+// places in the base that it left empty.
+type claims struct {
+	r       []string
+	ours    []bool
+	emptied []hunk
+}
+
+func (q *quad) claims(orig []hunk) claims {
+	m := claims{r: q.r, ours: make([]bool, len(q.r))}
+	at := kept(len(q.c), diff(q.c, q.r))
+	for _, h := range orig {
+		if h.NewStart == h.NewEnd {
+			m.emptied = append(m.emptied, h)
+		}
+		for i := h.NewStart; i < h.NewEnd; i++ {
+			if at[i] >= 0 && !blank(q.c[i]) {
+				m.ours[at[i]] = true
+			}
+		}
+	}
+	return m
+}
+
+// rewrote reports whether the replay's hunk g puts a line of the original's
+// in place of what it removes.
+func (m claims) rewrote(g hunk) bool {
+	return len(m.ours) > 0 && slices.Contains(m.ours[g.NewStart:g.NewEnd], true)
+}
+
+// cut reports whether the replay's hunk g removes lines from inside a block
+// of the original's, or lines that upstream's hunk u put where the original
+// left nothing.
+func (m claims) cut(g, u hunk) bool {
+	if len(m.ours) > 0 {
+		before, after := around(m.r, g.NewStart, -1), around(m.r, g.NewEnd-1, 1)
+		if before >= 0 && after < len(m.r) && m.ours[before] && m.ours[after] {
+			return true
+		}
+	}
+	return slices.ContainsFunc(m.emptied, func(h hunk) bool { return h.OldStart < u.OldEnd && h.OldEnd > u.OldStart })
 }
 
 // within reports whether line i of the new side is part of a hunk.
@@ -1596,6 +1683,26 @@ func mapPos(x int, hs []hunk, end bool) int {
 		return h.NewEnd
 	}
 	return x + shift
+}
+
+// kept maps each of n lines on a diff's old side to its place on the new
+// side, or to -1 when the diff removes it.
+func kept(n int, hs []hunk) []int {
+	at := make([]int, n)
+	i, shift := 0, 0
+	for _, h := range hs {
+		for ; i < h.OldStart; i++ {
+			at[i] = i + shift
+		}
+		for ; i < h.OldEnd; i++ {
+			at[i] = -1
+		}
+		shift = h.NewEnd - h.OldEnd
+	}
+	for ; i < n; i++ {
+		at[i] = i + shift
+	}
+	return at
 }
 
 func neighbours(ls []string, from, step int) []string {
