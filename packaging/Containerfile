@@ -1,0 +1,57 @@
+# The rebasebot image: rebasebot, its Slack sender, and the tools that
+# repositories' regenerate, refresh, verify, analyze and triage commands
+# rely on. docs/packaging.md says why each is here and how to add others.
+# Build it from a clone, whose commit the programs report:
+#
+#   podman build -t localhost/rebasebot -f packaging/Containerfile .
+
+# UBI 9.9 for amd64, arm64, ppc64le and s390x.
+FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:47b58c9be571650bbf7007cd1a8249889cf72c0bfc2b01e62256284911d9d986 AS tools
+
+# Merges follow the Git version, so it changes only on purpose.
+ARG GIT_VERSION=2.52.1
+RUN microdnf -y --setopt=install_weak_deps=0 --setopt=tsflags=nodocs install \
+        git-core-${GIT_VERSION} \
+        make jq tar gzip unzip diffutils patch which python3 \
+        gcc gpgme-devel pkgconf-pkg-config \
+    && microdnf clean all
+
+# hack/release.sh builds with this version too.
+ARG GO_VERSION=1.27.5
+RUN set -eu; \
+    case "$(uname -m)" in \
+        x86_64) arch=amd64 sum=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
+        aarch64) arch=arm64 sum=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
+        *) echo "no pinned Go for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-$arch.tar.gz"; \
+    echo "$sum  /tmp/go.tar.gz" | sha256sum -c -; \
+    tar -C /usr/local -xzf /tmp/go.tar.gz; \
+    rm /tmp/go.tar.gz
+ENV PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# OpenShift runs an image as an arbitrary user in group 0 and other hosts
+# as any user and group, so everyone may write to both directories.
+RUN mkdir -m 0777 /home/rebasebot /working \
+    && echo 'rebasebot:x:1001:0:rebasebot:/home/rebasebot:/bin/bash' >> /etc/passwd
+
+FROM tools AS build
+WORKDIR /src
+COPY . .
+RUN hack/build.sh /out "linux/$(go env GOARCH)" ./cmd/rebasebot ./cmd/rebasebot-notify-slack
+
+FROM tools
+COPY --from=build /out/rebasebot /out/rebasebot-notify-slack /usr/local/bin/
+COPY --from=build /out/licenses /usr/share/licenses/rebasebot
+# These replace what the base image says about itself.
+LABEL name="rebasebot" \
+      summary="Keeps a fork equal to upstream plus its own commits" \
+      description="rebasebot replays a fork's commits onto upstream, checks what survived and publishes the result for review." \
+      io.k8s.display-name="rebasebot" \
+      io.k8s.description="rebasebot replays a fork's commits onto upstream, checks what survived and publishes the result for review." \
+      io.openshift.tags="" maintainer="" vendor="" url="" version="" release="" vcs-ref="" \
+      org.opencontainers.image.revision="" org.opencontainers.image.created=""
+ENV HOME=/home/rebasebot
+WORKDIR /working
+USER 1001
+ENTRYPOINT ["rebasebot"]
