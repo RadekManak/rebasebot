@@ -17,8 +17,8 @@ import (
 var lockWait = 2 * time.Minute
 
 // lockSessions serializes commands that change sessions in this
-// repository. The kernel drops the lock when the process ends, so a
-// crash never leaves it held.
+// repository and settles what an interrupted one left behind. The kernel
+// drops the lock when the process ends, so a crash never leaves it held.
 func lockSessions(g git.Repo) (func(), error) {
 	root, err := sessionsDir(g)
 	if err != nil {
@@ -36,7 +36,12 @@ func lockSessions(g git.Repo) (func(), error) {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { f.Close() }, nil
+			unlock := func() { f.Close() }
+			if err := settle(g, root); err != nil {
+				unlock()
+				return nil, err
+			}
+			return unlock, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			f.Close()

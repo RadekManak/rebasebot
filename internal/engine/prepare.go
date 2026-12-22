@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -148,9 +150,28 @@ func prepCommit(g git.Repo, who report.Committer, c policy.NamedCommand, subject
 	return strings.TrimSpace(string(out)), nil
 }
 
-// stagingRef holds a candidate until its checks finish.
-func stagingRef(r *report.Report) string {
-	return "refs/rebasebot/in-progress/" + r.Session.ID
+// stagingRef holds a candidate until save has written the record that
+// names it and moved the session ref.
+func stagingRef(r *report.Report) string { return stagingRefs + r.Session.ID }
+
+const (
+	stagingRefs = "refs/rebasebot/in-progress/"
+	// stagedSteps ends the name of the ref that holds a candidate's steps
+	// commit beside the staging ref.
+	stagedSteps = "-steps"
+)
+
+// stage points the staging refs at the commits r names.
+func stage(g git.Repo, r *report.Report) error {
+	if r.Session.Ref == "" || r.Head == "" {
+		return nil
+	}
+	updates := fmt.Sprintf("update %s %s\n", stagingRef(r), r.Head)
+	if r.StepsCommit != "" {
+		updates += fmt.Sprintf("update %s %s\n", stagingRef(r)+stagedSteps, r.StepsCommit)
+	}
+	_, err := g.Run([]byte(updates), []string{"update-ref", "--no-deref", "--stdin"})
+	return err
 }
 
 // holdCandidate points the staging ref at head, so an interrupted check
@@ -169,14 +190,14 @@ func stepsRef(r *report.Report) string {
 	return "refs/rebasebot/steps/" + r.Session.ID
 }
 
-// promote moves the session ref to the verified head, points the steps
+// promote moves the session ref to the saved head, points the steps
 // ref at the steps commit or deletes it when there is none, and deletes
-// the staging ref, in one transaction.
+// the staging refs, in one transaction.
 func promote(g git.Repo, r *report.Report) error {
 	if r.Session == nil || r.Session.Ref == "" || r.Head == "" {
 		return nil
 	}
-	updates := fmt.Sprintf("update %s %s\ndelete %s\n", r.Session.Ref, r.Head, stagingRef(r))
+	updates := fmt.Sprintf("update %s %s\ndelete %s\ndelete %s\n", r.Session.Ref, r.Head, stagingRef(r), stagingRef(r)+stagedSteps)
 	if r.StepsCommit != "" {
 		updates += fmt.Sprintf("update %s %s\n", stepsRef(r), r.StepsCommit)
 	} else {
@@ -186,10 +207,54 @@ func promote(g git.Repo, r *report.Report) error {
 	return err
 }
 
-// dropStaging deletes the staging ref after a run that did not finish.
+// settle finishes what an interrupted command left behind. It runs under
+// the session lock, so no running command uses what it changes. A staging
+// ref at the head its session's record names was waiting for promote. Any
+// other holds commits that no record names, and goes, as do the refs of an
+// interrupted verify --pr and the rest of a pruned session.
+func settle(g git.Repo, root string) error {
+	refs, err := g.Lines("for-each-ref", "--format=%(objectname) %(refname)", stagingRefs, verifyPRRefs)
+	if err != nil {
+		return err
+	}
+	var gone strings.Builder
+	for _, l := range refs {
+		sha, ref, _ := strings.Cut(l, " ")
+		if name, ok := strings.CutPrefix(ref, stagingRefs); ok {
+			r, err := read(filepath.Join(root, strings.TrimSuffix(name, stagedSteps)))
+			if err == nil && r.Head == sha {
+				if err := promote(g, r); err != nil {
+					return fmt.Errorf("session %s is saved, but moving its refs to the saved commits failed: %w", r.Session.ID, err)
+				}
+				continue
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				continue // A damaged record may still name these commits.
+			}
+		}
+		fmt.Fprintf(&gone, "delete %s\n", ref)
+	}
+	if gone.Len() > 0 {
+		if _, err := g.Run([]byte(gone.String()), []string{"update-ref", "--no-deref", "--stdin"}); err != nil {
+			return fmt.Errorf("removing the refs of an interrupted command failed: %w", err)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), prunedSuffix) {
+			os.RemoveAll(filepath.Join(root, e.Name()))
+		}
+	}
+	return nil
+}
+
+// dropStaging deletes the staging refs after a run that did not finish.
 func dropStaging(g git.Repo, r *report.Report) {
 	if r.Session != nil {
-		g.Run(nil, []string{"update-ref", "--no-deref", "-d", stagingRef(r)})
+		g.Run([]byte(fmt.Sprintf("delete %s\ndelete %s\n", stagingRef(r), stagingRef(r)+stagedSteps)), []string{"update-ref", "--no-deref", "--stdin"})
 	}
 }
 
@@ -282,7 +347,7 @@ func refreshOnly(g git.Repo, r *report.Report) error {
 		return nil
 	}
 	r.Outcome, r.Reason = "", ""
-	if err := verifyAll(g, r, nil); err != nil {
+	if err := checkAll(g, r, nil); err != nil {
 		return err
 	}
 	r.Decide()

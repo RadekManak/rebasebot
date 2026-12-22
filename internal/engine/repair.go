@@ -346,8 +346,14 @@ func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 	if len(st.nested) > 0 {
 		return nil, false, s.nestedError(rep, st)
 	}
+	empty, err := s.g.EmptyTree()
+	if err != nil {
+		return nil, false, err
+	}
+	// A next that was stopped between adding the worktree and filling it
+	// leaves it empty.
 	clean := len(st.untracked) == 0 && (finishedTree(path) == st.tree ||
-		(len(st.staged) == 0 && (st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
+		(len(st.staged) == 0 && (st.tree == empty || st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
 	return rep, clean, nil
 }
 
@@ -437,9 +443,9 @@ func finishedTree(wt string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// sweepFinished removes finished repair worktrees of this session that
-// close left behind only because an earlier command ran inside them,
-// once a later command runs outside them and their files are unchanged.
+// sweepFinished removes repair worktrees of this session that no repair
+// has open and whose files are all saved. close left them behind because
+// an earlier command ran inside them, or was stopped before it ran.
 func (s *session) sweepFinished() {
 	main, err := mainWorktree(s.g)
 	if err != nil {
@@ -458,22 +464,13 @@ func (s *session) sweepFinished() {
 		if s.r.Repair != nil && samePath(s.r.Repair.Worktree, wt) {
 			continue
 		}
-		if s.inside(wt) {
+		i := slices.IndexFunc(s.r.Results, func(res report.Result) bool { return short(res.Carry.SHA) == e.Name() })
+		if i < 0 {
 			continue
 		}
-		want := finishedTree(wt)
-		if want == "" {
-			continue
+		if _, clean, err := s.leftover(i, wt); err == nil && clean {
+			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", wt})
 		}
-		head, err := s.ownedLeftover(wt)
-		if err != nil {
-			continue
-		}
-		st, err := state(&report.Repair{Worktree: wt, Start: head, InitialTree: want})
-		if err != nil || st.tree != want || len(st.untracked) > 0 || len(st.nested) > 0 {
-			continue
-		}
-		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", wt})
 	}
 }
 
@@ -603,17 +600,25 @@ func copyIndex(wg git.Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b, err := os.ReadFile(idx)
-	if err != nil {
-		return "", fmt.Errorf("cannot read the index of %s: %w", wg.Dir, err)
-	}
-	info, err := os.Stat(idx)
-	if err != nil {
-		return "", err
-	}
 	tmp, err := os.CreateTemp("", "rebasebot-index-")
 	if err != nil {
 		return "", err
+	}
+	b, err := os.ReadFile(idx)
+	if errors.Is(err, os.ErrNotExist) {
+		// A next that was stopped before it filled the worktree left no
+		// index. Git reads a missing one as empty.
+		tmp.Close()
+		return tmp.Name(), os.Remove(tmp.Name())
+	}
+	var info os.FileInfo
+	if err == nil {
+		info, err = os.Stat(idx)
+	}
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return "", fmt.Errorf("cannot read the index of %s: %w", wg.Dir, err)
 	}
 	_, err = tmp.Write(b)
 	if cerr := tmp.Close(); err == nil {
@@ -945,6 +950,16 @@ func (s *session) remove(rep *report.Repair) error {
 	return err
 }
 
+// setAsideBefore names the refs that hold edits this session set aside, for
+// a command that finds a repair worktree gone.
+func (s *session) setAsideBefore() string {
+	refs, err := s.g.Lines("for-each-ref", "--sort=version:refname", "--format=%(refname)", "refs/rebasebot/backup/"+s.r.Session.ID+"/")
+	if err != nil || len(refs) == 0 {
+		return ""
+	}
+	return " Edits set aside earlier are in " + strings.Join(limit(refs, 5), ", ") + "."
+}
+
 // setAside backs up a worktree that holds anything next did not write,
 // staged versions included, then removes it. It refuses a worktree that
 // holds a nested repository, or one that is not this session's.
@@ -980,18 +995,20 @@ func (s *session) setAside(rep *report.Repair) error {
 	return s.remove(rep)
 }
 
-// close ends the open repair. It removes the worktree only when a
-// recorded decision or the initial tree holds all of it, and keeps it
-// otherwise.
-func (s *session) close() error {
-	rep := s.r.Repair
-	s.r.Repair = nil
+// close removes the worktree of a repair that the saved session ended. It
+// keeps one that holds anything the session does not. Callers save first:
+// until then the worktree may be the only place that holds the edits.
+func (s *session) close(rep *report.Repair) {
 	if rep == nil || !exists(rep.Worktree) {
-		return nil
+		return
+	}
+	left := func(err error) {
+		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left the finished repair worktree %s in place: %v. The session no longer needs it.", rep.Worktree, err))
 	}
 	st, err := state(rep)
 	if err != nil {
-		return err
+		left(err)
+		return
 	}
 	var held []string
 	if !s.holds(rep, st.tree) {
@@ -1006,16 +1023,16 @@ func (s *session) close() error {
 	if len(held) > 0 {
 		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Kept %s because it holds %s. Remove it with git worktree remove --force %s when you no longer need them.",
 			rep.Worktree, strings.Join(held, "; "), quote(rep.Worktree)))
-		return nil
+		return
 	}
 	if s.inside(rep.Worktree) {
 		markFinished(rep.Worktree, st.tree)
 	}
 	if err := s.remove(rep); err != nil {
-		return err
+		left(err)
+		return
 	}
 	s.sweepFinished()
-	return nil
 }
 
 // Next opens the next carry that needs work, or carry when given, in a
@@ -1123,7 +1140,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 	if rep := r.Repair; rep != nil {
 		switch {
 		case !exists(rep.Worktree):
-			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session.")
+			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session."+s.setAsideBefore())
 			reclaim = rep.Worktree
 			r.Repair = nil
 		case rep.ParentTree != res.ParentTree:
@@ -1372,13 +1389,11 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err := s.step(i); err != nil {
 			return nil, err
 		}
-		if err := s.close(); err != nil {
-			return nil, err
-		}
-		r.NextActions = syncActions(r)
+		r.Repair, r.NextActions = nil, syncActions(r)
 		if err := save(s.g, r); err != nil {
 			return nil, err
 		}
+		s.close(rep)
 		r.Summary = append([]string{fmt.Sprintf("Kept %s · %s as replayed.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 		s.progress()
 		s.extra(r)
@@ -1480,12 +1495,11 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if err := s.step(i); err != nil {
 		return nil, err
 	}
-	if err := s.close(); err != nil {
-		return nil, err
-	}
+	r.Repair = nil
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
+	s.close(rep)
 	r.Summary = append([]string{fmt.Sprintf("Verified %s · %s.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 	if freed := unblocked(before, r.Results); len(freed) > 0 {
 		r.Summary = append(r.Summary, "These commits no longer wait on it and replay cleanly: "+strings.Join(freed, ", ")+".")
@@ -1990,16 +2004,16 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			}
 		}
 	}
+	var done *report.Repair
 	if rep := r.Repair; rep != nil {
 		if k := s.index(rep.Carry); k >= 0 && pickedCarry[k] && !needsWork(r.Results[k]) {
-			if err := s.close(); err != nil {
-				return nil, err
-			}
+			done, r.Repair = rep, nil
 		}
 	}
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
+	s.close(done)
 	r.Summary = append(r.Summary, fmt.Sprintf("Accepted %s as %s: %s. The acceptance stays visible in the report.", plural(len(picked), "flag", "flags"), strings.Join(ids, ", "), reason))
 	s.progress()
 	s.extra(r)

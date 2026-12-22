@@ -139,7 +139,7 @@ func (s *session) step(i int) error {
 	if next < 0 {
 		r.Summary = append(r.Summary, fmt.Sprintf("That was the last stop for --stop-at %s; the replay no longer stops.", r.Stop.Arg()))
 		r.Stop = nil
-		if err := verifyAll(s.g, r, slices.Clone(r.Results)); err != nil {
+		if err := checkAll(s.g, r, slices.Clone(r.Results)); err != nil {
 			return err
 		}
 	} else {

@@ -889,6 +889,9 @@ func TestMain(m *testing.M) {
 		os.Setenv(k, v)
 	}
 	git.Timeout = time.Minute
+	if os.Getenv(childCommand) != "" {
+		os.Exit(child())
+	}
 	os.Exit(m.Run())
 }
 

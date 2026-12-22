@@ -3,7 +3,6 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -160,7 +159,11 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	var summary []string
-	if old, err := read(r.Session.Dir); err == nil {
+	old, err := savedSession(r.Session.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
 		sameBase := old.Publication != nil && old.Publication.Manifest == r.Publication.Manifest
 		merged, kept := mergeDecisions(r.Decisions, old.Decisions, sameBase)
 		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
@@ -173,8 +176,6 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 			if err := replayAll(g, r, r.Results); err != nil {
 				return nil, err
 			}
-		} else if err := promote(g, r); err != nil {
-			return nil, err
 		}
 		if kept > 0 {
 			summary = append(summary, fmt.Sprintf("Reapplied %s from the local session that the PR did not have yet.", plural(kept, "decision", "decisions")))
@@ -182,10 +183,6 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		if n := staleCount(r); n > 0 {
 			summary = append(summary, fmt.Sprintf("%s no longer %s on the new head; status lists %s.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "it", false: "them"}[n == 1]))
 		}
-	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
-		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To resume again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
-	} else if err := promote(g, r); err != nil {
-		return nil, err
 	}
 	from, took, err := takeReplacement(g, r, m.PublishedHead, observed)
 	if err != nil {
@@ -485,15 +482,19 @@ func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Rep
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	r.Decisions = slices.Clone(old.Decisions)
-	if prev, err := read(r.Session.Dir); err == nil {
+	prev, err := savedSession(r.Session.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if prev != nil {
 		sameBase := prev.Publication != nil && old.Publication != nil && prev.Publication.Manifest == old.Publication.Manifest
 		r.Decisions, _ = mergeDecisions(r.Decisions, prev.Decisions, sameBase)
 		if prev.Repair != nil && exists(prev.Repair.Worktree) {
 			r.Repair = prev.Repair
 		}
-	} else if _, serr := os.Stat(r.Session.Dir); serr == nil {
-		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To resume again, move it aside first: mv %s %s.damaged", err, quote(r.Session.Dir), quote(r.Session.Dir))
 	}
+	// The session being left is not saved again.
+	dropStaging(g, old)
 	pub := *old.Publication
 	r.Publication, r.Published = &pub, true
 	if r.Plan.Reproduction.Result == report.Fail {

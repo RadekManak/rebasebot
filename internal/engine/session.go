@@ -31,9 +31,10 @@ func sessionsDir(g git.Repo) (string, error) {
 	return filepath.Join(d, "rebasebot"), nil
 }
 
-// save writes the report as the session record, then its checksum. Each
-// file is replaced atomically, so a crash or a concurrent save leaves
-// either a whole record or a checksum mismatch that Load refuses.
+// save writes the report as the session record. The staging refs hold the
+// commits it names first, and the session's refs move to them last. The
+// rename of the record is what commits it: a crash before leaves the last
+// session as it was, and settle finishes one after.
 func save(g git.Repo, r *report.Report) error {
 	if r.Session == nil {
 		return nil
@@ -43,24 +44,98 @@ func save(g git.Repo, r *report.Report) error {
 		return err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
-	if err := os.MkdirAll(r.Session.Dir, 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	if err := writeAtomic(filepath.Join(r.Session.Dir, recordFile), b); err != nil {
+	if err := stage(g, r); err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(r.Session.Dir, checksumFile), []byte(checksum(b)+"\n"))
+	if err := writeRecord(r.Session.Dir, append(b, '\n')); err != nil {
+		dropStaging(g, r)
+		return fmt.Errorf("the session in %s could not be saved and stays as it was: %w", r.Session.Dir, err)
+	}
+	if err := promote(g, r); err != nil {
+		return fmt.Errorf("session %s is saved, but moving its refs failed; the next command that changes sessions moves them: %w", r.Session.ID, err)
+	}
+	return nil
+}
+
+// noRecord stands in a checksum file for the record that a first save has
+// none of to replace.
+const noRecord = "-"
+
+// writeRecord replaces the record in dir. While it does, the checksum file
+// also names the record being replaced, so whichever of the two is on disk
+// is whole and valid at every moment.
+func writeRecord(dir string, b []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		// A command that was killed while it wrote left this.
+		if strings.HasPrefix(e.Name(), "."+recordFile) && strings.HasSuffix(e.Name(), ".tmp") {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+	sum, replaced := checksum(b)+"\n", noRecord
+	if old, err := readRecord(dir); err == nil {
+		replaced = checksum(old)
+	}
+	if err := writeAtomic(filepath.Join(dir, checksumFile), []byte(sum+replaced+"\n")); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(dir, recordFile), b); err != nil {
+		return err
+	}
+	// The session is saved. If this fails, the longer file is as valid.
+	writeAtomic(filepath.Join(dir, checksumFile), []byte(sum))
+	return nil
+}
+
+// hasRecord reports whether a save ever finished in dir. A checksum file
+// without a record then means that somebody removed it, which readRecord
+// reports, unless a first save was stopped between the two.
+func hasRecord(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, recordFile)); err == nil {
+		return true
+	}
+	sums, err := os.ReadFile(filepath.Join(dir, checksumFile))
+	return err == nil && !strings.HasSuffix(string(sums), "\n"+noRecord+"\n")
+}
+
+// readRecord returns the record in dir once it matches its checksum. The
+// error is os.ErrNotExist only when no save ever finished there.
+func readRecord(dir string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, recordFile))
+	sums, serr := os.ReadFile(filepath.Join(dir, checksumFile))
+	if errors.Is(err, os.ErrNotExist) && hasRecord(dir) {
+		return nil, fmt.Errorf("session %s has lost its record %s", dir, recordFile)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the session in %s: %w", dir, err)
+	}
+	if err := serr; err != nil {
+		return nil, fmt.Errorf("session record %s has no checksum, so nothing shows that it is whole: %v", dir, err)
+	}
+	if !slices.Contains(strings.Fields(string(sums)), checksum(b)) {
+		return nil, fmt.Errorf("session record %s does not match its checksum; it was edited or damaged", dir)
+	}
+	return b, nil
 }
 
 func checksum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
+// beforeWrite is called before each change to a session's files. Tests
+// stop the process there.
+var beforeWrite = func(path string) {}
 
 // writeAtomic writes through a unique temporary file in the same
 // directory and renames it into place, so concurrent writers never share
@@ -82,6 +157,7 @@ func writeAtomic(path string, data []byte) error {
 		err = os.Chmod(tmp, 0o644)
 	}
 	if err == nil {
+		beforeWrite(path)
 		err = os.Rename(tmp, path)
 	}
 	if err != nil {
@@ -241,8 +317,9 @@ func samePublishTarget(a, b *report.Publication) bool {
 // session with a worktree that cannot be safely removed stays so no
 // worktree is orphaned. The saved and backup refs of a removed session
 // stay too: carried decisions still name refs/rebasebot/saved/<id>/,
-// and backups are the user's. It returns a label for each removed
-// session.
+// and backups are the user's. The directory goes after the refs, so a
+// session that a crash left half removed is found and removed again. It
+// returns a label for each removed session.
 func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string {
 	if keep == nil || keep.Session == nil || keep.Publication == nil {
 		return nil
@@ -274,14 +351,18 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 				continue
 			}
 		}
-		if err := os.RemoveAll(d); err != nil {
-			continue
-		}
 		id := other.Session.ID
 		refs, _ := g.Lines("for-each-ref", "--format=%(refname)", "refs/rebasebot/sessions/"+id, "refs/rebasebot/steps/"+id)
 		for _, ref := range refs {
 			g.Run(nil, []string{"update-ref", "-d", ref})
 		}
+		beforeWrite(d)
+		away := filepath.Join(root, "."+id+prunedSuffix)
+		if err := os.Rename(d, away); err != nil {
+			continue
+		}
+		beforeWrite(away)
+		os.RemoveAll(away)
 		label := id
 		if n := other.Publication.Number; n > 0 {
 			label += fmt.Sprintf(" (PR #%d)", n)
@@ -290,6 +371,9 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 	}
 	return pruned
 }
+
+// prunedSuffix ends the name a session directory has while it is removed.
+const prunedSuffix = ".removed"
 
 // cleanSessionWorktrees removes leftover repair worktrees under wtRoot
 // for a superseded session before its record is pruned. Clean saved
@@ -374,7 +458,8 @@ func prunedLine(pruned []string, pub *report.Publication) []string {
 		map[bool]string{true: "its", false: "their"}[len(pruned) == 1])}
 }
 
-// sessionDirs lists the session directories under root, sorted. It reads
+// sessionDirs lists the session directories under root, sorted. A damaged
+// session that was moved aside no longer has a session's name. It reads
 // the directory instead of globbing, because root is a real path that may
 // hold pattern characters such as [ and *.
 func sessionDirs(root string) ([]string, error) {
@@ -388,7 +473,7 @@ func sessionDirs(root string) ([]string, error) {
 	var dirs []string
 	for _, e := range entries {
 		d := filepath.Join(root, e.Name())
-		if _, err := os.Stat(filepath.Join(d, recordFile)); e.IsDir() && err == nil {
+		if e.IsDir() && validSessionID(e.Name()) && hasRecord(d) {
 			dirs = append(dirs, d)
 		}
 	}
@@ -410,23 +495,22 @@ func read(dir string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(filepath.Join(dir, recordFile))
+	b, err := readRecord(dir)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the session in %s: %w", dir, err)
+		return nil, err
 	}
-	want, err := os.ReadFile(filepath.Join(dir, checksumFile))
-	if err != nil {
-		return nil, fmt.Errorf("session record %s has no checksum: %w", dir, err)
+	var format struct {
+		Version int `json:"version"`
 	}
-	if checksum(b) != string(bytes.TrimSpace(want)) {
-		return nil, fmt.Errorf("session record %s does not match its checksum; it was edited or is being saved; rerun the sync", dir)
+	if err := json.Unmarshal(b, &format); err != nil {
+		return nil, fmt.Errorf("session record %s is damaged: %w", dir, err)
+	}
+	if format.Version != report.Version {
+		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", dir, format.Version, report.Version)
 	}
 	var r report.Report
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("session record %s is damaged: %w", dir, err)
-	}
-	if r.Version != report.Version {
-		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", dir, r.Version, report.Version)
 	}
 	r.Publish = nil
 	if r.Session == nil || filepath.Base(dir) != r.Session.ID {

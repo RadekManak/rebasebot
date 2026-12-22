@@ -97,7 +97,7 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 
 	// The session lands in a namespace of its own, so the refs of a
 	// local session for the same sync stay as they are.
-	tmp := fmt.Sprintf("refs/rebasebot/verify-pr/%d-%d/", os.Getpid(), time.Now().UnixNano())
+	tmp := fmt.Sprintf("%s%d-%d/", verifyPRRefs, os.Getpid(), time.Now().UnixNano())
 	defer dropRefs(g, tmp)
 	specs := []string{"+" + branchRef(branch) + ":" + tmp + "head"}
 	for _, ref := range report.SortedKeys(m.Inputs) {
@@ -156,6 +156,9 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 	return r, nil
 }
 
+// verifyPRRefs holds the published session VerifyPR reads, while it runs.
+const verifyPRRefs = "refs/rebasebot/verify-pr/"
+
 // sessionCommits are the commits a published session names. Each must
 // be present before anything is checked.
 func sessionCommits(r *report.Report, m *manifest) []string {
@@ -185,8 +188,7 @@ func sessionCommits(r *report.Report, m *manifest) []string {
 }
 
 // recheck reruns every check of the published session on head, the
-// branch head it published, and decides the outcome. Any staging ref a
-// local run of the same session left is restored afterwards.
+// branch head it published, and decides the outcome.
 func recheck(g git.Repo, r *report.Report, head string, regenerate bool) (err error) {
 	if r.Head == "" {
 		return fmt.Errorf("the published session %s has no head; the record is damaged; nothing verified", r.Session.ID)
@@ -201,15 +203,7 @@ func recheck(g git.Repo, r *report.Report, head string, regenerate bool) (err er
 	if got != r.FinalTree {
 		return fmt.Errorf("the published head %s does not hold the tree of session head %s; the published session is damaged; nothing verified", short(head), short(r.Head))
 	}
-	staged := stagingRef(r)
-	held, _ := g.Commit(staged)
-	defer func() {
-		if held != "" {
-			g.Run(nil, []string{"update-ref", "--no-deref", staged, held})
-		} else {
-			g.Run(nil, []string{"update-ref", "--no-deref", "-d", staged})
-		}
-	}()
+	defer dropStaging(g, r)
 	before := r.Head
 	r.Outcome, r.Reason = "", ""
 	if err := checkAll(g, r, nil); err != nil {

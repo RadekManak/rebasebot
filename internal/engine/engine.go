@@ -113,13 +113,8 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	}
 	r.Inputs.ForceRebase = o.Force
 	if o.Publish != nil && o.Publish.DryRun {
-		for _, prefix := range []string{"refs/rebasebot/sessions/", "refs/rebasebot/steps/"} {
-			restore, err := keepRefs(g, prefix)
-			if err != nil {
-				return nil, err
-			}
-			defer restore()
-		}
+		// Nothing is saved, so no record will claim the new commits.
+		defer func() { dropStaging(g, r) }()
 	}
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
 		// Only refresh can find work on a destination that already
@@ -715,22 +710,23 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 }
 
 // savedSession reads the session saved in dir, or returns nil when there
-// is none. A directory it cannot read is refused rather than overwritten,
+// is no record. A record it cannot read is refused rather than overwritten,
 // since it may hold decisions.
 func savedSession(dir string) (*report.Report, error) {
 	old, err := read(dir)
-	if err == nil {
+	switch {
+	case err == nil:
 		return old, nil
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
 	}
-	if _, serr := os.Stat(dir); serr == nil {
-		return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To start this session again, move it aside first: mv %s %s.damaged", err, quote(dir), quote(dir))
-	}
-	return nil, nil
+	return nil, fmt.Errorf("%w\nIt may hold decisions, so it was left as is. To start this session again, move it aside first: mv %s %s.damaged\nThe resolutions it recorded stay under refs/rebasebot/saved/%s/.",
+		err, quote(dir), quote(dir), filepath.Base(dir))
 }
 
-// replayAll applies the saved decisions, prepares the candidate and moves
-// the session ref only after verification returns a verdict. A failed
-// check is a verdict. An interrupted command or check leaves the previous
+// replayAll applies the saved decisions, prepares the candidate and
+// verifies it. The staging ref holds the new commits until save moves the
+// session ref to them. An interrupted command or check leaves the previous
 // session usable.
 func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	ontoTree, err := g.Tree(r.Inputs.Onto)
@@ -795,9 +791,9 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if err != nil {
 		return err
 	}
-	promoted := false
+	verified := false
 	defer func() {
-		if !promoted {
+		if !verified {
 			dropStaging(g, r)
 		}
 	}()
@@ -822,10 +818,10 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			return err
 		}
 	}
-	if err := verifyAll(g, r, prev); err != nil {
+	if err := checkAll(g, r, prev); err != nil {
 		return err
 	}
-	promoted = true
+	verified = true
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
@@ -888,20 +884,13 @@ func compareURL(upstream, from, to string) string {
 	return fmt.Sprintf("https://%s/%s/compare/%s...%s", gh.Host, gh.FullName(), from, to)
 }
 
-// verifyAll runs checkAll and moves the session ref to the verified head.
-func verifyAll(g git.Repo, r *report.Report, prev []report.Result) error {
-	if err := checkAll(g, r, prev); err != nil {
-		return err
-	}
-	return promote(g, r)
-}
-
 // checkAll reruns the checks from the written commits, reusing a check
 // list from prev only for an identical carry, outcome, parent and tree.
 // Once the candidate is complete it runs regenerate and refresh, then the
 // final checks on the prepared head. It then names each flag, applies
-// recorded acceptances and asks the advisory commands. The staging ref holds any commit it writes until
-// the caller promotes the head; on an error it drops that ref.
+// recorded acceptances and asks the advisory commands. The staging ref
+// holds any commit it writes until save moves the session ref; on an error
+// it drops that ref.
 func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	defer func() {
 		if err != nil {
@@ -1308,7 +1297,7 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 		return r, nil
 	}
 	if refErr != nil || got != r.Head {
-		return nil, fmt.Errorf("session ref %s no longer points to the saved head %s", r.Session.Ref, r.Head)
+		return nil, fmt.Errorf("session ref %s no longer points to the saved head %s; rerun the sync to write its commits again from the saved decisions", r.Session.Ref, r.Head)
 	}
 	g.AttrSource = r.Inputs.DestTip
 	if r.FinalTree, err = g.Tree(r.Head); err != nil {
@@ -1318,9 +1307,8 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 		return nil, err
 	}
 	r.Outcome, r.Reason = "", ""
-	// The session ref moves only once every check, the rerun of
-	// regenerate included, has a verdict, right before the record that
-	// names the new head is saved.
+	// Nothing is saved before every check, the rerun of regenerate
+	// included, has a verdict.
 	if err := checkAll(g, r, nil); err != nil {
 		return nil, err
 	}
@@ -1338,10 +1326,6 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 	}
 	r.Decide()
 	r.NextActions = syncActions(r)
-	if err := promote(g, r); err != nil {
-		dropStaging(g, r)
-		return nil, err
-	}
 	return r, save(g, r)
 }
 
