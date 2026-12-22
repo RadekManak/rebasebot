@@ -558,24 +558,6 @@ func prepNoteText(r *report.Report, pr report.Prep) string {
 	return b.String()
 }
 
-// resolverWork reports whether a person or agent recorded a decision
-// that the session keeps.
-func resolverWork(r *report.Report) bool {
-	return slices.ContainsFunc(r.Decisions, isResolverWork)
-}
-
-func isResolverWork(d report.Decision) bool {
-	return d.Status == report.DecisionActive && !strings.HasPrefix(d.Note, "excluded with --exclude-commits")
-}
-
-// lacksDecisions reports whether other keeps a person's or agent's decision
-// that r never had. One that r superseded or found stale is not lacking.
-func lacksDecisions(r, other *report.Report) bool {
-	return slices.ContainsFunc(other.Decisions, func(d report.Decision) bool {
-		return isResolverWork(d) && !slices.ContainsFunc(r.Decisions, func(own report.Decision) bool { return own.ID == d.ID })
-	})
-}
-
 // openUnmapped lists unmapped commits that no saved resolution folds in.
 func openUnmapped(r *report.Report) []report.Unmapped {
 	if r.Publication == nil {
@@ -623,34 +605,10 @@ func foreignError(pub *report.Publication, observed string) error {
 		}}
 }
 
-// staleError says the remote branch moved and how to pick it up.
-func staleError(pub *report.Publication, observed, expected string) error {
-	what := "the branch " + pub.Branch
-	if pub.Number > 0 {
-		what = fmt.Sprintf("PR #%d", pub.Number)
-	}
-	was := "no branch"
-	if expected != "" {
-		was = short(expected)
-	}
-	now := "deleted"
-	if observed != "" {
-		now = short(observed)
-	}
-	msg := fmt.Sprintf("%s changed since this session last read it (%s, now %s). Nothing pushed. Local edits are saved.", what, was, now)
-	var as []report.Action
-	if pub.PR != "" {
-		as = append(as, report.Action{Command: "rebasebot resume " + quote(pub.PR), Description: "inspect the new head and reapply matching decisions"})
-	} else {
-		as = append(as, report.Action{Command: "git fetch " + quote(pub.Remote) + " " + quote(pub.Branch), Description: "inspect the new head"})
-	}
-	return &AmbiguousError{Msg: msg, Choices: as}
-}
-
 // publish pushes r and, unless PushOnly, reconciles its PR and check.
-// stage1 is sync --to: it never overwrites a PR that holds resolver work.
-// Neither does a session that lacks that work. The session is saved after
-// the push and again after the PR update, never on a dry run.
+// stage1 is sync --to. What the branch holds is replaced only by the rule
+// of branchState. The session is saved after the push and again after the
+// PR update, never on a dry run.
 func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error {
 	if r.Head == "" {
 		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; nothing to publish; run rebasebot plan --onto %s --explain", r.Session.ID, quote(r.Inputs.Onto))
@@ -681,7 +639,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if err != nil {
 		return err
 	}
-	observed, observedRecord, observedNotes := refs[branchRef(pub.Branch)], refs[recordRef(pub.Branch)], refs[notesRef(pub.Base)]
+	observedNotes := refs[notesRef(pub.Base)]
 	res := &report.PublishResult{DryRun: o.DryRun, Target: pub.Remote + "/" + pub.Branch, Shape: pub.Shape}
 	r.Publish = res
 
@@ -703,28 +661,17 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 	// A session that never read the branch may know nothing of what people
 	// did on its PR, as when a job runs sync --no-publish and then publish.
-	// It respects a pause, and decisions it does not hold, as sync --to does.
-	unread := !o.PushOnly && !o.PROnly && pub.ExpectedHead == ""
-	if (stage1 || unread) && look.Open != nil && !o.IgnorePause {
+	// It respects a pause as sync --to does, and leaves the branch alone
+	// like it unless it has decisions of its own, which would stay
+	// unpublished without a word.
+	unread := !o.PROnly && pub.ExpectedHead == ""
+	if (stage1 || unread && !o.PushOnly) && look.Open != nil && !o.IgnorePause {
 		if i := slices.IndexFunc(look.Open.Labels, func(l string) bool { return slices.Contains(r.Inputs.Policy.PauseLabels(), l) }); i >= 0 {
 			return paused(r, pub, look.Open, look.Open.Labels[i])
 		}
 	}
-	if stage1 && look.Open != nil && (rec == nil || rec.HasResolverWork || observed != rec.PublishedHead) {
-		return leaveAlone(r, pub, look.Open, rec)
-	}
-	if unread && look.Open != nil && rec != nil && rec.HasResolverWork && observedRecord != "" {
-		m, err := readManifest(g, ep.env, pub.Remote, recordRef(pub.Branch), observedRecord)
-		if err != nil {
-			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
-		}
-		if lacksDecisions(r, m.Session) {
-			return leaveAlone(r, pub, look.Open, rec)
-		}
-	}
-	if stage1 && look.Open != nil && !r.Inputs.Policy.RebuildWhenDestMoves() &&
-		rec.Onto == r.Inputs.Onto && r.RefreshCommit == "" && rec.DestTip != r.Inputs.DestTip {
-		return waitForUpstream(r, pub, look.Open, rec)
+	if stage1 && look.Open != nil && rec == nil {
+		return leaveAlone(r, pub, look.Open, "it has no rebasebot record, so a person opened it", "", "", "rebasebot resume "+quote(look.Open.URL))
 	}
 	if look.Open != nil && rec == nil {
 		return &AmbiguousError{Msg: fmt.Sprintf("PR #%d (%s) from %s was not opened by rebasebot; rebasebot does not take it over; nothing pushed", look.Open.Number, look.Open.URL, pub.Branch),
@@ -739,6 +686,30 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was %s with these same inputs. Nothing pushed; it stays %s.", closed.Number, closed.URL, closed.State, closed.State))
 			r.NextActions = []report.Action{{Command: "rebasebot sync --onto <newer-upstream> --to " + quote(res.Target), Description: "open a new PR once upstream has new commits"}}
 			return nil
+		}
+	}
+	at, err := readBranch(g, ep, r, pub, refs, look, rec)
+	if err != nil {
+		return err
+	}
+	if at.foreign() && pub.ExpectedHead == "" {
+		return foreignError(pub, at.head)
+	}
+	resume := at.resumeCommand(r, pub, look.Open)
+	unattended := stage1 || unread && !resolverWork(r)
+	if unattended {
+		if why := at.touched(); why != "" {
+			dest, onto := at.inputs()
+			err := leaveAlone(r, pub, look.Open, why, dest, onto, resume)
+			if rec != nil && at.session != nil && rec.Revision < at.session.Revision {
+				r.Summary = append(r.Summary, fmt.Sprintf("The last publication stopped before it updated the PR, which still describes revision %d instead of %d. Publishing after the resume updates it.", rec.Revision, at.session.Revision))
+			}
+			return err
+		}
+	}
+	if unattended && look.Open != nil && !r.Inputs.Policy.RebuildWhenDestMoves() && r.RefreshCommit == "" {
+		if dest, onto := at.inputs(); onto == r.Inputs.Onto && dest != r.Inputs.DestTip {
+			return waitForUpstream(r, look.Open, dest, resume)
 		}
 	}
 
@@ -759,45 +730,31 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return err
 	}
 	prev := 0
-	var remoteContent, remoteSync, remoteHead string
-	if observedRecord != "" {
-		old, err := readManifest(g, ep.env, pub.Remote, recordRef(pub.Branch), observedRecord)
-		if err != nil {
-			return fmt.Errorf("%s on %s: %w", recordRef(pub.Branch), pub.Remote, err)
-		}
-		prev, remoteSync, remoteHead = old.Revision, old.SyncID, old.PublishedHead
-		remoteContent = contentOf(g, observedRecord)
+	unchanged := false
+	var gone []report.Decision
+	if at.session != nil {
+		prev = at.session.Revision
+		unchanged = at.head == head && at.session.SyncID == id && contentOf(g, at.record) == content
 	}
-	unchanged := observed == head && observedRecord != "" && remoteSync == id && remoteContent == content
 	if o.PROnly && !unchanged {
-		return notPushed(pub, observed, head)
+		return notPushed(pub, at.head, head)
 	}
 	if unchanged {
 		// Everything is already on the remote, perhaps from a push that
 		// stopped before the PR update. Only the PR and check remain.
-		res.Action, res.Revision, res.Manifest = "unchanged", prev, observedRecord
-		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = prev, observedRecord, head, head, id, content
+		res.Action, res.Revision, res.Manifest = "unchanged", prev, at.record
+		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = prev, at.record, head, head, id, content
 	} else {
-		expected := pub.ExpectedHead
-		if stage1 && rec != nil && observed == rec.PublishedHead {
-			// The PR record vouches for the head: nobody pushed since.
-			expected = observed
+		if err := at.replaceable(r, pub, resume); err != nil {
+			return err
 		}
-		if expected == "" && observed != "" {
-			// This session never read the branch. It takes over only a
-			// head rebasebot published, and only if nobody pushed since.
-			switch {
-			case observedRecord == "":
-				return foreignError(pub, observed)
-			case observed != remoteHead:
-				return staleError(pub, observed, remoteHead)
-			case rec != nil && observed != rec.PublishedHead:
-				return staleError(pub, observed, rec.PublishedHead)
+		if at.head == "" || at.ended {
+			// Commits pushed to the branch went the way of the branch.
+			if pub.Unmapped = nil; r.Publication != nil {
+				r.Publication.Unmapped = nil
 			}
-			expected = observed
-		}
-		if observed != expected {
-			return staleError(pub, observed, expected)
+		} else if at.session != nil {
+			gone = noLongerApplied(r, at.session.Session)
 		}
 		if us := openUnmapped(r); len(us) > 0 {
 			return unmappedError(us)
@@ -837,8 +794,8 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return err
 		}
 		leased := []report.RefUpdate{
-			{Ref: branchRef(pub.Branch), Old: observed, New: head},
-			{Ref: recordRef(pub.Branch), Old: observedRecord, New: mc},
+			{Ref: branchRef(pub.Branch), Old: at.head, New: head},
+			{Ref: recordRef(pub.Branch), Old: at.record, New: mc},
 			{Ref: notesRef(pub.Base), Old: observedNotes, New: notes},
 		}
 		for _, u := range leased {
@@ -863,7 +820,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			out, err := g.RunEnv(ep.env, nil, append(append(args, "--", pub.Remote), specs...), 1)
 			if err != nil {
 				if bytes.Contains(out, []byte("stale info")) || strings.Contains(err.Error(), "stale info") {
-					return staleError(pub, "", expected)
+					return lostLease(g, ep, r, pub, at, observedNotes, resume, stage1)
 				}
 				return fmt.Errorf("pushing %s to %s failed; the session inputs are on the remote and a rerun reconciles them: %w", pub.Branch, pub.Remote, err)
 			}
@@ -897,9 +854,15 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return fmt.Errorf("the branch is pushed, but pushing its review refs under %s failed; rerun the same command: %w", reviewPrefix(pub.Base), err)
 		}
 	}
-	if o.PushOnly {
+	summary := func() {
 		publishSummary(r, pub, res)
-		r.Summary = append(r.Summary, prunedLine(pruned, pub)...)
+		if len(gone) > 0 {
+			r.Summary = append(r.Summary, fmt.Sprintf("Revision %d applied what this one does not: %s. That revision stays at %srev-%d.", prev, listDecisions(gone), syncPrefix(at.session.SyncID), prev))
+		}
+		r.Summary = append(r.Summary, pruned...)
+	}
+	if o.PushOnly {
+		summary()
 		return nil
 	}
 	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
@@ -933,7 +896,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	// A dry run has not pushed head, so the forge does not know it yet
 	// and holds no check on it: a real run would post one.
 	posted := true
-	if !o.DryRun || observed == head {
+	if !o.DryRun || at.head == head {
 		if posted, err = forge.Post(f, cr, o.DryRun); err != nil {
 			if o.DryRun {
 				return fmt.Errorf("previewing the %s check failed; nothing was pushed or changed: %w", forge.CheckName, err)
@@ -948,8 +911,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return err
 		}
 	}
-	publishSummary(r, pub, res)
-	r.Summary = append(r.Summary, prunedLine(pruned, pub)...)
+	summary()
 	if mc, ok := f.(forge.MergeCommits); ok && pub.Shape == report.ShapeSynthetic && r.SyncMerge != "" {
 		if allowed, err := mc.AllowsMergeCommits(); err == nil && !allowed {
 			r.Summary = append(r.Summary, fmt.Sprintf("Warning: %s does not allow merge commits. Land this PR with a merge commit; a squash or rebase rewrites the carries' commits, which the review notes and the next sync key on.", pub.BaseRepo))
@@ -999,49 +961,89 @@ func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label strin
 	return nil
 }
 
-// waitForUpstream is stage 1 meeting an open PR with no resolver work
-// when only the destination moved and the policy sets
-// rebuild-when-dest-moves: false. A push would reset its approvals, so
-// it waits for upstream or refresh changes.
-func waitForUpstream(r *report.Report, pub *report.Publication, pr *forge.PR, rec *forge.Record) error {
+// waitForUpstream is a sync, or a session that never read the PR and has no
+// decisions, meeting an open PR with no resolver work when only the
+// destination moved, from dest, and the policy sets
+// rebuild-when-dest-moves: false. A push would reset its approvals, so it
+// waits for upstream or refresh changes. resume moves the PR anyway.
+func waitForUpstream(r *report.Report, pr *forge.PR, dest, resume string) error {
 	res := r.Publish
 	res.Action = "left-alone"
 	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
 	r.Summary = append(r.Summary, fmt.Sprintf("Only the destination moved, from %s to %s, since PR #%d (%s) was published. pr.rebuild-when-dest-moves is false, so the PR waits for upstream or refresh changes. Nothing pushed.",
-		short(rec.DestTip), short(r.Inputs.DestTip), pr.Number, pr.URL))
-	r.NextActions = []report.Action{{Command: "rebasebot publish", Description: "rebuild the PR on the new destination now"}}
+		short(dest), short(r.Inputs.DestTip), pr.Number, pr.URL))
+	r.NextActions = []report.Action{{Command: resume, Description: "move the PR onto the new destination anyway, then publish"}}
 	return nil
 }
 
-// leaveAlone is a sync, or a session that never read the PR, meeting one
-// with resolver work it does not hold. It changes nothing and says whether upstream moved.
-func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, rec *forge.Record) error {
+// leaveAlone is a sync, or a session that never read the branch and has no
+// decisions, meeting a branch it may not replace because of why. dest and
+// onto are the inputs of the last publication. It changes nothing and says
+// whether they moved and which command, resume, picks the work up.
+func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, why, dest, onto, resume string) error {
 	res := r.Publish
 	res.Action = "left-alone"
-	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
-	why := "it holds resolver work"
-	if rec == nil {
-		why = "it has no rebasebot record, so a person opened it"
-	} else if !rec.HasResolverWork {
-		why = "someone pushed to its branch since the last publication"
+	what := "The branch " + res.Target
+	if pr != nil {
+		res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+		what = fmt.Sprintf("PR #%d (%s)", pr.Number, pr.URL)
 	}
-	resume := "rebasebot resume " + quote(pr.URL)
-	switch {
-	case rec != nil && rec.DestTip != r.Inputs.DestTip && rec.Onto != r.Inputs.Onto:
-		r.Summary = append(r.Summary, fmt.Sprintf("The destination moved from %s to %s and upstream from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.",
-			short(rec.DestTip), short(r.Inputs.DestTip), short(rec.Onto), short(r.Inputs.Onto), pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: resume + " --dest " + r.Inputs.DestTip + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new destination and upstream and recheck its decisions"}}
-	case rec != nil && rec.DestTip != r.Inputs.DestTip:
-		r.Summary = append(r.Summary, fmt.Sprintf("The destination moved from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.", short(rec.DestTip), short(r.Inputs.DestTip), pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: resume + " --dest " + r.Inputs.DestTip, Description: "move the PR onto the new destination and recheck its decisions"}}
-	case rec != nil && rec.Onto != r.Inputs.Onto:
-		r.Summary = append(r.Summary, fmt.Sprintf("Upstream moved from %s to %s. PR #%d (%s) was left as is because %s. Nothing pushed.", short(rec.Onto), short(r.Inputs.Onto), pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: resume + " --onto " + quote(r.Inputs.Onto), Description: "move the PR onto the new upstream and recheck its resolutions"}}
-	default:
-		r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was left as is because %s. Nothing pushed.", pr.Number, pr.URL, why))
-		r.NextActions = []report.Action{{Command: resume, Description: "continue the PR's resolver work"}}
+	line := fmt.Sprintf("%s was left as is because %s. Nothing pushed.", what, why)
+	do := "continue the work on it"
+	switch destMoved, ontoMoved := dest != "" && dest != r.Inputs.DestTip, onto != "" && onto != r.Inputs.Onto; {
+	case destMoved && ontoMoved:
+		line = fmt.Sprintf("The destination moved from %s to %s and upstream from %s to %s. ", short(dest), short(r.Inputs.DestTip), short(onto), short(r.Inputs.Onto)) + line
+		do = "move it onto the new destination and upstream and recheck its decisions"
+	case destMoved:
+		line = fmt.Sprintf("The destination moved from %s to %s. ", short(dest), short(r.Inputs.DestTip)) + line
+		do = "move it onto the new destination and recheck its decisions"
+	case ontoMoved:
+		line = fmt.Sprintf("Upstream moved from %s to %s. ", short(onto), short(r.Inputs.Onto)) + line
+		do = "move it onto the new upstream and recheck its resolutions"
+	}
+	r.Summary = append(r.Summary, line)
+	r.NextActions = []report.Action{{Command: resume, Description: do}}
+	if pr == nil {
+		r.Summary = append(r.Summary, "No PR is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.")
+		r.NextActions = append(r.NextActions, report.Action{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "or discard that work, so the next sync starts over"})
 	}
 	return nil
+}
+
+// lostLease says what moved on the remote between publish's read, at, and
+// its push. The notes belong to every PR into the base, so they move when
+// another one is published.
+func lostLease(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publication, at branchState, notes, resume string, stage1 bool) error {
+	again := report.Action{Command: "rebasebot publish --to " + quote(pub.Remote+"/"+pub.Branch), Description: "publish again"}
+	if stage1 {
+		again = report.Action{Command: "rebasebot sync --onto " + quote(r.Inputs.Onto) + " --to " + quote(pub.Remote+"/"+pub.Branch), Description: "sync again, which leaves work of other people alone"}
+	}
+	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base))
+	if err != nil {
+		return fmt.Errorf("%s changed while this command ran, so nothing on the branch changed; rerun the same command: %w", pub.Remote, err)
+	}
+	head, record := refs[branchRef(pub.Branch)], refs[recordRef(pub.Branch)]
+	if head == at.head && record == at.record {
+		why := "a ref moved and moved back"
+		if refs[notesRef(pub.Base)] != notes {
+			why = fmt.Sprintf("another PR into %s updated the review notes they share", pub.Base)
+		}
+		return &AmbiguousError{Msg: fmt.Sprintf("the push lost a race: %s. %s is as it was. Nothing pushed. Local edits are saved.", why, capital(publishedName(pub))), Choices: []report.Action{again}}
+	}
+	name := func(sha string) string {
+		if sha == "" {
+			return "no branch"
+		}
+		return short(sha)
+	}
+	moved := fmt.Sprintf("%s, now %s", name(at.head), name(head))
+	if head == at.head {
+		moved = "its session record moved, and the head did not"
+	}
+	if !stage1 {
+		again = report.Action{Command: resume, Description: "inspect what changed and reapply matching decisions"}
+	}
+	return &AmbiguousError{Msg: fmt.Sprintf("%s changed while this command ran (%s). Nothing pushed. Local edits are saved.", publishedName(pub), moved), Choices: []report.Action{again}}
 }
 
 // publishSummary says what happened and what to run next.

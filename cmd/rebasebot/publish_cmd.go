@@ -79,7 +79,7 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 	}
 	if len(pos) != want {
 		if want == 1 {
-			fmt.Fprintln(stderr, "resume needs the PR URL, as in rebasebot resume https://github.com/org/repo/pull/123")
+			fmt.Fprintln(stderr, "resume needs the PR URL, as in rebasebot resume https://github.com/org/repo/pull/123, or <remote>/<branch> when no PR is open")
 		} else {
 			fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
 		}

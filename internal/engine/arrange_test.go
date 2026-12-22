@@ -163,28 +163,47 @@ func TestFoldGap(t *testing.T) {
 	}
 }
 
-// Re-resuming a newer published revision keeps the PR's undone status
-// instead of resurrecting an old local active decision, while keeping
-// local decisions the PR does not have. On the same manifest, a local
-// undo still wins.
-func TestMergeDecisionsRespectsNewerPublishedReset(t *testing.T) {
+// Joining a local session with a published revision keeps what either side
+// undid undone, and adds the local decisions the PR does not have.
+func TestJoinDecisions(t *testing.T) {
 	arr := &report.Arrangement{Entries: []report.ArrangeEntry{
 		{Op: report.ArrangePick, Carry: "aaaa111111111111"},
 		{Op: report.ArrangeFixup, Carry: "bbbb222222222222"},
 	}}
-	pubReset := []report.Decision{{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionUndone, Arrangement: arr}}
-	mine := []report.Decision{
-		{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: arr},
-		{ID: "d2", Kind: report.DecisionResolve, Status: report.DecisionActive, Carry: "bbbb222222222222", ParentTree: "t1", Tree: "t2"},
-	}
-	got, added := mergeDecisions(pubReset, mine, false)
-	if added != 1 || len(got) != 2 || got[0].Status != report.DecisionUndone || got[1].Kind != report.DecisionResolve {
-		t.Fatalf("newer revision: added=%d got=%+v", added, got)
-	}
-	// On the same published manifest, a local undo of d1 stays undone.
-	pubActive := []report.Decision{{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: arr}}
-	gotSame, addedSame := mergeDecisions(pubActive, pubReset, true)
-	if addedSame != 0 || len(gotSame) != 1 || gotSame[0].Status != report.DecisionUndone {
-		t.Fatalf("same manifest: added=%d got=%+v", addedSame, gotSame)
+	arranged := report.Decision{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: arr}
+	undone := arranged
+	undone.Status = report.DecisionUndone
+	resolved := report.Decision{ID: "d2", Kind: report.DecisionResolve, Status: report.DecisionActive, Carry: "bbbb222222222222", ParentTree: "t1", Tree: "t2"}
+	other := resolved
+	other.Tree = "t3"
+	again := arranged
+	again.ID = "d2"
+	drop := report.Decision{ID: "d2", Kind: report.DecisionDrop, Status: report.DecisionActive, Carry: "aaaa111111111111", Reason: "landed"}
+	for _, c := range []struct {
+		name      string
+		pub, mine []report.Decision
+		same      bool
+		want      string
+		added     string
+	}{
+		{"the PR undid it", []report.Decision{undone}, []report.Decision{arranged, resolved}, false, "d1 arrange undone, d2 resolve active t2", "d2"},
+		{"undone here, same revision", []report.Decision{arranged}, []report.Decision{undone}, true, "d1 arrange undone", ""},
+		{"undone here, newer revision", []report.Decision{arranged, drop}, []report.Decision{undone}, false, "d1 arrange undone, d2 drop active", ""},
+		{"undone and made again here", []report.Decision{arranged}, []report.Decision{undone, again}, true, "d1 arrange undone, d2 arrange active", "d2"},
+		{"undone and made again in the PR", []report.Decision{undone, again}, []report.Decision{arranged}, false, "d1 arrange undone, d2 arrange active", ""},
+		{"one ID for two decisions", []report.Decision{arranged, resolved}, []report.Decision{arranged, other}, false, "d1 arrange active, d2 resolve active t2, d3 resolve active t3", "d3"},
+	} {
+		mine := &report.Report{Decisions: c.mine, Publication: &report.Publication{Manifest: "older"}}
+		if c.same {
+			mine.Publication.Manifest = "this"
+		}
+		j := joinDecisions(c.pub, mine, "this")
+		var got []string
+		for _, d := range j.decisions {
+			got = append(got, strings.TrimSpace(strings.Join([]string{d.ID, d.Kind, d.Status, d.Tree}, " ")))
+		}
+		if s, a := strings.Join(got, ", "), strings.Join(j.added, " "); s != c.want || a != c.added {
+			t.Errorf("%s: %s, added %q; want %s, added %q", c.name, s, a, c.want, c.added)
+		}
 	}
 }

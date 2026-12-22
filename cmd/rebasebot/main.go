@@ -48,7 +48,7 @@ Repair it, one carry at a time
   arrange   reorder, squash, fixup and reword the commits the session writes
             (opens a todo in your editor; --file applies one; --reset undoes it)
   publish   push the session with a lease and update its PR and rebasebot check
-  resume    rebuild the session of a published PR in any checkout (--dest/--onto <new>)
+  resume    rebuild the session of a published PR or branch in any checkout (--dest/--onto <new>)
 
 Onboard
   init      write a commented skeleton .rebasebot.yaml; infers nothing (--upstream, --onto)
@@ -139,7 +139,7 @@ var examples = map[string]string{
 	"init":     "  rebasebot init\n  rebasebot init --upstream https://github.com/org/repo --onto refs/remotes/upstream/main --dry-run\n  rebasebot init --force",
 	"accept":   "  rebasebot accept --check upstream-preserved --reason \"explain why\"\n  rebasebot accept --flag f12 --flag f13 --dry-run",
 	"publish":  "  rebasebot publish --dry-run\n  rebasebot publish\n  rebasebot publish --to origin/rebase-main --json",
-	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume https://github.com/org/repo/pull/123 --dest origin/main\n  rebasebot resume local:///srv/fork.git/pull/1",
+	"resume":   "  rebasebot resume https://github.com/org/repo/pull/123\n  rebasebot resume https://github.com/org/repo/pull/123 --onto refs/remotes/upstream/main --json\n  rebasebot resume https://github.com/org/repo/pull/123 --dest origin/main\n  rebasebot resume origin/rebase-main\n  rebasebot resume local:///srv/fork.git/pull/1",
 	"push":     "  rebasebot push --to origin/rebase-main --dry-run\n  rebasebot push --to origin/rebase-main --shape linear",
 	"pr":       "  rebasebot push --to origin/rebase-main && rebasebot pr --dry-run\n  rebasebot pr\n  rebasebot pr --to origin/rebase-main --base main --json",
 }
@@ -213,7 +213,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sync":
 		onto = fs.String("onto", "", "upstream commit or ref to replay onto (default: what the destination's onto: selects; --force-rebase needs it)")
 		noPublish = fs.Bool("no-publish", false, "keep the result local; publish later with rebasebot publish --to <remote>/<branch>")
-		to = fs.String("to", "", "publish the verified result to <remote>/<branch> and open or update its PR; an open PR holding resolver work is left alone")
+		to = fs.String("to", "", "publish the verified result to <remote>/<branch> and open or update its PR; a branch that holds resolver work is left alone")
 		base = fs.String("base", "", "with --to: the branch the PR targets (default: the local branch at the destination)")
 		forgeDir = fs.String("forge-dir", "", "with --to: the local forge's directory (default: rebasebot-forge inside the bare repository)")
 		dryRun = fs.Bool("dry-run", false, "with --to: show what would be published; save no session and touch no remote, forge or ref")

@@ -19,7 +19,7 @@ Porcelain
     rebasebot sync       replay, publish and update the PR (--no-publish stops before publishing)
 
   Resolve (stage 2: agent or human)
-    rebasebot resume     rebuild state from a sync PR in any fresh checkout (--onto <new> moves an open PR onto newer upstream, --dest <new> onto a newer destination)
+    rebasebot resume     rebuild state from a sync PR, or its branch, in any fresh checkout (--onto <new> moves an open PR onto newer upstream, --dest <new> onto a newer destination)
     rebasebot status     show saved progress, local edits and the next safe command
     rebasebot next       open the next unresolved carry in a worktree
     rebasebot show       inspect a carry, its diff, checks and advisory notes
@@ -68,7 +68,7 @@ Each session has a unique directory under `.git/rebasebot/<sync-id>/`. It holds 
 
 Save each completed action before printing success. `status` is read-only and works from the checkout or a repair worktree. It shows the current file paths, unsaved worktree changes, decisions that have yet to reach the PR and the next command. Use `status --all` to list sessions. `sync` and `resume` bind the worktree they run in to the session they save, in a `rebasebot-session` file in that worktree's own git directory, so every worktree can work on its own session without `--state-dir` and Git drops the binding with the worktree. Follow-up commands omit `--state-dir` when the worktree is bound to their session. If the choice is ambiguous, print the exact `--state-dir` command for each. Never guess which PR to change.
 
-One publish target keeps one session. When `publish`, `sync --to` or `resume` saves a session that has published to a branch, it removes older sessions for the same repository and branch, such as the session of a replaced PR or the inputs before `resume --onto` or `--dest`. It keeps a session whose repair worktree is open and a record it cannot read. Their `refs/rebasebot/saved/` and `refs/rebasebot/backup/` refs stay, because carried decisions still name saved trees and backups belong to the maintainer. A dry run removes nothing.
+One publish target keeps one session. When `publish`, `sync --to` or `resume` saves a session that has published to a branch, it removes older sessions for the same repository and branch, such as the session of a replaced PR or the inputs before `resume --onto` or `--dest`. It keeps a session whose repair worktree is open, a record it cannot read, and a session with decisions that were never published and that the new session lacks. It names those decisions, and `resume` brings them in. Their `refs/rebasebot/saved/` and `refs/rebasebot/backup/` refs stay, because carried decisions still name saved trees and backups belong to the maintainer. A dry run removes nothing.
 
 **Interrupted commands.** A command that is killed, or that cannot write because the disk is full, leaves the last saved session valid. Refs under `refs/rebasebot/in-progress/` hold the new commits first, then one rename replaces the record, then the session's refs move. The next command that changes sessions finishes a save that stopped after the rename, and deletes what one that stopped before it left. A repair worktree is removed only after the decision that holds its edits is saved. Rerun the command that was stopped. A killed run can also leave a checkout named `rebasebot-verify-*` in the temporary directory, which can be deleted once no rebasebot command runs.
 
@@ -76,7 +76,7 @@ One publish target keeps one session. When `publish`, `sync --to` or `resume` sa
 
 **Damaged sessions.** A record that is edited, truncated or of another version, or that lost its checksum, is refused with the reason and never overwritten. `sync` and `resume` print the command that moves it aside, and then start the session without its decisions. The resolutions it recorded stay under `refs/rebasebot/saved/<sync-id>/`.
 
-A local restart finds the saved session and leaves edits in place. A fresh checkout recovers the last published revision. `resume` remembers the PR's head repo and branch. `publish` reuses that target and refuses to overwrite a newer head. On a stale lease, keep local work and print the exact `resume` command to reconcile it with the updated PR.
+A local restart finds the saved session and leaves edits in place. A fresh checkout recovers the last published revision. `resume` remembers the PR's head repo and branch. `publish` reuses that target and refuses to overwrite [work the session did not read](design.md#what-a-publication-may-replace). It keeps local work and prints the exact `resume` command to reconcile it with the updated PR. Without an open PR, as after `push` or a `publish` that stopped before it opened one, that command names the branch: `rebasebot resume origin/rebase/main`.
 
 ### Unattended run, in two stages
 
@@ -99,7 +99,7 @@ rebasebot publish --json
 
 `--onto` overrides the configured selector for this run. An explicit `resume <PR> --onto <new>` rechecks earlier decisions on the new base. `resume <PR> --dest <new>` does the same for a destination that moved during the repair: resolutions carry forward with a 3-way merge, acceptances of flags on paths the move left alone hold, and the rest go stale with their trees kept. `resume` reads the base branch in the same `ls-remote` as the PR and warns, with the `--dest` command, when it moved past or diverged from the session's destination. `status` gives the same warning offline from the base branch as last fetched, or, for a local session, from the branch the caller is on. To replay a release that dest reverted, run `rebasebot sync --force-rebase --onto <release-commit> --to rebase/main`. Moving to an older upstream requires both `--force-rebase` and `--onto`. The [publication rules](design.md#when-to-publish) still protect the PR branch.
 
-With `publish` in a step of its own, [no repository command runs beside the credentials](../../README.md#keep-credentials-away-from-repository-commands). It has the rules of `sync --to` for a PR it never read: one that carries a pause label, or holds decisions the session lacks, stays as it is. `resume` reads the PR, and `publish` then updates it. `publish` has no `--notify`; pipe its `--json` output to the sender. It also rebuilds a PR for which `rebuild-when-dest-moves: false` makes `sync --to` wait.
+With `publish` in a step of its own, [no repository command runs beside the credentials](../../README.md#keep-credentials-away-from-repository-commands). It has the rules of `sync --to` for a branch it never read: one whose PR carries a pause label, or that [holds someone's work](design.md#what-a-publication-may-replace), stays as it is. `resume` reads the PR, and `publish` then updates it. `publish` has no `--notify`; pipe its `--json` output to the sender. With `rebuild-when-dest-moves: false` it waits like `sync --to`. To rebuild the PR anyway, run `resume <PR> --dest <new>` and `publish`.
 
 ### Preflight for pinned releases
 
@@ -330,7 +330,7 @@ Each subcommand ends its help with runnable examples. Running `rebasebot` alone 
 
 ```console
 $ rebasebot publish
-PR #123 changed since you resumed it. Nothing pushed. Local edits are saved.
+PR #123 changed since this session last read it (5f91726c1600, now 8512fcdc8ae4). Nothing pushed. Local edits are saved.
 Inspect the new head and reapply matching decisions with
   rebasebot resume https://github.com/org/repo/pull/123
 ```

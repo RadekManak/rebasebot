@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
@@ -31,13 +35,14 @@ type ResumeOptions struct {
 const maxUnmappedDiff = 8 << 10
 
 // Resume rebuilds the local session of a published PR, in any checkout,
-// including a fresh clone with no saved sessions. It fails closed when
-// the published session or any input it pins is missing. A local session
-// for the same sync keeps only the decisions that still apply. The
-// remote head it reads is the lease for the next publish. The caller's
-// worktree is bound to the resumed session, and older sessions for the
-// same publish target are removed.
-func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
+// including a fresh clone with no saved sessions. target is the PR's URL, or
+// <remote>/<branch> for a branch that rebasebot published and that has no
+// open PR. It fails closed when the published session or any input it pins
+// is missing. The decisions of a local session for the same sync join the
+// published ones. The remote head it reads is the lease for the next
+// publish. The caller's worktree is bound to the resumed session, and older
+// sessions for the same publish target are removed.
+func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	g := git.Repo{Dir: dir}
 	if main, err := mainWorktree(g); err == nil {
 		g.Dir = main
@@ -47,39 +52,42 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	defer unlock()
-	pr, ep, baseRepo, err := openPR(g, url, o)
+	to, err := openTarget(g, target, o)
 	if err != nil {
 		return nil, err
 	}
-	if pr.State != forge.Open {
-		return nil, fmt.Errorf("PR #%d is %s; rebasebot resumes only open PRs and never reopens one", pr.Number, pr.State)
+	pr, ep, remote, branch, base := to.pr, to.ep, to.ep.remote, to.branch, to.base
+	name, url := remote+"/"+branch, ""
+	if pr != nil {
+		if name, url = fmt.Sprintf("PR #%d", pr.Number), pr.URL; pr.State != forge.Open {
+			return nil, &AmbiguousError{Msg: fmt.Sprintf("PR #%d is %s; rebasebot resumes only open PRs and never reopens one", pr.Number, pr.State),
+				Choices: []report.Action{{Command: "rebasebot resume " + quote(remote+"/"+branch), Description: "resume its branch, to publish it with a new PR"}}}
+		}
+		rec, err := forge.ParseRecord(pr.Body)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to resume", pr.Number)
+		}
 	}
-	rec, err := forge.ParseRecord(pr.Body)
-	if err != nil {
-		return nil, err
-	}
-	if rec == nil {
-		return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to resume", pr.Number)
-	}
-	remote := ep.remote
-	branch, base := pr.HeadBranch, pr.BaseBranch
 	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), branchRef(base), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
 	if err != nil {
 		return nil, err
 	}
 	observed, recSHA, baseSHA := refs[branchRef(branch)], refs[recordRef(branch)], refs[branchRef(base)]
 	if observed == "" {
-		return nil, fmt.Errorf("the PR branch %s is gone from %s; nothing to resume", branch, remote)
+		return nil, fmt.Errorf("the branch %s is gone from %s; nothing to resume", branch, remote)
 	}
 	if recSHA == "" {
-		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of PR #%d cannot be identified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, pr.Number)
+		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of %s cannot be identified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, name)
 	}
 	m, err := readManifest(g, ep.env, remote, recordRef(branch), recSHA)
 	if err != nil {
 		return nil, err
 	}
 	if m.Branch != branch || m.Base != base {
-		return nil, fmt.Errorf("the published session targets %s into %s, but PR #%d is %s into %s; nothing resumed", m.Branch, m.Base, pr.Number, branch, base)
+		return nil, fmt.Errorf("the published session targets %s into %s, but %s is %s into %s; nothing resumed", m.Branch, m.Base, name, branch, base)
 	}
 	var missing []string
 	for _, ref := range report.SortedKeys(m.Inputs) {
@@ -89,14 +97,19 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	if len(missing) > 0 {
 		return nil, &AmbiguousError{
-			Msg: fmt.Sprintf("the published session of PR #%d is incomplete: %s %s missing from %s; nothing resumed and nothing passes on incomplete evidence",
-				pr.Number, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote),
+			Msg: fmt.Sprintf("the published session of %s is incomplete: %s %s missing from %s; nothing resumed and nothing passes on incomplete evidence",
+				name, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote),
 			Choices: []report.Action{
 				{Command: "rebasebot publish", Description: "restore the refs from a checkout that still holds session " + m.SyncID + ", then resume again"},
 				{Command: "git push " + quote(remote) + " " + m.Inputs[missing[0]] + ":" + missing[0], Description: "or push the commit back by hand from a checkout that has it"},
 			}}
 	}
-	specs := []string{"+" + branchRef(branch) + ":" + prRef(pr.Number)}
+	pub := &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: ep.repo, BaseRepo: to.baseRepo, ForgeDir: o.ForgeDir,
+		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, ExpectedHead: observed, Shape: m.Shape}
+	if pr != nil {
+		pub.PR, pub.Number = pr.URL, pr.Number
+	}
+	specs := []string{"+" + branchRef(branch) + ":" + headRef(pub)}
 	for _, ref := range report.SortedKeys(m.Inputs) {
 		specs = append(specs, "+"+ref+":"+ref)
 	}
@@ -107,10 +120,10 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	// it, so status can tell offline that the destination moved.
 	fetchBase := baseSHA != "" && (baseSHA != m.Session.Inputs.DestTip || o.Dest != "")
 	if fetchBase {
-		specs = append(specs, "+"+branchRef(base)+":"+baseRef(pr.Number))
+		specs = append(specs, "+"+branchRef(base)+":"+baseRef(pub))
 	}
 	if _, err := g.RunEnv(ep.env, nil, append([]string{"fetch", "-q", "--no-tags", "--", remote}, specs...)); err != nil {
-		return nil, fmt.Errorf("cannot fetch the published session of PR #%d from %s: %w", pr.Number, remote, err)
+		return nil, fmt.Errorf("cannot fetch the published session of %s from %s: %w", name, remote, err)
 	}
 	r := m.Session
 	var need []string
@@ -137,17 +150,15 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	for _, sha := range need {
 		if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
-			return nil, fmt.Errorf("the published session of PR #%d names commit %s, which the fetched inputs do not contain; nothing resumed", pr.Number, short(sha))
+			return nil, fmt.Errorf("the published session of %s names commit %s, which the fetched inputs do not contain; nothing resumed", name, short(sha))
 		}
 	}
-	for ref, c := range m.Saved {
-		if _, err := g.Run(nil, []string{"update-ref", ref, c}); err != nil {
-			return nil, err
-		}
+	if err := keepSaved(g, m.Saved); err != nil {
+		return nil, err
 	}
 	r.Command = "resume"
-	r.Publication = &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: ep.repo, BaseRepo: baseRepo, ForgeDir: o.ForgeDir, PR: pr.URL, Number: pr.Number,
-		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, Content: contentOf(g, recSHA), ExpectedHead: observed, Shape: m.Shape}
+	pub.Content = contentOf(g, recSHA)
+	r.Publication = pub
 	r.Published = true
 	g.AttrSource = r.Inputs.DestTip
 	if err := checkSavedPolicy(g, r); err != nil {
@@ -159,27 +170,25 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	var summary []string
-	old, err := savedSession(r.Session.Dir)
+	seen := map[string]bool{}
+	old, err := localWork(g, r, seen)
 	if err != nil {
 		return nil, err
 	}
 	if old != nil {
-		sameBase := old.Publication != nil && old.Publication.Manifest == r.Publication.Manifest
-		merged, kept := mergeDecisions(r.Decisions, old.Decisions, sameBase)
+		joined := joinDecisions(r.Decisions, old, pub.Manifest)
 		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
 			r.Repair = old.Repair
 		}
-		a, _ := json.Marshal(merged)
+		a, _ := json.Marshal(joined.decisions)
 		b, _ := json.Marshal(r.Decisions)
 		if string(a) != string(b) {
-			r.Decisions = merged
+			r.Decisions = joined.decisions
 			if err := replayAll(g, r, r.Results); err != nil {
 				return nil, err
 			}
 		}
-		if kept > 0 {
-			summary = append(summary, fmt.Sprintf("Reapplied %s from the local session that the PR did not have yet.", plural(kept, "decision", "decisions")))
-		}
+		summary = append(summary, joined.lines(r, name)...)
 		if n := staleCount(r); n > 0 {
 			summary = append(summary, fmt.Sprintf("%s no longer %s on the new head; status lists %s.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "it", false: "them"}[n == 1]))
 		}
@@ -192,22 +201,27 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 		summary = append(summary, took)
 	}
 	if !fetchBase {
-		if _, err := g.Run(nil, []string{"update-ref", "-d", baseRef(pr.Number)}); err != nil {
+		if _, err := g.Run(nil, []string{"update-ref", "-d", baseRef(pub)}); err != nil {
 			return nil, err
 		}
 	}
 	if o.Dest != "" || o.Onto != "" {
 		before, stale := r.Inputs, staleCount(r)
-		if r, err = moveSession(g, r, o.Dest, o.Onto); err != nil {
+		var joined []string
+		if r, joined, err = moveSession(g, r, o.Dest, o.Onto, name, seen); err != nil {
 			return nil, err
 		}
-		summary = append(summary, movedLines(before, r, staleCount(r)-stale)...)
+		summary = append(append(summary, movedLines(before, r, staleCount(r)-stale)...), joined...)
+	}
+	again := url
+	if again == "" {
+		again = remote + "/" + branch
 	}
 	var moveDest *report.Action
 	if baseSHA != "" && baseSHA != r.Inputs.DestTip {
-		if line := destMovedWarning(g, r.Inputs.DestTip, baseSHA, remote+"/"+base, pr.URL); line != "" {
+		if line := destMovedWarning(g, r.Inputs.DestTip, baseSHA, remote+"/"+base, again); line != "" {
 			summary = append(summary, line)
-			moveDest = &report.Action{Command: "rebasebot resume " + quote(pr.URL) + " --dest " + baseSHA, Description: "move this session onto the new " + remote + "/" + base}
+			moveDest = &report.Action{Command: "rebasebot resume " + quote(again) + " --dest " + baseSHA, Description: "move this session onto the new " + remote + "/" + base}
 		}
 	}
 	us, rewritten, err := findUnmapped(g, r, from, observed)
@@ -216,7 +230,9 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	}
 	r.Publication.Unmapped = us
 	r.Publication.PRChecks, r.Publication.PRChecksHead, r.Publication.PRChecksError = nil, observed, ""
-	if cs, err := prChecks(url, o, observed); err != nil {
+	if pr == nil {
+		r.Publication.PRChecksHead = ""
+	} else if cs, err := prChecks(url, o, observed); err != nil {
 		r.Publication.PRChecksError = err.Error()
 	} else {
 		r.Publication.PRChecks = cs
@@ -225,7 +241,7 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	if err := saveAndBind(g, dir, r); err != nil {
 		return nil, err
 	}
-	summary = append(summary, prunedLine(pruneSuperseded(g, dir, r), r.Publication)...)
+	summary = append(summary, pruneSuperseded(g, dir, r)...)
 	resumeSummary(r, pr, summary, rewritten)
 	if moveDest != nil {
 		r.NextActions = append(r.NextActions, *moveDest)
@@ -233,8 +249,69 @@ func Resume(dir, url string, o ResumeOptions) (*report.Report, error) {
 	return r, nil
 }
 
-func prRef(n int) string   { return fmt.Sprintf("refs/rebasebot/pr/%d/head", n) }
-func baseRef(n int) string { return fmt.Sprintf("refs/rebasebot/pr/%d/base", n) }
+// headRef and baseRef keep what resume read of the published branch and of
+// its base.
+func headRef(pub *report.Publication) string { return resumedRefs(pub) + "head" }
+func baseRef(pub *report.Publication) string { return resumedRefs(pub) + "base" }
+
+func resumedRefs(pub *report.Publication) string {
+	if pub.Number > 0 {
+		return fmt.Sprintf("refs/rebasebot/pr/%d/", pub.Number)
+	}
+	sum := sha256.Sum256([]byte(pub.Repo + "\x00" + pub.Branch))
+	return "refs/rebasebot/branch/" + hex.EncodeToString(sum[:6]) + "/"
+}
+
+// keepSaved points the refs of a published session's resolutions at their
+// commits. Another checkout can have used the same name for a resolution of
+// its own. A local one moves to a free name first, and the sessions that
+// name it follow, so it is never lost.
+func keepSaved(g git.Repo, saved map[string]string) error {
+	moved := map[string]string{}
+	for _, ref := range report.SortedKeys(saved) {
+		old, err := g.Commit(ref)
+		if err != nil || old == saved[ref] {
+			continue
+		}
+		if moved[ref], err = freeRef(g, ref+"-local", old); err != nil {
+			return err
+		}
+	}
+	if len(moved) > 0 {
+		root, err := sessionsDir(g)
+		if err != nil {
+			return err
+		}
+		dirs, err := sessionDirs(root)
+		if err != nil {
+			return err
+		}
+		for _, d := range dirs {
+			r, err := read(d)
+			if err != nil {
+				// A damaged record is refused wherever it is read.
+				continue
+			}
+			follows := false
+			for k := range r.Decisions {
+				if to := moved[r.Decisions[k].Saved]; to != "" {
+					r.Decisions[k].Saved, follows = to, true
+				}
+			}
+			if follows {
+				if err := save(g, r); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, ref := range report.SortedKeys(saved) {
+		if _, err := g.Run(nil, []string{"update-ref", ref, saved[ref]}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // movedLines says what moveSession moved, from the inputs before, and how
 // many decisions went stale on the moved inputs.
@@ -387,55 +464,191 @@ func remoteFor(g git.Repo, repo string) (string, error) {
 	return repo, nil
 }
 
-// mergeDecisions combines the published decisions with a local
-// session's. When the local session started from the same published
-// manifest and continues its list, the local list wins, statuses
-// included. When the PR has moved to a newer revision, published
-// statuses win and each local decision the PR lacks is appended with a
-// new ID. It returns how many local decisions it added beyond the
-// published ones.
-func mergeDecisions(pub, mine []report.Decision, sameBase bool) ([]report.Decision, int) {
-	same := func(a, b report.Decision) bool {
-		fa, fb := "", ""
-		if a.Flag != nil {
-			fa = a.Flag.ID
+// localWork gathers the decisions of the local sessions that belong with r, a
+// published session that is being resumed: the one with its ID, those for the
+// same branch, which r replaces, and those on the same commits that have no
+// branch yet. Naming the upstream in another way gives another ID. From all
+// but the first it takes only what was never published. A newer session comes
+// after an older one, so that its decisions win. seen are the sessions
+// gathered before; it adds to them. It returns nil when there are none.
+func localWork(g git.Repo, r *report.Report, seen map[string]bool) (*report.Report, error) {
+	own, err := savedSession(r.Session.Dir)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := sessionDirs(filepath.Dir(r.Session.Dir))
+	if err != nil {
+		return nil, err
+	}
+	saved := func(dir string) time.Time {
+		fi, err := os.Stat(filepath.Join(dir, recordFile))
+		if err != nil {
+			return time.Time{}
 		}
-		if b.Flag != nil {
-			fb = b.Flag.ID
-		}
-		aa, _ := json.Marshal(a.Arrangement)
-		ab, _ := json.Marshal(b.Arrangement)
-		return a.Kind == b.Kind && a.Carry == b.Carry && a.ParentTree == b.ParentTree && a.Tree == b.Tree && fa == fb && a.Reason == b.Reason && string(aa) == string(ab)
+		return fi.ModTime()
 	}
-	prefix := sameBase && len(mine) >= len(pub)
-	for i := 0; prefix && i < len(pub); i++ {
-		prefix = mine[i].ID == pub[i].ID && same(mine[i], pub[i])
-	}
-	if prefix {
-		return slices.Clone(mine), len(mine) - len(pub)
-	}
-	out := slices.Clone(pub)
-	added := 0
-	for _, d := range mine {
-		if slices.ContainsFunc(out, func(x report.Decision) bool { return same(x, d) }) {
+	slices.SortStableFunc(dirs, func(a, b string) int { return saved(a).Compare(saved(b)) })
+	var work *report.Report
+	for _, dir := range dirs {
+		id := filepath.Base(dir)
+		if seen[id] {
 			continue
 		}
-		d.ID = fmt.Sprintf("d%d", len(out)+1)
-		out = append(out, d)
-		added++
+		s := own
+		if id != r.Session.ID {
+			if s, err = read(dir); err != nil {
+				// pruneSuperseded leaves a damaged session as well.
+				continue
+			}
+			if !samePublishTarget(s.Publication, r.Publication) &&
+				(s.Publication != nil || s.Inputs.DestTip != r.Inputs.DestTip || s.Inputs.Onto != r.Inputs.Onto) {
+				continue
+			}
+			ds := unpublishedWork(g, s)
+			if len(ds) == 0 {
+				continue
+			}
+			s = &report.Report{Decisions: ds}
+		}
+		seen[id] = true
+		if work != nil {
+			s = &report.Report{Decisions: joinDecisions(work.Decisions, s, "").decisions}
+		}
+		work = s
+	}
+	if own != nil && work != nil && own != work {
+		work.Publication, work.Repair = own.Publication, own.Repair
+	}
+	return work, nil
+}
+
+// joined is a published session's decisions together with a local one's.
+type joined struct {
+	decisions []report.Decision
+	// added are the IDs of the local decisions the published session lacks.
+	added []string
+	// here and there are the published decisions that the local session has
+	// undone, and those active here that the published session has undone.
+	here, there []report.Decision
+	// published are the published decisions that were active.
+	published []report.Decision
+}
+
+// joinDecisions combines the published decisions with those of mine, the
+// local session. When mine started from the same published manifest and
+// continues its list, the local list is the newer one. Otherwise each local
+// decision the published session lacks is appended with a new ID. One that
+// either side undid stays undone, since only a person undoes one.
+func joinDecisions(pub []report.Decision, mine *report.Report, manifest string) joined {
+	var j joined
+	pair := pairDecisions(pub, mine.Decisions)
+	j.decisions = slices.Clone(pub)
+	matched := make([]bool, len(mine.Decisions))
+	for i, k := range pair {
+		if k < 0 {
+			continue
+		}
+		matched[k] = true
+		switch d := mine.Decisions[k]; {
+		case d.Status == report.DecisionUndone && pub[i].Status != report.DecisionUndone:
+			j.decisions[i].Status, j.decisions[i].Note = d.Status, d.Note
+			j.here = append(j.here, pub[i])
+		case d.Status == report.DecisionActive && pub[i].Status == report.DecisionUndone:
+			j.there = append(j.there, pub[i])
+		}
+	}
+	for _, d := range pub {
+		if d.Status == report.DecisionActive {
+			j.published = append(j.published, d)
+		}
+	}
+	prefix := mine.Publication != nil && mine.Publication.Manifest == manifest && len(mine.Decisions) >= len(pub)
+	for i := 0; prefix && i < len(pub); i++ {
+		prefix = pair[i] == i && mine.Decisions[i].ID == pub[i].ID
+	}
+	if prefix {
+		j.decisions, j.there = slices.Clone(mine.Decisions), nil
+		for _, d := range mine.Decisions[len(pub):] {
+			j.added = append(j.added, d.ID)
+		}
+		return j
+	}
+	for k, d := range mine.Decisions {
+		if matched[k] {
+			continue
+		}
+		d.ID = fmt.Sprintf("d%d", len(j.decisions)+1)
+		j.decisions = append(j.decisions, d)
+		j.added = append(j.added, d.ID)
 	}
 	// One arrangement applies: a local one appended after the published
 	// one replaces it.
 	last := -1
-	for k, d := range out {
+	for k, d := range j.decisions {
 		if d.Kind == report.DecisionArrange && d.Status == report.DecisionActive {
 			if last >= 0 {
-				out[last].Status, out[last].Note = report.DecisionSuperseded, "a newer arrangement replaced it"
+				j.decisions[last].Status, j.decisions[last].Note = report.DecisionSuperseded, "a newer arrangement replaced it"
 			}
 			last = k
 		}
 	}
-	return out, added
+	return j
+}
+
+// lines says what joining changed, once r has replayed the decisions. name
+// is the PR or branch. Where both sides made the same choice differently,
+// one applies, and the line says which and where the other is.
+func (j joined) lines(r *report.Report, name string) []string {
+	byID := map[string]report.Decision{}
+	for _, d := range r.Decisions {
+		byID[d.ID] = d
+	}
+	var out []string
+	var added []report.Decision
+	for _, id := range j.added {
+		if byID[id].Status == report.DecisionActive {
+			added = append(added, byID[id])
+		}
+	}
+	if len(added) > 0 {
+		out = append(out, fmt.Sprintf("Reapplied work made here that %s did not have yet: %s.", name, listDecisions(added)))
+	}
+	if len(j.here) > 0 {
+		out = append(out, fmt.Sprintf("Undone in this session and still in %s until you publish: %s.", name, listDecisions(j.here)))
+	}
+	if len(j.there) > 0 {
+		out = append(out, fmt.Sprintf("%s no longer has what this session applied: %s.", capital(name), listDecisions(j.there)))
+	}
+	for _, theirs := range j.published {
+		if theirs.Kind != report.DecisionResolve && theirs.Kind != report.DecisionArrange {
+			continue
+		}
+		for _, id := range j.added {
+			ours := byID[id]
+			if ours.Kind != theirs.Kind || ours.Carry != theirs.Carry || ours.Status == report.DecisionUndone {
+				continue
+			}
+			their := byID[theirs.ID]
+			if their.Status == report.DecisionUndone || their.Tree == ours.Tree && ours.Kind == report.DecisionResolve {
+				continue
+			}
+			wins, loses, whose := ours, their, "the one of "+name
+			if their.Status == report.DecisionActive {
+				wins, loses, whose = their, ours, "the one made here"
+			}
+			line := fmt.Sprintf("This session and %s each have %s. ", name, map[string]string{report.DecisionResolve: "a resolution of " + short(ours.Carry) + " · " + ours.Subject, report.DecisionArrange: "an arrangement"}[ours.Kind])
+			if wins.Status == report.DecisionActive {
+				line += fmt.Sprintf("Decision %s by %s applies, and %s, %s by %s, is set aside.", wins.ID, wins.Actor.Name, whose, loses.ID, loses.Actor.Name)
+			} else {
+				line += fmt.Sprintf("Neither %s nor %s applies.", ours.ID, their.ID)
+			}
+			if loses.Saved != "" && wins.Saved != "" {
+				line += fmt.Sprintf(" Compare them with git diff %s %s.", loses.Saved, wins.Saved)
+			}
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func staleCount(r *report.Report) int {
@@ -453,7 +666,9 @@ func staleCount(r *report.Report) int {
 // An empty dest or onto keeps the session's own. Resolutions carry
 // forward where Git merges them onto their new parent; those that
 // overlap the changes, and acceptances whose evidence changed, go stale.
-func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Report, error) {
+// It also says what a local session on those inputs added. name is the PR or
+// branch, and seen are the local sessions old already took in.
+func moveSession(g git.Repo, old *report.Report, dest, onto, name string, seen map[string]bool) (*report.Report, []string, error) {
 	if dest == "" {
 		dest = old.Inputs.DestTip
 	}
@@ -462,10 +677,10 @@ func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Rep
 	}
 	r, err := start(&g, "resume", dest, onto)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if r.Inputs.DestTip == old.Inputs.DestTip && r.Inputs.Onto == old.Inputs.Onto {
-		return old, nil
+		return old, nil, nil
 	}
 	r.Inputs.ForceRebase = old.Inputs.ForceRebase
 	r.Inputs.ExcludeCommits = old.Inputs.ExcludeCommits
@@ -473,22 +688,24 @@ func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Rep
 		r.Inputs.DestBranch = old.Inputs.DestBranch
 	}
 	if err := buildPlan(g, r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r.Session = sessionFor(r, "")
 	root, err := sessionsDir(g)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	r.Decisions = slices.Clone(old.Decisions)
-	prev, err := savedSession(r.Session.Dir)
+	r.Publication = old.Publication
+	prev, err := localWork(g, r, seen)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var local joined
 	if prev != nil {
-		sameBase := prev.Publication != nil && old.Publication != nil && prev.Publication.Manifest == old.Publication.Manifest
-		r.Decisions, _ = mergeDecisions(r.Decisions, prev.Decisions, sameBase)
+		local = joinDecisions(r.Decisions, prev, old.Publication.Manifest)
+		r.Decisions = local.decisions
 		if prev.Repair != nil && exists(prev.Repair.Worktree) {
 			r.Repair = prev.Repair
 		}
@@ -499,12 +716,12 @@ func moveSession(g git.Repo, old *report.Report, dest, onto string) (*report.Rep
 	r.Publication, r.Published = &pub, true
 	if r.Plan.Reproduction.Result == report.Fail {
 		r.Decide()
-		return r, nil
+		return r, nil, nil
 	}
 	if err := replayAll(g, r, nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return r, nil
+	return r, local.lines(r, name), nil
 }
 
 // findUnmapped lists the commits on the PR branch that the published
@@ -625,7 +842,11 @@ func takeReplacement(g git.Repo, r *report.Report, published, observed string) (
 // resumeSummary says what resume rebuilt and what to run next.
 func resumeSummary(r *report.Report, pr *forge.PR, extra []string, rewritten bool) {
 	pub := r.Publication
-	r.Summary = append(r.Summary, fmt.Sprintf("Resumed PR #%d (%s), revision %d. The publish target is %s/%s into %s.", pr.Number, pr.URL, pub.Revision, pub.Remote, pub.Branch, pub.Base))
+	what := fmt.Sprintf("%s/%s, which has no open PR", pub.Remote, pub.Branch)
+	if pr != nil {
+		what = fmt.Sprintf("PR #%d (%s)", pr.Number, pr.URL)
+	}
+	r.Summary = append(r.Summary, fmt.Sprintf("Resumed %s, revision %d. The publish target is %s/%s into %s.", what, pub.Revision, pub.Remote, pub.Branch, pub.Base))
 	if len(r.Results) > 0 {
 		r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), countLine(r)))
 	} else if r.RefreshCommit != "" {

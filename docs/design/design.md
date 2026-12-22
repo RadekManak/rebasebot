@@ -142,8 +142,8 @@ Stage 2 in a fresh checkout
    - The synthetic merge's message names the upstream range, links the compare view and lists accepted flags and manual drops with actors and reasons. These decisions reach dest's history even when the carry has no new commit.
 6. **Resolve in stage 2.** A person or an optional agent runs `resume <PR>`, works through the carries in order, then runs `publish`. The [CLI walkthrough](cli-design.md#a-human-going-through-one-carry-at-a-time) covers editing, dropping a carry and returning after an interruption. If a job uses agents, run one per sync because later carries can depend on earlier resolutions. Independent repos can run in parallel.
    - `next --json` returns the same evidence a person sees. `continue` takes the worktree's files and rechecks the affected chain. A manual drop also replays later carries. A changed parent invalidates a saved resolution.
-   - `publish` uses the PR target and a lease on the head that `resume` read. If someone pushed meanwhile, keep local work and print the exact command to resume the updated PR. Reapply only decisions that still match. The [published session](#published-sessions) distinguishes a dropped carry from a missing one.
-   - Stage 1 leaves resolver work alone, including work published by stage 2 and a person's merge commit. Report upstream and destination movement. `resume <PR> --onto <new>` and `--dest <new>` move the PR deliberately and recheck its decisions. The report counts attempts. The job decides when an agent hands work to a person.
+   - `publish` uses the PR target and [replaces only what the session read](#what-a-publication-may-replace). If someone published or pushed meanwhile, keep local work and print the exact command to resume the updated PR. Reapply only decisions that still match. The [published session](#published-sessions) distinguishes a dropped carry from a missing one.
+   - Stage 1 [leaves resolver work alone](#what-a-publication-may-replace), including work published by stage 2 and a person's merge commit, with or without a PR. Report upstream and destination movement. `resume <PR> --onto <new>` and `--dest <new>` move the PR deliberately and recheck its decisions. The report counts attempts. The job decides when an agent hands work to a person.
 
    Stage 1 uses no structured merge tool. Of [45 clean Mergiraf results](research/corpus-replay.md#mergiraf), 30 differed from what landed. Either result could be wrong. A resolver may use any tool under the same checks. [Migration step 5](#6-migration-in-units-that-each-prove-themselves) describes the comparison.
 
@@ -251,11 +251,24 @@ That is no separation from the credentials. A command runs as the same user as r
 
 ### Published sessions
 
-A fresh `resume` or `verify --pr` starts with the PR URL. Look up the head repo, branch and base. Fetch the branch and its session record at `refs/rebasebot/heads/<head-branch>` from the head repo. The record identifies the sync ID and publication revision to fetch along with the notes. Check that the manifest names the same target. The manifest for a publication records the published head, pinned inputs, original-to-replayed commit mapping, dropped and pending carries, decisions, checks and target. A hand push is a change to that recorded head. Show any unmapped commits for [explicit repair](cli-design.md#what-continue-accepts).
+A fresh `resume` or `verify --pr` starts with the PR URL, or `resume` with the branch when no PR is open. Look up the head repo, branch and base. Fetch the branch and its session record at `refs/rebasebot/heads/<head-branch>` from the head repo. The record identifies the sync ID and publication revision to fetch along with the notes. Check that the manifest names the same target. The manifest for a publication records the published head, pinned inputs, original-to-replayed commit mapping, dropped and pending carries, decisions, checks and target. A hand push is a change to that recorded head. Show any unmapped commits for [explicit repair](cli-design.md#what-continue-accepts).
 
 Keep the manifest and original inputs under `refs/rebasebot/sync/<sync-id>/`. Use distinct revisions for each publication. Pin required commits outside the published ancestry with real refs. Snapshot the policy and the scripts it names. A [SHA in note text](research/git-builtins-and-jj.md#8-other-git-mechanisms-worth-using) cannot keep a commit reachable. Retain the inputs while the PR can be resumed. Never substitute today's branch tip, policy or script for a missing input.
 
 Write the immutable inputs and manifest before updating the branch. Advance the branch and its session record together under leases, atomically where supported. Otherwise reconcile a partial push by matching the observed head to its prepared revision before proceeding. A failed lease preserves local work. If the publication cannot be identified or an input is missing, stop with the missing ref and recovery instructions. A retry can restore a ref from a verified local copy. No check passes on incomplete evidence.
+
+### What a publication may replace
+
+Replacing what a branch holds must lose nobody's work. This rule covers every command that writes a published branch, and it goes by the branch and its session record on the remote. The PR body can be behind both, since it is written last.
+
+- *Nobody waits for the branch.* It is gone, its head landed, or its last PR was merged or closed as the branch is now. Anyone may replace it.
+- *It is rebasebot's own output.* Its head is the published one and its session holds no active decision of a person or agent. Anyone may replace it. This is how scheduled runs keep a PR current without help.
+- *It holds someone's work.* A command that runs unattended leaves it as it is, exits 0 and prints the command that continues that work. That is `sync --to`, and `publish` from a session that never read the branch and has no decisions of its own. No flag changes this.
+- *A session with decisions of its own* may also replace exactly the head and the record it last read, because it then holds their decisions. A session that never read the branch may do so only if it holds every decision published there and nobody pushed since. Otherwise `publish` pushes nothing and prints the `resume` command that brings the missing work in.
+
+A branch that rebasebot never published is refused, whoever asks.
+
+Two checkouts number their decisions independently, so rebasebot compares what was decided and never the ID. When `resume` finds local decisions that the branch lacks, it applies both. One that either side undid stays undone. Where both resolved the same carry, it says which resolution applies and where the other one is kept. A publication that no longer applies a published decision names it, together with the revision that still holds it.
 
 ### When to publish
 
@@ -310,6 +323,7 @@ Build the suite before the engine. Exercise small histories with the pinned Git 
 - *Fresh resume.* Move or delete the upstream branch the sync read, then resume and verify from a clean clone. The original diff must remain available. Removing a required input ref must block verification.
 - *Resolutions are scoped.* An unchanged parent permits reuse only for the same original carry. Change the parent tree on other lines and require the resolution, merged forward, to pass every check on the new parent. Change it on the resolved lines and require a new decision. Change a flagged path and require a new acceptance. Changes elsewhere keep the acceptance.
 - *Publication converges.* Run twice, merge the PR and poll twice more. No duplicate PR or push occurs. A history-only exclusion still updates an open PR. A stale lease leaves both the remote head and local repair intact.
+- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge or never open and any push or request fails. No active published decision disappears unless the person whose command removed it was told. The job replaces its own untouched output and nothing else (`TestPublishing`).
 
 What landed is not proof of what is correct, so metamorphic tests check how two runs relate. Swapping two carries that touch no common path leaves the final tree unchanged. An upstream commit that touches no carried path changes no carry's checks.
 

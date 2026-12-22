@@ -2170,9 +2170,7 @@ func destMovedOffline(g git.Repo, callerDir string, r *report.Report) string {
 		if pub.Remote != "" {
 			cs = append(cs, candidate{"refs/remotes/" + pub.Remote + "/" + pub.Base, pub.Remote + "/" + pub.Base})
 		}
-		if pub.Number > 0 {
-			cs = append(cs, candidate{baseRef(pub.Number), pub.Remote + "/" + pub.Base})
-		}
+		cs = append(cs, candidate{baseRef(pub), pub.Remote + "/" + pub.Base})
 		cs = append(cs, candidate{branchRef(pub.Base), pub.Base})
 		for _, c := range cs {
 			tip, err := g.Commit(c.ref)

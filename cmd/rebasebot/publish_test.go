@@ -518,9 +518,10 @@ func TestPublishRefusesBranchesItDoesNotOwn(t *testing.T) {
 	if rep, code := b.json("sync", "--onto", "origin/upstream", "--no-publish"); rep.Session == nil {
 		t.Fatalf("sync in a fresh clone: exit %d (%s)", code, rep.Reason)
 	}
-	reason, _ = failure(t, b.cli("publish", "--to", "origin/pushed", "--json"))
-	if !strings.Contains(reason, "changed since this session last read it") || f.remoteState() != pushed {
-		t.Fatalf("publish over a hand push from a fresh session: %s", reason)
+	left, code := b.json("publish", "--to", "origin/pushed")
+	if code != 0 || left.Publish.Action != "left-alone" || !strings.Contains(strings.Join(left.Summary, " "), "someone pushed to its branch") ||
+		!hasAction(left.NextActions, "rebasebot resume origin/pushed") || f.remoteState() != pushed {
+		t.Fatalf("publish over a hand push from a fresh session: exit %d publish %+v summary %q", code, left.Publish, left.Summary)
 	}
 	reason, _ = failure(t, f.cli("push", "--json"))
 	if !strings.Contains(reason, "changed since this session last read it") || f.bare("rev-parse", "refs/heads/pushed") != hand {

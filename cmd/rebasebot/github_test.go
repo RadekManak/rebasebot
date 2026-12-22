@@ -423,8 +423,9 @@ func TestPRPolicyPauseLabel(t *testing.T) {
 	}
 }
 
-// With rebuild-when-dest-moves: false, stage 1 leaves an open PR alone
-// when only the destination moved, and rebuilds it for new upstream.
+// With rebuild-when-dest-moves: false, a job leaves an open PR alone when
+// only the destination moved, in one command or in two, and rebuilds it for
+// new upstream. A person moves it with the command that the job prints.
 func TestPRPolicyRebuildWhenDestMoves(t *testing.T) {
 	t.Parallel()
 	f := prPolicyFork(t, lines("pr:", "  rebuild-when-dest-moves: false"))
@@ -437,6 +438,20 @@ func TestPRPolicyRebuildWhenDestMoves(t *testing.T) {
 	if code != 0 || w.Publish.Action != "left-alone" || f.remoteState() != before ||
 		!strings.Contains(strings.Join(w.Summary, " "), "pr.rebuild-when-dest-moves is false") {
 		t.Fatalf("sync after dest moved: exit %d publish %+v summary %q", code, w.Publish, w.Summary)
+	}
+	if _, code := f.json("sync", "--onto", "upstream", "--no-publish"); code != 0 {
+		t.Fatalf("sync --no-publish: exit %d", code)
+	}
+	w, code = f.json("publish", "--to", "origin/rebase-main")
+	if code != 0 || w.Publish.Action != "left-alone" || f.remoteState() != before || len(w.NextActions) == 0 ||
+		!strings.HasPrefix(w.NextActions[0].Command, "rebasebot resume "+f.pr(1).URL+" --dest ") {
+		t.Fatalf("publish after dest moved: exit %d publish %+v next %+v", code, w.Publish, w.NextActions)
+	}
+	if _, code := f.json(strings.Fields(w.NextActions[0].Command)[1:]...); code != 0 {
+		t.Fatalf("%s: exit %d", w.NextActions[0].Command, code)
+	}
+	if u, code := f.json("publish"); code != 0 || u.Publish.Action != "pushed" {
+		t.Fatalf("publish after the resume: exit %d publish %+v", code, u.Publish)
 	}
 	f.advanceUpstream()
 	if u, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || u.Publish.Action != "pushed" {

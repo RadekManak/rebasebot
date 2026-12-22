@@ -120,6 +120,66 @@ func baseRepo(g git.Repo, e *endpoint, base, dest string) string {
 	return e.repo
 }
 
+// publishedBranch is a branch rebasebot published and, if one is open, its PR.
+type publishedBranch struct {
+	pr           *forge.PR
+	ep           *endpoint
+	baseRepo     string
+	branch, base string
+}
+
+// openTarget finds what resume was asked for: the PR a URL names, or the
+// branch <remote>/<branch> with its open PR if it has one.
+func openTarget(g git.Repo, target string, o ResumeOptions) (*publishedBranch, error) {
+	remote, branch, ok := strings.Cut(target, "/")
+	names, err := g.Lines("remote")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || branch == "" || !slices.Contains(names, remote) {
+		pr, ep, baseRepo, err := openPR(g, target, o)
+		if err != nil {
+			return nil, err
+		}
+		return &publishedBranch{pr: pr, ep: ep, baseRepo: baseRepo, branch: pr.HeadBranch, base: pr.BaseBranch}, nil
+	}
+	if _, err := g.Out("check-ref-format", branchRef(branch)); err != nil {
+		return nil, fmt.Errorf("%q names an invalid branch %q", target, branch)
+	}
+	ep, err := resolveRemote(g, remote, o.GitHub)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := lsRemote(g, ep.env, remote, recordRef(branch))
+	if err != nil {
+		return nil, err
+	}
+	record := refs[recordRef(branch)]
+	if record == "" {
+		return nil, fmt.Errorf("rebasebot published no branch %s to %s (no %s); nothing to resume", branch, remote, recordRef(branch))
+	}
+	m, err := readManifest(g, ep.env, remote, recordRef(branch), record)
+	if err != nil {
+		return nil, err
+	}
+	b := &publishedBranch{ep: ep, branch: branch, base: m.Base}
+	if ep.gh != nil {
+		b.baseRepo = baseRepo(g, ep, m.Base, m.Session.Inputs.DestTip)
+	}
+	f, err := ep.open(b.baseRepo, o.ForgeDir, o.GitHub)
+	if err != nil {
+		return nil, err
+	}
+	look, err := forge.Find(f, ep.repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	if look.Open != nil {
+		b.pr, b.base = look.Open, look.Open.BaseBranch
+	}
+	return b, nil
+}
+
 // openPR reads the PR a URL names and finds the remote that holds
 // its head branch. On GitHub that is the local remote for the head
 // repository, by owner and name over any transport, else its HTTPS URL.
@@ -145,7 +205,7 @@ func openPR(g git.Repo, url string, o ResumeOptions) (*forge.PR, *endpoint, stri
 		return pr, e, base.FullName(), nil
 	}
 	if !strings.HasPrefix(url, local.Scheme) {
-		return nil, nil, "", fmt.Errorf("%q is not a PR URL rebasebot reads: https://<host>/<owner>/<repo>/pull/<n> on GitHub (%s), or %s<bare-repo>/pull/<n>", url, github.Hosts, local.Scheme)
+		return nil, nil, "", fmt.Errorf("%q is not a PR URL rebasebot reads: https://<host>/<owner>/<repo>/pull/<n> on GitHub (%s), or %s<bare-repo>/pull/<n>; <remote>/<branch> with the name of a Git remote resumes a published branch without a PR", url, github.Hosts, local.Scheme)
 	}
 	repo, _, err := local.ParseURL(url)
 	if err != nil {

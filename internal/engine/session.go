@@ -318,8 +318,9 @@ func samePublishTarget(a, b *report.Publication) bool {
 // worktree is orphaned. The saved and backup refs of a removed session
 // stay too: carried decisions still name refs/rebasebot/saved/<id>/,
 // and backups are the user's. The directory goes after the refs, so a
-// session that a crash left half removed is found and removed again. It
-// returns a label for each removed session.
+// session that a crash left half removed is found and removed again. A
+// session whose unpublished decisions keep does not have stays as well.
+// It returns the summary lines about what it removed and kept.
 func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string {
 	if keep == nil || keep.Session == nil || keep.Publication == nil {
 		return nil
@@ -333,7 +334,8 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 		return nil
 	}
 	main, _ := mainWorktree(g)
-	var pruned []string
+	pub := keep.Publication
+	var pruned, lines []string
 	for _, d := range dirs {
 		if filepath.Base(d) == keep.Session.ID {
 			continue
@@ -343,6 +345,15 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 			continue
 		}
 		if other.Repair != nil && exists(other.Repair.Worktree) {
+			continue
+		}
+		if ds := lacking(keep, unpublishedWork(g, other)); len(ds) > 0 {
+			from := pub.PR
+			if from == "" {
+				from = pub.Remote + "/" + pub.Branch
+			}
+			lines = append(lines, fmt.Sprintf("Session %s for %s/%s stays, because it holds work that was never published and that this session does not have: %s. rebasebot resume %s brings it in.",
+				other.Session.ID, pub.Remote, pub.Branch, listDecisions(ds), quote(from)))
 			continue
 		}
 		if main != "" {
@@ -369,7 +380,12 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 		}
 		pruned = append(pruned, label)
 	}
-	return pruned
+	if len(pruned) > 0 {
+		lines = append([]string{fmt.Sprintf("Removed superseded %s %s for %s/%s; %s saved decisions and backups stay under refs/rebasebot/.",
+			map[bool]string{true: "session", false: "sessions"}[len(pruned) == 1], strings.Join(pruned, ", "), pub.Remote, pub.Branch,
+			map[bool]string{true: "its", false: "their"}[len(pruned) == 1])}, lines...)
+	}
+	return lines
 }
 
 // prunedSuffix ends the name a session directory has while it is removed.
@@ -445,17 +461,6 @@ func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, w
 	}
 	_ = os.Remove(wtRoot)
 	return true
-}
-
-// prunedLine is the summary line for the sessions pruneSuperseded
-// removed, or nothing.
-func prunedLine(pruned []string, pub *report.Publication) []string {
-	if len(pruned) == 0 {
-		return nil
-	}
-	return []string{fmt.Sprintf("Removed superseded %s %s for %s/%s; %s saved decisions and backups stay under refs/rebasebot/.",
-		map[bool]string{true: "session", false: "sessions"}[len(pruned) == 1], strings.Join(pruned, ", "), pub.Remote, pub.Branch,
-		map[bool]string{true: "its", false: "their"}[len(pruned) == 1])}
 }
 
 // sessionDirs lists the session directories under root, sorted. A damaged
