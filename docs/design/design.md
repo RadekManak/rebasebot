@@ -172,7 +172,7 @@ The file holds the whole policy, so reading one file at one commit shows every r
 
 A script a command names is a file in dest, read at the same tip and recorded with its blob ID, so a changed script is an input change the report names. A script another repo owns is committed to dest.
 
-`verify`, `regenerate`, `refresh`, `analyze` and `triage` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. No credentials enter the environment.
+`verify`, `regenerate`, `refresh`, `analyze` and `triage` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. The checkout has the job's Git name and email, so a command can commit there. The environment holds no credentials, which stops accidents and nothing more: the command [runs as the job's user](#credentials-and-repository-commands).
 
 Commits the tool writes take their subjects from `subjects` templates. The defaults are neutral (`rebasebot: regenerate`), with matching `classify` entries after the repo's. The plan must classify regenerate and refresh commits as drops and recovered merge changes as carries, so `plan` refuses templates that would not.
 
@@ -223,10 +223,13 @@ The core knows no ecosystem, forge convention or company. Anything specific to G
 
 **Git.** The image pins a Git version. Every command refuses a Git older than 2.49, whose `merge-tree --stdin` holds its answers until its input ends and so hangs a replay. Use fully qualified refs and NUL-delimited plumbing for paths and records. Explicitly fetch the notes and [session refs](#published-sessions) that Git's default refspec skips. Use full history and blobs for the required refs. Merge bases and phase 1 need history back to the previous sync. A [blob-less clone](research/engine-measurements.md#blob-less-clone) would need credentials during replay. CI can reuse an existing clone.
 
-**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Repo commands never get credentials, and credentials stay scoped per remote (#82). `verify`, `regenerate`, `refresh`, `analyze` and `triage` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags. The job picks the separation, with the same commands:
-- One container with every credential.
-- `sync --no-publish` with no secrets, then `publish` with forge credentials and no repo commands. A stage-2 agent step holds only the model key.
-- In Prow, where steps cannot hand a replayed tree on, an earlier step that runs no repo code mints two one-hour tokens. One pushes only to the rebase repo, and one is limited to dest's PRs and checks.
+<a id="credentials-and-repository-commands"></a>
+**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Credentials stay scoped per remote (#82). `verify`, `regenerate`, `refresh`, `analyze` and `triage` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags.
+
+That is no separation from the credentials. A command runs as the same user as rebasebot, so it can read the environment of the shell or CI step that started it, key files and a token in `.git/config`. Hiding rebasebot's own process would leave all of those. Only a step without credentials separates them. The job picks the separation, with the same commands:
+- One container with every credential. Every repo command can read them.
+- `sync --no-publish` with no secrets, then `publish` with forge credentials and no repo commands, [each in its own container and clone](../../README.md#keep-credentials-away-from-repository-commands). The second clone matters: a repo command can write to the first one's `.git/config`, where `core.sshCommand` or a `url.<base>.pushInsteadOf` with an `ext::` address names a program that Git runs in the publishing step. `publish` runs no repo command, takes the saved session as data, and leaves alone a PR that a person paused or repaired since. A stage-2 agent step holds only the model key.
+- In Prow, where steps cannot hand a replayed tree on, an earlier step that runs no repo code mints two one-hour tokens. One pushes only to the rebase repo, and one is limited to dest's PRs and checks. Repo commands can read both, but not the key that minted them.
 
 **GitHub first, with a forge interface from the start.** Every dest is on GitHub today, so a second real forge would be speculative. Some choices cost little now and a rewrite later:
 - Git retains the published inputs and decisions. The forge supplies the PR's identity, target, current head and checks.
@@ -327,6 +330,6 @@ It emits a rule only where a flag's documented behavior implies one, and lists a
 - **`auto` keeps losing upstream content until each repo moves.** Shadow reports show each loss from the first run.
 - **`owned` hides upstream changes on its paths by design.** It is opt-in per path, and the PR body always shows upstream's delta there.
 - **The ground truth is partly circular.** What landed was often the bot's own output, so the automation numbers are upper bounds ([caveat](research/corpus-replay.md#ground-truth)).
-- **Repo code runs near credentials.** In one container, upstream code and the agent run beside the forge key, as hooks do today. A narrowed token expires after an hour, so a longer stage-2 run publishes from a later step.
+- **Repo code runs near credentials.** In one container, upstream code and the agent can read the forge key, as hooks do today. A narrowed token expires after an hour, so a longer stage-2 run publishes from a later step.
 - **A fresh tool can regress behavior the old one handled quietly.** The old suite is the acceptance spec, and shadow reports run before any job moves.
 - **Private consumers are invisible to the survey.** The Python image stays published, and a deprecation notice in its output names the replacement.

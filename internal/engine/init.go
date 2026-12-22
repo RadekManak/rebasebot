@@ -186,8 +186,8 @@ func skeleton(upstream, onto string) (string, error) {
 # strategy: replay
 
 # Commands that must pass on the replayed result before it is ready. Each
-# runs in a temporary checkout of the result, with your permissions and
-# without credentials. Scripts they name are taken from the destination.
+# runs in a temporary checkout of the result, with your permissions, and
+# can read what you can. Scripts they name are taken from the destination.
 # REBASEBOT_ONTO, REBASEBOT_DEST and REBASEBOT_BASE hold the sync's pinned
 # commit SHAs when present.
 # verify:
@@ -223,18 +223,18 @@ func skeleton(upstream, onto string) (string, error) {
 #     as: generated
 #   # A merge driver uses Git's protocol: %O, %A and %B are the base,
 #   # upstream and carry versions, and it writes the result to %A. It runs
-#   # from the destination without credentials; exit 1 leaves the conflict.
+#   # from the destination; exit 1 leaves the conflict.
 #   - paths: ["i18n/*.json"]
 #     as: driver
 #     driver: ./hack/merge-json %O %A %B %P
 
 # Preparation commands, run in this order on the complete replayed result,
-# each in a temporary checkout with your permissions and without
-# credentials. Each nonempty result becomes its own trailing commit, and
-# every path it changes must match its outputs. Listing a file in outputs
-# lets the command change it; the file is still checked for lost upstream
-# changes unless a rule above marks it generated. Scripts they name are
-# taken from the destination.
+# each in a temporary checkout with your permissions. Each nonempty result
+# becomes its own trailing commit, and every path it changes must match its
+# outputs. A file that .gitignore matches is committed only if outputs names
+# it. Listing a file in outputs lets the command change it; the file is
+# still checked for lost upstream changes unless a rule above marks it
+# generated. Scripts they name are taken from the destination.
 # regenerate derives files from the tree. Conflicts on generated paths its
 # outputs cover take upstream's version for it to rebuild.
 # regenerate:

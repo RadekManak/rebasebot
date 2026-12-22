@@ -74,11 +74,40 @@ Rebasebot reads this file from the destination commit at the start of the sync. 
 
 A complete sync, a repair that rebuilds the candidate and `verify` run the commands in a temporary checkout. A failed, blocked or timed-out command prevents readiness. Each command has a 30-minute limit. Set `REBASEBOT_VERIFY_TIMEOUT` to a duration such as `45m` to change it. `replay --onto` defers these commands to `verify`. Historical sessions never run them.
 
-`verify`, `regenerate`, `refresh`, `analyze` and `triage` commands receive the sync's pinned commit SHAs in the environment when each input exists: `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on; omitted when nothing was replayed). Those commits resolve in the temporary checkout's object store, while no refs, tags or credentials enter the checkout or environment.
+`verify`, `regenerate`, `refresh`, `analyze` and `triage` commands receive the sync's pinned commit SHAs in the environment when each input exists: `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on; omitted when nothing was replayed). Those commits resolve in the temporary checkout, which has none of your refs or tags. A command can commit there, under the Git name and email rebasebot itself uses.
 
 Two optional commands add notes for reviewers and never change the outcome, the exit code or what is published. `analyze` reads the finished candidate and returns notes about carries, each citing the lines it means. Rebasebot checks every citation and says whether each line came from upstream, a carry or a preparation commit. `triage` explains the findings of one carry at a time. Their text appears in `show`, `next`, `report`, the PR body and the check. If either fails, the report says why and the sync goes on. Copy [`docs/examples/shared-files`](docs/examples/shared-files) to start; the [CLI design](docs/design/cli-design.md#analyzer-input-and-output) has the input and output of both.
 
-The checkout isolates file changes, but a check can still read your home directory and use the network. The candidate supplies build files, imports and test code. Treat the whole candidate as executable code.
+`regenerate` and `refresh` commit what they write under their `outputs`, including files that `.gitignore` matches. If a command writes ignored files that no `outputs` pattern names, next to files Git tracks or by adding them with `git add --force`, the report and the PR say that they are left out.
+
+The checkout isolates file changes, but a command can still read your home directory and use the network. The candidate supplies build files, imports and test code. Treat the whole candidate as executable code.
+
+## Keep credentials away from repository commands
+
+Repository commands run as the same user as rebasebot. Variables such as `GITHUB_TOKEN` are left out of their environment, but they can read that user's key files, a token in the clone's `.git/config`, and the environment of the shell or CI step that started rebasebot.
+
+To keep credentials out of their reach, sync and publish in two steps. Give each step its own container and its own clone, with one directory that both can read. The first step holds no credentials and runs the commands:
+
+```sh
+git clone https://github.com/<org>/<repo> /shared/synced
+cd /shared/synced
+git fetch --no-tags https://github.com/<upstream-org>/<repo> main:refs/remotes/upstream/main
+rebasebot sync --onto upstream/main --no-publish
+```
+
+The second holds the GitHub credentials and runs none of them:
+
+```sh
+git clone https://github.com/<org>/<repo> publish
+cd publish
+git fetch /shared/synced 'refs/rebasebot/*:refs/rebasebot/*'
+cp -r /shared/synced/.git/rebasebot .git/
+rebasebot publish --to origin/rebase/main
+```
+
+Never publish from the first clone. A command can change its Git settings, and Git runs programs that settings name. If the first clone needs a token, take it out of `.git/config` before the sync; `actions/checkout` leaves one there unless `persist-credentials` is `false`.
+
+The second step publishes the commits and check results that the first one saved, so a hostile command can still put anything into the PR. It cannot reach the credentials. As with `sync --to`, a PR that someone paused or repaired since stays as it is.
 
 ## Investigate a past sync
 

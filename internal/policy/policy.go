@@ -9,9 +9,9 @@
 // local code execution with the caller's privileges, not a sandbox: the
 // command can read any file the caller can. What this package guarantees
 // is narrower. Commands run in a fresh checkout outside the caller's
-// repository, get an allowlisted environment with no credentials, cannot
-// outlive their timeout with their process group, and never run when the
-// candidate changes a script they name.
+// repository, get an allowlisted environment, cannot outlive their timeout
+// with their process group, and never run when the candidate changes a
+// script they name.
 package policy
 
 import (
