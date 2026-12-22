@@ -1366,6 +1366,8 @@ func lineEditsPresent(path string, q *quad) []report.Check {
 				return !slices.ContainsFunc(own, func(s string) bool { return cr[s] > 0 })
 			})
 	})
+	moved := func(s string) bool { return origAdd[s] > 0 && origDel[s] > 0 }
+	stayed := sync.OnceValue(func() map[string]bool { return inPlace(q, orig, moved) })
 	var missingAdd, missingDel []string
 	for _, s := range slices.Sorted(maps.Keys(cc)) {
 		if cc[s]-cb[s] > max(0, cr[s]-cp[s])+max(0, cp[s]-cb[s]) && openAdd()[s] {
@@ -1374,7 +1376,7 @@ func lineEditsPresent(path string, q *quad) []report.Check {
 	}
 	for _, s := range slices.Sorted(maps.Keys(cb)) {
 		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) && openDel()[s] ||
-			origAdd[s] > 0 && origDel[s] > 0 && !movedOutOf(s, q, orig) {
+			moved(s) && stayed()[s] {
 			missingDel = append(missingDel, s)
 		}
 	}
@@ -1424,17 +1426,19 @@ func unsettled(hs []hunk, block func(hunk) []string, mine, other bag, done func(
 	return open
 }
 
-// movedOutOf reports whether every block that deleted s is gone from its
-// old place: it no longer sits next to either of its old neighbours. A
-// line the original both deleted and added moved, and counts cannot tell
-// whether it left its old place, so this decides by position. Where text
-// repeats, the same block may keep such neighbours elsewhere, so the
-// result may show it as often as the original's own result does, and
-// where upstream added it. Where it arrived is placement's question.
-func movedOutOf(s string, q *quad, hs []hunk) bool {
+// inPlace returns the lines of every deleted block that is still in its
+// old place, next to either of its old neighbours, among the blocks that
+// hold a moved line. A line the original both deleted and added moved, and
+// counts cannot tell whether it left its old place, so this decides by
+// position. Where text repeats, the same block may keep such neighbours
+// elsewhere, so the result may show it as often as the original's own
+// result does, and where upstream added it. Where it arrived is
+// placement's question.
+func inPlace(q *quad, hs []hunk, moved func(string) bool) map[string]bool {
+	stayed := map[string]bool{}
 	for _, h := range hs {
 		block := q.b[h.OldStart:h.OldEnd]
-		if !slices.Contains(block, s) {
+		if !slices.ContainsFunc(block, moved) {
 			continue
 		}
 		before, after := nearest(q.b, h.OldStart-1, -1), nearest(q.b, h.OldEnd, 1)
@@ -1447,10 +1451,12 @@ func movedOutOf(s string, q *quad, hs []hunk) bool {
 			return n
 		}
 		if near(q.r) > near(q.c)+max(0, near(q.p)-near(q.b)) {
-			return false
+			for _, s := range block {
+				stayed[s] = true
+			}
 		}
 	}
-	return true
+	return stayed
 }
 
 func occurrences(block, r []string) []int {
