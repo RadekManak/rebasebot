@@ -236,7 +236,7 @@ func todoText(r *report.Report) string {
 	for _, e := range todoEntries(r) {
 		c, _ := planned(r, e.Carry)
 		if e.Op != report.ArrangeReword {
-			fmt.Fprintf(&b, "%s %s %s\n", e.Op, short(c.SHA), c.Subject)
+			fmt.Fprintf(&b, "%s %s %s\n", e.Op, short(c.SHA), report.OneLine(c.Subject))
 			continue
 		}
 		subject, body, _ := strings.Cut(strings.TrimRight(e.Message, "\n"), "\n")
@@ -249,9 +249,9 @@ func todoText(r *report.Report) string {
 	}
 	for _, c := range r.Plan.Carries {
 		if d := activeDrop(r, c.SHA); d != nil {
-			fmt.Fprintf(&b, "# dropped %s %s (decision %s: %s)\n", short(c.SHA), c.Subject, d.ID, d.Reason)
+			fmt.Fprintf(&b, "# dropped %s %s (decision %s: %s)\n", short(c.SHA), report.OneLine(c.Subject), d.ID, report.OneLine(d.Reason))
 		} else if classifiedDrop(r, c) {
-			fmt.Fprintf(&b, "# classified drop %s %s (%s)\n", short(c.SHA), c.Subject, c.Classified)
+			fmt.Fprintf(&b, "# classified drop %s %s (%s)\n", short(c.SHA), report.OneLine(c.Subject), c.Classified)
 		}
 	}
 	return b.String()

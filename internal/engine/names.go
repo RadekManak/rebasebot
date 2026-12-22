@@ -32,7 +32,7 @@ func destName(in report.Inputs) string {
 // mergeSubject is the subject of a strategy: merge commit. It reads only
 // pinned inputs, so a rerun writes the same merge.
 func mergeSubject(in report.Inputs) string {
-	return "Merge upstream " + ontoName(in) + " into " + destName(in)
+	return "Merge upstream " + quiet(ontoName(in)) + " into " + quiet(destName(in))
 }
 
 // carryLabels names the sides of the conflict markers in carry c, the

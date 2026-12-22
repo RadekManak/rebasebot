@@ -121,12 +121,12 @@ func reviewCommit(g git.Repo, r *report.Report, tree, parent, msg string) (strin
 func conflictsMessage(r *report.Report, res report.Result, parent string) string {
 	var b strings.Builder
 	if r.Plan.Merge() {
-		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of downstream %s into upstream %s from merge base %s, conflict markers included.\n", res.Carry.Subject, res.Carry.SHA, parent, r.Plan.SourceOld)
+		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of downstream %s into upstream %s from merge base %s, conflict markers included.\n", quiet(res.Carry.Subject), res.Carry.SHA, parent, r.Plan.SourceOld)
 	} else {
-		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of carry %s onto its published predecessor %s, conflict markers included.\n", res.Carry.Subject, res.Carry.SHA, parent)
+		fmt.Fprintf(&b, "conflicts: %s\n\nGit's merge of carry %s onto its published predecessor %s, conflict markers included.\n", quiet(res.Carry.Subject), res.Carry.SHA, parent)
 	}
 	for _, c := range res.Conflicts {
-		fmt.Fprintf(&b, "Conflict: %s (%s)\n", c.Path, strings.Join(c.Types, ", "))
+		fmt.Fprintf(&b, "Conflict: %s (%s)\n", quiet(c.Path), strings.Join(c.Types, ", "))
 	}
 	return b.String()
 }
@@ -135,18 +135,18 @@ func conflictsMessage(r *report.Report, res report.Result, parent string) string
 // the resolver's decision, and each accepted flag.
 func resolutionMessage(r *report.Report, res report.Result) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "resolution: %s\n\nThe published tree of carry %s (%s).\n", res.Carry.Subject, res.Carry.SHA, res.Outcome)
+	fmt.Fprintf(&b, "resolution: %s\n\nThe published tree of carry %s (%s).\n", quiet(res.Carry.Subject), res.Carry.SHA, res.Outcome)
 	for _, pr := range res.Rules {
 		if pr.Applied {
-			fmt.Fprintf(&b, "Rule: %s settled %s\n", pr.Rule, pr.Path)
+			fmt.Fprintf(&b, "Rule: %s settled %s\n", pr.Rule, quiet(pr.Path))
 		}
 	}
 	if d := resolver(r, res.Carry.SHA); d != nil {
-		fmt.Fprintf(&b, "Resolver: %s (%s), decision %s\n", d.Actor.Name, d.Actor.Kind, d.ID)
+		fmt.Fprintf(&b, "Resolver: %s (%s), decision %s\n", quiet(d.Actor.Name), d.Actor.Kind, d.ID)
 	}
 	for _, c := range res.Checks {
 		if c.Accepted != nil {
-			fmt.Fprintf(&b, "Accepted: %s %s %s by %s (%s): %s\n", c.Name, c.ID, c.Path, c.Accepted.Actor.Name, c.Accepted.Actor.Kind, strings.Join(strings.Fields(c.Accepted.Reason), " "))
+			fmt.Fprintf(&b, "Accepted: %s %s %s by %s (%s): %s\n", c.Name, c.ID, quiet(c.Path), quiet(c.Accepted.Actor.Name), c.Accepted.Actor.Kind, quiet(c.Accepted.Reason))
 		}
 	}
 	return b.String()

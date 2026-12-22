@@ -112,12 +112,12 @@ func TestPRTextLinksReviewsAndOwnedDeltas(t *testing.T) {
 	r, rv := reviewedReport("-old owner\n+new owner\n")
 	text := prText(r, "https://github.com/acme/fork/pull/7", rv)
 	for _, w := range []string{
-		"| 111111111111 · Own the OWNERS file | Rule | 333333333333 · [resolution](https://github.com/acme/fork/commit/" + strings.Repeat("5", 40) + ") |",
-		"| 222222222222 · Retry slow requests | Proposed | 444444444444 · [resolution](https://github.com/acme/fork/commit/" + strings.Repeat("6", 40) + ") |",
+		"| 111111111111 · `Own the OWNERS file` | Rule | 333333333333 · [resolution](https://github.com/acme/fork/commit/" + strings.Repeat("5", 40) + ") |",
+		"| 222222222222 · `Retry slow requests` | Proposed | 444444444444 · [resolution](https://github.com/acme/fork/commit/" + strings.Repeat("6", 40) + ") |",
 		"under `refs/rebasebot/review/main/<carry>`",
-		"- 111111111111 · Own the OWNERS file: `OWNERS` by rule `owned` (.rebasebot.yaml line 4)",
-		"- 222222222222 · Retry slow requests: `settings.conf` by resolver Dana (person), decision d1",
-		"<details><summary>Upstream's delta on owned <code>OWNERS</code> · 111111111111 · Own the OWNERS file</summary>\n\n```diff\n-old owner\n+new owner\n```\n\n</details>",
+		"- 111111111111 · `Own the OWNERS file`: `OWNERS` by rule `owned` (.rebasebot.yaml line 4)",
+		"- 222222222222 · `Retry slow requests`: `settings.conf` by resolver `Dana` (person), decision d1",
+		"<details><summary>Upstream's delta on owned <code>OWNERS</code> · 111111111111 · <code>Own the OWNERS file</code></summary>\n\n```diff\n-old owner\n+new owner\n```\n\n</details>",
 	} {
 		if !strings.Contains(text, w) {
 			t.Errorf("PR text lacks %q:\n%s", w, text)

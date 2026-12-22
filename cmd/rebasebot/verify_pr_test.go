@@ -219,7 +219,7 @@ func TestVerifyPRFailsAHandPushedCommit(t *testing.T) {
 	if c == nil || c.Conclusion != forge.Fail {
 		t.Fatalf("check on the hand-pushed head: %+v", c)
 	}
-	for _, w := range []string{fix[:12] + " Turn on debugging", "rebasebot resume " + f.url, "--fold-in"} {
+	for _, w := range []string{fix[:12] + " `Turn on debugging`", "rebasebot resume " + f.url, "--fold-in"} {
 		if !strings.Contains(c.Summary, w) {
 			t.Errorf("check summary lacks %q:\n%s", w, c.Summary)
 		}
@@ -285,7 +285,7 @@ func TestVerifyPROnGitHub(t *testing.T) {
 		t.Fatalf("verify --pr after a push: exit %d (%s) publish %+v", code, rep.Reason, rep.Publish)
 	}
 	i := slices.IndexFunc(f.gh.Checks(), func(c githubtest.CheckRun) bool { return c.HeadSHA == fix })
-	if i < 0 || f.gh.Checks()[i].Conclusion != "failure" || !strings.Contains(f.gh.Checks()[i].Summary, fix[:12]+" Turn on debugging") {
+	if i < 0 || f.gh.Checks()[i].Conclusion != "failure" || !strings.Contains(f.gh.Checks()[i].Summary, fix[:12]+" `Turn on debugging`") {
 		t.Fatalf("checks after verify --pr: %+v", f.gh.Checks())
 	}
 }

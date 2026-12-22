@@ -99,7 +99,7 @@ func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 		t.Fatalf("pushed %s, want %s", got, rep.Head)
 	}
 	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
-	if pr := f.pr(1); pr.HeadSHA != rep.Head || pr.Draft || !strings.Contains(pr.Body, "Merges upstream upstream ("+onto[:12]+") into main ("+dest[:12]+")") {
+	if pr := f.pr(1); pr.HeadSHA != rep.Head || pr.Draft || !strings.Contains(pr.Body, "Merges upstream `upstream ("+onto[:12]+")` into `main` ("+dest[:12]+")") {
 		t.Fatalf("PR head %s draft %v\n%s", pr.HeadSHA, pr.Draft, pr.Body)
 	}
 	if c := f.check(rep.Head); c == nil || c.Conclusion != forge.Pass {

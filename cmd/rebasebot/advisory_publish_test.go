@@ -227,7 +227,7 @@ func TestHugeAnalysisFitsThePR(t *testing.T) {
 	if len(pr.Body) > 65000 || strings.Count(pr.Body, "<!--") != 3 || !strings.Contains(pr.Body, "100 optional review notes") || !strings.Contains(pr.Body, "more optional review notes are not shown") {
 		t.Fatalf("%d bytes:\n%.3000s", len(pr.Body), pr.Body)
 	}
-	if !strings.Contains(pr.Body, "| "+first[:12]+" · carry: slots | Clean |") {
+	if !strings.Contains(pr.Body, "| "+first[:12]+" · `carry: slots` | Clean |") {
 		t.Fatalf("the notes displaced the carries:\n%.3000s", pr.Body)
 	}
 	record(t, pr)

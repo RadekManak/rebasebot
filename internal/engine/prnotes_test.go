@@ -8,21 +8,23 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// Text from an advisory command is one run of inline code that nothing
+// Text the tool did not write is one run of inline code that nothing
 // inside can end, and it holds no mark of an HTML comment.
 func TestCodeSpan(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"plain text", "`plain text`"},
-		{"two\nlines\tand\r\n\x1b[31mcolour\x07", "`two lines and [31mcolour`"},
+		{"two\nlines\tand\r\n\x1b[31mcolour\x07", "`two lines and colour\\x07`"},
 		{"a `quoted` word", "``a `quoted` word``"},
 		{"`edges`", "`` `edges` ``"},
 		{"ends in ``", "``` ends in `` ```"},
 		{"<!-- x -->", "`<!-\u200d- x -\u200d->`"},
 		{"<!--->", "`<!-\u200d-\u200d->`"},
-		{"<!-\u200d- hidden -\u2060->", "`<!-\u200d- hidden -\u200d->`"},
-		{"\u202eexe.txt\u2066 \u200b", "`exe.txt`"},
+		{"<!-\u200d- hidden -\u2060->", "`<!-\u200d- hidden -\\u2060->`"},
+		{"\u202eexe.txt\u2066 \u200b", "`\\u202eexe.txt\\u2066 \\u200b`"},
 		{"bad \xff byte", "`bad \uFFFD byte`"},
-		{" \x00\n", ""},
+		{"two  spaces ", "`two  spaces `"},
+		{" both ends ", "`  both ends  `"},
+		{"\n", ""},
 	} {
 		got := codeSpan(c.in)
 		if got != c.want {
@@ -74,7 +76,7 @@ func TestPRTextBoundsNotes(t *testing.T) {
 		"97 more optional review notes are not shown here",
 		"- 222222222222 · `Retry slow requests`\n  - reach: `On the second carry.`\n  - Triage: `a line of text`<br>",
 		"<br>The rest is not shown here; rebasebot report shows it.",
-		"| 222222222222 · Retry slow requests | Proposed |",
+		"| 222222222222 · `Retry slow requests` | Proposed |",
 		"Upstream's delta on owned",
 	} {
 		if !strings.Contains(text, w) {

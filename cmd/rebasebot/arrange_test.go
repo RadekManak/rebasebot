@@ -266,7 +266,7 @@ func TestArrangePublishLinearAndResume(t *testing.T) {
 		t.Fatalf("publish exit %d: %+v", code, pub.Publish)
 	}
 	body := p.pr(1).Body
-	for _, want := range []string{"arrange · 5 carries as 2 commits", "  - reword " + f.a1[:12] + ": Add feature A, documented", "  - fixup " + f.a2[:12], "fixup into " + f.a1[:12], "reworded: Add feature A, documented"} {
+	for _, want := range []string{"arrange · `5 carries as 2 commits`", "  - reword " + f.a1[:12] + ": `Add feature A, documented`", "  - fixup " + f.a2[:12], "fixup into " + f.a1[:12], "reworded: `Add feature A, documented`"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("PR body lacks %q:\n%s", want, body)
 		}

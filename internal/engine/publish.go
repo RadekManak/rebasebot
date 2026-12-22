@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"os"
 	"slices"
 	"strings"
@@ -1173,11 +1172,6 @@ func prReviewsFor(ep *endpoint, repo, base string, rv []review) prReviews {
 	return p
 }
 
-// mdText keeps text from the session, such as a subject or a reason, from
-// opening an HTML comment in the PR body, which would hide what follows
-// or forge the hidden record. GitHub renders the entity as the original.
-func mdText(s string) string { return strings.ReplaceAll(s, "<!--", "&lt;!--") }
-
 // prText is the managed section of the PR body: what needs attention,
 // the exact resume command, decisions, preparation commits, then
 // per-carry outcomes with their review commits, the rule or resolver
@@ -1186,12 +1180,12 @@ func mdText(s string) string { return strings.ReplaceAll(s, "<!--", "&lt;!--") }
 // parts first.
 func prText(r *report.Report, url string, rv prReviews) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, mdText(capital(r.Reason)))
+	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, sentence(capital(r.Reason)))
 	switch {
 	case r.SyncMerge == "" && len(r.Results) == 0 && r.RefreshCommit != "":
 		fmt.Fprintf(&b, "Refreshes %s (already contains upstream %s).\n\n", short(r.Inputs.DestTip), short(r.Inputs.Onto))
 	case r.Plan.Merge() && len(r.Results) == 1:
-		fmt.Fprintf(&b, "Merges upstream %s into %s (%s) since merge base %s: %s.\n\n", mdText(ontoName(r.Inputs)), mdText(destName(r.Inputs)), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
+		fmt.Fprintf(&b, "Merges upstream %s into %s (%s) since merge base %s: %s.\n\n", codeSpan(ontoName(r.Inputs)), codeSpan(destName(r.Inputs)), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
 	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
@@ -1204,9 +1198,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		if res.Outcome == report.Pending {
 			var ps []string
 			for _, c := range res.Conflicts {
-				ps = append(ps, "`"+mdText(c.Path)+"`")
+				ps = append(ps, codeSpan(c.Path))
 			}
-			pending = append(pending, fmt.Sprintf("- %s · %s: %s", short(res.Carry.SHA), mdText(res.Carry.Subject), strings.Join(ps, ", ")))
+			pending = append(pending, fmt.Sprintf("- %s · %s: %s", short(res.Carry.SHA), codeSpan(res.Carry.Subject), strings.Join(ps, ", ")))
 		}
 	}
 	if len(pending) > 0 {
@@ -1217,12 +1211,12 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		if d.Status != report.DecisionActive {
 			continue
 		}
-		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), mdText(d.Subject), mdText(d.Actor.Name), d.Actor.Kind)
+		line := fmt.Sprintf("- %s %s · %s by %s (%s)", d.Kind, short(d.Carry), codeSpan(d.Subject), codeSpan(d.Actor.Name), d.Actor.Kind)
 		if d.Kind == report.DecisionArrange {
-			line = fmt.Sprintf("- arrange · %s by %s (%s)", mdText(d.Subject), mdText(d.Actor.Name), d.Actor.Kind)
+			line = fmt.Sprintf("- arrange · %s by %s (%s)", codeSpan(d.Subject), codeSpan(d.Actor.Name), d.Actor.Kind)
 		}
 		if d.Reason != "" {
-			line += ": " + mdText(d.Reason)
+			line += ": " + codeSpan(d.Reason)
 		}
 		ds = append(ds, line)
 		if d.Arrangement != nil {
@@ -1230,7 +1224,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 				l := fmt.Sprintf("  - %s %s", e.Op, short(e.Carry))
 				if e.Op == report.ArrangeReword {
 					subject, _, _ := strings.Cut(e.Message, "\n")
-					l += ": " + mdText(subject)
+					l += ": " + codeSpan(subject)
 				}
 				ds = append(ds, l)
 			}
@@ -1244,7 +1238,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		for _, pr := range r.Preparation {
 			line := fmt.Sprintf("- %s (%s)", pr.Name, pr.Status)
 			if pr.Commit != "" {
-				line += fmt.Sprintf(": %s · %s", short(pr.Commit), mdText(pr.Subject))
+				line += fmt.Sprintf(": %s · %s", short(pr.Commit), codeSpan(pr.Subject))
 			}
 			ps = append(ps, line)
 		}
@@ -1252,9 +1246,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	}
 	switch {
 	case len(rv.byCarry) > 0 && r.Plan.Merge():
-		fmt.Fprintf(&b, "The merge has two review commits under `%s%s`: `conflicts:` is Git's merge with its markers on upstream, and `resolution:` puts the published tree on top, so their diff is the resolution.\n\n", rv.prefix, r.Inputs.DestTip)
+		fmt.Fprintf(&b, "The merge has two review commits under %s: `conflicts:` is Git's merge with its markers on upstream, and `resolution:` puts the published tree on top, so their diff is the resolution.\n\n", codeSpan(rv.prefix+r.Inputs.DestTip))
 	case len(rv.byCarry) > 0:
-		fmt.Fprintf(&b, "Each carry that a rule, a resolver or an accepted flag changed has two review commits under `%s<carry>`: `conflicts:` is Git's merge with its markers, and `resolution:` puts the published tree on top.\n\n", rv.prefix)
+		fmt.Fprintf(&b, "Each carry that a rule, a resolver or an accepted flag changed has two review commits under %s: `conflicts:` is Git's merge with its markers, and `resolution:` puts the published tree on top.\n\n", codeSpan(rv.prefix+"<carry>"))
 	}
 	head := fitText(b.String(), maxPRText-maxOmitted)
 	b.Reset()
@@ -1286,7 +1280,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 			case res.SquashedInto != "":
 				outcome += fmt.Sprintf(" · %s into %s", res.ArrangeOp, short(res.SquashedInto))
 			case res.ArrangeOp == report.ArrangeReword:
-				outcome += " · reworded: " + mdText(res.RewordedSubject)
+				outcome += " · reworded: " + codeCell(res.RewordedSubject)
 			}
 			replayed := short(res.ReplayedSHA)
 			if x, ok := rv.byCarry[res.Carry.SHA]; ok {
@@ -1296,7 +1290,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 					replayed += " · resolution " + short(x.Resolution)
 				}
 			}
-			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), strings.ReplaceAll(mdText(res.Carry.Subject), "|", "\\|"), strings.ReplaceAll(outcome, "|", "\\|"), replayed)
+			row := fmt.Sprintf("| %s · %s | %s | %s |\n", short(res.Carry.SHA), codeCell(res.Carry.Subject), outcome, replayed)
 			if i == 0 {
 				row = tableHeader + row
 			}
@@ -1338,24 +1332,24 @@ func prText(r *report.Report, url string, rv prReviews) string {
 func settledPaths(r *report.Report) []string {
 	var out []string
 	for _, res := range r.Results {
-		lead := fmt.Sprintf("- %s · %s: ", short(res.Carry.SHA), mdText(res.Carry.Subject))
+		lead := fmt.Sprintf("- %s · %s: ", short(res.Carry.SHA), codeSpan(res.Carry.Subject))
 		var ps []string
 		byRule := map[string]bool{}
 		for _, pr := range res.Rules {
 			if pr.Applied {
 				byRule[pr.Path] = true
-				ps = append(ps, fmt.Sprintf("`%s` by rule `%s` (%s line %d)", mdText(pr.Path), pr.Rule, policy.File, pr.Line))
+				ps = append(ps, fmt.Sprintf("%s by rule `%s` (%s line %d)", codeSpan(pr.Path), pr.Rule, policy.File, pr.Line))
 			}
 		}
 		if res.Outcome == report.Proposed {
 			by := "a saved resolution"
 			if d := resolver(r, res.Carry.SHA); d != nil {
-				by = fmt.Sprintf("resolver %s (%s), decision %s", mdText(d.Actor.Name), d.Actor.Kind, d.ID)
+				by = fmt.Sprintf("resolver %s (%s), decision %s", codeSpan(d.Actor.Name), d.Actor.Kind, d.ID)
 			}
 			var cs []string
 			for _, c := range res.Conflicts {
 				if !byRule[c.Path] {
-					cs = append(cs, "`"+mdText(c.Path)+"`")
+					cs = append(cs, codeSpan(c.Path))
 				}
 			}
 			if len(cs) == 0 {
@@ -1391,18 +1385,8 @@ func ownedDeltas(r *report.Report) []string {
 				}
 				delta = strings.ToValidUTF8(delta, "") + "... cut; rebasebot show " + short(res.Carry.SHA) + " shows the rest\n"
 			}
-			// Inside a code block GitHub shows the text as is; a zero-width
-			// joiner only keeps it from reading as a comment here.
-			delta = strings.ReplaceAll(delta, "<!--", "<!-‍-")
-			if !strings.HasSuffix(delta, "\n") {
-				delta += "\n"
-			}
-			fence := "```"
-			for strings.Contains(delta, fence) {
-				fence += "`"
-			}
-			out = append(out, fmt.Sprintf("<details><summary>Upstream's delta on owned <code>%s</code> · %s · %s</summary>\n\n%sdiff\n%s%s\n\n</details>\n",
-				html.EscapeString(pr.Path), short(res.Carry.SHA), html.EscapeString(res.Carry.Subject), fence, delta, fence))
+			out = append(out, fmt.Sprintf("<details><summary>Upstream's delta on owned %s · %s · %s</summary>\n\n%s\n\n</details>\n",
+				codeHTML(pr.Path), short(res.Carry.SHA), codeHTML(res.Carry.Subject), codeBlock(delta)))
 		}
 	}
 	return out
@@ -1442,16 +1426,16 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 		c.Conclusion = forge.Pass
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s.", r.Outcome, capital(r.Reason))
+	fmt.Fprintf(&b, "%s: %s.", r.Outcome, sentence(capital(r.Reason)))
 	byActor := map[string]int{}
 	add := func(res *report.Result, ck report.Check) {
 		level := ""
-		msg := ck.Name + ": " + ck.Evidence
+		msg := ck.Name + ": " + report.OneLine(ck.Evidence)
 		switch {
 		case ck.Accepted != nil:
 			level = "notice"
 			byActor[ck.Accepted.Actor.Name]++
-			msg = fmt.Sprintf("accepted by %s: %s (%s)", ck.Accepted.Actor.Name, ck.Accepted.Reason, msg)
+			msg = fmt.Sprintf("accepted by %s: %s (%s)", report.OneLine(ck.Accepted.Actor.Name), report.OneLine(ck.Accepted.Reason), msg)
 		case ck.Result == report.Fail:
 			level = "failure"
 		case ck.Result == report.Flag:
@@ -1460,7 +1444,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 			return
 		}
 		if res != nil {
-			msg = short(res.Carry.SHA) + " · " + res.Carry.Subject + ": " + msg
+			msg = short(res.Carry.SHA) + " · " + report.OneLine(res.Carry.Subject) + ": " + msg
 		}
 		if ck.Path != "" {
 			c.Annotations = append(c.Annotations, forge.Annotation{Path: ck.Path, Line: ck.Line, Level: level, Message: msg})
@@ -1470,7 +1454,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 		res := &r.Results[i]
 		for _, cf := range res.Conflicts {
 			if res.Outcome == report.Pending {
-				c.Annotations = append(c.Annotations, forge.Annotation{Path: cf.Path, Level: "failure", Message: short(res.Carry.SHA) + " · " + res.Carry.Subject + ": unresolved conflict"})
+				c.Annotations = append(c.Annotations, forge.Annotation{Path: cf.Path, Level: "failure", Message: short(res.Carry.SHA) + " · " + report.OneLine(res.Carry.Subject) + ": unresolved conflict"})
 			}
 		}
 		for _, ck := range res.Checks {
@@ -1485,7 +1469,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 		c.Annotations = append(c.Annotations, noteAnnotations(r)...)
 	}
 	for _, name := range report.SortedKeys(byActor) {
-		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), name)
+		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), codeSpan(name))
 	}
 	if s := strings.TrimSpace(unavailable(r)); s != "" {
 		b.WriteString("\n\n" + s)
@@ -1493,7 +1477,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 	if len(us) > 0 {
 		b.WriteString("\n\nCommits on the branch that no carry accounts for:")
 		for _, u := range us {
-			fmt.Fprintf(&b, "\n- %s %s", short(u.SHA), u.Subject)
+			fmt.Fprintf(&b, "\n- %s %s", short(u.SHA), codeSpan(u.Subject))
 			if len(u.Candidates) > 0 {
 				fmt.Fprintf(&b, " (carries touching the same paths: %s)", shorts(u.Candidates))
 			}
@@ -1502,7 +1486,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 		if r.Publication != nil && r.Publication.PR != "" {
 			resume = "rebasebot resume " + quote(r.Publication.PR)
 		}
-		fmt.Fprintf(&b, "\n\nTo fold each into its carry, run %s, then rebasebot edit <carry> --fold-in <commit>, rebasebot continue and rebasebot publish.", resume)
+		fmt.Fprintf(&b, "\n\nTo fold each into its carry, run %s, then `rebasebot edit <carry> --fold-in <commit>`, `rebasebot continue` and `rebasebot publish`.", codeSpan(resume))
 	}
 	c.Summary = b.String()
 	return c

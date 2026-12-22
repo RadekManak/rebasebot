@@ -822,22 +822,21 @@ func syncMergeMessage(r *report.Report) string {
 	if u := compareURL(r.Inputs.Policy.Upstream, r.Plan.SourceOld, r.Inputs.Onto); u != "" {
 		fmt.Fprintf(&b, "Compare: %s\n", u)
 	}
-	oneLine := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	var drops, accepts []string
 	for _, d := range r.Decisions {
 		if d.Status != report.DecisionActive {
 			continue
 		}
-		who := fmt.Sprintf("%s (%s)", oneLine(d.Actor.Name), d.Actor.Kind)
+		who := fmt.Sprintf("%s (%s)", quiet(d.Actor.Name), d.Actor.Kind)
 		switch {
 		case d.Kind == report.DecisionDrop:
-			drops = append(drops, fmt.Sprintf("- %s %s, dropped by %s: %s", d.Carry, oneLine(d.Subject), who, oneLine(d.Reason)))
+			drops = append(drops, fmt.Sprintf("- %s %s, dropped by %s: %s", d.Carry, quiet(d.Subject), who, quiet(d.Reason)))
 		case d.Kind == report.DecisionAccept && d.Flag != nil && d.Carry != "final":
 			what := d.Flag.Name + " " + d.Flag.ID
 			if d.Flag.Path != "" {
-				what += " on " + d.Flag.Path
+				what += " on " + quiet(d.Flag.Path)
 			}
-			accepts = append(accepts, fmt.Sprintf("- %s in %s %s, accepted by %s: %s", what, d.Carry, oneLine(d.Subject), who, oneLine(d.Reason)))
+			accepts = append(accepts, fmt.Sprintf("- %s in %s %s, accepted by %s: %s", what, d.Carry, quiet(d.Subject), who, quiet(d.Reason)))
 		}
 	}
 	if len(accepts) > 0 {

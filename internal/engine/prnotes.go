@@ -17,28 +17,6 @@ const (
 	maxPRTriage = 1500
 )
 
-// codeSpan shows text an advisory command wrote as inline code, where
-// GitHub renders no Markdown, HTML, reference or mention. The fence is
-// longer than any run of backticks inside. A zero-width joiner keeps the
-// marks of an HTML comment from reading as one, as rebasebot finds its
-// own section and record in the body by them.
-func codeSpan(s string) string {
-	s = plain(s)
-	if s == "" {
-		return ""
-	}
-	s = strings.ReplaceAll(s, "<!--", "<!-\u200d-")
-	s = strings.ReplaceAll(s, "-->", "-\u200d->")
-	fence := "`"
-	for strings.Contains(s, fence) {
-		fence += "`"
-	}
-	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
-		s = " " + s + " "
-	}
-	return fence + s + fence
-}
-
 // prAdvice is the line near the top of the PR body that counts the notes
 // and says why there is no analysis.
 func prAdvice(r *report.Report) string {
