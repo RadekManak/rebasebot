@@ -106,12 +106,14 @@ func TestSyncKeepsAndFlagsMergeOnlyChanges(t *testing.T) {
 func TestSyncStopsWhenThePlanDoesNotReproduceDest(t *testing.T) {
 	t.Parallel()
 	f := forkWithPreviousSync(t)
-	// dest merges an upstream commit directly, outside any sync.
+	// dest merges a side branch of upstream that does not hold the last
+	// sync's upstream, so no one upstream commit has all dest took.
+	f.git("checkout", "-q", "-b", "side", "upstream~2")
+	f.commit("upstream mid", map[string]string{"mid.txt": lines("m")})
 	f.git("checkout", "-q", "upstream")
-	mid := f.commit("upstream mid", map[string]string{"mid.txt": lines("m")})
-	f.commit("upstream later", map[string]string{"later.txt": lines("l")})
+	f.mergeNoFF("side", "upstream merges mid")
 	f.git("checkout", "-q", "main")
-	f.mergeNoFF(mid, "merge upstream mid by hand")
+	f.mergeNoFF("side", "merge upstream mid by hand")
 
 	rep, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver || rep.Head != "" || len(rep.Results) != 0 {

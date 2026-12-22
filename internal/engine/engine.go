@@ -497,8 +497,9 @@ func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
 }
 
 // buildPlan plans the carries and checks that replaying them onto the old
-// upstream reproduces the destination tree. When that plan does not, the
-// older bridge shape is tried, and used only if it reproduces exactly.
+// upstream reproduces the destination tree. When that plan does not, a
+// branch that replaced the destination and then a newer upstream someone
+// merged are tried, and used only if they reproduce exactly.
 func buildPlan(g git.Repo, r *report.Report) error {
 	if r.Plan.Merge() {
 		return mergePlan(g, r)
@@ -511,20 +512,8 @@ func buildPlan(g git.Repo, r *report.Report) error {
 		return err
 	}
 	if p.Reproduction.Result == report.Fail {
-		bp, berr := plan.Bridge(g, r.Inputs.DestTip, r.Inputs.Onto)
-		if berr == nil {
-			if bp.Reproduction, err = reproduce(g, bp); err != nil {
-				return err
-			}
-		}
-		switch {
-		case berr != nil:
-			p.Explain = append(p.Explain, "No bridge plan either: "+berr.Error()+".")
-		case bp.Reproduction.Result == report.Fail:
-			p.Explain = append(p.Explain, fmt.Sprintf("A bridge plan through %s did not reproduce the destination either: %s.", short(bp.Bridge), bp.Reproduction.Evidence))
-		default:
-			bp.Explain = append([]string{"The usual plan did not reproduce the destination: " + p.Reproduction.Evidence + "."}, bp.Explain...)
-			p = bp
+		if p, err = otherPlan(g, p); err != nil {
+			return err
 		}
 	}
 	if err := plan.Classify(g, &p, r.Inputs.Policy); err != nil {
@@ -539,6 +528,34 @@ func buildPlan(g git.Repo, r *report.Report) error {
 		}
 	}
 	return nil
+}
+
+// otherPlan looks for another reading of the history that usual, the plan
+// that failed, was built from. It returns the first plan that reproduces
+// the destination, or usual with why no other does.
+func otherPlan(g git.Repo, usual report.Plan) (report.Plan, error) {
+	for _, try := range []struct {
+		name  string
+		build func() (report.Plan, error)
+	}{
+		{"bridge", func() (report.Plan, error) { return plan.Bridge(g, usual.DestTip, usual.SourceNew) }},
+		{"newer upstream", func() (report.Plan, error) { return plan.NewerUpstream(g, usual) }},
+	} {
+		p, err := try.build()
+		if err != nil {
+			usual.Explain = append(usual.Explain, fmt.Sprintf("No %s plan either: %s.", try.name, err))
+			continue
+		}
+		if p.Reproduction, err = reproduce(g, p); err != nil {
+			return usual, err
+		}
+		if p.Reproduction.Result != report.Fail {
+			p.Explain = append([]string{"The usual plan did not reproduce the destination: " + usual.Reproduction.Evidence + "."}, p.Explain...)
+			return p, nil
+		}
+		usual.Explain = append(usual.Explain, fmt.Sprintf("A %s plan from %s did not reproduce the destination either: %s.", try.name, short(p.SourceOld), p.Reproduction.Evidence))
+	}
+	return usual, nil
 }
 
 // mergePlan plans strategy: merge as one KindMerge carry: the
