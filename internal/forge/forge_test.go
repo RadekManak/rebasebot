@@ -141,6 +141,13 @@ func TestApplyNeverReopens(t *testing.T) {
 	if err != nil || ch.Action != "created" || ch.PR.Number != 2 || ch.Replaces.Number != 1 || !strings.Contains(ch.PR.Body, "replaces #1") {
 		t.Fatalf("replacement: %+v %v", ch, err)
 	}
+	l, _ = Find(m, "repo", "rebase")
+	if ch, err := Apply(m, l, desired("h2", true), false); err != nil || ch.Action != "unchanged" {
+		t.Fatalf("rerun: %+v %v", ch, err)
+	}
+	if ch, err := Apply(m, l, desired("h3", true), false); err != nil || strings.Count(ch.PR.Body, "replaces #1") != 1 {
+		t.Fatalf("update: %+v %v", ch, err)
+	}
 	if m.prs[0].State != Closed {
 		t.Fatal("reopened")
 	}

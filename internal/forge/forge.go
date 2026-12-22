@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -189,6 +190,14 @@ func Body(body, text string, rec Record) string {
 	return strings.Replace(outside, "\x00", managed, 1)
 }
 
+// replacesText links the closed PR that a new one replaces. It ends the
+// text, right before the record, where a later update finds it again.
+func replacesText(pr *PR) string {
+	return fmt.Sprintf("\n\nThis replaces #%d (%s), which was %s with other inputs.", pr.Number, pr.URL, pr.State)
+}
+
+var replacesRE = regexp.MustCompile(`(\n\nThis replaces #\d+ \(\S+\), which was [a-z]+ with other inputs\.)\n\n` + regexp.QuoteMeta(recordPrefix))
+
 // Desired is what the publisher wants the PR to show.
 type Desired struct {
 	HeadRepo, HeadBranch, BaseBranch string
@@ -267,7 +276,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		var replaces *PR
 		if l.Last != nil {
 			replaces = l.Last
-			text += fmt.Sprintf("\n\nThis replaces #%d (%s), which was %s with other inputs.", l.Last.Number, l.Last.URL, l.Last.State)
+			text += replacesText(l.Last)
 		}
 		pr.Body = Body("", text, rec)
 		ch := Change{Action: "created", PR: &pr, Replaces: replaces}
@@ -281,7 +290,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		// The section names the PR's own URL, known only now.
 		text = d.Text(made.URL)
 		if replaces != nil {
-			text += fmt.Sprintf("\n\nThis replaces #%d (%s), which was %s with other inputs.", replaces.Number, replaces.URL, replaces.State)
+			text += replacesText(replaces)
 		}
 		made.Body = Body(made.Body, text, rec)
 		if made, err = f.Update(*made); err != nil {
@@ -335,7 +344,11 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 	want.Labels = labels
 	rec.Labels = slices.Clone(d.Labels)
 	want.Draft = d.Draft
-	want.Body = Body(cur.Body, d.Text(cur.URL), rec)
+	text := d.Text(cur.URL)
+	if m := replacesRE.FindStringSubmatch(cur.Body); m != nil {
+		text += m[1]
+	}
+	want.Body = Body(cur.Body, text, rec)
 	if want.Title != cur.Title {
 		ch.Fields = append(ch.Fields, "title")
 	}
