@@ -42,8 +42,10 @@ type Verifier struct {
 	obj *objects
 	// sizes caches each path's conflict-marker-size.
 	sizes map[string]int
-	// vendor caches the modules of each tree:vendor-directory.
+	// vendor caches the modules of each tree:vendor-directory, and edited
+	// what the commits in ForkRange changed below each vendor directory.
 	vendor map[string]*modules
+	edited map[string]map[string][]edit
 	// Rules are the destination policy's path rules. Upstream's changes
 	// lost or restored on a path whose first matching rule is owned are
 	// notes, not flags, so they stay visible without needing a decision.
@@ -66,6 +68,9 @@ type Verifier struct {
 	// The names are as git.Text gives them, since a saved session holds no
 	// other form.
 	DriverSettled map[string]bool
+	// ForkRange names the fork's own commits, as in "upstream..main".
+	// Vendored looks there for vendored files that someone edited.
+	ForkRange string
 }
 
 func (v *Verifier) policy() policy.Policy {
@@ -126,7 +131,7 @@ func Open(g git.Repo) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}}, nil
+	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{}}, nil
 }
 
 // Close stops the verifier's git process.

@@ -41,7 +41,7 @@ func vendored(t *testing.T, b, c, p, r map[string]string) []report.Check {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks, err = v.Vendored(checks, Side{"the result", ts[3]}, Side{"the original", ts[1]}, Side{"the original's parent", ts[0]}, Side{"the parent", ts[2]})
+	checks, err = v.Vendored(checks, ts[1], Side{"the result", ts[3]}, Side{"the original", ts[1]}, Side{"the original's parent", ts[0]}, Side{"the parent", ts[2]})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +148,72 @@ func TestVendoredKeepsWhatVersionsDoNotExplain(t *testing.T) {
 	}
 }
 
+// The trees all name other versions, so only the fork's history tells a
+// patch from the module's own changes.
+func TestVendoredKeepsWhatAForkCommitPatched(t *testing.T) {
+	t.Parallel()
+	const one, patch = "vendor/a.example/a/one.go", "verifyServerCertificate()\n"
+	at := func(v, extra string) map[string]string {
+		return vendorTree(v, "v1.0.0", map[string]string{one: numbered("a.example/a one "+v, 9) + extra})
+	}
+	cut := vendorTree("v1.1.0", "v1.0.0", map[string]string{one: numbered("a.example/a one v1.1.0", 8)})
+	base, moved, patched := at("v1.0.0", ""), at("v1.1.0", ""), at("v1.1.0", patch)
+	for _, c := range []struct {
+		name string
+		// fork is the fork's history, one tree for each commit.
+		fork   []map[string]string
+		result map[string]string
+		alone  bool
+	}{
+		{name: "the patch is lost", fork: []map[string]string{moved, patched}, result: at("v1.3.0", ""), alone: true},
+		{name: "the patch is there", fork: []map[string]string{moved, patched}, result: at("v1.3.0", patch)},
+		{name: "the fork took its patch back", fork: []map[string]string{moved, patched, moved}, result: at("v1.3.0", "")},
+		{name: "a line the fork took out is back", fork: []map[string]string{moved, cut}, result: at("v1.3.0", "a.example/a one v1.1.0 8\n"), alone: true},
+		{name: "the version moved in the same commit", fork: []map[string]string{patched}, result: at("v1.3.0", "")},
+		{name: "a patch from before the version moved", fork: []map[string]string{at("v1.0.0", patch), patched}, result: at("v1.3.0", ""), alone: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			g, ts := trees(t, append([]map[string]string{base, at("v1.2.0", ""), c.result}, c.fork...)...)
+			commit := func(tree string, parent ...string) string {
+				args := append([]string{"-c", "user.name=x", "-c", "user.email=x@x", "commit-tree", "-m", "x", tree}, parent...)
+				sha, err := g.Out(args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sha
+			}
+			from := commit(ts[0])
+			tip := from
+			for _, tree := range ts[3:] {
+				tip = commit(tree, "-p", tip)
+			}
+			v, err := Open(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Close()
+			v.ForkRange = from + ".." + tip
+			fork := ts[len(ts)-1]
+			got, err := v.Final(Change{Base: ts[0], Tree: fork}, nil, ts[1], ts[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err = v.Vendored(got, fork, Side{"the final tree", ts[2]}, Side{"the new upstream", ts[1]}, Side{"the destination", fork}, Side{"their merge base", ts[0]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(got, func(c report.Check) bool { return c.Name == CheckVendored })
+			if i < 0 || slices.Contains(got[i].Paths, one) == c.alone || (len(flagsOn(got, one)) > 0) != c.alone {
+				t.Errorf("findings %v, want %s on its own: %v", flagged(got), one, c.alone)
+			}
+			if i >= 0 && !slices.Contains(got[i].Paths, allOfA[0]) {
+				t.Errorf("%s is not grouped: %v", allOfA[0], flagged(got))
+			}
+		})
+	}
+}
+
 // A module replaced by a directory of the repository is vendored as a
 // copy. The copies are grouped while they are copies, and their source is
 // checked on its own path.
@@ -239,7 +305,7 @@ func TestVendoredLeavesOtherCausesAlone(t *testing.T) {
 		for _, p := range allOfA {
 			cs = append(cs, report.Check{Name: CheckIntent, Result: c.level, Path: p})
 		}
-		got, err := v.Vendored(cs, Side{"the result", ts[1]}, Side{"the parent", c.parent})
+		got, err := v.Vendored(cs, "", Side{"the result", ts[1]}, Side{"the parent", c.parent})
 		if err != nil || len(got) != len(cs) || got[0].Path != allOfA[0] {
 			t.Errorf("%v: %v %+v", c, err, got)
 		}

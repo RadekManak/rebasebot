@@ -335,7 +335,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		return nil, err
 	}
 	defer v.Close()
-	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
+	v.Rules, v.Regenerate, v.ForkRange = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate, forkRange(r)
 	pairs, _, err := pairCarries(g, r.Plan.Carries, landed)
 	if err != nil {
 		return nil, err
@@ -392,7 +392,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		if res.Checks, err = v.Carry(orig, parent, l.tree); err != nil {
 			return nil, err
 		}
-		if res.Checks, err = v.Vendored(res.Checks, verify.Side{Name: "the landed commit", Tree: l.tree}, verify.Side{Name: "the original", Tree: orig.Tree},
+		if res.Checks, err = v.Vendored(res.Checks, orig.Tree, verify.Side{Name: "the landed commit", Tree: l.tree}, verify.Side{Name: "the original", Tree: orig.Tree},
 			verify.Side{Name: "the original's parent", Tree: orig.Base}, verify.Side{Name: "the landed commit's parent", Tree: parent}); err != nil {
 			return nil, err
 		}
@@ -431,6 +431,15 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	return r, nil
 }
 
+// forkRange names the commits that are the fork's own in a past sync.
+func forkRange(r *report.Report) string {
+	from := r.Plan.SourceOld
+	if from == "" {
+		from = r.Inputs.Onto
+	}
+	return from + ".." + r.Inputs.DestTip
+}
+
 // groupFinal gathers the final tree's findings on vendored files that
 // only a module's version explains.
 func groupFinal(g git.Repo, v *verify.Verifier, r *report.Report) error {
@@ -446,7 +455,7 @@ func groupFinal(g git.Repo, v *verify.Verifier, r *report.Report) error {
 	if r.Plan.Merge() {
 		base = "their merge base"
 	}
-	r.FinalChecks, err = v.Vendored(r.FinalChecks, verify.Side{Name: "the final tree", Tree: r.FinalTree}, verify.Side{Name: "the new upstream", Tree: onto},
+	r.FinalChecks, err = v.Vendored(r.FinalChecks, fork.Tree, verify.Side{Name: "the final tree", Tree: r.FinalTree}, verify.Side{Name: "the new upstream", Tree: onto},
 		verify.Side{Name: "the destination", Tree: fork.Tree}, verify.Side{Name: base, Tree: fork.Base})
 	return err
 }

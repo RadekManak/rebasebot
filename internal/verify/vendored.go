@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -18,6 +19,10 @@ const CheckVendored = "vendored-modules"
 type Side struct {
 	Name, Tree string
 }
+
+// edit is one change of a vendored file by a commit of the fork that left
+// the file's module at its version.
+type edit struct{ old, new entry }
 
 // Vendored gathers the flags on vendored files that one cause explains
 // into one flag, which names the modules and lists every path. The cause
@@ -36,7 +41,12 @@ type Side struct {
 //   - its module is replaced by a directory of the repository and the file
 //     is not the same as its source there. A copy of the source hides
 //     nothing, since the source is checked on its own path.
-func (v *Verifier) Vendored(cs []report.Check, result Side, others ...Side) ([]report.Check, error) {
+//   - a commit in ForkRange edited the file and left the module at its
+//     version, and the result lacks what fork still has of that edit. No
+//     two of the trees need to share a version for it.
+//
+// fork is the tree among the others that holds the fork's changes.
+func (v *Verifier) Vendored(cs []report.Check, fork string, result Side, others ...Side) ([]report.Check, error) {
 	sides := append([]Side{result}, others...)
 	files, err := v.vendoredFiles(cs, sides)
 	if err != nil {
@@ -53,6 +63,13 @@ func (v *Verifier) Vendored(cs []report.Check, result Side, others ...Side) ([]r
 		module, states := f.explain()
 		if module == "" {
 			continue
+		}
+		if j := slices.IndexFunc(sides, func(s Side) bool { return s.Tree == fork }); j > 0 {
+			if lost, err := v.lostEdit(f, c.Path, f.entries[j]); err != nil {
+				return nil, err
+			} else if lost {
+				continue
+			}
 		}
 		k := cause{f.root, c.Commit}
 		if groups[k] == nil {
@@ -73,6 +90,107 @@ func (v *Verifier) Vendored(cs []report.Check, result Side, others ...Side) ([]r
 		}
 	}
 	return out, nil
+}
+
+// lostEdit reports whether the result lacks an edit of the file that a
+// commit in ForkRange made and fork, the file on the fork's side, still has.
+func (v *Verifier) lostEdit(f *vendoredFile, p string, fork entry) (bool, error) {
+	byPath, err := v.edits(f.root)
+	if err != nil || len(byPath[p]) == 0 || fork == f.entries[0] {
+		return false, err
+	}
+	has, err := v.text(fork)
+	if err != nil {
+		return false, err
+	}
+	kept, err := v.text(f.entries[0])
+	if err != nil {
+		return false, err
+	}
+	ours, result := counts(has), counts(kept)
+	for _, e := range byPath[p] {
+		a, err := v.text(e.old)
+		if err != nil {
+			return false, err
+		}
+		b, err := v.text(e.new)
+		if err != nil {
+			return false, err
+		}
+		hs := diff(a, b)
+		was, is, added := counts(a), counts(b), addedLines(b, hs)
+		// Lines that are new to the file say more than a brace does.
+		if fresh := maps.Clone(added); len(fresh) > 0 {
+			maps.DeleteFunc(fresh, func(l string, _ int) bool { return was[l] > 0 })
+			if len(fresh) > 0 {
+				added = fresh
+			}
+		}
+		for l := range added {
+			if ours[l] > result[l] {
+				return true, nil
+			}
+		}
+		for l := range removedLines(a, hs) {
+			if is[l] == 0 && ours[l] == 0 && result[l] > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// edits lists by path what the commits in ForkRange changed below a vendor
+// directory without moving the module. Every merge is left out: a branch it
+// brought in has its own commits.
+func (v *Verifier) edits(root string) (map[string][]edit, error) {
+	if es, ok := v.edited[root]; ok || v.ForkRange == "" {
+		return es, nil
+	}
+	es := map[string][]edit{}
+	commits, err := v.g.Lines("rev-list", "--no-merges", "--parents", v.ForkRange, "--", root)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range commits {
+		sha, parent, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		cs, err := changes(v.g, parent, sha)
+		if err != nil {
+			return nil, err
+		}
+		was, err := v.vendorModules(parent, root)
+		if err != nil {
+			return nil, err
+		}
+		is, err := v.vendorModules(sha, root)
+		if err != nil {
+			return nil, err
+		}
+		if was == nil || is == nil {
+			continue
+		}
+		for _, c := range cs {
+			rel, ok := strings.CutPrefix(c.Path, root+"/")
+			if !ok {
+				continue
+			}
+			a, b := was.owner(rel), is.owner(rel)
+			if a == nil || b == nil || a.id() != b.id() || a.dir != "" {
+				continue
+			}
+			// go mod vendor adds and removes files with the packages in use.
+			dir := path.Dir(rel)
+			if len(a.using(dir)) == 0 || len(b.using(dir)) == 0 {
+				continue
+			}
+			es[c.Path] = append(es[c.Path], edit{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)})
+		}
+	}
+	v.edited[root] = es
+	return es, nil
 }
 
 func groupable(c report.Check) bool {
@@ -123,7 +241,7 @@ func (g *vendorGroup) check(root, commit string) report.Check {
 	if where == "." {
 		where = "the repository's root"
 	}
-	c.Evidence = fmt.Sprintf("%s in %s under %s come from %s: go.mod and %s/modules.txt name another version of each, or other packages, than the trees compared with, or a directory of this repository that the files are copies of. The files were not compared with the published modules; `go mod vendor` in %s changes nothing when they match",
+	c.Evidence = fmt.Sprintf("%s in %s under %s come from %s: go.mod and %s/modules.txt name another version of each, or other packages, than the trees compared with, or a directory of this repository that the files are copies of. The files were not compared with the published modules. `go mod vendor` in %s changes nothing when they match, but it cannot show a fork's patch that is gone: a file is listed on its own when a commit of the fork patched it without moving the module, and not when one commit did both",
 		count(g.findings, "finding"), count(len(g.paths), "file"), root, count(len(names), "Go module"), root, where)
 	return c
 }

@@ -743,7 +743,7 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		return nil, err
 	}
 	defer v.Close()
-	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
+	v.Rules, v.Regenerate, v.ForkRange = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate, forkRange(r)
 	change, err := v.Downstream(s.dest, s.onto)
 	if err != nil {
 		return nil, err
@@ -767,7 +767,7 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 	if err := groupFinal(g, v, r); err != nil {
 		return nil, err
 	}
-	if r.Results[0].Checks, err = v.Vendored(r.Results[0].Checks, verify.Side{Name: "the merge", Tree: merged}, verify.Side{Name: "upstream", Tree: ontoTree},
+	if r.Results[0].Checks, err = v.Vendored(r.Results[0].Checks, change.Tree, verify.Side{Name: "the merge", Tree: merged}, verify.Side{Name: "upstream", Tree: ontoTree},
 		verify.Side{Name: "the destination", Tree: change.Tree}, verify.Side{Name: "their merge base", Tree: change.Base}); err != nil {
 		return nil, err
 	}

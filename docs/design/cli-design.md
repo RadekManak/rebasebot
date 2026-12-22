@@ -314,13 +314,15 @@ A landed commit with no partner stays a flag even when its kind is known, becaus
 
 ### Findings on vendored files
 
-When a sync moves a Go module to another version, every vendored file of it differs from upstream's copy or from the original's. An audit reports those files as one open `vendored-modules` flag for each vendor directory and commit. Its `lines` name each module, the version in each tree and the number of files, and its `paths` list every file. The flag says how to check the files, since the audit runs no command: `go mod vendor` on the result changes nothing when they match the published modules.
+When a sync moves a Go module to another version, every vendored file of it differs from upstream's copy or from the original's. An audit reports those files as one open `vendored-modules` flag for each vendor directory and commit. Its `lines` name each module, the version in each tree and the number of files, and its `paths` list every file. The flag says how to check the files, since the audit runs no command: `go mod vendor` on the result changes nothing when they match the published modules. That cannot show a patch the fork had and the result lost, because the files then match too. The audit looks for such a patch in the fork's own commits.
 
 A file joins the group only when what the trees record accounts for the difference. In every tree the audit compared, `go.mod`, or `go.work` and its modules, must agree with `vendor/modules.txt` on the file's module, and one of these must hold:
 
 - The trees name different versions or replacements of the module, and each tree at one version holds the same content.
 - A tree lacks the file and does not vendor the package it belongs to.
 - `go.mod` replaces the module with a directory of the repository, and the file is a copy of the one there.
+
+The versions prove nothing about a file that the fork patched. When the fork, upstream and the result each have another version, a lost patch looks like one more difference between versions. So the audit reads the fork's commits since the old upstream. A commit that changes a vendored file and leaves its module at the same version is a patch. If the destination still has a line of it that the result lacks, or the result has a line back that it removed, the file keeps its own findings with those lines. A patch made in the same commit that moved the module cannot be told from the module's own changes without the published module, and the flag says so.
 
 Every other file keeps its own findings: a file outside a vendor directory, `vendor/modules.txt` itself, one that belongs to no listed module, a patched file, and one that is missing while its package is still vendored. A path under `vendor/` proves nothing by itself.
 
