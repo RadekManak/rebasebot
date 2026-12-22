@@ -180,6 +180,9 @@ def audit(sync):
                 if MUTATION == "audit-tls-resurrected-unkinded" and tls:
                     del checks[-1]["kind"]
                     checks[-1]["evidence"] = f"{len(lost)} deleted upstream lines back in the result"
+                # The lost helper is counted among vendored files whose module moved.
+                if MUTATION == "audit-tls-grouped" and tls:
+                    checks[-1] = {"name": "vendored-modules", "result": "flag", "paths": [p], "evidence": "1 finding in 1 file"}
             if MUTATION == "audit-miss-tls-other-flag" and tls:
                 checks.append({"name": "no-new-markers", "result": "fail", "path": p, "evidence": "unrelated finding"})
         r = {"carry": {"sha": L, "subject": out("show", "-s", "--format=%s", L)}, "outcome": "Clean",
@@ -198,7 +201,7 @@ def audit(sync):
         results = results[1:]
     if MUTATION == "audit-judged-stale-original":
         # Pair the TLS landed commit with an older copy of its original: same subject and author, other SHA.
-        tls = next(r for r in results if any(c["path"] == "pkg/providers/v1/aws.go" for c in r["checks"]))
+        tls = next(r for r in results if any(c.get("path") == "pkg/providers/v1/aws.go" for c in r["checks"]))
         L = tls["carry"]["sha"]
         stale = next(c for c, k in (x.split("\x01", 1) for x in out("log", "--no-merges", "--format=%H%x01%s%x00%ae",
                                                                      f"{prev_sync}^1").splitlines())

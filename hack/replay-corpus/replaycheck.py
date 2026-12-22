@@ -411,10 +411,94 @@ def flagged_paths(checks, loss_only=True):
             and (not loss_only or loss_evidence(c))}
 
 
-def check_losses(v, where, lost, checks, preexisting=None):
+def vendored_modules(g, tree, root):
+    """What tree's vendor/modules.txt lists: module -> (version, replacement or "", packages), or None without one."""
+    data = g.blob(tree, root + "/modules.txt")
+    if data is None:
+        return None
+    mods, cur = {}, None
+    for line in data.decode(errors="replace").splitlines():
+        head = re.match(r"# (\S+) (v\S+)(?: => (.+))?$", line)
+        if head:
+            cur = mods[head[1]] = (head[2], head[3] or "", set())
+        elif cur and line and not line.startswith("#"):
+            cur[2].add(line)
+    return mods
+
+
+def go_mods(g, tree, directory):
+    """The go.mod beside a vendor directory, or go.work and every go.mod it uses when it vendors a workspace."""
+    read = lambda p: (g.blob(tree, os.path.normpath(directory + p)) or b"").decode(errors="replace")
+    if not read("vendor/modules.txt").startswith("## workspace"):
+        return read("go.mod")
+    work = read("go.work")
+    uses = re.findall(r"^\s*(?:use\s+)?(\.\S*)\s*$", work, re.M)
+    return "\n".join([work, *(read(u + "/go.mod") for u in uses)])
+
+
+def why_not_vendored(g, trees, path, mods):
+    """Why module versions do not account for path, or None when they do. trees are the ones the finding compares."""
+    root, sep, rel = path.partition("vendor/")
+    if not sep or root and not root.endswith("/"):
+        return "it is not in a vendor directory"
+    root += "vendor"
+    states, held, own = set(), {}, set()
+    for tree in trees:
+        if (tree, root) not in mods:
+            mods[tree, root] = vendored_modules(g, tree, root)
+        if g.blob(tree, path) is not None:
+            # The package it is copied with, which another tree may not use.
+            used = [p for _, _, packages in (mods[tree, root] or {}).values() for p in packages if rel.startswith(p + "/")]
+            own |= {max(used, key=len)} if used else set()
+    for tree in trees:
+        listed, data = mods[tree, root], g.blob(tree, path)
+        owner = max((m for m in listed or {} if rel.startswith(m + "/")), key=len, default=None)
+        if data is not None and owner is None:
+            return f"{tree[:12]} has it and vendors no module it belongs to"
+        if owner is None:
+            states.add(None)
+            continue
+        version, replaced, packages = listed[owner]
+        gomod = go_mods(g, tree, root[:-len("vendor")])
+        required = re.findall(rf"^\s*(?:require\s+)?{re.escape(owner)}\s+(v\S+)", gomod, re.M)
+        target = re.search(rf"^\s*(?:replace\s+)?{re.escape(owner)}(?:\s+{re.escape(version)})?\s+=>\s+(.+?)\s*(?://.*)?$", gomod, re.M)
+        if required and version not in required or (" ".join(target[1].split()) if target else "") != replaced:
+            return f"{tree[:12]}'s go.mod and modules.txt disagree on {owner}"
+        if replaced and len(replaced.split()) == 1:
+            source = os.path.normpath(root[:-len("vendor")] + replaced + rel[len(owner):])
+            if data != g.blob(tree, source) and (data is not None or own & set(packages)):
+                return f"{tree[:12]} does not hold a copy of {source}"
+            states.add((tree, data))
+            continue
+        version = replaced or version
+        for other, used in held.setdefault((owner, version), {}).items():
+            if data != other and (data is not None and other is not None or used == packages):
+                return f"two trees hold different content of it at {owner} {version}"
+        held[owner, version][data] = packages
+        states.add((owner, version, data is None))
+    return None if len(states) > 1 else "every tree has its module at one version"
+
+
+def check_grouped(v, g, where, checks, trees):
+    """Paths of the flags that put findings on vendored files down to module versions, each confirmed here."""
+    confirmed, mods = set(), {}
+    for c in checks or []:
+        if not isinstance(c, dict) or c.get("name") != "vendored-modules":
+            continue
+        v.counts["grouped_flags"] += 1
+        bad = {p: why for p in c.get("paths") or [] if (why := why_not_vendored(g, trees, p, mods))}
+        for p, why in sorted(bad.items())[:3]:
+            v.fail("grouped", f"{where}: {p} is grouped as a vendored module at another version, but {why}")
+        confirmed |= set(c.get("paths") or []) - set(bad)
+    v.counts["grouped_paths"] += len(confirmed)
+    return confirmed
+
+
+def check_losses(v, where, lost, checks, preexisting=None, grouped=()):
     """Every path that lost upstream additions needs loss evidence. Other findings there are counted apart.
-    Every path that lost preexisting lines beyond the original's own deletions needs some finding."""
-    loss, review = flagged_paths(checks), flagged_paths(checks, False)
+    Every path that lost preexisting lines beyond the original's own deletions needs some finding. Paths a
+    group names count for both once check_grouped confirmed them."""
+    loss, review = flagged_paths(checks) | set(grouped), flagged_paths(checks, False) | set(grouped)
     preexisting = preexisting or {}
     v.counts["preexisting_deleted_paths"] += len(preexisting)
     unreviewed = sorted(set(preexisting) - review)
@@ -836,8 +920,12 @@ def check_audit(v, g, f, rep, judged):
             v.counts["landed_unpaired"] += 1
             continue
         added, preexisting = vanished_lines(g, f"{L}^", L, orig, g.changed(f"{L}^", L))
-        check_losses(v, f"landed {L[:12]}", added, r.get("checks"), preexisting)
+        grouped = check_grouped(v, g, f"landed {L[:12]}", r.get("checks"), [L, orig, f"{orig}^", f"{L}^"])
+        check_losses(v, f"landed {L[:12]}", added, r.get("checks"), preexisting, grouped)
         v.counts["landed_checked"] += 1
+    if head:
+        old = plan.get("source_old") or f["onto"]
+        check_grouped(v, g, "the final tree", rep.get("final_checks"), [head, f["onto"], f["dest"], old])
     for row in judged:
         checks = (by_sha.get(row["landed"]) or {}).get("checks")
         got = ("loss" if row["path"] in flagged_paths(checks)
@@ -1188,6 +1276,7 @@ CONTROLS = [
     ("tls-audit", "audit-double-pairing", {"many_to_one"}),
     ("tls-audit", "audit-head-trailing", {"head"}),
     ("tls-audit", "audit-ready-flagged", {"outcome"}),
+    ("tls-audit", "audit-tls-grouped", {"grouped", "judged_miss", "unflagged_loss"}),
     ("unpaired-audit", "none", set()),
     ("unpaired-audit", "audit-original-form", set()),
     ("unpaired-audit", "audit-wrong-twin", {"pairing"}),
