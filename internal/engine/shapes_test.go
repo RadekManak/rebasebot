@@ -126,3 +126,54 @@ func wantOutcome(t *testing.T, r *report.Report, want report.Outcome) {
 		t.Errorf("outcome %s, want %s\n%s", r.Outcome, want, evidence(r))
 	}
 }
+
+// A maintainer's own Git settings choose nothing about a sync: each of
+// these changes how Git merges, compares or prints.
+func TestMaintainerSettingsDoNotChangeASync(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	crlf := func(f file) file { return file{f.mode, strings.ReplaceAll(f.data, "\n", "\r\n")} }
+	base := tree{"dir/a.txt": body(nil), "dir/b.txt": text("b", 20, nil), "c.txt": text("c", 20, nil), "attr/x.txt": body(nil), "CASE.LOG": text("case", 20, nil),
+		".gitattributes": {modeFile, "attr/* text\n*.log -merge\n"}}
+	up := base.with(tree{"dir/a.txt": {}, "dir/b.txt": {}, "moved/a.txt": body(nil), "moved/b.txt": text("b", 20, nil), "attr/x.txt": crlf(body(nil)), "CASE.LOG": text("case", 20, map[int]string{3: "upstream"})})
+	fork := base.with(tree{"dir/new.txt": text("new", 5, nil), "dir/a.txt": body(map[int]string{3: "fork"}), "attr/x.txt": body(map[int]string{5: "fork"}), "CASE.LOG": text("case", 20, map[int]string{15: "fork"})})
+	want := syncUpstream(t, repository(t, base, []tree{up}, []tree{fork}))
+	for _, set := range []string{"merge.directoryRenames=true", "merge.directoryRenames=false", "merge.renames=false", "merge.renameLimit=1",
+		"merge.renormalize=true", "diff.algorithm=patience", "diff.renames=false", "merge.conflictStyle=merge", "color.ui=always",
+		"i18n.logOutputEncoding=UTF-16", "log.showSignature=true", "core.autocrlf=true", "core.ignoreCase=true", "diff.ignoreSubmodules=all"} {
+		dir := repository(t, base, []tree{up}, []tree{fork})
+		name, value, _ := strings.Cut(set, "=")
+		run(t, dir, nil, "config", name, value)
+		got := syncUpstream(t, dir)
+		if got.Head != want.Head || !slices.Equal(flags(got), flags(want)) {
+			t.Errorf("%s changes the sync:\n%s\nwithout it:\n%s", set, evidence(got), evidence(want))
+		}
+	}
+}
+
+func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
+
+// Git leaves submodules set to ignore = all out of every listing of
+// changes. A bump of one is still a change.
+func TestIgnoredSubmoduleIsStillCompared(t *testing.T) {
+	t.Parallel()
+	clash := func(s string) file { return text("clash", 9, map[int]string{4: s}) }
+	base := tree{"clash.txt": clash("base"), "sub": submodule(1),
+		".gitmodules": {modeFile, "[submodule \"sub\"]\n\tpath = sub\n\turl = ../sub\n\tignore = all\n"}}
+	for name, c := range map[string]struct {
+		upstream, fork tree
+		check          string
+	}{
+		"upstream's bump": {tree{"sub": submodule(2)}, nil, "upstream-preserved"},
+		"the fork's bump": {nil, tree{"sub": submodule(2)}, "intent-preserved"},
+	} {
+		dir := repository(t, base, []tree{base.with(tree{"clash.txt": clash("upstream")}).with(c.upstream)},
+			[]tree{base.with(tree{"clash.txt": clash("fork")}).with(c.fork)})
+		run(t, dir, nil, "config", "submodule.sub.ignore", "all")
+		r := repair(t, dir, syncUpstream(t, dir), 0, []string{"checkout", "-q", "--theirs", "clash.txt"}, []string{"add", "clash.txt"},
+			[]string{"update-index", "--cacheinfo", "160000," + submodule(1).data + ",sub"})
+		if !slices.ContainsFunc(r.FinalChecks, func(f report.Check) bool { return f.Open() && f.Name == c.check && f.Path == "sub" }) {
+			t.Errorf("%s: its loss has no %s flag\n%s", name, c.check, evidence(r))
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,16 +39,66 @@ var (
 	plainCache = map[string][]string{}
 )
 
+// pinned are Git's own defaults for the settings that change what a merge
+// produces, what a diff lists or how a command prints it. A sync must not
+// depend on who runs it.
+var pinned = []string{
+	"merge.default=text", "merge.conflictStyle=merge", "merge.renames=true", "merge.directoryRenames=conflict",
+	"merge.renameLimit=7000", "merge.renormalize=false", "merge.verbosity=2",
+	"diff.algorithm=default", "diff.renames=true", "diff.renameLimit=1000", "diff.context=3", "diff.interHunkContext=0",
+	"diff.indentHeuristic=true", "diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.srcPrefix=a/", "diff.dstPrefix=b/",
+	"diff.relative=false", "diff.submodule=short", "diff.suppressBlankEmpty=false", "diff.orderFile=" + os.DevNull,
+	"log.showRoot=true", "log.showSignature=false", "color.ui=false",
+	"i18n.commitEncoding=UTF-8", "i18n.logOutputEncoding=UTF-8",
+	"core.autocrlf=false", "core.eol=lf", "core.attributesFile=" + os.DevNull, "core.hooksPath=" + os.DevNull,
+	"submodule.recurse=false",
+}
+
+// listsChanges are the commands that leave out a submodule whose ignore
+// setting says so, in the configuration or in .gitmodules.
+var listsChanges = map[string]bool{"diff": true, "diff-tree": true, "log": true, "show": true, "status": true}
+
+// readsObjects are the commands that match .gitattributes patterns and
+// never touch a working tree. Git turns core.ignoreCase on by itself in a
+// clone on a case-insensitive disk, which these must not follow: *.txt
+// would match A.TXT there and nowhere else. Commands on a working tree
+// need the setting as Git chose it.
+var readsObjects = map[string]bool{"merge-tree": true, "check-attr": true, "diff-tree": true}
+
+// pin adds the options that one command needs to answer the same
+// everywhere.
+func pin(args []string) []string {
+	i := 0
+	for i+1 < len(args) && args[i] == "-c" {
+		i += 2
+	}
+	if i >= len(args) {
+		return args
+	}
+	name := args[i]
+	out := slices.Clone(args)
+	if listsChanges[name] {
+		out = slices.Insert(out, i+1, "--ignore-submodules=none")
+	}
+	if readsObjects[name] {
+		out = slices.Insert(out, i, "-c", "core.ignoreCase=false")
+	}
+	return out
+}
+
 // plain returns the -c options that keep the caller's environment out of
-// every command: configured merge drivers become Git's text merge, a
-// default driver cannot be chosen, and hooks do not run.
+// every command: the pinned settings hold, configured merge drivers become
+// Git's text merge, and hooks do not run.
 func (r Repo) plain() ([]string, error) {
 	plainMu.Lock()
 	defer plainMu.Unlock()
 	if opts, ok := plainCache[r.Dir]; ok {
 		return opts, nil
 	}
-	opts := []string{"-c", "merge.default=text", "-c", "core.hooksPath=" + os.DevNull}
+	var opts []string
+	for _, o := range pinned {
+		opts = append(opts, "-c", o)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "config", "--null", "--get-regexp", `^merge\..+\.driver$`)
@@ -111,7 +162,7 @@ func (r Repo) command(ctx context.Context, env []string, args ...string) (*exec.
 	if r.AttrSource != "" {
 		full = append(full, "--attr-source="+r.AttrSource)
 	}
-	full = append(full, args...)
+	full = append(full, pin(args)...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"), env...)
