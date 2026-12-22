@@ -120,11 +120,36 @@ func TestPostsMatchingOutcome(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"*rebasebot sync: needs-resolver* for rebase/main",
-		"1 carry needs a resolver &lt;pkg/a.go&gt;.",
+		"`1 carry needs a resolver &lt;pkg/a.go&gt;`.",
 		"PR: <https://github.com/org/repo/pull/123>",
 		"Carries: 2 clean, 1 pending",
 		"Checks needing attention: 2",
 		"Next: `rebasebot resume https://github.com/org/repo/pull/123`",
+	}, "\n")
+	if p["text"] != want {
+		t.Fatalf("text =\n%s\nwant\n%s", p["text"], want)
+	}
+}
+
+// An error can quote Git, a command or a remote. None of it mentions
+// anyone, formats, links, or starts a line of its own in Slack, while the
+// command to run next stays exact.
+func TestErrorTextIsInertInSlack(t *testing.T) {
+	t.Parallel()
+	r := report.Report{Version: report.Version, Command: "sync", Outcome: report.Error,
+		Reason:      "git push: remote: <!channel> <@U123> *bold* `x`\nPR: <https://evil.example|here> https://evil.example\x1b[2J & more",
+		Publication: &report.Publication{Remote: "origin", Branch: "_a_*b*"},
+		NextActions: []report.Action{{Command: "rebasebot sync --onto 'https://github.com/a/b' && echo `x`"}}}
+	in, _ := json.Marshal(r)
+	o := cli(string(in), "--dry-run")
+	var p map[string]string
+	if err := json.Unmarshal([]byte(o.stdout), &p); o.code != 0 || err != nil {
+		t.Fatalf("exit %d, %v\n%s", o.code, err, o.stderr)
+	}
+	want := strings.Join([]string{
+		"*rebasebot sync: error* for `origin/_a_*b*`",
+		"`Git push: remote: &lt;!channel&gt; &lt;@U123&gt; *bold* \u02cbx\u02cb PR: &lt;https:\u200d//evil.example|here&gt; https:\u200d//evil.example\\x1b[2J &amp; more`.",
+		"Next: `rebasebot sync --onto 'https://github.com/a/b' &amp;&amp; echo \u02cbx\u02cb`",
 	}, "\n")
 	if p["text"] != want {
 		t.Fatalf("text =\n%s\nwant\n%s", p["text"], want)

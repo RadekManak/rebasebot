@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if err := send(stdin, stdout, stderr, *webhookFile, *on, *dryRun, *timeout, fs.Args()); err != nil {
-		fmt.Fprintf(stderr, "rebasebot-notify-slack: %v\n", err)
+		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-notify-slack: %v\n", err)))
 		return 1
 	}
 	return 0
@@ -191,11 +192,11 @@ func message(r *slackReport) string {
 	var ls []string
 	head := fmt.Sprintf("*rebasebot %s: %s*", esc(cmd), esc(string(r.Outcome)))
 	if t := target(&r.Report); t != "" {
-		head += " for " + esc(t)
+		head += " for " + said(t)
 	}
 	ls = append(ls, head)
 	if r.Reason != "" {
-		ls = append(ls, esc(capitalize(r.Reason))+".")
+		ls = append(ls, said(capitalize(r.Reason))+".")
 	}
 	pr := prURL(&r.Report)
 	if pr != "" {
@@ -209,9 +210,9 @@ func message(r *slackReport) string {
 	}
 	switch {
 	case pr != "" && (r.Outcome == report.NeedsResolver || r.Outcome == report.VerificationFailed || r.Outcome == report.Paused):
-		ls = append(ls, "Next: `rebasebot resume "+esc(pr)+"`")
+		ls = append(ls, "Next: "+code("rebasebot resume "+pr))
 	case len(r.NextActions) > 0:
-		ls = append(ls, "Next: `"+esc(r.NextActions[0].Command)+"`")
+		ls = append(ls, "Next: "+code(r.NextActions[0].Command))
 	}
 	return strings.Join(ls, "\n")
 }
@@ -265,7 +266,28 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// esc escapes the three characters Slack's mrkdwn reserves.
+// words matches prose with nothing in it that Slack could format or link.
+var words = regexp.MustCompile(`^[A-Za-z0-9 ,;()/#-]*$`)
+
+// said shows text the tool may not have written, such as an error that
+// quotes Git or a remote: as prose when it is only words, else as code
+// with its URLs split so that Slack links and unfurls none.
+func said(s string) string {
+	if words.MatchString(s) {
+		return s
+	}
+	return code(strings.ReplaceAll(s, "://", ":\u200d//"))
+}
+
+// code shows text on one line as inline code, where Slack formats
+// nothing. Slack cannot escape a backtick there, so a mark that looks the
+// same stands in for it.
+func code(s string) string {
+	return "`" + strings.ReplaceAll(esc(report.OneLine(s)), "`", "\u02cb") + "`"
+}
+
+// esc escapes the three characters Slack's mrkdwn reserves. Mentions such
+// as <!channel> and links need them, so none survives.
 func esc(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
