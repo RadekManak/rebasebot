@@ -292,11 +292,11 @@ func (p *printer) reviewNotes() {
 				p.line("  ... and %d more; --json --full lists every note", total-8)
 				break
 			}
-			text := c.Evidence
+			from := c.Source()
 			if c.Path != "" {
-				text = c.Path + ": " + text
+				from += " " + c.Path
 			}
-			p.line("  %s", text)
+			p.line("  %s: %s", from, c.Evidence)
 		}
 		p.triage(groups...)
 		return true

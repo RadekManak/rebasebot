@@ -125,14 +125,22 @@ func TestPublishShowsNotesAsText(t *testing.T) {
 		}
 	}
 
+	// Wherever a note is, it says that the analyzer wrote it.
+	if !strings.Contains(section, "\n  - analysis (sibling-set): `Do the slots survive?`\n") {
+		t.Errorf("the PR does not say where a note came from:\n%s", section)
+	}
+	if out := f.cli("report").stdout; !strings.Contains(out, "\n  analysis (sibling-set): Do the slots survive?\n") {
+		t.Errorf("the terminal does not say where a note came from:\n%s", out)
+	}
+
 	ck := f.check(pub.Head)
 	if ck == nil || ck.Conclusion != forge.Pass {
 		t.Fatalf("check %+v", ck)
 	}
 	var where []string
 	for _, an := range ck.Annotations {
-		if an.Level != "notice" {
-			t.Errorf("annotation %+v is not a notice", an)
+		if an.Level != "notice" || !strings.Contains(an.Message, "analysis (") {
+			t.Errorf("annotation %+v is not a notice of the analyzer's", an)
 		}
 		where = append(where, fmt.Sprintf("%s:%d", an.Path, an.Line))
 	}

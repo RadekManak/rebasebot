@@ -118,6 +118,15 @@ func (c Check) Advisory() bool {
 	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, "upstream-preserved", "intent-preserved"}, c.Name)
 }
 
+// Source names the check that a note comes from. For a note the analyze
+// command wrote, that is the analysis and not what the note calls itself.
+func (c Check) Source() string {
+	if c.Name == CheckAnalysis {
+		return c.Name + " (" + c.Kind + ")"
+	}
+	return c.Name
+}
+
 // ReviewNotes counts the advisory notes on the results and the final tree.
 func (r *Report) ReviewNotes() int {
 	n := 0

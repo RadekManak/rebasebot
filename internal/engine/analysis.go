@@ -16,9 +16,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/openshift-eng/rebasebot/internal/forge"
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/verify"
 )
 
 // advisoryVersion is the version of the JSON that analyze and triage read
@@ -294,8 +296,19 @@ var (
 	// checkName is what a note may call its check. It holds nothing that
 	// Markdown or a terminal reads as more than a word.
 	checkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
-	fullID    = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	// coreNames are the names rebasebot gives its own checks. A note that
+	// took one would read as that check's result.
+	coreNames = []string{forge.CheckName, report.CheckAnalysis, report.CheckInventory,
+		verify.CheckMarkers, verify.CheckUpstream, verify.CheckIntent, verify.CheckEmpty, verify.CheckOutputs, CheckReproducible, verify.CheckVendored,
+		checkSquashed, "classify", "decision", "dependencies-resolved", "drops-accounted", "plan-reproduces-dest", "policy-from-destination",
+		"preparation", "recovered-merge", "regeneration-required", "repository-check", "repository-checks"}
+	fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
+
+// coreName reports whether name reads as one of coreNames.
+func coreName(name string) bool {
+	return slices.Contains(coreNames, strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(name)))
+}
 
 // readNotes turns a response into notes by carry. Anything wrong anywhere
 // in it rejects all of it and is explained in the second result.
@@ -345,6 +358,8 @@ func readNotes(g git.Repo, r *report.Report, targets []survivor, stdout []byte) 
 			return bad("names target %s, which is not the full original SHA of a surviving carry", quoted(n.Target))
 		case !checkName.MatchString(n.Check):
 			return bad("has check name %s, which is not 1 to 40 letters, digits, dots, dashes or underscores", quoted(n.Check))
+		case coreName(n.Check):
+			return bad("has check name %s, which is a name of rebasebot's own; choose another", quoted(n.Check))
 		case plain(n.Message) == "":
 			return bad("has an empty message")
 		case size > maxMessage:

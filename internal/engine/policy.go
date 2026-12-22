@@ -154,7 +154,7 @@ func held(r *report.Report, mode checkMode) (report.Level, string) {
 		return report.Fail, "the replay is stopped for review (--stop-at " + r.Stop.Arg() + "), so the candidate is provisional; they run once it passes the last stop"
 	}
 	if n := incomplete(r); n > 0 {
-		return report.Fail, fmt.Sprintf("%d carries are unresolved or wait on unresolved carries, so the candidate is incomplete", n)
+		return report.Fail, plural(n, "carry is unresolved or waits on an unresolved one", "carries are unresolved or wait on unresolved carries") + ", so the candidate is incomplete"
 	}
 	return "", ""
 }

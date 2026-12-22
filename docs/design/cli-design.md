@@ -235,7 +235,7 @@ Next
 
 Optional review notes
 cdc0df2 · Show models and cost in the sidebar
-  Do the cost and models slots survive the new outline layout?
+  analysis (sibling-set): Do the cost and models slots survive the new outline layout?
   Triage:
     | The new outline renders both slots.
   Inspect the evidence with rebasebot show cdc0df2
@@ -245,7 +245,9 @@ cdc0df2 · Show models and cost in the sidebar
 
 Advisory notes include analyzer notes, line-level `upstream-preserved` and `intent-preserved` findings on paths settled by a `driver` rule or covered `generated` paths, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
 
-A line under the outcome says `Analysis deferred` or `Analysis unavailable` with the reason. The PR body and check summary show an unavailable analysis too.
+Each note starts with the check it comes from. A note from the analyzer starts with `analysis` and its own name in parentheses, here, in the PR and in annotations.
+
+A line under the outcome says `Analysis deferred` or `Analysis unavailable` with the reason. The PR body and the check summary say so too.
 
 ### What `continue` accepts
 
@@ -432,7 +434,7 @@ pr:
 
 `analyze` receives one JSON object on stdin. Version 1 supplies `version`, `strategy`, `source_old`, `source_new`, `dest_tip`, `head`, `final_tree`, `carries` (pairs of `original_sha` and `replayed_sha` for surviving carries), `regen_commit` and `refresh_commit`. It uses full object IDs and `null` for absent commits. Under merge strategy `carries` holds one pair, the destination tip and the merge. Carries folded into one commit share its `replayed_sha`. The command can read those objects from the local repo. It runs with the same pinned scripts, time limit and environment as `verify`.
 
-Return a JSON object on stdout. Each note names an original carry SHA, or `merge` under merge strategy, and a `check` of up to 40 letters, digits, dots, dashes and underscores. `evidence` can be empty. Give each location a commit the head contains, a repo-relative path and a one-based line number. An optional `end_line` is inclusive. This example groups two observations from the [sidebar case](research/corpus-replay.md#checking-clean-picks-in-t3code) into one question.
+Return a JSON object on stdout. Each note names an original carry SHA, or `merge` under merge strategy, and a `check` of up to 40 letters, digits, dots, dashes and underscores. A `check` cannot be a name rebasebot gives its own checks, such as `upstream-preserved`. `evidence` can be empty. Give each location a commit the head contains, a repo-relative path and a one-based line number. An optional `end_line` is inclusive. This example groups two observations from the [sidebar case](research/corpus-replay.md#checking-clean-picks-in-t3code) into one question.
 
 ```json
 {
@@ -465,9 +467,9 @@ The core discards the whole response and reports `Analysis unavailable` with the
 - a timeout, a nonzero exit, or a process that keeps the command's output open after it exits;
 - more than 1 MiB of output, 100 notes, 10 locations in a note, 100 lines in a location or 2,000 characters in a message;
 - anything other than one JSON object of this shape, including unknown fields and text around it;
-- another version, a target that is not a surviving carry, or a commit, path or line that does not exist. Symlinks, binary files and files over 16 MiB have no lines to cite.
+- another version, a check name of rebasebot's own, a target that is not a surviving carry, or a commit, path or line that does not exist. Symlinks, binary files and files over 16 MiB have no lines to cite.
 
-Neither advisory command changes the sync outcome or exit code. Required checks run even when analysis is unavailable.
+Nothing that either advisory command returns changes the sync outcome or exit code. Required checks run even when analysis is unavailable. Like every repository command, both [run as the job's user](design.md#credentials-and-repository-commands), so a hostile one can still damage the clone.
 
 [`docs/examples/shared-files`](../examples/shared-files) is a small analyzer to copy. It notes each carry that edits a file upstream also changed in the range, for either strategy.
 

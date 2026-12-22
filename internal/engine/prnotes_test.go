@@ -74,7 +74,7 @@ func TestPRTextBoundsNotes(t *testing.T) {
 	for _, w := range []string{
 		"101 optional review notes. Notes do not affect readiness.",
 		"97 more optional review notes are not shown here",
-		"- 222222222222 · `Retry slow requests`\n  - reach: `On the second carry.`\n  - Triage: `a line of text`<br>",
+		"- 222222222222 · `Retry slow requests`\n  - analysis (reach): `On the second carry.`\n  - Triage: `a line of text`<br>",
 		"<br>The rest is not shown here; rebasebot report shows it.",
 		"| 222222222222 · `Retry slow requests` | Proposed |",
 		"Upstream's delta on owned",
@@ -106,7 +106,7 @@ func TestNoteAnnotationsMatchTheHead(t *testing.T) {
 	ck.Cites = append(ck.Cites, report.Cite{Head: head}, report.Cite{Path: "gone.txt", Line: 3})
 	r.Publication = &report.Publication{PublishedHead: "h1", ExpectedHead: "h1"}
 	got := checkRun(r, "h1", "").Annotations
-	if len(got) != 1 || got[0].Path != "a.txt" || got[0].Line != 7 || got[0].Level != "notice" || !strings.Contains(got[0].Message, "111111111111 · Own the OWNERS file, flood: 0 Look here.") {
+	if len(got) != 1 || got[0].Path != "a.txt" || got[0].Line != 7 || got[0].Level != "notice" || !strings.Contains(got[0].Message, "111111111111 · Own the OWNERS file, analysis (flood): 0 Look here.") {
 		t.Errorf("annotations %+v", got)
 	}
 	r.Publication.ExpectedHead = "h2"

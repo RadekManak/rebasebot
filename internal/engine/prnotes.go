@@ -24,15 +24,19 @@ func prAdvice(r *report.Report) string {
 	if n := r.ReviewNotes(); n > 0 {
 		out = plural(n, "optional review note", "optional review notes") + ". Notes do not affect readiness.\n\n"
 	}
-	return out + unavailable(r)
+	return out + noAnalysis(r)
 }
 
-// unavailable says why the analysis has no result, or nothing.
-func unavailable(r *report.Report) string {
-	if r.Analysis == nil || r.Analysis.Status != report.AdvisoryUnavailable {
-		return ""
+// noAnalysis says why the analysis has no result, or nothing.
+func noAnalysis(r *report.Report) string {
+	switch {
+	case r.Analysis == nil:
+	case r.Analysis.Status == report.AdvisoryDeferred:
+		return "Analysis deferred: " + sentence(r.Analysis.Reason) + ".\n\n"
+	case r.Analysis.Status == report.AdvisoryUnavailable:
+		return "Analysis unavailable: " + codeSpan(r.Analysis.Reason) + ". Required checks ran without it.\n\n"
 	}
-	return "Analysis unavailable: " + codeSpan(r.Analysis.Reason) + ". Required checks ran without it.\n\n"
+	return ""
 }
 
 // prNotes lists the advisory notes under their original carry, with
@@ -97,10 +101,7 @@ func prNotes(r *report.Report, rv prReviews) string {
 
 // prNote is one note and the lines it cites.
 func prNote(c report.Check, rv prReviews) string {
-	lead := c.Name
-	if c.Name == report.CheckAnalysis {
-		lead = c.Kind
-	}
+	lead := c.Source()
 	if c.Path != "" && len(c.Cites) == 0 {
 		lead += " " + codeSpan(c.Path)
 	}
@@ -165,7 +166,7 @@ func noteAnnotations(r *report.Report) []forge.Annotation {
 				if ct.Head != nil && !seen[*ct.Head] {
 					seen[*ct.Head] = true
 					out = append(out, forge.Annotation{Path: ct.Head.Path, Line: ct.Head.Line, Level: "notice",
-						Message: fmt.Sprintf("Optional review note on %s · %s, %s: %s", short(res.Carry.SHA), plain(res.Carry.Subject), c.Kind, plain(c.Evidence))})
+						Message: fmt.Sprintf("Optional review note on %s · %s, %s: %s", short(res.Carry.SHA), plain(res.Carry.Subject), c.Source(), plain(c.Evidence))})
 				}
 			}
 		}

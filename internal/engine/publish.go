@@ -1498,7 +1498,7 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 	for _, name := range report.SortedKeys(byActor) {
 		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), codeSpan(name))
 	}
-	if s := strings.TrimSpace(unavailable(r)); s != "" {
+	if s := strings.TrimSpace(noAnalysis(r)); s != "" {
 		b.WriteString("\n\n" + s)
 	}
 	if len(us) > 0 {
