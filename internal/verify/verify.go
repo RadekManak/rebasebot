@@ -393,6 +393,33 @@ func (v *Verifier) Final(fork Change, upstream, final string) ([]report.Check, e
 	return append(append(checks, up...), in...), err
 }
 
+// Upstream lists the lines upstream changed since base that final lost or
+// brought back on paths, with no fork change to excuse them.
+func (v *Verifier) Upstream(base, upstream, final string, paths []string) ([]report.Check, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	out, err := changes(v.g, upstream, final)
+	if err != nil {
+		return nil, err
+	}
+	out = slices.DeleteFunc(out, func(c change) bool { return !slices.Contains(paths, c.Path) })
+	s := v.scope(Change{Base: base, Tree: base}, upstream, final, nil, out)
+	_, marked, err := s.markers(out, true, "")
+	if err != nil {
+		return nil, err
+	}
+	return s.upstream(out, marked, "")
+}
+
+// Advisory reports whether policy makes line findings on path notes,
+// because its driver settled the path or regenerate rebuilds it.
+func (v *Verifier) Advisory(path string) bool {
+	_, generated := v.policy().Generated(path)
+	_, driver := v.policy().Driver(path)
+	return generated || driver && v.DriverSettled[path]
+}
+
 // Prepared checks a preparation commit, name being regenerate or refresh,
 // against its parent. Every path it adds, deletes or changes, in content
 // or mode, must match one of outputs; each side of a rename is its own

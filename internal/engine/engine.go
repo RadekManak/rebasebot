@@ -1062,7 +1062,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 		return nil, err
 	}
 	fork := verify.Change{Base: ontoTree}
-	var dropped []report.Check
+	var delta forkDelta
 	switch {
 	case r.Plan.Merge():
 		if fork, err = v.Downstream(r.Inputs.DestTip, r.Inputs.Onto); err != nil {
@@ -1075,24 +1075,30 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 			}
 		}
 	case r.Plan.SourceOld == "":
-		if fork.Tree, dropped, err = destFork(g, r); err != nil {
+		if delta, err = destFork(g, r); err != nil {
 			return nil, err
 		}
+		fork.Tree = delta.tree
 	default:
 		if fork.Base, err = g.Tree(r.Plan.SourceOld); err != nil {
 			return nil, err
 		}
-		if fork.Tree, dropped, err = intendedDest(g, r); err != nil {
+		if delta, err = intendedDest(g, r); err != nil {
 			return nil, err
 		}
+		fork.Tree = delta.tree
 	}
 	v.DriverSettled = allDriverSettledPaths(r.Results)
 	checks, err := v.Final(fork, ontoTree, r.FinalTree)
-	v.DriverSettled = nil
 	if err != nil {
 		return nil, err
 	}
-	checks = append(checks, dropped...)
+	excused, err := v.Upstream(fork.Base, ontoTree, r.FinalTree, delta.overlapPaths())
+	if err != nil {
+		return nil, err
+	}
+	checks = delta.account(checks, excused, v.Advisory)
+	v.DriverSettled = nil
 	prep, err := preparationChecks(g, v, r, mode)
 	if err != nil {
 		return nil, err

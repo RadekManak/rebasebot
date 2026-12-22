@@ -353,8 +353,9 @@ func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
 
 	r.commit("carry: pin deps", map[string]string{"deps.txt": lines("fork pin")})
 	rep, code = r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code == 0 || !slices.ContainsFunc(failing(rep), func(c report.Check) bool { return c.Name == "intent-preserved" && c.Path == "deps.txt" }) {
-		t.Fatalf("a refresh that overwrites the fork's change: exit %d findings %+v", code, failing(rep))
+	if bad := failing(rep); code == 0 || len(bad) != 1 || bad[0].Kind != "overlap" || !slices.Equal(bad[0].Paths, []string{"deps.txt"}) ||
+		!slices.Equal(bad[0].Lines, []string{"deps.txt: lost-addition: fork pin"}) {
+		t.Fatalf("a refresh that overwrites the fork's change to an earlier refresh's line: exit %d findings %+v", code, bad)
 	}
 }
 

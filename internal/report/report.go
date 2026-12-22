@@ -74,6 +74,8 @@ type Check struct {
 	Path     string   `json:"path,omitempty"`
 	Line     int      `json:"line,omitempty"`
 	Lines    []string `json:"lines,omitempty"`
+	// Paths lists every path of a finding about several, which has no Path.
+	Paths []string `json:"paths,omitempty"`
 	// Kind refines the name, such as lost or resurrected for upstream-preserved.
 	Kind string `json:"kind,omitempty"`
 	// Command names the repository check that ran or was skipped.

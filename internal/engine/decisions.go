@@ -13,6 +13,7 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
+	"github.com/openshift-eng/rebasebot/internal/verify"
 )
 
 // maxDiff bounds the diff a decision keeps. The trees stay exact.
@@ -222,9 +223,9 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		}
 	}
 	for _, c := range r.FinalChecks {
-		if named(c) && c.Path != "" {
+		if ps := about(c); named(c) && len(ps) > 0 {
 			for _, t := range []string{ontoTree, destTree, r.FinalTree} {
-				want[t] = append(want[t], c.Path)
+				want[t] = append(want[t], ps...)
 			}
 		}
 	}
@@ -263,11 +264,14 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		if !named(*c) {
 			continue
 		}
-		if c.Path != "" {
-			c.ID = flagID(*c, "final", slot(ontoTree, c.Path), slot(destTree, c.Path), entries[r.FinalTree][c.Path])
-		} else {
-			c.ID = flagID(*c, "final", r.SyncMerge, r.FinalTree)
+		scope := []string{"final"}
+		for _, p := range about(*c) {
+			scope = append(scope, slot(ontoTree, p), slot(destTree, p), entries[r.FinalTree][p])
 		}
+		if len(scope) == 1 {
+			scope = append(scope, r.SyncMerge, r.FinalTree)
+		}
+		c.ID = flagID(*c, scope...)
 		byID[c.ID] = c
 	}
 	for k := range r.Decisions {
@@ -278,8 +282,8 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		c := byID[d.Flag.ID]
 		if c == nil || c.Result != report.Flag {
 			what := "evidence, parent or result"
-			if d.Flag.Path != "" {
-				what = "evidence or " + d.Flag.Path
+			if ps := about(*d.Flag); len(ps) > 0 {
+				what = "evidence or " + strings.Join(ps, ", ")
 			}
 			d.Status, d.Note = report.DecisionStale, "the flag's "+what+" changed, so this acceptance no longer applies"
 			continue
@@ -288,6 +292,14 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		d.Status, d.Note = report.DecisionActive, ""
 	}
 	return nil
+}
+
+// about lists the paths a finding is about, if it names any.
+func about(c report.Check) []string {
+	if c.Path != "" {
+		return []string{c.Path}
+	}
+	return c.Paths
 }
 
 // pathEntries returns, for each tree in want, the "<mode> <type> <oid>"
@@ -322,46 +334,142 @@ func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]st
 	return got, nil
 }
 
-// intendedDest is the destination the final checks compare with. With no
-// drops it is dest. With drops it is the plan replayed onto the old
-// upstream without them, so an evidenced drop is not an unexplained
-// loss. When that replay conflicts, dest stays and a flag says why.
-func intendedDest(g git.Repo, r *report.Report) (string, []report.Check, error) {
+// forkDelta is the destination the final checks compare with: dest with
+// no drops, else what the plan built without the dropped carries.
+type forkDelta struct {
+	tree     string
+	dropped  []string
+	overlaps []replay.Overlap
+}
+
+// intendedDest leaves the dropped carries out of dest by replaying the
+// plan onto the old upstream without them, so an evidenced drop is not an
+// unexplained loss.
+func intendedDest(g git.Repo, r *report.Report) (forkDelta, error) {
 	dest, err := g.Tree(r.Plan.DestTip)
 	if err != nil {
-		return "", nil, err
+		return forkDelta{}, err
 	}
-	var names []string
+	out := func(c report.Carry) bool { return activeDrop(r, c.SHA) != nil || classifiedDrop(r, c) }
+	d := forkDelta{tree: dest}
 	for _, c := range r.Plan.Carries {
-		if activeDrop(r, c.SHA) != nil || classifiedDrop(r, c) {
-			names = append(names, short(c.SHA))
+		if out(c) {
+			d.dropped = append(d.dropped, short(c.SHA))
 		}
 	}
-	if len(names) == 0 {
-		return dest, nil, nil
+	if len(d.dropped) == 0 {
+		return d, nil
 	}
 	old, err := g.Tree(r.Plan.SourceOld)
 	if err != nil {
-		return "", nil, err
+		return forkDelta{}, err
 	}
-	fix := func(i int, _ string) replay.Fix {
-		c := r.Plan.Carries[i]
-		return replay.Fix{Drop: activeDrop(r, c.SHA) != nil || classifiedDrop(r, c)}
+	d.tree, d.overlaps, err = replay.Without(g, old, r.Plan.Carries, out)
+	return d, err
+}
+
+// overlapPaths lists the paths where a kept carry and a dropped one
+// changed the same lines.
+func (d forkDelta) overlapPaths() []string {
+	var ps []string
+	for _, o := range d.overlaps {
+		ps = appendNew(ps, o.Paths...)
 	}
-	results, err := replay.Run(g, old, r.Plan.Carries, fix, policy.Policy{}, nil, nil)
-	if err != nil {
-		return "", nil, err
+	return ps
+}
+
+// contested reports whether a kept carry and a dropped one both changed
+// line of path.
+func (d forkDelta) contested(path, line string) bool {
+	return slices.ContainsFunc(d.overlaps, func(o replay.Overlap) bool {
+		ls, some := o.Lines[path]
+		return slices.Contains(ls, line) || !some && slices.Contains(o.Paths, path)
+	})
+}
+
+// account says how the final checks allowed for the dropped carries. The
+// contested lines of an overlap are compared as the kept carry left them,
+// dropped changes included. A missing one may be a dropped one, so those
+// move out of their findings into one flag that asks for all of them. A
+// lost upstream line keeps its own flag, and excused, what the upstream
+// check finds when no deletion of the fork's excuses it, adds those the
+// dropped carries' deletions may hide. A path whose findings policy already
+// makes advisory needs no decision, so it is only noted.
+func (d forkDelta) account(checks, excused []report.Check, advisory func(string) bool) []report.Check {
+	if len(d.dropped) == 0 {
+		return checks
 	}
-	tree := old
-	for _, res := range results {
-		if res.Outcome == report.Pending {
-			return dest, []report.Check{{Name: "drops-accounted", Result: report.Flag,
-				Evidence: fmt.Sprintf("without %s, carry %s conflicts on the previous upstream, so the final checks compare with the destination and its losses include the dropped changes; review them", strings.Join(names, ", "), short(res.Carry.SHA))}}, nil
+	names := strings.Join(d.dropped, ", ")
+	where := func(want bool) (string, []string) {
+		var who, all []string
+		for _, o := range d.overlaps {
+			var ps []string
+			for _, p := range o.Paths {
+				if advisory(p) == want {
+					ps = append(ps, p)
+				}
+			}
+			if len(ps) > 0 {
+				who = append(who, short(o.Carry)+" in "+strings.Join(ps, ", "))
+				all = appendNew(all, ps...)
+			}
 		}
-		tree = res.FinalTree
+		return strings.Join(who, "; "), all
 	}
-	return tree, []report.Check{{Name: "drops-accounted", Result: report.Note,
-		Evidence: fmt.Sprintf("the final checks compare with the destination without the dropped %s", strings.Join(names, ", "))}}, nil
+	c := report.Check{Name: "drops-accounted", Result: report.Note,
+		Evidence: "the final checks compare with the destination without the dropped " + names}
+	if who, _ := where(true); who != "" {
+		c.Evidence += fmt.Sprintf(", except on advisory paths where a kept carry changed the same lines: %s", who)
+	}
+	checks = append(checks, c)
+	who, paths := where(false)
+	if who == "" {
+		return checks
+	}
+	f := report.Check{Name: "drops-accounted", Kind: "overlap", Result: report.Flag, Paths: paths,
+		Evidence: fmt.Sprintf("kept carries changed the same lines as the dropped %s, so the dropped changes cannot be told apart there: %s. Review these paths", names, who)}
+	list := func(c report.Check, l string) {
+		f.Lines = appendNew(f.Lines, fmt.Sprintf("%s: %s: %s", c.Path, c.Kind, l))
+	}
+	for i := range checks {
+		c := &checks[i]
+		if c.Name != verify.CheckIntent || c.Result != report.Flag || !slices.Contains(paths, c.Path) {
+			continue
+		}
+		var own []string
+		for _, l := range c.Lines {
+			if d.contested(c.Path, l) {
+				list(*c, l)
+			} else {
+				own = append(own, l)
+			}
+		}
+		switch len(own) {
+		case len(c.Lines):
+		case 0:
+			c.Result = report.Note
+			c.Evidence += "; drops-accounted asks for this review, since some may be the dropped carry's own"
+		default:
+			c.Evidence += fmt.Sprintf("; drops-accounted lists %d of them, which may be the dropped carry's own", len(c.Lines)-len(own))
+			c.Lines = own
+		}
+	}
+	for _, c := range excused {
+		if c.Result != report.Flag || !slices.Contains(paths, c.Path) {
+			continue
+		}
+		for _, l := range c.Lines {
+			if d.contested(c.Path, l) && !slices.ContainsFunc(checks, func(k report.Check) bool {
+				return k.Name == c.Name && k.Kind == c.Kind && k.Path == c.Path && slices.Contains(k.Lines, l)
+			}) {
+				list(c, l)
+			}
+		}
+	}
+	if len(f.Lines) > 0 {
+		f.Evidence += "; the lines listed are missing or back in the final tree, and some may be the dropped carry's own"
+	}
+	return append(checks, f)
 }
 
 // classifiedDrop reports whether carry c is omitted because classify

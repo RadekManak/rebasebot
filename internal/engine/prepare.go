@@ -291,25 +291,25 @@ func refreshOnly(g git.Repo, r *report.Report) error {
 // regenerate and refresh commits, whose changes a new refresh may replace.
 // It leaves them out only when the plan from onto reproduces the
 // destination; otherwise it compares with the whole destination.
-func destFork(g git.Repo, r *report.Report) (string, []report.Check, error) {
+func destFork(g git.Repo, r *report.Report) (forkDelta, error) {
 	dest, err := g.Tree(r.Inputs.DestTip)
 	if err != nil {
-		return "", nil, err
+		return forkDelta{}, err
 	}
 	// The refresh does not need a plan, so one that cannot be built
 	// leaves the whole destination as the fork's delta.
 	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
 	if err != nil || p.SourceOld != r.Inputs.Onto {
-		return dest, nil, nil
+		return forkDelta{tree: dest}, nil
 	}
 	if p.Reproduction, err = reproduce(g, p); err != nil {
-		return "", nil, err
+		return forkDelta{}, err
 	}
 	if p.Reproduction.Result == report.Fail {
-		return dest, nil, nil
+		return forkDelta{tree: dest}, nil
 	}
 	if err := plan.Classify(g, &p, r.Inputs.Policy); err != nil {
-		return "", nil, err
+		return forkDelta{}, err
 	}
 	planned := *r
 	planned.Plan = p
