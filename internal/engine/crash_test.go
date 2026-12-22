@@ -55,12 +55,13 @@ func child() int {
 	if err := json.Unmarshal([]byte(os.Getenv(childCommand)), &args); err != nil {
 		panic(err)
 	}
-	hooks := []func(string){countWrites(), refuseWrites()}
+	hooks := []func(string){countWrites(), pauseWrites(), refuseWrites()}
 	engine.OnWrite(func(path string) {
 		for _, h := range hooks {
 			h(path)
 		}
 	})
+	lockAsAsked()
 	if _, err := command(".", args...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

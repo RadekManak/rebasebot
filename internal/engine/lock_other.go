@@ -2,7 +2,7 @@
 
 package engine
 
-import "github.com/openshift-eng/rebasebot/internal/git"
+import "os"
 
-// lockSessions has no file lock on this platform. Saves stay atomic.
-func lockSessions(git.Repo) (func(), error) { return func() {}, nil }
+// flock reports that this platform has no file locks to take.
+var flock = func(*os.File) error { return errNoLocks }
