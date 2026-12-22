@@ -318,8 +318,12 @@ func (s *refScan) script(args []*syntax.Word, words []string, known []bool, j in
 }
 
 // literal returns a word's value when it is fixed: only literal text and
-// quotes, with no expansion, glob, brace or tilde.
+// quotes, with no expansion, glob, brace or tilde. A [ alone is the test
+// command, not a glob.
 func literal(w *syntax.Word) (string, bool) {
+	if w.Lit() == "[" {
+		return "[", true
+	}
 	for _, p := range w.Parts {
 		switch p := p.(type) {
 		case *syntax.Lit:

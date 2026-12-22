@@ -94,6 +94,10 @@ func TestReferences(t *testing.T) {
 		{"echo $(./gen)", []string{"gen"}},
 		{"./a/../b.sh; sh ../outside.sh", []string{"a/../b.sh"}},
 		{"command -v ./x", nil},
+		{`[ -n "$CI" ] || make test`, nil},
+		{"if [ -x ./hack/verify.sh ]; then ./hack/verify.sh; fi", []string{"hack/verify.sh"}},
+		{`while ! [ "$(./poll)" = done ]; do sleep 1; done`, []string{"poll"}},
+		{`sh -c '[ -f go.mod ] && ./check'`, []string{"check"}},
 	} {
 		paths, err := References(c.cmd)
 		if err != nil || !slices.Equal(paths, c.paths) {
@@ -106,6 +110,11 @@ func TestReferences(t *testing.T) {
 		{`"$ROOT"/check`, "not a fixed word"},
 		{"./hack/verify-*.sh", "not a fixed word"},
 		{"sh $SCRIPT", "not a fixed word"},
+		{"./hack/[v]erify.sh", "not a fixed word"},
+		{"[v]erify", "not a fixed word"},
+		{"sh hack/[a-z].sh", "not a fixed word"},
+		{"[[ -f go.mod ]] && ./check", "not a fixed word"},
+		{"[$X] && ./check", "not a fixed word"},
 		{"sh hack/*.sh", "not a fixed word"},
 		{"bash --rcfile x ./check", "option --rcfile is not supported"},
 		{"cat check | sh", "standard input"},
