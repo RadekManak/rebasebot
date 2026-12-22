@@ -316,7 +316,7 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 | Failure reason in Slack only, consumers grep logs | `report.json` with an `outcome`, and `rebasebot-notify-slack` | The PR #97 wording change already broke OADP's grep. A schema'd file can't drift that way. |
 | Jobs with no alerting | A marked PR with a failing check, plus a notify command ([onboarding](design.md#33-what-a-repo-declares)) | A red job means the job is broken, and someone still has to listen. |
 | `--dry-run` that needs credentials | `plan`, `replay`, `verify` and `status` need none, except `verify --pr`. Every write command has `--dry-run`. | A full local preview with no secrets |
-| Hard-coded App ID defaults | Job credentials only ([design §3.3](design.md#33-what-a-repo-declares)). The same four inputs, same key for both still allowed. | No team's App is baked into the tool. |
+| Hard-coded App ID defaults | Job credentials only ([design §3.3](design.md#33-what-a-repo-declares)): one App, given by `--github-app-id` and `--github-app-key` and installed on both the destination and the rebase repo, or a token. | No team's App is baked into the tool. |
 | `--sync-mode merge` | `strategy: merge` | Merge users get the full pipeline ([design §3.4](design.md#34-replay-or-merge)). |
 | `--title-prefix`, PR title format | `pr.title` template, with today's format as the default | Jira automation and t3code parse the title. |
 | `_check_upstream_content_loss` | Check 4.2, refined and run on every carry | A good invariant, but noisy as written |
