@@ -248,12 +248,15 @@ type change struct{ path, from, to string }
 
 // changed reads the files each carry changes.
 func changed(g git.Repo, carries []report.Carry) ([][]change, error) {
-	if len(carries) == 0 {
-		return nil, nil
-	}
 	var in strings.Builder
 	for _, c := range carries {
-		in.WriteString(c.BaseTree + " " + c.Tree + "\n")
+		// Git names a pair of equal trees too, with no record after it.
+		if c.BaseTree != c.Tree {
+			in.WriteString(c.BaseTree + " " + c.Tree + "\n")
+		}
+	}
+	if in.Len() == 0 {
+		return make([][]change, len(carries)), nil
 	}
 	raw, err := g.Run([]byte(in.String()), []string{"diff-tree", "--stdin", "-r", "-z", "--raw", "--no-abbrev", "--no-renames"})
 	if err != nil {
