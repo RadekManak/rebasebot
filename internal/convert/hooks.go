@@ -214,7 +214,7 @@ func (c *converter) hook(name string) {
 		}
 		c.not(name, why+where,
 			c.put(hooks)+"Declare run: "+runs(hooks)+" under "+section+" with outputs: listing the files "+itThey(hooks)+". "+other+before+
-				" In the "+oneMany(hooks, "script", "scripts")+", use $REBASEBOT_ONTO in place of refs/remotes/source/$REBASEBOT_SOURCE. "+oneMany(hooks, "Its", "Their")+" commits get the job's Git identity; $REBASEBOT_GIT_USERNAME and $REBASEBOT_GIT_EMAIL, which Python also set, are empty."+without)
+				" In the "+oneMany(hooks, "script", "scripts")+", use $REBASEBOT_ONTO, the upstream commit, in place of source/$REBASEBOT_SOURCE, and remove any check that stops when REBASEBOT_SOURCE is not set. "+oneMany(hooks, "Its", "Their")+" commits get the job's Git identity; $REBASEBOT_GIT_USERNAME and $REBASEBOT_GIT_EMAIL, which Python also set, are empty."+without)
 	case "--pre-rebase-hook":
 		c.leftHooks = true
 		c.not(name, "The Go CLI runs nothing before it plans the sync.",

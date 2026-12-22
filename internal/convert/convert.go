@@ -359,7 +359,7 @@ func (c *converter) flag(name string) {
 			shas = append(shas, w.String())
 		}
 		c.not(name, "The Go CLI drops a commit once, with a reason, and the drop reaches the destination with that sync. Passed on every run, --exclude-commits fails as soon as the commits are no longer waiting to be replayed.",
-			`Run one sync with --exclude-commits `+strings.Join(shas, ",")+` --reason "<why>". If it says no carry matches, an earlier sync already dropped the commit and nothing is left to do.`)
+			`Run one sync with --exclude-commits `+strings.Join(shas, ",")+` --reason "<why>". If it says that no carry in this sync matches one, an earlier sync already dropped the commit and nothing is left to do.`)
 	case "--ignore-manual-label":
 		c.exact(name, "nothing: the policy names no pause label")
 	case "--pre-rebase-hook", "--pre-carry-commit-hook", "--post-rebase-hook", "--pre-push-rebase-branch-hook", "--pre-create-pr-hook":
@@ -655,7 +655,15 @@ func (c *converter) defaults() {
 				"Python skipped the sync when any open PR in the destination had the label. The Go CLI looks only at the sync's own PR.")
 		}
 	}
-	add(&c.out.Exact, "PR title", "pr.title in "+policy.File+". Its commit ID has 12 characters instead of 7", "")
+	c.prTitle()
+	title := "pr.title in " + policy.File
+	if strings.Contains(c.pol.title, "{{.Onto.Short}}") {
+		title += ". Its commit ID has 12 characters instead of 7"
+	}
+	if strings.Contains(c.pol.title, "{{.Onto.Ref}}") && !strings.HasPrefix(c.onto, `"refs/tags/`) {
+		title += ". It names an upstream branch as " + c.upstreamRemote() + "/<branch>"
+	}
+	add(&c.out.Exact, "PR title", title, "")
 	if !c.cmd.noProw {
 		add(&c.out.Different, "job log link in the PR", "",
 			"In Prow, Python linked the job's log from the PR body. The Go CLI does not. The PR body holds the sync's report instead.")
@@ -688,7 +696,6 @@ func (c *converter) finish() error {
 	if c.f.has("--always-run-hooks") && !c.merge {
 		c.alwaysRunHooks()
 	}
-	c.prTitle()
 	c.pol.source(c.cmd.Source, c.out.Dest)
 	c.out.CommitSubject = "Add rebasebot policy"
 	if c.pol.tags != "" {

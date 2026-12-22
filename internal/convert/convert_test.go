@@ -235,6 +235,20 @@ func TestLatestStableTag(t *testing.T) {
 	}
 }
 
+// The report describes the title that the policy has.
+func TestTitleItem(t *testing.T) {
+	t.Parallel()
+	for args, want := range map[string]string{
+		"rebasebot " + base:                       "pr.title in .rebasebot.yaml. Its commit ID has 12 characters instead of 7",
+		"rebasebot " + base + "--sync-mode merge": "pr.title in .rebasebot.yaml",
+		"rebasebot --source up/app:$V --dest openshift/app:main --rebase bot/app:rebase": "pr.title in .rebasebot.yaml. Its commit ID has 12 characters instead of 7. It names an upstream branch as upstream/<branch>",
+	} {
+		if _, it := where(t, convertShell(t, args), "PR title"); it.Now != want {
+			t.Errorf("%s: %q, want %q", args, it.Now, want)
+		}
+	}
+}
+
 func TestSameRepository(t *testing.T) {
 	t.Parallel()
 	c := convertShell(t, "rebasebot --source openshift/app:v1 --dest openshift/app:v1 --rebase bot/app:r --always-run-hooks --post-rebase-hook ./h.sh")
@@ -332,7 +346,8 @@ func TestInlineHook(t *testing.T) {
 	// A script that stays the maintainer's to move has to reach the
 	// repository first, and no repository holds this one.
 	_, it := where(t, convertShell(t, job("make gen\n")), "--post-rebase-hook")
-	if !strings.Contains(it.Do, "The job writes $hook itself. Commit that script to openshift/app, for example as hack/hook.") || !strings.Contains(it.Do, "run: ./hack/hook") {
+	if !strings.Contains(it.Do, "The job writes $hook itself. Commit that script to openshift/app, for example as hack/hook.") || !strings.Contains(it.Do, "run: ./hack/hook") ||
+		!strings.Contains(it.Do, "use $REBASEBOT_ONTO, the upstream commit, in place of source/$REBASEBOT_SOURCE, and remove any check that stops when REBASEBOT_SOURCE is not set") {
 		t.Errorf("a written script: %q", it.Do)
 	}
 	// An unquoted heredoc whose text depends on the job is not known.
