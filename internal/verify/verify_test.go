@@ -220,6 +220,50 @@ func TestPresenceDoesNotDependOnDiffAlignment(t *testing.T) {
 	}
 }
 
+// The carry and upstream made the same edit, upstream also changed other
+// code that repeats some of its lines, and another file conflicted. The
+// result has the edit even where the file's count of a line did not move.
+// When upstream edited a different block instead, the carry's edit is lost.
+// A block with no line that is unique in the file is judged by counts alone.
+func TestEditUpstreamAlsoMadePasses(t *testing.T) {
+	t.Parallel()
+	block := func(name string) string { return "if " + name + " {\n\treturn nil\n}\n" }
+	head, mid, tail := numbered("head", 6), numbered("mid", 6), numbered("tail", 6)
+	with := head + block("a") + mid + block("b") + tail
+	without := head + mid + block("b") + tail
+	lines := []string{"\treturn nil", "if a {", "}"}
+	for name, tc := range map[string]struct {
+		base, carry, upstream string
+		want                  []string
+	}{
+		"same deletion":  {with, without, without + block("c") + block("d"), nil},
+		"other deletion": {with, without, head + block("a") + mid + tail + block("c") + block("d"), lines},
+		"same deletion, rest moved": {head + block("a") + block("b") + mid + tail, head + block("b") + mid + tail,
+			head + mid + block("b") + tail + block("c"), nil},
+		"deleted line recurs in new code": {head + block("a") + block("a2") + mid + tail, head + mid + tail,
+			head + mid + tail + block("c"), nil},
+		"deleted block moved by upstream": {with, without, head + mid + block("b") + tail + block("a"), lines},
+		"deletion of repeated lines only": {head + block("b") + "}\n" + mid + tail, head + block("b") + mid + tail,
+			head + block("b") + "}\n" + mid + tail + block("c"), []string{"}"}},
+		"same addition":  {without, with, head + block("a") + mid + tail, nil},
+		"other addition": {without, with, head + mid + tail + block("c"), lines},
+	} {
+		b := map[string]string{"f.go": tc.base, "h.txt": "1\n2\n3\n"}
+		c := map[string]string{"f.go": tc.carry, "h.txt": "1\ncarry\n3\n"}
+		p := map[string]string{"f.go": tc.upstream, "h.txt": "1\nupstream\n3\n"}
+		r := map[string]string{"f.go": tc.upstream, "h.txt": "1\nupstream\ncarry\n3\n"}
+		var got []string
+		for _, ch := range carry(t, b, c, p, r) {
+			if ch.Path == "f.go" && ch.Result != report.Pass {
+				got = append(got, ch.Lines...)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: flagged %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 // The per-file merge decides presence by content alone, so it stands
 // whatever the tree merge's settings did.
 func TestAbsentListsChangesTheParentLacks(t *testing.T) {

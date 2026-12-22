@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/pathmatch"
@@ -929,6 +930,9 @@ func upstreamPreserved(path string, q *quad) []report.Check {
 // it. Presence compares how many copies of each line the four versions
 // hold, allowing for upstream having made the same change, so it does
 // not depend on how two separate diffs pair repeated or moved lines.
+// Upstream may make the same change and also add or remove other copies of
+// a line, which hides the change from the counts, so a line counts as
+// missing only when a block it belongs to is not settled as a whole.
 func editsPresent(path string, q *quad) []report.Check {
 	if q.same {
 		return nil
@@ -938,14 +942,24 @@ func editsPresent(path string, q *quad) []report.Check {
 	at := placement{diff(q.b, q.p), rep, diff(q.c, q.r)}
 	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
 	cb, cc, cp, cr := counts(q.b), counts(q.c), counts(q.p), counts(q.r)
+	openAdd := sync.OnceValue(func() map[string]bool {
+		return unsettled(orig, func(h hunk) []string { return q.c[h.NewStart:h.NewEnd] }, cc, cb,
+			func(h hunk, _ []string) bool { return at.placed(q.c, h, q.r) })
+	})
+	openDel := sync.OnceValue(func() map[string]bool {
+		return unsettled(orig, func(h hunk) []string { return q.b[h.OldStart:h.OldEnd] }, cb, cc,
+			func(_ hunk, own []string) bool {
+				return !slices.ContainsFunc(own, func(s string) bool { return cr[s] > 0 })
+			})
+	})
 	var missingAdd, missingDel []string
 	for _, s := range slices.Sorted(maps.Keys(cc)) {
-		if cc[s]-cb[s] > max(0, cr[s]-cp[s])+max(0, cp[s]-cb[s]) {
+		if cc[s]-cb[s] > max(0, cr[s]-cp[s])+max(0, cp[s]-cb[s]) && openAdd()[s] {
 			missingAdd = append(missingAdd, s)
 		}
 	}
 	for _, s := range slices.Sorted(maps.Keys(cb)) {
-		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) ||
+		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) && openDel()[s] ||
 			origAdd[s] > 0 && origDel[s] > 0 && !movedOutOf(s, q.b, orig, q.r) {
 			missingDel = append(missingDel, s)
 		}
@@ -969,6 +983,31 @@ func editsPresent(path string, q *quad) []report.Check {
 		}
 	}
 	return cs
+}
+
+// unsettled returns the lines of every block for which done does not hold.
+// A block is judged by its own lines, which its file (mine) holds once and
+// the other side not at all, because a repeated line does not tell which
+// copy it is. A block without any is never settled, which leaves its
+// lines to their counts.
+func unsettled(hs []hunk, block func(hunk) []string, mine, other bag, done func(h hunk, own []string) bool) map[string]bool {
+	open := map[string]bool{}
+	for _, h := range hs {
+		ls := block(h)
+		var own []string
+		for _, l := range ls {
+			if mine[l] == 1 && other[l] == 0 {
+				own = append(own, l)
+			}
+		}
+		if len(own) > 0 && done(h, own) {
+			continue
+		}
+		for _, l := range ls {
+			open[l] = true
+		}
+	}
+	return open
 }
 
 // movedOutOf reports whether every block that deleted s is gone from its
