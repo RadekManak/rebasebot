@@ -541,3 +541,44 @@ func TestFileNameWithALineBreak(t *testing.T) {
 		t.Errorf("no finding names %q:\n%s", name, evidence(r))
 	}
 }
+
+// What neither side touched must survive a resolution as well: a resolver
+// that drops it makes a change nobody asked for.
+func TestLossOfWhatNeitherSideChangedIsFlagged(t *testing.T) {
+	t.Parallel()
+	// Line 10 is where the sides conflict.
+	at := func(edits map[int]string) file { return text("line", 20, edits) }
+	both := map[int]string{10: "upstream\nfork"}
+	cut := func(f file, line string) file { return file{f.mode, strings.Replace(f.data, line+"\n", "", 1)} }
+	base := tree{"clash.txt": at(nil), "keep.txt": text("keep", 9, nil), "empty": {modeFile, ""}, "dir/old.txt": text("moved", 20, nil)}
+	upstream := base.with(tree{"clash.txt": at(map[int]string{10: "upstream"})})
+	fork := base.with(tree{"clash.txt": at(map[int]string{10: "fork"})})
+	for name, c := range map[string]struct {
+		upstream, fork tree
+		damage         tree
+		path           string
+	}{
+		"a line of the conflicted file": {upstream, fork, tree{"clash.txt": cut(at(both), "line 2")}, "clash.txt"},
+		"a line of another file":        {upstream, fork, tree{"clash.txt": at(both), "keep.txt": cut(text("keep", 9, nil), "keep 4")}, "keep.txt"},
+		"another file":                  {upstream, fork, tree{"clash.txt": at(both), "keep.txt": {}}, "keep.txt"},
+		"another empty file":            {upstream, fork, tree{"clash.txt": at(both), "empty": {}}, "empty"},
+		"another file's mode":           {upstream, fork, tree{"clash.txt": at(both), "keep.txt": {modeExec, text("keep", 9, nil).data}}, "keep.txt"},
+		"a file both sides only cut": {
+			base.with(tree{"clash.txt": cut(at(nil), "line 10")}), base.with(tree{"clash.txt": cut(at(nil), "line 11")}),
+			tree{"clash.txt": {}}, "clash.txt"},
+		"a file both sides renamed": {
+			base.with(tree{"dir/old.txt": {}, "dir/up.txt": base["dir/old.txt"]}), base.with(tree{"dir/old.txt": {}, "dir/fork.txt": base["dir/old.txt"]}),
+			tree{"dir/old.txt": {}, "dir/up.txt": {}, "dir/fork.txt": {}}, "dir/fork.txt"},
+	} {
+		dir := repository(t, base, []tree{c.upstream}, []tree{c.fork})
+		r := syncUpstream(t, dir)
+		wantOutcome(t, r, report.NeedsResolver)
+		r = repairWith(t, dir, r, 0, c.damage)
+		if r.Outcome != report.VerificationFailed {
+			t.Errorf("%s was lost and the result is %s", name, r.Outcome)
+		}
+		if !slices.ContainsFunc(r.Results[0].Checks, func(f report.Check) bool { return f.Open() && f.Path == c.path }) {
+			t.Errorf("%s: no flag on %s\n%s", name, c.path, evidence(r))
+		}
+	}
+}

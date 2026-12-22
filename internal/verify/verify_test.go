@@ -100,8 +100,8 @@ func TestUpstreamLinesAreCheckedWhereUpstreamChangedThem(t *testing.T) {
 	if !strings.Contains(got, "upstream-preserved lost up.txt") {
 		t.Errorf("want a lost upstream line in up.txt, got\n%s", got)
 	}
-	if strings.Contains(got, "upstream-preserved lost other.txt") {
-		t.Errorf("other.txt lost no line upstream changed, got\n%s", got)
+	if strings.Contains(got, "upstream-preserved lost other.txt") || !strings.Contains(got, "upstream-preserved dropped other.txt") {
+		t.Errorf("other.txt lost a line neither side changed, got\n%s", got)
 	}
 }
 
