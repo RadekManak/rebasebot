@@ -43,9 +43,11 @@ func lockSessions(g git.Repo) (func(), error) {
 	return unlock, nil
 }
 
-// takeLock waits for the lock on path. The kernel drops it when the
-// process ends, so a crash never leaves it held. Without file locks it
-// creates a file beside path instead.
+// takeLock waits for the lock on path. A checkout can be shared between a
+// system with file locks and one without, as a host and its container may,
+// so every command creates a file beside path that both can see. One with a
+// file lock takes that first. The kernel drops it when the process ends, so
+// a crash there never leaves the lock held.
 func takeLock(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
@@ -56,10 +58,15 @@ func takeLock(path string) (func(), error) {
 		err := flock(f)
 		switch {
 		case err == nil:
-			return func() { f.Close() }, nil
+			unlock, err := createLock(path+".held", deadline, true)
+			if err != nil {
+				f.Close()
+				return nil, err
+			}
+			return func() { unlock(); f.Close() }, nil
 		case errors.Is(err, errNoLocks):
 			f.Close()
-			return createLock(path+".held", deadline)
+			return createLock(path+".held", deadline, false)
 		case !errors.Is(err, errHeld):
 			f.Close()
 			return nil, fmt.Errorf("cannot lock %s: %w", path, err)
@@ -71,17 +78,30 @@ func takeLock(path string) (func(), error) {
 	}
 }
 
+// withFileLock ends the lock file of a process that has the file lock too.
+const withFileLock = "It also has the file lock on .lock. Whoever gets that next replaces this file.\n"
+
 // createLock takes the lock by creating path, which fails while another
-// process has it. A killed command leaves the file behind. Its owner may
-// run on another host or in another container, where this one cannot see
-// it, so the error names the owner and leaves the file to a person.
-func createLock(path string, deadline time.Time) (func(), error) {
+// process has it. A killed command leaves the file behind. With the file
+// lock, fileLock, a file that its owner created with it is stale, and this
+// process takes it over. The owner of any other file may run on another host
+// or in another container, where this one cannot see it, so the error names
+// the owner and leaves the file to a person.
+func createLock(path string, deadline time.Time, fileLock bool) (func(), error) {
 	host, _ := os.Hostname()
-	owner := fmt.Sprintf("process %d on %s since %s", os.Getpid(), host, time.Now().UTC().Format(time.RFC3339Nano))
+	owner := fmt.Sprintf("process %d on %s since %s\n", os.Getpid(), host, time.Now().UTC().Format(time.RFC3339Nano))
+	if fileLock {
+		owner += withFileLock
+	}
+	unlock := func() {
+		if b, _ := os.ReadFile(path); string(b) == owner {
+			os.Remove(path)
+		}
+	}
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
-			_, err = f.WriteString(owner + "\n")
+			_, err = f.WriteString(owner)
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
@@ -89,19 +109,25 @@ func createLock(path string, deadline time.Time) (func(), error) {
 				os.Remove(path)
 				return nil, err
 			}
-			return func() {
-				if b, _ := os.ReadFile(path); strings.TrimSpace(string(b)) == owner {
-					os.Remove(path)
-				}
-			}, nil
+			return unlock, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, fmt.Errorf("cannot lock the sessions of this repository: %w", err)
 		}
+		b, _ := os.ReadFile(path)
+		if fileLock && strings.HasSuffix(string(b), withFileLock) {
+			// One rename, so that the lock is never free in between.
+			if err := os.WriteFile(path+".new", []byte(owner), 0o644); err != nil {
+				return nil, fmt.Errorf("cannot lock the sessions of this repository: %w", err)
+			}
+			if err := os.Rename(path+".new", path); err != nil {
+				return nil, fmt.Errorf("cannot lock the sessions of this repository: %w", err)
+			}
+			return unlock, nil
+		}
 		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(path)
-			return nil, fmt.Errorf("another rebasebot command is changing sessions in this repository: %s; wait for it and rerun. A command that was killed leaves its lock on a file system without file locks, so if that process is gone, delete %s",
-				strings.TrimSpace(string(b)), path)
+			who, _, _ := strings.Cut(string(b), "\n")
+			return nil, fmt.Errorf("another rebasebot command is changing sessions in this repository: %s; wait for it and rerun. A killed command can leave its lock behind, so if that process is gone, delete %s", who, path)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

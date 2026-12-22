@@ -137,24 +137,32 @@ func TestLockOfAKilledCommand(t *testing.T) {
 		p.reach(t, pause)
 		p.Process.Kill()
 		p.Wait()
-		next := func() (string, error) {
+		next := func(env string) (string, error) {
 			second := start(t, dir, []string{env, childWait + "=100ms"}, "sync")
 			err := second.Wait()
 			return second.out.String(), err
 		}
-		out, err := next()
-		if strings.HasSuffix(env, "=file") {
-			lock := filepath.Join(dir, ".git/rebasebot/.lock.held")
+		// A system without file locks cannot tell that the owner is gone. One
+		// with them can, if the owner had one.
+		lock := filepath.Join(dir, ".git/rebasebot/.lock.held")
+		out, err := next(childLocks + "=file")
+		if err == nil || !strings.Contains(out, "if that process is gone, delete "+lock) {
+			t.Fatalf("with the lock of a killed command: %v %s", err, out)
+		}
+		if out, err = next(childLocks + "=flock"); strings.HasSuffix(env, "=file") {
 			if err == nil || !strings.Contains(out, "if that process is gone, delete "+lock) {
-				t.Fatalf("with the lock of a killed command: %v %s", err, out)
+				t.Fatalf("with the lock file of a killed command: %v %s", err, out)
 			}
 			if err := os.Remove(lock); err != nil {
 				t.Fatal(err)
 			}
-			out, err = next()
+			out, err = next(env)
 		}
 		if err != nil {
 			t.Errorf("after a killed command: %v %s", err, out)
+		}
+		if out, err := next(childLocks + "=file"); err != nil {
+			t.Errorf("once the lock is free again: %v %s", err, out)
 		}
 		if inProgress(t, dir) != "" {
 			t.Errorf("left %s", inProgress(t, dir))
