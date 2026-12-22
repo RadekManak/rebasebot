@@ -3,6 +3,7 @@ package convert
 import (
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -20,6 +21,16 @@ type invocation struct {
 	// files holds the scripts the shell code writes from heredocs, by the
 	// path they are written to.
 	files map[string]script
+	// env holds the variables the job exports to the call.
+	env []setting
+}
+
+// setting is a variable of the job's environment.
+type setting struct {
+	name  string
+	value Word
+	// read is set when the job's own code reads the variable.
+	read bool
 }
 
 // script is a file the shell code writes. exact is false when its text
@@ -36,6 +47,9 @@ type shellEnv struct {
 	vars  map[string]expand.Variable
 	// hints explains an unset variable better than the default text.
 	hints map[string]Part
+	// exported and read name the variables the code exports and reads. The
+	// code can read one in a place the scanner does not evaluate.
+	exported, read map[string]bool
 }
 
 func (e *shellEnv) Get(name string) expand.Variable {
@@ -67,42 +81,66 @@ type scanner struct {
 	env   *shellEnv
 	files map[string]script
 	found []invocation
+	// depth counts the shell strings this code is nested in.
+	depth int
 }
 
 // scanShell parses src as bash and follows it to its rebasebot calls. env
 // holds variables the job sets outside the code. hints explains names that
 // stay unknown.
 func scanShell(src string, env map[string]string, hints map[string]Part) (*scanner, error) {
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
-	if err != nil {
-		return nil, fmt.Errorf("cannot parse the shell code: %w", err)
-	}
 	m := &marks{}
 	s := &scanner{src: src, marks: m, files: map[string]script{},
-		env: &shellEnv{marks: m, vars: map[string]expand.Variable{}, hints: hints}}
+		env: &shellEnv{marks: m, vars: map[string]expand.Variable{}, hints: hints, exported: map[string]bool{}, read: map[string]bool{}}}
 	for k, v := range env {
-		s.env.vars[k] = expand.Variable{Set: true, Kind: expand.String, Str: v}
+		s.env.vars[k], s.env.exported[k] = expand.Variable{Set: true, Kind: expand.String, Str: v}, true
 	}
+	for k, h := range hints {
+		s.env.exported[k] = s.env.exported[k] || h.Var == k
+	}
+	f, err := parseBash(src)
+	if err != nil {
+		return nil, err
+	}
+	s.notes(f)
 	s.stmts(f.Stmts, "")
 	return s, nil
 }
 
-func (s *scanner) text(n syntax.Node) string {
-	return s.src[n.Pos().Offset():n.End().Offset()]
+// notes records the variables f reads.
+func (s *scanner) notes(f *syntax.File) {
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil {
+			s.env.read[p.Param.Value] = true
+		}
+		return true
+	})
+}
+
+func parseBash(src string) (*syntax.File, error) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		return nil, fmt.Errorf("cannot parse the shell code: %w", err)
+	}
+	return f, nil
+}
+
+// part marks a piece of source whose value the input does not give. why
+// has one %s, for the source.
+func (s *scanner) part(n syntax.Node, src, why string) string {
+	return s.marks.part(Part{Text: src, Why: fmt.Sprintf(why, src), Hidden: s.text(n) != s.raw(n)})
 }
 
 func (s *scanner) config() *expand.Config {
 	return &expand.Config{Env: s.env, CmdSubst: func(w io.Writer, cs *syntax.CmdSubst) error {
-		src := s.text(cs)
-		_, err := io.WriteString(w, s.marks.part(Part{Text: src, Why: "the job computes " + src}))
+		_, err := io.WriteString(w, s.part(cs, s.text(cs), "the job computes %s"))
 		return err
 	}, ProcSubst: func(ps *syntax.ProcSubst) (string, error) { return s.opaque(ps), nil }}
 }
 
 // opaque marks a word this evaluation cannot follow.
 func (s *scanner) opaque(n syntax.Node) string {
-	src := strings.Trim(s.text(n), `"`)
-	return s.marks.part(Part{Text: src, Why: "the value of " + src + " depends on the running shell"})
+	return s.part(n, strings.Trim(s.text(n), `"`), "the value of %s depends on the running shell")
 }
 
 // unknown reports whether n reads a variable whose value the input does
@@ -164,9 +202,7 @@ func (s *scanner) hold(w *syntax.Word) *syntax.Word {
 func (s *scanner) holdParts(parts []syntax.WordPart) []syntax.WordPart {
 	out := make([]syntax.WordPart, len(parts))
 	mark := func(n syntax.Node) *syntax.Lit {
-		src := s.text(n)
-		return &syntax.Lit{ValuePos: n.Pos(), ValueEnd: n.End(),
-			Value: s.marks.part(Part{Text: src, Why: "the value of " + src + " depends on the running job"})}
+		return &syntax.Lit{ValuePos: n.Pos(), ValueEnd: n.End(), Value: s.part(n, s.text(n), "the value of %s depends on the running job")}
 	}
 	for i, p := range parts {
 		out[i] = p
@@ -287,8 +323,14 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 		s.call(c)
 	case *syntax.DeclClause:
 		for _, a := range c.Args {
-			if a.Name != nil && !a.Naked {
+			if a.Name == nil {
+				continue
+			}
+			if !a.Naked {
 				s.assign(a, cond)
+			}
+			if c.Variant.Value == "export" {
+				s.env.exported[a.Name.Value] = true
 			}
 		}
 	case *syntax.BinaryCmd:
@@ -332,7 +374,11 @@ func (s *scanner) ifClause(c *syntax.IfClause, cond string) {
 			s.stmts(c.Then, and(cond, "not ("+strings.Join(tests, " or ")+")"))
 			return
 		}
-		test := strings.TrimRight(s.src[c.Cond[0].Pos().Offset():c.Cond[len(c.Cond)-1].End().Offset()], "; \n")
+		var parts []string
+		for _, st := range c.Cond {
+			parts = append(parts, strings.TrimRight(s.text(st), "; \n"))
+		}
+		test := strings.Join(parts, "; ")
 		tests = append(tests, test)
 		s.stmts(c.Cond, cond)
 		s.stmts(c.Then, and(cond, test))
@@ -415,7 +461,7 @@ func (s *scanner) heredoc(st *syntax.Stmt) {
 		if r.Hdoc == nil {
 			continue
 		}
-		sc := script{text: heredocBody(s.text(r.Hdoc), r.Word), exact: true}
+		sc := script{text: heredocBody(s.raw(r.Hdoc), r.Word), exact: true}
 		// An unquoted delimiter leaves expansions in the body to the shell.
 		if d := r.Word.Lit(); d != "" && !strings.Contains(d, `\`) {
 			out, err := expand.Document(s.config(), s.hold(r.Hdoc))
@@ -436,34 +482,124 @@ func heredocBody(text string, delim *syntax.Word) string {
 	return text
 }
 
-// wrappers run the command their arguments name.
-var wrappers = []string{"podman", "docker", "env", "exec", "command", "time", "timeout", "nohup", "nice", "sudo", "pipx", "uvx"}
+var (
+	// wrappers run the command their arguments name.
+	wrappers = []string{"podman", "docker", "env", "exec", "command", "time", "timeout", "nohup", "nice", "sudo", "pipx", "uvx"}
+	// printers only name what they are given.
+	printers = []string{"echo", "printf", "cat", "log", "logger", ":", "grep"}
+)
 
-var imageTag = regexp.MustCompile(`[:@].*$`)
+var (
+	imageTag    = regexp.MustCompile(`[:@].*$`)
+	shellName   = regexp.MustCompile(`^(ba|da|a|z|k)?sh$`)
+	shellCode   = regexp.MustCompile(`^-[a-z]*c$`)
+	environment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+)
 
-// call records a rebasebot call: rebasebot itself, or a wrapper such as
-// podman run whose image or command is rebasebot.
+// call records a rebasebot call: rebasebot itself, or a command that runs
+// it, such as podman run with a rebasebot image, python3 -m rebasebot or
+// bash -c with a string that calls it.
 func (s *scanner) call(c *syntax.CallExpr) {
 	args := s.fields(c.Args)
-	at := -1
+	if code, ok := s.nested(args); ok {
+		s.scan(code, int(c.Pos().Line()))
+		return
+	}
+	words := make([]Word, len(args))
 	for i, a := range args {
-		w, _ := s.marks.word(a)
-		if i > 0 && !slices.Contains(wrappers, path.Base(args[0])) {
-			break
-		}
-		name := w.String()
-		if imageTag.ReplaceAllString(path.Base(name), "") == "rebasebot" && !strings.Contains(name, "://") {
+		words[i], _ = s.marks.word(a)
+	}
+	// Any command counts when a Python flag follows rebasebot. Without one,
+	// only rebasebot itself and the wrappers do.
+	at := slices.IndexFunc(words, isRebasebot)
+	for i := range words[:max(len(words)-1, 0)] {
+		if isRebasebot(words[i]) && isPythonFlag(words[i+1]) {
 			at = i
 			break
 		}
 	}
-	if at < 0 || at == len(args)-1 {
+	first := path.Base(words[0].String())
+	if at < 0 || at == len(args)-1 || at > 0 && (slices.Contains(printers, first) || !isPythonFlag(words[at+1]) && !slices.Contains(wrappers, first)) {
 		return
 	}
-	inv := invocation{line: int(c.Pos().Line()), files: s.files}
-	for _, a := range args[at+1:] {
-		w, _ := s.marks.word(a)
-		inv.args = append(inv.args, w)
+	s.found = append(s.found, invocation{line: int(c.Pos().Line()), files: s.files, args: words[at+1:], env: s.exports(c.Assigns, args[:at])})
+}
+
+func isRebasebot(w Word) bool {
+	name := w.String()
+	return imageTag.ReplaceAllString(path.Base(name), "") == "rebasebot" && !strings.Contains(name, "://")
+}
+
+func isPythonFlag(w Word) bool {
+	head, _, _ := w.Cut("=")
+	s, _ := head.Static()
+	_, ok := flagName(s)
+	return ok
+}
+
+// PythonFlag returns the name of the Python rebasebot's flag that arg
+// gives, without a value that follows in the same argument.
+func PythonFlag(arg string) (string, bool) {
+	name, _, _ := strings.Cut(arg, "=")
+	return flagName(name)
+}
+
+// nested returns the shell code a call runs from its arguments, as sh -c
+// and eval do.
+func (s *scanner) nested(args []string) (string, bool) {
+	name := path.Base(args[0])
+	if name == "eval" {
+		return strings.Join(args[1:], " "), true
 	}
-	s.found = append(s.found, inv)
+	for i, a := range args {
+		if shellName.MatchString(path.Base(a)) && i+2 < len(args) {
+			if j := slices.IndexFunc(args[i+1:], shellCode.MatchString); j >= 0 && i+j+2 < len(args) {
+				return args[i+j+2], true
+			}
+		}
+	}
+	return "", false
+}
+
+// scan follows shell code held in a string. Its calls get line, the line
+// of the string.
+func (s *scanner) scan(code string, line int) {
+	if s.depth > 4 || !strings.Contains(code, "rebasebot") {
+		return
+	}
+	f, err := parseBash(code)
+	if err != nil {
+		return
+	}
+	in := *s
+	in.src, in.found, in.depth = code, nil, s.depth+1
+	in.notes(f)
+	in.stmts(f.Stmts, "")
+	for _, inv := range in.found {
+		inv.line = line
+		s.found = append(s.found, inv)
+	}
+}
+
+// exports returns the environment of a call: what the code exported before
+// it, and what the call itself sets, by assignment or as podman's -e does.
+func (s *scanner) exports(assigns []*syntax.Assign, before []string) []setting {
+	var out []setting
+	add := func(name, value string, read bool) {
+		w, _ := s.marks.word(value)
+		out = slices.DeleteFunc(out, func(o setting) bool { return o.name == name })
+		out = append(out, setting{name: name, value: w, read: read})
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.env.exported)) {
+		add(name, s.env.Get(name).Str, s.env.read[name])
+	}
+	for _, a := range assigns {
+		add(a.Name.Value, s.value(a.Value), false)
+	}
+	for _, a := range before {
+		if name := environment.FindString(a); name != "" {
+			add(strings.TrimSuffix(name, "="), a[len(name):], false)
+		}
+	}
+	return out
 }

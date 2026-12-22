@@ -49,15 +49,33 @@ func Read(name string, data []byte, sibling func(string) ([]byte, error)) ([]Com
 	}
 	var out []Command
 	for _, inv := range s.found {
-		out = append(out, Command{Source: Source{File: name, Line: inv.line}, Args: inv.args, files: inv.files})
+		out = append(out, Command{Source: Source{File: name, Line: inv.line}, Args: inv.args, files: inv.files, env: inv.env})
 	}
 	if len(out) == 0 {
-		return nil, errNone
+		return nil, noCall(namedOn(src, 1))
 	}
 	return out, nil
 }
 
-var errNone = errors.New("it calls no rebasebot, so there is nothing to convert")
+// noCall says that an input holds no call the converter can read. line is
+// where the input names rebasebot, or 0.
+func noCall(line int) error {
+	if line == 0 {
+		return errors.New("it calls no rebasebot, so there is nothing to convert")
+	}
+	return fmt.Errorf("it names rebasebot on line %d, but not in a call the converter can read; give it the command line itself: rebasebot-convert rebasebot --source ...", line)
+}
+
+// namedOn returns the first line of code that names rebasebot outside a
+// comment, counting from first, or 0.
+func namedOn(code string, first int) int {
+	for i, l := range strings.Split(code, "\n") {
+		if strings.Contains(l, "rebasebot") && !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			return first + i
+		}
+	}
+	return 0
+}
 
 // workflow parses data as YAML when it has the shape of a CI
 // configuration, so a config piped in needs no name.
@@ -82,6 +100,10 @@ type yamlReader struct {
 	lines []string
 	out   []Command
 	errs  []error
+	// named is the first line that names rebasebot without a call.
+	named int
+	// actions marks a GitHub Actions workflow.
+	actions bool
 }
 
 type stepEnv struct {
@@ -93,7 +115,7 @@ func readYAML(name, src string, doc *yaml.Node) ([]Command, error) {
 	r := &yamlReader{file: name, lines: strings.Split(src, "\n")}
 	r.walk(doc, "", stepEnv{}, 0)
 	if len(r.out) == 0 && len(r.errs) == 0 {
-		return nil, errNone
+		return nil, noCall(r.named)
 	}
 	return r.out, errors.Join(r.errs...)
 }
@@ -121,6 +143,7 @@ func (r *yamlReader) walk(n *yaml.Node, job string, env stepEnv, depth int) {
 			case (k == "commands" || k == "run") && v.Kind == yaml.ScalarNode:
 				r.code(v, job, env)
 			case k == "jobs" && v.Kind == yaml.MappingNode:
+				r.actions = true
 				for j := 0; j+1 < len(v.Content); j += 2 {
 					r.walk(v.Content[j+1], v.Content[j].Value, env, depth+1)
 				}
@@ -212,7 +235,10 @@ func (r *yamlReader) code(v *yaml.Node, job string, env stepEnv) {
 		first = v.Line
 	}
 	for _, inv := range s.found {
-		r.out = append(r.out, Command{Source: Source{File: r.file, Job: job, Line: first + inv.line}, Args: inv.args, files: inv.files})
+		r.out = append(r.out, Command{Source: Source{File: r.file, Job: job, Line: first + inv.line}, Args: inv.args, files: inv.files, env: inv.env, noProw: r.actions, actions: r.actions})
+	}
+	if len(s.found) == 0 && r.named == 0 {
+		r.named = namedOn(v.Value, first+1)
 	}
 }
 
@@ -261,9 +287,9 @@ func readOADP(name, src string, sibling func(string) ([]byte, error)) ([]Command
 		return []Command{{Source: Source{File: name}, SkipReason: "SKIP_REPO is true, so run-oadp-rebase.sh never runs rebasebot for it"}}, nil
 	}
 	if len(s.found) != 1 {
-		return nil, errNone
+		return nil, noCall(0)
 	}
-	cmd := Command{Source: Source{File: name}, Args: s.found[0].args, files: s.found[0].files}
+	cmd := Command{Source: Source{File: name}, Args: s.found[0].args, files: s.found[0].files, noProw: true}
 	for _, v := range []string{"GO_VET_TAGS", "GO_VET_SKIP"} {
 		if val := value(v); val != "" {
 			cmd.HookEnv = append(cmd.HookEnv, v+"="+val)

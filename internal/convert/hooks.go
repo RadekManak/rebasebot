@@ -22,13 +22,16 @@ const (
 )
 
 // goModules is what update_go_modules.sh did, in POSIX sh. The vendor
-// script vendors every module, or the workspace when there is one. It
-// uses test, since the policy accepts no command named [.
+// script vendors every module, or the workspace when there is one. Python
+// never committed a vendor directory that .gitignore matches. outputs:
+// would, so the script leaves such a directory alone. It uses test, since
+// the policy accepts no command named [.
 func goModules(flag string, vendor bool) step {
+	const tracked = "git check-ignore -q vendor/modules.txt || "
 	work, mod := "  go work sync\n", "go mod tidy"
 	s := step{flag: flag, outputs: []string{"**/go.mod", "**/go.sum", "go.work", "go.work.sum"}, subject: noVendorSubject, generated: true}
 	if vendor {
-		work, mod = work+"  go work vendor\n", mod+" && go mod vendor"
+		work, mod = work+"  # A vendor directory that .gitignore matches stays out, as before.\n  "+tracked+"go work vendor\n", mod+" &&\n      { "+tracked+"go mod vendor; }"
 		s.outputs, s.subject = append(s.outputs, "**/vendor/**"), modulesSubject
 	}
 	s.run = `set -e
@@ -61,6 +64,8 @@ type hook struct {
 	branch     string
 	inDest     bool
 	builtin    bool
+	// written marks a script that the job writes before it runs rebasebot.
+	written bool
 }
 
 // locate reads a hook location: _BUILTIN_/<path>, git:dest/<branch>:<path>,
@@ -91,8 +96,13 @@ func (c *converter) locate(w Word) hook {
 	for _, pre := range []string{"$PWD/", "${PWD}/", "./"} {
 		p = strings.TrimPrefix(p, pre)
 	}
-	return hook{name: p, path: p}
+	_, written := c.cmd.files[s]
+	return hook{name: p, path: p, written: written}
 }
+
+// kept is where the destination repository would hold a script from
+// elsewhere.
+func (h hook) kept() string { return "hack/" + path.Base(strings.Trim(h.path, "$\"{}")) }
 
 func (h hook) from() string {
 	switch {
@@ -112,10 +122,14 @@ func (h hook) from() string {
 // put says how a person makes the scripts available to the policy, which
 // runs only commands and scripts the destination repository holds.
 func (c *converter) put(hooks []hook) string {
-	var order []string
+	var order, out []string
 	byFrom := map[string][]string{}
 	for _, h := range hooks {
 		if h.inDest {
+			continue
+		}
+		if h.written {
+			out = append(out, "The job writes "+h.name+" itself. Commit that script to "+c.dest.String()+", for example as "+h.kept()+". ")
 			continue
 		}
 		f := h.from()
@@ -124,7 +138,6 @@ func (c *converter) put(hooks []hook) string {
 		}
 		byFrom[f] = append(byFrom[f], h.name)
 	}
-	var out []string
 	for _, f := range order {
 		if f == "the job" {
 			out = append(out, "If "+c.dest.String()+" does not already hold "+list(byFrom[f])+", commit "+them(byFrom[f])+" there. ")
@@ -157,7 +170,7 @@ func runs(hooks []hook) string {
 	for _, h := range hooks {
 		p := h.path
 		if !h.inDest && (h.repo != "" || h.builtin || strings.HasPrefix(p, "/") || strings.Contains(p, "$")) {
-			p = "hack/" + path.Base(strings.Trim(p, "$\"{}"))
+			p = h.kept()
 		}
 		out = append(out, "./"+p)
 	}
@@ -185,7 +198,7 @@ func (c *converter) hook(name string) {
 		}
 		before := ""
 		if c.f.has("--update-go-modules") {
-			before = " Put it in the regenerate: command before the go commands, since Python ran these hooks first."
+			before = " Put " + oneMany(hooks, "it", "them") + " in the regenerate: command before the go commands, since Python ran these hooks first."
 		}
 		without := " Until then a sync can be ready without what " + itThey(hooks) + "."
 		if mode, _ := c.f.first("--tag-policy").Static(); mode == "soft" || mode == "strict" {
@@ -195,9 +208,13 @@ func (c *converter) hook(name string) {
 		if c.sameBranch() {
 			section, other = "refresh:", "regenerate: never runs here, since source and destination are the same branch."
 		}
-		c.not(name, "The Go CLI needs to know which files a command may change, and the command line does not say."+where,
+		why := "The Go CLI needs to know which files a command may change, and the command line does not say."
+		if slices.ContainsFunc(hooks, func(h hook) bool { return h.written }) {
+			why = "The Go CLI needs to know which files a command may change. The converter reads that from a script the job writes only when it knows every line, and here it does not."
+		}
+		c.not(name, why+where,
 			c.put(hooks)+"Declare run: "+runs(hooks)+" under "+section+" with outputs: listing the files "+itThey(hooks)+". "+other+before+
-				" In the scripts, use $REBASEBOT_ONTO where they read refs/remotes/source/$REBASEBOT_SOURCE. They get no credentials."+without)
+				" In the "+oneMany(hooks, "script", "scripts")+", use $REBASEBOT_ONTO in place of refs/remotes/source/$REBASEBOT_SOURCE. "+oneMany(hooks, "Its", "Their")+" commits get the job's Git identity; $REBASEBOT_GIT_USERNAME and $REBASEBOT_GIT_EMAIL, which Python also set, are empty."+without)
 	case "--pre-rebase-hook":
 		c.leftHooks = true
 		c.not(name, "The Go CLI runs nothing before it plans the sync.",
@@ -207,18 +224,22 @@ func (c *converter) hook(name string) {
 		c.not(name, "The Go CLI runs nothing between upstream's tree and the fork's commits.",
 			c.put(hooks)+"If the result can come after the fork's commits, declare run: "+runs(hooks)+" under regenerate: with outputs: listing the files it changes. If the fork's commits need it first, commit the result to the fork as a commit of its own.")
 	case "--pre-push-rebase-branch-hook":
+		c.leftHooks = true
 		c.not(name, "The Go CLI runs nothing between the finished candidate and its push, except the commands the policy declares.",
 			c.put(hooks)+"If it changes files, declare run: "+runs(hooks)+" under regenerate: with outputs: listing them. If it only checks the result, list it under verify:.")
 	case "--pre-create-pr-hook":
+		c.leftHooks = true
 		c.not(name, "The Go CLI runs nothing between the push and the PR.", "Run "+obtain(hooks)+" in the job after sync, if it is still needed. "+env)
 	}
 }
 
-func itThey(hooks []hook) string {
+func itThey(hooks []hook) string { return oneMany(hooks, "it changes", "they change") }
+
+func oneMany(hooks []hook, one, many string) string {
 	if len(hooks) == 1 {
-		return "it changes"
+		return one
 	}
-	return "they change"
+	return many
 }
 
 // obtain names the scripts for a job step, which has to fetch the ones
@@ -271,92 +292,240 @@ func (c *converter) steps(name string) ([]step, string) {
 	return out, strings.Join(dedupe(how), ", and ")
 }
 
-var commitSubject = regexp.MustCompile(`^UPSTREAM: <drop>: `)
+var commitSubject = regexp.MustCompile(`^UPSTREAM: <drop>: [^\n]*$`)
 
 // derive reads a hook script as a regenerate command. It accepts only a
-// script that runs commands, stages named files and commits them with a
-// fixed subject the next sync drops. Its git steps become outputs and the
-// subject, and the other commands stay as they are.
+// script that stops at the first failure, runs its commands from the top of
+// the checkout, stages named files and ends in one commit with a fixed
+// subject the next sync drops. Its git steps become outputs and the
+// subject, and the other commands stay as they are. For any other script
+// the outputs would be a guess.
 func derive(flag, text string) (step, bool) {
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	st := step{flag: flag}
+	first, _, _ := strings.Cut(text, "\n")
+	bang := shebang.FindStringSubmatch(first)
+	if strings.HasPrefix(first, "#!") && bang == nil || Redact(text) != text {
+		return step{}, false
+	}
+	f, err := parseBash(text)
 	if err != nil {
 		return step{}, false
 	}
-	st := step{flag: flag}
+	stops := bang != nil && strings.Contains(bang[1], "e")
 	var keep []string
+	if stops {
+		keep = append(keep, "set -e")
+	}
 	piped, pipefail := false, false
 	for _, s := range f.Stmts {
-		var gits [][]string
-		others := 0
-		fixed := true
-		syntax.Walk(s, func(n syntax.Node) bool {
-			switch n := n.(type) {
-			case *syntax.BinaryCmd:
-				piped = piped || n.Op == syntax.Pipe || n.Op == syntax.PipeAll
-			case *syntax.CallExpr:
-				if len(n.Args) == 0 {
-					return true
-				}
-				words, ok := literals(n.Args)
-				switch {
-				case n.Args[0].Lit() == "git":
-					gits = append(gits, words)
-					fixed = fixed && ok
-				default:
-					others++
-				}
-			}
-			return true
-		})
 		src := text[s.Pos().Offset():s.End().Offset()]
+		call, _ := s.Cmd.(*syntax.CallExpr)
 		switch {
-		case strings.HasPrefix(src, "set "):
-			opts := "e"
-			if strings.Contains(src, "pipefail") {
-				pipefail = true
+		case st.subject != "": // after the commit
+			return step{}, false
+		case call != nil && len(call.Args) > 0 && call.Args[0].Lit() == "set":
+			m := setOptions.FindStringSubmatch(src)
+			if m == nil {
+				return step{}, false
 			}
-			if regexp.MustCompile(`-[a-z]*u`).MatchString(src) {
-				opts += "u"
+			opts := ""
+			for _, o := range "eu" {
+				if strings.ContainsRune(m[1], o) {
+					opts += string(o)
+				}
 			}
-			keep = append(keep, "set -"+opts)
-		case len(gits) == 0:
-			keep = append(keep, src)
-		case !fixed || others > 0:
+			stops, pipefail = stops || strings.Contains(opts, "e"), pipefail || m[2] != ""
+			if opts != "" {
+				keep = append(keep, "set -"+opts)
+			}
+		case callsGit(s):
+			if !st.git(s) {
+				return step{}, false
+			}
+		case !stays(s):
 			return step{}, false
 		default:
-			for _, g := range gits {
-				switch {
-				case len(g) > 1 && g[1] == "add":
-					for _, p := range g[2:] {
-						if p == "--" {
-							continue
-						}
-						if strings.HasPrefix(p, "-") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/") {
-							return step{}, false
-						}
-						st.outputs = append(st.outputs, outputs(p)...)
-					}
-				case len(g) > 1 && g[1] == "commit":
-					i := slices.IndexFunc(g, func(a string) bool { return a == "-m" || a == "-qm" })
-					if i < 0 || i+1 >= len(g) || !commitSubject.MatchString(g[i+1]) || strings.Contains(g[i+1], "\n") {
-						return step{}, false
-					}
-					st.subject = g[i+1]
-				case slices.Contains([]string{"git diff --cached --quiet", "git diff --staged --quiet"}, strings.Join(g, " ")):
-				default:
-					return step{}, false
-				}
-			}
+			syntax.Walk(s, func(n syntax.Node) bool {
+				b, ok := n.(*syntax.BinaryCmd)
+				piped = piped || ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll)
+				return true
+			})
+			keep = append(keep, src)
 		}
 	}
 	st.run = strings.Join(keep, "\n")
-	if st.subject == "" || len(st.outputs) == 0 || piped && pipefail || strings.Contains(st.run, "REBASEBOT_") {
+	if !stops || st.subject == "" || len(st.outputs) == 0 || piped && pipefail || !readsOnlyItsOwn(f) {
 		return step{}, false
 	}
 	if _, err := policy.References(st.run); err != nil {
 		return step{}, false
 	}
 	return st, true
+}
+
+var (
+	shebang    = regexp.MustCompile(`^#!\s*(?:/usr)?/bin/(?:env )?(?:ba|da)?sh(?: -([a-z]+))?\s*$`)
+	setOptions = regexp.MustCompile(`^set -([a-z]+)( pipefail)?$`)
+)
+
+func callsGit(n syntax.Node) bool {
+	found := false
+	syntax.Walk(n, func(n syntax.Node) bool {
+		c, ok := n.(*syntax.CallExpr)
+		found = found || ok && len(c.Args) > 0 && c.Args[0].Lit() == "git"
+		return !found
+	})
+	return found
+}
+
+// git reads one of a hook's git steps: git add with plain paths, and one
+// git commit, which may depend on whether anything is staged. It reports
+// whether it understood all of the statement.
+func (st *step) git(s *syntax.Stmt) bool {
+	if s.Background || s.Coprocess || len(s.Redirs) > 0 {
+		return false
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.IfClause: // if ! git diff --cached --quiet; then git commit; fi
+		return !s.Negated && c.Else == nil && len(c.Cond) == 1 && len(c.Then) == 1 && c.Cond[0].Negated && asksStaged(c.Cond[0]) && st.git(c.Then[0]) && st.subject != ""
+	case *syntax.BinaryCmd:
+		switch c.Op {
+		case syntax.OrStmt: // git diff --cached --quiet || git commit
+			return !s.Negated && !c.X.Negated && asksStaged(c.X) && st.git(c.Y) && st.subject != ""
+		case syntax.AndStmt:
+			return !s.Negated && st.git(c.X) && st.git(c.Y)
+		}
+		return false
+	case *syntax.CallExpr:
+		words, fixed := literals(c.Args)
+		if s.Negated || !fixed || len(c.Assigns) > 0 || len(words) < 3 {
+			return false
+		}
+		switch words[1] {
+		case "add":
+			return st.add(words[2:])
+		case "commit":
+			return st.commit(words[2:])
+		}
+	}
+	return false
+}
+
+func asksStaged(s *syntax.Stmt) bool {
+	c, ok := s.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return false
+	}
+	words, _ := literals(c.Args)
+	return slices.Contains([]string{"git diff --cached --quiet", "git diff --staged --quiet", "git diff --quiet --cached", "git diff --quiet --staged"}, strings.Join(words, " "))
+}
+
+// add takes the paths of a git add as outputs. Git's own patterns are not
+// the policy's, so a path with one is refused.
+func (st *step) add(paths []string) bool {
+	for i, p := range paths {
+		if (p == "--" || p == "-f" || p == "--force") && i == 0 {
+			continue
+		}
+		if p == "--" && i == 1 {
+			continue
+		}
+		if p == "" || strings.HasPrefix(p, "-") || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "*?[]{}:~\\ ") || strings.Contains(p, "..") {
+			return false
+		}
+		st.outputs = append(st.outputs, outputs(p)...)
+	}
+	return st.subject == ""
+}
+
+func (st *step) commit(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-q", "--quiet", "--no-verify":
+		case "-m", "-qm", "--message":
+			if i++; i == len(args) || st.subject != "" || !commitSubject.MatchString(args[i]) {
+				return false
+			}
+			st.subject = args[i]
+		default:
+			return false
+		}
+	}
+	return st.subject != ""
+}
+
+// stays reports whether a statement means the same as part of run:. One
+// that moves to another directory, ends the script early or changes how it
+// runs changes what the statements around it do.
+func stays(s *syntax.Stmt) bool {
+	ok := !s.Background && !s.Coprocess
+	var walk func(n syntax.Node, inside bool)
+	walk = func(n syntax.Node, inside bool) {
+		syntax.Walk(n, func(m syntax.Node) bool {
+			switch m := m.(type) {
+			case *syntax.Subshell:
+				if m != n {
+					walk(m, true)
+					return false
+				}
+			case *syntax.Redirect:
+				ok = ok && m.Hdoc == nil
+			case *syntax.Stmt:
+				ok = ok && !m.Background && !m.Coprocess
+			case *syntax.CallExpr:
+				if len(m.Args) == 0 {
+					break
+				}
+				switch name := m.Args[0].Lit(); name {
+				case "":
+					ok = false // a command only the running script can name
+				case "cd", "pushd", "popd":
+					ok = ok && inside
+				case "exit":
+					// A failure ends both, in a subshell or not.
+					words, fixed := literals(m.Args)
+					ok = ok && fixed && len(words) == 2 && words[1] != "0"
+				case "return", "exec", "trap", "source", ".", "eval", "set", "shopt", "alias", "unset", "break", "continue":
+					ok = false
+				}
+			}
+			return ok
+		})
+	}
+	walk(s, false)
+	return ok
+}
+
+// readsOnlyItsOwn reports whether every variable a script reads is one it
+// sets or one the Go CLI passes on.
+func readsOnlyItsOwn(f *syntax.File) bool {
+	set := map[string]bool{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Assign:
+			if n.Name != nil {
+				set[n.Name.Value] = true
+			}
+		case *syntax.WordIter:
+			set[n.Name.Value] = true
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 && n.Args[0].Lit() == "read" {
+				words, _ := literals(n.Args)
+				for _, w := range words {
+					set[w] = true
+				}
+			}
+		}
+		return true
+	})
+	ok := true
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if p, is := n.(*syntax.ParamExp); is && p.Param != nil && syntax.ValidName(p.Param.Value) {
+			ok = ok && (set[p.Param.Value] || policy.Passes(p.Param.Value) || p.Param.Value == "PWD")
+		}
+		return ok
+	})
+	return ok
 }
 
 // outputs is the pattern for a path given to git add. A path without an

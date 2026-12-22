@@ -64,7 +64,11 @@ type Conversion struct {
 	Reason string `json:"reason,omitempty"`
 	// Dest is the destination as owner/repo:branch. The policy belongs in
 	// .rebasebot.yaml on that branch, in a commit with CommitSubject.
-	Dest          string `json:"dest,omitempty"`
+	Dest string `json:"dest,omitempty"`
+	// BeforeFirstRun is what a person has to do around the job, whatever
+	// its flags are.
+	BeforeFirstRun []string `json:"before_first_run,omitempty"`
+
 	Policy        string `json:"policy,omitempty"`
 	CommitSubject string `json:"commit_subject,omitempty"`
 	// Setup is what the job runs before Sync, the Go CLI's command.
@@ -88,6 +92,13 @@ type Command struct {
 
 	files map[string]script
 	notes []string
+	// env is the environment the job gives the call.
+	env []setting
+	// noProw marks a command that is known to run outside Prow.
+	noProw bool
+
+	// actions marks a step of a GitHub Actions workflow.
+	actions bool
 }
 
 type converter struct {
@@ -106,6 +117,7 @@ type converter struct {
 	merge       bool
 	regenerates bool // --update-go-modules or a hook became regenerate
 	leftHooks   bool // some hook was not converted
+	ownBranch   bool // --rebase names the destination branch itself
 	setup       []string
 	sync        []string
 }
@@ -124,7 +136,7 @@ func (c *converter) upstreamRemote() string {
 func Convert(cmd Command) (*Conversion, error) {
 	out, err := convert(cmd)
 	if err != nil {
-		return nil, errors.New(redact(err.Error()))
+		return nil, errors.New(Redact(err.Error()))
 	}
 	out.redact()
 	return out, nil
@@ -157,16 +169,20 @@ func convert(cmd Command) (*Conversion, error) {
 		}
 		c.flag(name)
 	}
-	for _, w := range c.f.unknown {
-		why := "The Python rebasebot has no such argument, so its command line fails."
-		do := "Remove it, or check it for a typo."
-		if w.Why() != "" {
-			why = "The input does not say what this argument is: " + w.Why() + "."
-			do = "Find its value and convert the command again with the value in place."
+	for _, u := range c.f.unknown {
+		it := Item{Setting: u.setting(), Why: "The Python rebasebot has no such argument, so its command line fails. The report leaves the value out, since it can be a secret.",
+			Do: "Remove it, or check it for a typo."}
+		if u.values > 0 {
+			it.Value = "and " + count(u.values, "word") + " after it"
 		}
-		c.out.NotConverted = append(c.out.NotConverted, Item{Setting: w.String(), Why: why, Do: do})
+		if u.word.Why() != "" {
+			it.Why = "The input does not say what this argument is: " + u.word.Why() + "."
+			it.Do = "Find its value and convert the command again with the value in place."
+		}
+		c.out.NotConverted = append(c.out.NotConverted, it)
 	}
 	c.defaults()
+	c.environment()
 	for _, v := range cmd.HookEnv {
 		name, val, _ := strings.Cut(v, "=")
 		c.out.NotConverted = append(c.out.NotConverted, Item{Setting: name, Value: val,
@@ -234,8 +250,8 @@ func (c *converter) item(name string) Item {
 	var vals []string
 	for _, w := range c.f.values[name] {
 		v := w.String()
-		if secretFlags[name] {
-			v = pathOnly(w)
+		if secretFlags[name] && !namesFile(w) {
+			v = redacted + " (neither an absolute path nor a variable, so it may be the secret itself; put the path of its file here)"
 		}
 		vals = append(vals, v)
 	}
@@ -316,7 +332,7 @@ func (c *converter) flag(name string) {
 	case "--github-user-token":
 		c.exact(name, "GITHUB_TOKEN, read from the same file")
 	case "--github-app-id":
-		c.exact(name, name+" on sync. Besides contents and pull requests, the Go CLI needs the App to have write access to checks or commit statuses, where it posts its rebasebot check")
+		c.exact(name, name+" on sync")
 	case "--github-app-key":
 		c.exact(name, name+" on sync")
 	case "--github-cloner-id", "--github-cloner-key":
@@ -354,8 +370,12 @@ func (c *converter) flag(name string) {
 	case "--always-run-hooks":
 		// Settled in finish, once every hook is known.
 	case "--title-prefix":
-		if s, ok := c.f.first(name).Static(); ok {
-			c.title = s + ": "
+		switch s, ok := c.f.first(name).Static(); {
+		case ok && s == "":
+			c.exact(name, "nothing: an empty prefix adds nothing")
+			return
+		case ok:
+			c.title = escapeTemplate(s) + ": "
 			c.exact(name, "pr.title in "+policy.File)
 			return
 		}
@@ -392,12 +412,13 @@ func (c *converter) source() {
 		return
 	}
 	why := ref.Why()
+	hidden := slices.ContainsFunc(ref.Parts, func(p Part) bool { return p.Hidden })
 	branch, tag := strings.Contains(why, "refs/heads/") || strings.Contains(why, "--heads"), strings.Contains(why, "refs/tags/") || strings.Contains(why, "--tags")
 	do := "Keep the job's own lines that set it, before the sync command."
 	switch {
-	case branch && !tag:
+	case branch && !tag && !hidden:
 		c.onto = Word{Parts: append(known("refs/remotes/"+c.upstreamRemote()+"/"), ref.Parts...)}.Shell()
-	case tag && !branch:
+	case tag && !branch && !hidden:
 		c.onto = Word{Parts: append(known("refs/tags/"), ref.Parts...)}.Shell()
 	default:
 		c.onto = `"$onto"`
@@ -445,12 +466,10 @@ func (c *converter) sourceHook() {
 func (c *converter) rebaseTarget() {
 	const name = "--rebase"
 	_, branch, _ := c.f.first(name).TrimPrefix("https://github.com/").Cut(":")
-	ro, _, _ := strings.Cut(c.rebase.String(), "/")
-	do, _, _ := strings.Cut(c.dest.String(), "/")
-	if c.rebase.String() != c.dest.String() && strings.EqualFold(ro, do) {
-		c.notPart(name, "--to "+c.to+" on sync",
-			"The rebase repository and the destination are two repositories of one owner. The Go CLI names the PR's branch to GitHub as "+ro+":"+branch.String()+", which does not say which repository it is in, so GitHub cannot open the PR.",
-			"Push the branch to "+c.dest.String()+" itself with --to origin/"+branch.String()+", or to a fork under another owner.")
+	if c.rebase.String() == c.dest.String() && branch.String() == c.base.String() {
+		c.ownBranch = true
+		c.not(name, "It is the destination branch itself, and the Go CLI writes its result only to a branch of its own.",
+			"Pass --to origin/<another branch> to sync.")
 		return
 	}
 	c.exact(name, "--to "+c.to+" on sync")
@@ -517,9 +536,13 @@ func (c *converter) slack() {
 		on = notifyOn["all"]
 	}
 	hook := c.f.first(name)
-	cmd := `'rebasebot-notify-slack --webhook-file ` + strings.ReplaceAll(quote(pathOnly(hook)), "'", `'\''`) + ` --on ` + on + `'`
-	if hook.Why() != "" {
-		cmd = `"rebasebot-notify-slack --webhook-file '` + hook.inDouble() + `' --on ` + on + `"`
+	file, static := hook.Static()
+	if !namesFile(hook) {
+		file, static = redacted, true
+	}
+	cmd := `"rebasebot-notify-slack --webhook-file '` + hook.inDouble() + `' --on ` + on + `"`
+	if static {
+		cmd = `'rebasebot-notify-slack --webhook-file ` + strings.ReplaceAll(quote(file), "'", `'\''`) + ` --on ` + on + `'`
 	}
 	c.addSync(name, "--notify", cmd)
 	c.differs(name, "--notify on sync, which runs rebasebot-notify-slack",
@@ -633,6 +656,10 @@ func (c *converter) defaults() {
 		}
 	}
 	add(&c.out.Exact, "PR title", "pr.title in "+policy.File+". Its commit ID has 12 characters instead of 7", "")
+	if !c.cmd.noProw {
+		add(&c.out.Different, "job log link in the PR", "",
+			"In Prow, Python linked the job's log from the PR body. The Go CLI does not. The PR body holds the sync's report instead.")
+	}
 	if c.merge {
 		return
 	}
@@ -677,6 +704,7 @@ func (c *converter) finish() error {
 		return fmt.Errorf("the Go CLI would refuse the converted policy, which is a bug in the converter: %w", err)
 	}
 	c.commands()
+	c.beforeFirstRun()
 	if c.sameBranch() {
 		c.suggest("Source and destination are the same branch, so no commit is ever replayed. With refresh: declared, sync opens a PR only when refresh: changes a file.")
 	}
@@ -794,28 +822,30 @@ func (c *converter) commands() {
 		}
 	}
 	c.out.Sync = "rebasebot sync " + strings.Join(append(args, c.sync...), " \\\n    ")
+	c.hidden()
+}
+
+// hidden asks for the arguments that the report leaves out of a command
+// the setup or sync lines repeat.
+func (c *converter) hidden() {
+	for _, name := range c.f.order {
+		for _, w := range c.f.values[name] {
+			for _, p := range w.Parts {
+				if p.Hidden && strings.Contains(strings.Join(c.out.Setup, "\n")+c.out.Sync, p.Text) {
+					c.out.Setup = append([]string{"# " + oneLine(p.Text) + " stands for the old job's command. Put its arguments back."}, c.out.Setup...)
+				}
+			}
+		}
+	}
 }
 
 func (c *converter) secretWord(name string) string {
-	w := c.f.first(name)
-	if w.Why() != "" {
+	if w := c.f.first(name); namesFile(w) {
 		return w.Shell()
 	}
-	return quote(pathOnly(w))
+	return quote(redacted)
 }
 
-// secretFlags take the path of a file that holds a secret.
+// secretFlags take the path of a file that holds a secret. A value that is
+// no path may be the secret itself.
 var secretFlags = map[string]bool{"--github-user-token": true, "--github-app-key": true, "--github-cloner-key": true, "--slack-webhook": true}
-
-// pathOnly returns a secret flag's value when it reads as a path, and a
-// placeholder when it may be the secret itself.
-func pathOnly(w Word) string {
-	s, ok := w.Static()
-	if !ok {
-		return w.String()
-	}
-	if strings.Contains(s, "://") || strings.ContainsAny(s, " \t\r\n") || !strings.ContainsAny(s, "/.") {
-		return redacted
-	}
-	return s
-}

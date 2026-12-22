@@ -141,7 +141,11 @@ rebasebot-convert ci-operator/config/openshift/foo/openshift-foo-main__periodics
 rebasebot-convert --policy job.sh > .rebasebot.yaml
 ```
 
-The report puts every flag in one of three groups: converted exactly, converted with a behaviour difference, or not converted, with what to do instead. Exit 0 means every setting was converted, 2 means at least one needs a person, and 1 means an input could not be read. `--json` prints the same as one document.
+The report starts with what the job needs before its first run: an image with the Go CLI, write access to checks or commit statuses, and the Python job's old branch out of the way. Then come the policy and the job's new commands. Every flag follows in one of three groups: converted exactly, converted with a behaviour difference, or not converted, with what to do instead. The report also names what Python did without a flag, and the Go and proxy settings the job exports, because [repository commands](#keep-credentials-away-from-repository-commands) do not get the job's variables.
+
+The converter leaves out values that can be a secret. It prints the value of a token, key or webhook flag only when it is a path or a variable, and never the value of a flag it does not know.
+
+Exit 0 means every setting was converted, 2 means at least one needs a person, and 1 means an input could not be read. `--json` prints the same as one document.
 
 ## Development
 

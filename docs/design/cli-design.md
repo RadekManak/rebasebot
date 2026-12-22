@@ -341,7 +341,7 @@ Give a Git user who has never used rebasebot a conflicted test PR and a checkout
 
 The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who uses each Python flag. Jobs [migrate](design.md#6-migration-in-units-that-each-prove-themselves) to subcommands and structured results. A few options retain their names.
 
-`rebasebot-convert`, a separate program, applies this table to an existing job. It reads the job's shell, workflow or ci-operator config without running it, and writes the `.rebasebot.yaml`, the `sync` command and a report that places every flag under converted exactly, converted with a behaviour difference, or not converted. A value only the running job knows is reported, never guessed. The core has no code for Python's flags, so the converter can be removed once no job needs it.
+`rebasebot-convert`, a separate program, applies this table to an existing job. It reads the job's shell, workflow or ci-operator config without running it, and writes the `.rebasebot.yaml`, the `sync` command and a report. The report starts with the steps no flag stands for, which the first sync fails without: a new image, a new permission and the end of the Python job's branch. It then places every flag under converted exactly, converted with a behaviour difference, or not converted. A value only the running job knows is reported, never guessed. A value that can be a secret is left out, because a report gets pasted into PRs. The core has no code for Python's flags, so the converter can be removed once no job needs it.
 
 | Today | New path | Why |
 |---|---|---|
@@ -365,6 +365,9 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 | `--force-rebase` | `sync --force-rebase` requests replay even if upstream is already reachable | Recover a reverted release while keeping verification, pause and lease checks. Replay strategy only. |
 | `--tag-policy`, `UPSTREAM:` tags | `classify:` rules in the repo's config, checked with `plan --explain` | The tags are the metadata patch-stack practice recommends, and OpenShift's grammar is a few `classify` entries. |
 | ART PR cherry-pick | Drop. The PR merges on its own, before or after the sync. | It is one company's convention, and an unmerged PR is not part of the fork. |
+| Job log link in the PR body, on Prow | Drop. The PR body holds the sync's report. | The link was there to find out what happened, and it expires with the job's artifacts. |
+| `REBASEBOT_GIT_USERNAME`, `REBASEBOT_GIT_EMAIL` for hooks | The checkout's Git identity | A command that commits needs no variable then. |
+| The job's whole environment for hooks | A short list of variables, and `export` in the command | The job's variables can hold credentials, and a sync has to give the same result on another machine. |
 | `--working-dir` | Run in a checkout and select a saved session with `--state-dir` | A job can reuse a clone and keep sessions separate. |
 | `rebase/manual` label | `pause-labels` and `needs-resolver-labels` | Existing holds and agent triggers keep working. |
 | `--ignore-manual-label` | `sync --ignore-pause` | The override exists only where the pause applies. |

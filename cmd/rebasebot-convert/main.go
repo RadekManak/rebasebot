@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/convert"
@@ -80,13 +81,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	showVersion := fs.Bool("version", false, "print the release, commit and Go version it was built from")
 	fs.Usage = func() {}
 	fail := func(err error) int {
-		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-convert: %v\n", err)))
+		fmt.Fprint(stderr, report.Printable(fmt.Sprintf("rebasebot-convert: %s\n", convert.Redact(err.Error()))))
 		return exitError
 	}
 	// Python flags given without the word rebasebot are a common slip, and
 	// fs.Parse would only call the first one unknown.
-	if len(args) > 0 && (strings.HasPrefix(args[0], "--source") || strings.HasPrefix(args[0], "--dest") || strings.HasPrefix(args[0], "--rebase")) {
-		return fail(fmt.Errorf("%s is a Python rebasebot flag; put the word rebasebot before the command line, as in rebasebot-convert rebasebot %s ...", args[0], args[0]))
+	if len(args) > 0 {
+		if name, ok := convert.PythonFlag(args[0]); ok {
+			return fail(fmt.Errorf("%s is a Python rebasebot flag; put the word rebasebot before the command line, as in rebasebot-convert rebasebot %s ...", name, name))
+		}
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -108,18 +111,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := output{Version: 1, Conversions: []*convert.Conversion{}, Errors: []inputError{}}
 	add := func(cmds []convert.Command, src convert.Source, err error) {
 		if err != nil {
-			out.Errors = append(out.Errors, inputError{Source: src, Error: err.Error()})
+			var missing *os.PathError
+			if errors.As(err, &missing) && missing.Path == src.File {
+				err = missing.Err
+			}
+			src.File = convert.Redact(src.File)
+			out.Errors = append(out.Errors, inputError{Source: src, Error: convert.Redact(err.Error())})
 		}
 		for _, cmd := range cmds {
 			c, err := convert.Convert(cmd)
 			if err != nil {
-				out.Errors = append(out.Errors, inputError{Source: cmd.Source, Error: err.Error()})
+				out.Errors = append(out.Errors, inputError{Source: cmd.Source, Error: convert.Redact(err.Error())})
 				continue
 			}
 			out.Conversions = append(out.Conversions, c)
 		}
 	}
-	switch files := fs.Args(); {
+	files := fs.Args()
+	switch at := commandLine(files); {
 	case len(files) == 0 || len(files) == 1 && files[0] == "-":
 		b, err := io.ReadAll(stdin)
 		if err != nil {
@@ -130,8 +139,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		cmds, err := convert.Read("stdin", b, nil)
 		add(cmds, convert.Source{File: "stdin"}, err)
-	case filepath.Base(files[0]) == "rebasebot" && len(files) > 1:
-		add(convert.ReadArgs(files), convert.Source{}, nil)
+	case at >= 0:
+		add(convert.ReadArgs(files[at:]), convert.Source{}, nil)
+	case len(files) > 1 && slices.ContainsFunc(files[1:], isFlag):
+		// Naming each argument as a missing file could print a secret.
+		return fail(errors.New("a flag follows the first argument; put --json and --policy before the files, and the word rebasebot before the flags of a Python command line"))
 	default:
 		for _, f := range files {
 			b, err := os.ReadFile(f)
@@ -149,6 +161,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	return out.exit()
+}
+
+// commandLine returns where args start to be a Python command line instead
+// of file names, or -1. Words before the program's name, such as
+// python3 -m, are dropped.
+func commandLine(args []string) int {
+	for i, a := range args[:max(len(args)-1, 0)] {
+		if filepath.Base(a) == "rebasebot" && (i == 0 || isFlag(args[i+1])) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isFlag(arg string) bool {
+	return len(arg) > 1 && arg[0] == '-'
 }
 
 func (o output) print(stdout, stderr io.Writer, asJSON, policyOnly bool) error {

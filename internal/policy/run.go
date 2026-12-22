@@ -82,6 +82,9 @@ var ErrInterrupted = errors.New("interrupted while running a repository command;
 var env = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM",
 	"XDG_CACHE_HOME", "GOPATH", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN", "GOFLAGS"}
 
+// Passes reports whether commands get the caller's variable of this name.
+func Passes(name string) bool { return slices.Contains(env, name) }
+
 const (
 	outputBytes = 64 << 10
 	outputLines = 20

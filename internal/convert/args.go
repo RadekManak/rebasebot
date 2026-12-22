@@ -39,7 +39,7 @@ type flags struct {
 	// repeated names flags given more than once; argparse keeps the last.
 	repeated map[string]bool
 	// unknown holds arguments Python's argparse has no meaning for.
-	unknown []Word
+	unknown []unknown
 }
 
 func (f flags) has(name string) bool { return slices.Contains(f.order, name) }
@@ -62,18 +62,19 @@ func parseArgs(args []Word) flags {
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if !isFlag(w) {
-			f.unknown = append(f.unknown, w)
+			f.unknown = append(f.unknown, unknown{word: w, at: i + 1})
 			continue
 		}
 		head, inline, hasInline := w.Cut("=")
 		given, _ := head.Static()
 		name, ok := flagName(given)
 		if !ok {
-			f.unknown = append(f.unknown, w)
+			u := unknown{word: w, at: i + 1}
 			for i+1 < len(args) && !isFlag(args[i+1]) {
 				i++
-				f.unknown = append(f.unknown, args[i])
+				u.values++
 			}
+			f.unknown = append(f.unknown, u)
 			continue
 		}
 		var vals []Word

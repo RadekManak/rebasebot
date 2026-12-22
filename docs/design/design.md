@@ -306,7 +306,7 @@ What landed is not proof of what is correct, so metamorphic tests check how two 
 
 The Python tool is not changed. Consumers migrate either way, because removing `auto` changes 61 of 62 release jobs. Behavior carries over, not code: the Python tests, #89's tests and #95's histories become acceptance cases.
 
-**The converter carries the old flags, not the core.** The core has no switch that restores Python behavior. `rebasebot-convert`, a separate program that imports the core's policy parser and that nothing in the core imports, reads a job's Python configuration without running it. It writes the `.rebasebot.yaml`, the `sync` command, and a report that puts each flag in one of three groups:
+**The converter carries the old flags, not the core.** The core has no switch that restores Python behavior. `rebasebot-convert`, a separate program that imports the core's policy parser and that nothing in the core imports, reads a job's Python configuration without running it. It writes the `.rebasebot.yaml`, the `sync` command, and a report. The report starts with what the job needs before its first run: the new image, write access to checks or commit statuses, and the end of the Python job's PR branch, which the first sync would refuse to overwrite. It then puts each flag in one of three groups:
 
 - converted exactly;
 - converted with a behavior difference, which it states. The most common is `--conflict-policy auto`: a sync that Python finished with `-Xtheirs` now stops for a person;

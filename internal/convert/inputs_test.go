@@ -41,6 +41,13 @@ func TestShellArguments(t *testing.T) {
 		{"function", "go() { rebasebot --a; }\ngo", []string{"--a"}},
 		{"arithmetic", "N=2\nrebasebot --a $((N+1))", []string{"--a", "3"}},
 		{"unknown arithmetic", "M=$(date +%u)\nrebasebot --a $((M+1)) --b $((U+1))", []string{"--a", "$((M+1))", "--b", "$((U+1))"}},
+		{"image after its name", "podman run --name rebasebot -e A=b quay.io/org/rebasebot:latest --source b", []string{"--source", "b"}},
+		{"module", "python3 -m rebasebot --source b", []string{"--source", "b"}},
+		{"unknown wrapper", "uv run rebasebot --source b", []string{"--source", "b"}},
+		{"nested shell", "A=x\nbash -c \"rebasebot --source $A $B\"", []string{"--source", "x", "$B"}},
+		{"nested shell with its own variables", "export A=x\nsh -euc 'V=y; rebasebot --source $A --dest $V'", []string{"--source", "x", "--dest", "y"}},
+		{"shell in a container", "podman run img bash -c 'rebasebot --source b'", []string{"--source", "b"}},
+		{"eval", "CMD='rebasebot --source b'\neval \"$CMD\"", []string{"--source", "b"}},
 		{"cleared variable", "A=1\nA=\nrebasebot --a $A --b", []string{"--a", "--b"}},
 	} {
 		cmds, err := Read("job", []byte(tc.src), nil)
@@ -52,17 +59,23 @@ func TestShellArguments(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	for name, src := range map[string]string{
-		"no call":         "echo rebasebot --a\npip install rebasebot",
-		"install by URL":  "pipx install git+https://github.com/openshift-eng/rebasebot",
-		"no arguments":    "rebasebot",
-		"other program":   "rebasebot-notify-slack --on error",
-		"syntax error":    "rebasebot --a 'x",
-		"empty YAML":      "jobs: {}\n",
-		"no shell at all": "tests:\n- as: x\n",
+	// The error says that there is no call, or where rebasebot is named.
+	for name, tc := range map[string]struct{ src, want string }{
+		"no call":               {"echo rebasebot --a\npip install rebasebot", "names rebasebot on line 1"},
+		"install by URL":        {"pipx install git+https://github.com/openshift-eng/rebasebot", "names rebasebot on line 1"},
+		"no arguments":          {"make\nrebasebot", "names rebasebot on line 2"},
+		"only printed":          {"echo rebasebot --source b", "names rebasebot on line 1"},
+		"other program":         {"rebasebot-notify-slack --on error", "names rebasebot on line 1"},
+		"nested syntax error":   {"bash -c \"rebasebot --source 'x\"", "names rebasebot on line 1"},
+		"step without a call":   {"tests:\n- as: x\n  commands: |\n    make\n    ./rebasebot.sh\n", "names rebasebot on line 5"},
+		"only in a comment":     {"# rebasebot runs elsewhere\nmake", "calls no rebasebot"},
+		"syntax error":          {"rebasebot --a 'x", "cannot parse"},
+		"empty YAML":            {"jobs: {}\n", "calls no rebasebot"},
+		"no shell at all":       {"tests:\n- as: x\n", "calls no rebasebot"},
+		"something else at all": {"make\n", "calls no rebasebot"},
 	} {
-		if cmds, err := Read("job", []byte(src), nil); err == nil {
-			t.Errorf("%s: %d commands and no error", name, len(cmds))
+		if cmds, err := Read("job", []byte(tc.src), nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %d commands, %v, want %q", name, len(cmds), err, tc.want)
 		}
 	}
 }

@@ -2,50 +2,8 @@ package convert
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 )
-
-const redacted = "<redacted>"
-
-// secrets match values that are secrets themselves, wherever an input
-// holds one in place of the path to its file.
-var secrets = []*regexp.Regexp{
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)`),
-	regexp.MustCompile(`https://hooks\.slack\.com/[^\s'"]+`),
-	regexp.MustCompile(`\b(gh[pousr]_|github_pat_|glpat-|xox[a-z]-)[A-Za-z0-9_-]+`),
-	regexp.MustCompile(`(https?://)[^\s/@'"$]+@`),
-}
-
-func redact(s string) string {
-	for i, re := range secrets {
-		with := redacted
-		if i == len(secrets)-1 {
-			with = "${1}" + redacted + "@"
-		}
-		s = re.ReplaceAllString(s, with)
-	}
-	return s
-}
-
-func (c *Conversion) redact() {
-	for _, s := range []*string{&c.Dest, &c.Policy, &c.Sync, &c.Reason} {
-		*s = redact(*s)
-	}
-	for _, list := range [][]string{c.Setup, c.Suggestions} {
-		for i := range list {
-			list[i] = redact(list[i])
-		}
-	}
-	for _, items := range [][]Item{c.Exact, c.Different, c.NotConverted} {
-		for i := range items {
-			it := &items[i]
-			for _, s := range []*string{&it.Setting, &it.Value, &it.Now, &it.Differs, &it.Why, &it.Do} {
-				*s = redact(*s)
-			}
-		}
-	}
-}
 
 // Text renders the conversion for a person.
 func (c *Conversion) Text() string {
@@ -60,12 +18,16 @@ func (c *Conversion) Text() string {
 		fmt.Fprintf(&b, "Nothing to convert: %s.\n", c.Reason)
 		return b.String()
 	case NeedsPerson:
-		fmt.Fprintf(&b, "Converted, except for %s a person has to settle.\n", count(len(c.NotConverted), "setting"))
+		fmt.Fprintf(&b, "Converted, except for %s a person has to settle, listed under Not converted.\n", count(len(c.NotConverted), "setting"))
 	default:
 		fmt.Fprintf(&b, "Converted. No setting needs a person.\n")
 	}
+	b.WriteString("\nBefore the first run\n")
+	for i, s := range c.BeforeFirstRun {
+		b.WriteString(wrap(fmt.Sprintf("%d. %s", i+1, s), "  ", "     "))
+	}
 	fmt.Fprintf(&b, "\nPolicy, to commit as .rebasebot.yaml on %s with the subject %q\n\n%s", c.Dest, c.CommitSubject, indent(c.Policy, "    "))
-	fmt.Fprintf(&b, "\nJob\n\n%s", indent(strings.Join(append(c.Setup, c.Sync), "\n"), "    "))
+	fmt.Fprintf(&b, "\nJob, with these commands in place of the Python one\n\n%s", indent(strings.Join(append(c.Setup, c.Sync), "\n"), "    "))
 	if len(c.Exact) > 0 {
 		b.WriteString("\nConverted exactly\n")
 		for _, it := range c.Exact {

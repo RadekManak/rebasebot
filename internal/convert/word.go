@@ -23,6 +23,8 @@ type Part struct {
 	// Var is the variable Text refers to, without $ or braces.
 	Var string
 	Why string
+	// Hidden marks a Text that leaves out part of the shell source.
+	Hidden bool
 }
 
 func literal(s string) Word { return Word{Parts: []Part{{Text: s}}} }

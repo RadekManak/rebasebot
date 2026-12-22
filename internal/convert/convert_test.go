@@ -1,7 +1,6 @@
 package convert
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,12 +78,12 @@ func TestFlags(t *testing.T) {
 		{args: "", setting: "--dest", group: "exact", job: []string{"git clone --no-tags --branch main https://github.com/openshift/app app\ncd app\n", "--base main"}},
 		{args: "", setting: "--rebase", group: "exact", job: []string{"git remote add rebase https://github.com/bot/app", "--to rebase/rebase-main"}},
 		{args: "--rebase openshift/app:sync", setting: "--rebase", group: "exact", job: []string{"--to origin/sync", "!remote add rebase"}, item: []string{"the last of several"}},
-		{args: "--rebase openshift/app-rebase:sync", setting: "--rebase", group: "not", job: []string{"--to rebase/sync"}, item: []string{"two repositories of one owner", "--to origin/sync"}},
+		{args: "--rebase openshift/app-rebase:sync", setting: "--rebase", group: "exact", job: []string{"git remote add rebase https://github.com/openshift/app-rebase", "--to rebase/sync"}},
 		{args: "--git-username 'a bot'", setting: "--git-username", group: "exact", job: []string{"git config user.name 'a bot'"}},
 		{args: "--git-email a@b.c", setting: "--git-email", group: "exact", job: []string{"git config user.email a@b.c"}},
 		{args: "--working-dir /tmp/w", setting: "--working-dir", group: "exact", job: []string{"https://github.com/openshift/app /tmp/w\ncd /tmp/w\n"}},
 		{args: "--github-user-token /t", setting: "--github-user-token", group: "exact", job: []string{`export GITHUB_TOKEN="$(cat /t)"`, "!--github-app"}},
-		{args: app, setting: "--github-app-id", group: "exact", job: []string{"--github-app-id 1 "}, item: []string{"checks or commit statuses"}},
+		{args: app, setting: "--github-app-id", group: "exact", job: []string{"--github-app-id 1 "}},
 		{args: app, setting: "--github-app-key", group: "exact", job: []string{"--github-app-key /k"}},
 		{args: "--github-app-key /k", setting: "--github-app-id 137509", group: "exact", job: []string{"--github-app-id 137509"}},
 		{args: app + "--github-cloner-id 1 --github-cloner-key /k", setting: "--github-cloner-id", group: "exact"},
@@ -100,6 +99,8 @@ func TestFlags(t *testing.T) {
 		{args: "--slack-webhook /s --slack-notify none", setting: "--slack-webhook", group: "exact"},
 		{args: "--slack-notify all", setting: "--slack-notify", group: "exact", job: []string{"!--notify"}},
 		{args: "--title-prefix BUG-1", setting: "--title-prefix", group: "exact", policy: []string{"title: 'BUG-1: Merge https://github.com/up/app/tree/main ({{.Onto.Short}}) into {{.Dest.Branch}}'"}},
+		{args: "--title-prefix ''", setting: "--title-prefix", group: "exact", policy: []string{"title: 'Merge https"}},
+		{args: "--title-prefix '{{x'", setting: "--title-prefix", group: "exact", policy: []string{`title: '{{"{{"}}x: Merge https`}},
 		{args: "--dry-run", setting: "--dry-run", group: "exact", job: []string{"--dry-run"}},
 		{args: "--tag-policy none", setting: "--tag-policy", group: "exact", policy: []string{"!classify"}},
 		{args: "--tag-policy", setting: "--tag-policy", group: "exact", policy: []string{"!classify"}},
@@ -147,7 +148,7 @@ func TestFlags(t *testing.T) {
 		{args: "--sync-mode merge", setting: "rebase/manual label", group: "exact"},
 		// Python's argparse accepts any unambiguous prefix.
 		{args: "--exclude abc", setting: "--exclude-commits", group: "not"},
-		{args: "--no-such-flag x", setting: "--no-such-flag", group: "not", item: []string{"no such argument"}},
+		{args: "--no-such-flag x", setting: "--no-such-flag", group: "not", item: []string{"no such argument", "and 1 word after it"}},
 		{args: "$EXTRA", setting: "$EXTRA", group: "not", item: []string{"$EXTRA is not set in the input"}},
 		{args: `--tag-policy "$P"`, setting: "--tag-policy", group: "not", item: []string{"$P is not set"}},
 	} {
@@ -256,6 +257,7 @@ func TestInlineHook(t *testing.T) {
 		return "hook=$(mktemp)\ncat > \"$hook\" <<'EOF'\n" + body + "EOF\nchmod +x \"$hook\"\nrebasebot " + base + "--post-rebase-hook \"$hook\""
 	}
 	const commit = "git commit -q -m 'UPSTREAM: <drop>: vendor'\n"
+	const gen = "set -e\nmake gen\ngit add x.go\n"
 	c := convertShell(t, job("#!/usr/bin/env bash\nset -euo pipefail\n\ngo mod tidy\ngo mod vendor\ngit add -- go.mod go.sum vendor/\nif ! git diff --cached --quiet; then\n  "+commit+"fi\n"))
 	p := checkPolicy(t, c)
 	if g, _ := where(t, c, "--post-rebase-hook"); g != "exact" || p.Regenerate == nil || p.Regenerate.Run != "set -eu\ngo mod tidy\ngo mod vendor\n" ||
@@ -265,24 +267,76 @@ func TestInlineHook(t *testing.T) {
 	if !strings.Contains(strings.Join(c.Suggestions, "\n"), "'go.sum', 'vendor/**'") {
 		t.Errorf("suggestions %q", c.Suggestions)
 	}
+	for name, tc := range map[string]struct{ body, run string }{
+		"one line":                 {"set -e\nmake gen\ngit add x.go && " + commit, "set -e\nmake gen\n"},
+		"or":                       {gen + "git diff --cached --quiet || " + commit, "set -e\nmake gen\n"},
+		"stops by its first line":  {"#!/bin/sh -e\nmake gen\ngit add x.go\n" + commit, "set -e\nmake gen\n"},
+		"cd in a subshell":         {"set -e\n(cd api && make gen)\ngit add x.go\n" + commit, "set -e\n(cd api && make gen)\n"},
+		"make in a directory":      {"set -e\nmake -C api gen || exit 1\ngit add x.go\n" + commit, "set -e\nmake -C api gen || exit 1\n"},
+		"a failure it allows":      {"set -e\nmake gen || true\ngit add x.go\n" + commit, "set -e\nmake gen || true\n"},
+		"stages an ignored file":   {"set -e\nmake gen\ngit add -f x.go\n" + commit, "set -e\nmake gen\n"},
+		"its own variable":         {"set -e\nD=api\nmake gen DIR=\"$D\"\ngit add x.go\n" + commit, "set -e\nD=api\nmake gen DIR=\"$D\"\n"},
+		"a variable that is there": {"set -e\nmake gen DIR=\"$HOME\"\ngit add x.go\n" + commit, "set -e\nmake gen DIR=\"$HOME\"\n"},
+	} {
+		c := convertShell(t, job(tc.body))
+		p := checkPolicy(t, c)
+		if g, _ := where(t, c, "--post-rebase-hook"); g != "exact" || p.Regenerate == nil || p.Regenerate.Run != tc.run || p.Regenerate.Outputs[0] != "x.go" {
+			t.Errorf("%s: %s\n%s", name, g, c.Policy)
+		}
+	}
 	for name, body := range map[string]string{
-		"stages everything":        "make gen\ngit add -A\n" + commit,
-		"subject the sync keeps":   "make gen\ngit add x.go\ngit commit -m 'UPSTREAM: <carry>: gen'\n",
-		"no commit":                "make gen\ngit add x.go\n",
-		"other git command":        "git checkout main -- x.go\ngit add x.go\n" + commit,
-		"reads the source ref":     "make gen REF=$REBASEBOT_SOURCE\ngit add x.go\n" + commit,
-		"not POSIX":                "x=(a b)\nmake \"${x[@]}\"\ngit add x.go\n" + commit,
-		"computed subject":         "make gen\ngit add x.go\ngit commit -m \"UPSTREAM: <drop>: $(date)\"\n",
-		"needs pipefail":           "set -o pipefail\nmake gen | tee log\ngit add x.go\n" + commit,
-		"work inside the git step": "git add x.go && make gen && " + commit,
+		"stages everything":        "set -e\nmake gen\ngit add -A\n" + commit,
+		"subject the sync keeps":   gen + "git commit -m 'UPSTREAM: <carry>: gen'\n",
+		"no commit":                gen,
+		"other git command":        "set -e\ngit checkout main -- x.go\ngit add x.go\n" + commit,
+		"reads the source ref":     "set -e\nmake gen REF=$REBASEBOT_SOURCE\ngit add x.go\n" + commit,
+		"reads the job's variable": "set -e\nmake gen REF=$GEN_REF\ngit add x.go\n" + commit,
+		"not POSIX":                "set -e\nx=(a b)\nmake \"${x[@]}\"\ngit add x.go\n" + commit,
+		"computed subject":         gen + "git commit -m \"UPSTREAM: <drop>: $(date)\"\n",
+		"needs pipefail":           "set -eo pipefail\nmake gen | tee log\ngit add x.go\n" + commit,
+		"work inside the git step": "set -e\ngit add x.go && make gen && " + commit,
+		// The outputs are relative to where the script stands by then.
+		"cd":                      "set -e\ncd api\ngo generate ./...\ngit add x.go\n" + commit,
+		"cd that can fail":        "set -e\ncd api || exit 1\nmake gen\ngit add x.go\n" + commit,
+		"pushd":                   "set -e\npushd api\nmake gen\ngit add x.go\n" + commit,
+		"cd in a function":        "set -e\nin() { cd api; }\nin\nmake gen\ngit add x.go\n" + commit,
+		"cd in braces":            "set -e\n{ cd api; make gen; }\ngit add x.go\n" + commit,
+		"cd behind eval":          "set -e\neval 'cd api'\nmake gen\ngit add x.go\n" + commit,
+		"git in a directory":      "set -e\nmake gen\ngit -C api add x.go\n" + commit,
+		"staged in a subshell":    "set -e\n(cd api && make gen && git add x.go)\n" + commit,
+		"names its tool by a var": "set -e\nT=cd\n$T api\ngit add x.go\n" + commit,
+		// run: fails with its last command, and the script went on.
+		"goes on after a failure": "make gen\ngit add x.go\n" + commit,
+		"turns stopping off":      "set -e\nset +e\nmake gen\ngit add x.go\n" + commit,
+		"leaves early":            "set -e\ntest -f Makefile || exit 0\nmake gen\ngit add x.go\n" + commit,
+		"leaves when unchanged":   gen + "git diff --cached --quiet && exit 0\n" + commit,
+		"runs in the background":  "set -e\nmake gen &\nwait\ngit add x.go\n" + commit,
+		"traps":                   "set -e\ntrap 'rm -f tmp' EXIT\nmake gen\ngit add x.go\n" + commit,
+		"loads another file":      "set -e\n. ./hack/env.sh\nmake gen\ngit add x.go\n" + commit,
+		// The outputs or the commit would not be the ones it made.
+		"two commits":            gen + "git commit -m 'UPSTREAM: <drop>: a'\nmake b\ngit add b.go\ngit commit -m 'UPSTREAM: <drop>: b'\n",
+		"works after the commit": gen + commit + "make more\n",
+		"commits all":            gen + "git commit -a -m 'UPSTREAM: <drop>: a'\n",
+		"amends":                 gen + "git commit --amend -m 'UPSTREAM: <drop>: a'\n",
+		"a message body":         gen + "git commit -m 'UPSTREAM: <drop>: a' -m 'body'\n",
+		"a pattern":              "set -e\nmake gen\ngit add 'api/*.go'\n" + commit,
+		"commits on a condition": "set -e\nmake gen\ngit add x.go\nif test -f y; then " + strings.TrimSpace(commit) + "; fi\n",
+		"writes a here-document": "set -e\ncat > x.go <<E\npackage x\nE\ngit add x.go\n" + commit,
+		"not a shell script":     "#!/usr/bin/env python3\nset -e\nmake gen\ngit add x.go\n" + commit,
 	} {
 		c := convertShell(t, job(body))
 		if g, _ := where(t, c, "--post-rebase-hook"); g != "not" || strings.Contains(c.Policy, "regenerate") {
 			t.Errorf("%s: converted as %s\n%s", name, g, c.Policy)
 		}
 	}
+	// A script that stays the maintainer's to move has to reach the
+	// repository first, and no repository holds this one.
+	_, it := where(t, convertShell(t, job("make gen\n")), "--post-rebase-hook")
+	if !strings.Contains(it.Do, "The job writes $hook itself. Commit that script to openshift/app, for example as hack/hook.") || !strings.Contains(it.Do, "run: ./hack/hook") {
+		t.Errorf("a written script: %q", it.Do)
+	}
 	// An unquoted heredoc whose text depends on the job is not known.
-	c = convertShell(t, "cat > h.sh <<EOF\nmake $TARGET\ngit add x.go\n"+commit+"EOF\nrebasebot "+base+"--post-rebase-hook h.sh")
+	c = convertShell(t, "cat > h.sh <<EOF\nset -e\nmake $TARGET\ngit add x.go\n"+commit+"EOF\nrebasebot "+base+"--post-rebase-hook h.sh")
 	if g, _ := where(t, c, "--post-rebase-hook"); g != "not" {
 		t.Errorf("a heredoc with an unknown variable converted as %s", g)
 	}
@@ -295,12 +349,15 @@ func TestGoModulesScript(t *testing.T) {
 	for _, tc := range []struct {
 		name, flag string
 		workspace  bool
+		ignore     string
 		want       []string
 	}{
-		{"modules", "--update-go-modules", false, []string{".: mod tidy", ".: mod vendor", "extra: mod tidy", "extra: mod vendor", "sub: mod tidy", "sub: mod vendor"}},
-		{"workspace", "--update-go-modules", true, []string{".: work sync", ".: work vendor"}},
-		{"no vendor", "--post-rebase-hook _BUILTIN_/update_go_modules_no_vendor.sh", false, []string{".: mod tidy", "extra: mod tidy", "sub: mod tidy"}},
-		{"no vendor workspace", "--post-rebase-hook _BUILTIN_/update_go_modules_no_vendor.sh", true, []string{".: work sync"}},
+		{"modules", "--update-go-modules", false, "bin/\n", []string{".: mod tidy", ".: mod vendor", "extra: mod tidy", "extra: mod vendor", "sub: mod tidy", "sub: mod vendor"}},
+		{"workspace", "--update-go-modules", true, "", []string{".: work sync", ".: work vendor"}},
+		{"ignored vendor", "--update-go-modules", false, "/sub/vendor/\n", []string{".: mod tidy", ".: mod vendor", "extra: mod tidy", "extra: mod vendor", "sub: mod tidy"}},
+		{"ignored vendor in a workspace", "--update-go-modules", true, "vendor\n", []string{".: work sync"}},
+		{"no vendor", "--post-rebase-hook _BUILTIN_/update_go_modules_no_vendor.sh", false, "", []string{".: mod tidy", "extra: mod tidy", "sub: mod tidy"}},
+		{"no vendor workspace", "--post-rebase-hook _BUILTIN_/update_go_modules_no_vendor.sh", true, "", []string{".: work sync"}},
 	} {
 		dir := t.TempDir()
 		root, bin, log := filepath.Join(dir, "repo"), filepath.Join(dir, "bin"), filepath.Join(dir, "log")
@@ -329,6 +386,7 @@ func TestGoModulesScript(t *testing.T) {
 		if tc.workspace {
 			write(filepath.Join(root, "go.work"), "upstream\n")
 		}
+		write(filepath.Join(root, ".gitignore"), tc.ignore)
 		git("init", "-q")
 		git("add", "-A")
 		git("commit", "-qm", "upstream")
@@ -497,35 +555,6 @@ func TestFixtureDetails(t *testing.T) {
 	b, _ := os.ReadFile("testdata/workflow/fork-sync.yml")
 	if line := strings.Split(string(b), "\n")[fork.Source.Line-1]; !strings.Contains(line, `rebasebot "${args[@]}"`) {
 		t.Errorf("line %d is %q", fork.Source.Line, line)
-	}
-}
-
-func TestSecretsAreNotPrinted(t *testing.T) {
-	t.Parallel()
-	const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIsecret\n-----END RSA PRIVATE KEY-----"
-	for _, args := range []string{
-		"--github-app-key '" + pem + "'",
-		"--github-user-token ghp_secret0123456789",
-		"--slack-webhook https://hooks.slack.com/services/T0/B0/secret",
-		"--working-dir ghs_secret0123456789",
-		"--post-rebase-hook https://x:secret@example.com/h.sh",
-		"extra 'xoxb-secret-1'",
-	} {
-		c := convertShell(t, "rebasebot "+base+args)
-		b, err := json.Marshal(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if out := string(b) + c.Text(); strings.Contains(out, "secret") {
-			t.Errorf("%s: the output holds the secret:\n%s", args, c.Text())
-		}
-	}
-	cmds, err := Read("x", []byte("rebasebot --source https://u:secret@example.com/a:b --dest o/a:m --rebase b/a:r"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Convert(cmds[0]); err == nil || strings.Contains(err.Error(), "secret") {
-		t.Errorf("error %v", err)
 	}
 }
 

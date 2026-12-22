@@ -43,6 +43,7 @@ func TestExitCodes(t *testing.T) {
 		{"converted", full, nil, 0, "upstream: https://github.com/up/app", ""},
 		{"dash", full, []string{"-"}, 0, "rebasebot sync --to rebase/r", ""},
 		{"arguments", "", strings.Fields(full), 0, "onto: main", ""},
+		{"arguments after a launcher", "", append([]string{"python3", "-m"}, strings.Fields(full)...), 0, "onto: main", ""},
 		{"needs a person", person, nil, 2, "--exclude-commits", ""},
 		{"file", "", []string{good}, 0, "good.sh", ""},
 		{"skipped", "", []string{skip}, 0, "skip.env.sh", ""},
@@ -50,6 +51,7 @@ func TestExitCodes(t *testing.T) {
 		{"a missing file", "", []string{filepath.Join(dir, "nope"), needs}, 1, "person.sh", "no such file"},
 		{"empty stdin", " \n", nil, 1, "", "stdin is empty"},
 		{"a flag without the program", "", strings.Fields(full)[1:], 1, "", "put the word rebasebot before the command line"},
+		{"a flag after a file", "", []string{good, "--json"}, 1, "", "before the files"},
 		{"unknown flag", "", []string{"--yaml"}, 1, "", "yaml"},
 		{"both outputs", full, []string{"--json", "--policy"}, 1, "", "exclude each other"},
 		{"policy of several", "", []string{"--policy", good, needs}, 1, "", "the input holds 2"},
@@ -59,6 +61,34 @@ func TestExitCodes(t *testing.T) {
 		code, stdout, stderr := call(tc.stdin, tc.args...)
 		if code != tc.code || !strings.Contains(stdout, tc.stdout) || !strings.Contains(stderr, tc.stderr) || tc.stderr == "" && stderr != "" || tc.stdout == "" && stdout != "" {
 			t.Errorf("%s: exit %d, want %d\nstdout: %s\nstderr: %s", tc.name, code, tc.code, stdout, stderr)
+		}
+	}
+}
+
+// A command line typed the wrong way is not repeated, since it can hold a
+// token.
+func TestErrorsPrintNoArgument(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"value joined to the flag":  {"", []string{"--slack-webhook=planted", "--source", "a/b:c"}},
+		"token flag first":          {"", []string{"--github-user-token", "planted"}},
+		"unknown flag":              {"", []string{"--token=planted"}},
+		"another program":           {"", []string{"bot", "--token", "planted"}},
+		"after a file":              {"", []string{"job.sh", "--github-user-token", "planted"}},
+		"a file name":               {"", []string{"ghp_planted0123456789012345678901234567"}},
+		"shell that does not parse": {"rebasebot --slack-webhook ${planted!}\n", nil},
+		"YAML that does not parse":  {"jobs: {a: {steps: [run: 'x\n token: planted", nil},
+		"too few flags":             {"rebasebot --slack-webhook planted\n", nil},
+		"unknown subcommand":        {"rebasebot planted --slack-webhook planted\n", nil},
+	} {
+		for _, flags := range [][]string{nil, {"--json"}, {"--policy"}} {
+			code, stdout, stderr := call(tc.stdin, append(flags, tc.args...)...)
+			if out := stdout + stderr; code != exitError || out == "" || strings.Contains(out, "planted") {
+				t.Errorf("%s %v: exit %d\n%s", name, flags, code, out)
+			}
 		}
 	}
 }

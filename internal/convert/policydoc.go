@@ -17,6 +17,7 @@ type policyDoc struct {
 	merge        bool
 	tags         string // soft or strict
 	steps        []step
+	env          []string // export lines for the commands
 	refresh      bool
 	title        string
 	pause        bool
@@ -155,7 +156,8 @@ func quoteMeta(s string) string {
 }
 
 func (p *policyDoc) commands(line func(string, ...any)) {
-	var runs, outputs, generated, flags []string
+	var outputs, generated, flags []string
+	runs := slices.Clone(p.env)
 	subject := ""
 	for _, s := range p.steps {
 		runs = append(runs, strings.TrimRight(s.run, "\n"))
