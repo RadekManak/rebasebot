@@ -151,3 +151,26 @@ func TestPlanFindsAReplayBranchThatLandedLate(t *testing.T) {
 		t.Errorf("OWNERS is %q", got)
 	}
 }
+
+// A person pushes the next sync straight to the fork's branch. No pull
+// request landed it, so the first one merged later, whose branch holds the
+// sync too, keeps its place after the carries it builds on.
+func TestPlanFindsNoLandingMergeForAPushedSync(t *testing.T) {
+	t.Parallel()
+	f := newHandSync(t, 3)
+	sync := f.syncMerge("main", "upstream~1")
+	f.git("checkout", "-q", "-B", "main", sync)
+	f.commit("carry: fork edit", map[string]string{"up.txt": numbered(10, map[int]string{2: "fork", 3: "u2"})})
+	f.commit("carry: ci", map[string]string{"ci.yaml": lines("a")})
+	f.git("checkout", "-q", "-B", "hand", "main")
+	f.git("rm", "-q", "ci.yaml")
+	f.commit("carry: remove ci", nil)
+
+	rep, got := f.land(t)
+	if want := []string{"carry: fork edit", "carry: ci", "carry: remove ci", "carry: edit u2's line"}; !slices.Equal(got, want) {
+		t.Errorf("carries %q, want %q", got, want)
+	}
+	if rep.Plan.PreviousSync != sync || rep.Plan.LandingMerge != "" {
+		t.Errorf("previous sync %s landing merge %q, want %s and none", rep.Plan.PreviousSync, rep.Plan.LandingMerge, sync)
+	}
+}

@@ -62,6 +62,13 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 			if !c.merge() {
 				continue
 			}
+			// A first parent that holds the sync means it was already in
+			// dest, so no merge landed it.
+			if had, err := g.IsAncestor(prev, c.parents[0]); err != nil {
+				return p, err
+			} else if had {
+				break
+			}
 			ok, err := g.IsAncestor(prev, c.parents[1])
 			if err != nil {
 				return p, err
