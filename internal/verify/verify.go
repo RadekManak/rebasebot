@@ -527,6 +527,12 @@ type move struct {
 	from, to string
 	names    []string
 	e        [4]entry
+	// kept is what the result has at from besides, where the side that did
+	// not rename the file left something: its replacement, for example.
+	kept entry
+	// split is set on a path that stands for itself because of that. It is
+	// the same file followed to its new name.
+	split *move
 }
 
 // moved returns the file at path, which list has read, when upstream or
@@ -536,6 +542,15 @@ type move struct {
 // which file is which. Each path then stands for itself. byOriginal is the
 // original's renames, or nil for those its whole change shows.
 func (s *scope) moved(path string, byOriginal *renamed) (*move, error) {
+	m, err := s.trace(path, byOriginal)
+	if m == nil || m.kept.oid != "" {
+		return nil, err
+	}
+	return m, err
+}
+
+// trace is moved for a file whose old name the result may still use.
+func (s *scope) trace(path string, byOriginal *renamed) (*move, error) {
 	e := s.listed[path].e
 	// Finding renames costs a listing of all that a side changed, so ask
 	// only for a side that has this path where the base lacks it, or
@@ -613,9 +628,13 @@ func (s *scope) moved(path string, byOriginal *renamed) (*move, error) {
 	}
 	for _, name := range m.names {
 		for i, e := range s.listed[name].e {
-			if name == at[i] {
+			switch {
+			case name == at[i]:
 				m.e[i] = e
-			} else if e.oid != "" {
+			case e.oid == "":
+			case i == 3 && name == from && (at[1] == from || at[2] == from):
+				m.kept = e
+			default:
 				return nil, nil
 			}
 		}
@@ -754,12 +773,12 @@ func (s *scope) explain(names []string, q *quad) error {
 // file is what the checks compare for path: the path itself, or the file
 // that a rename took from it or to it.
 func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
-	m, err := s.moved(path, byOriginal)
+	m, err := s.trace(path, byOriginal)
 	if err != nil {
 		return nil, nil, err
 	}
-	if m == nil {
-		m = &move{from: path, to: path, names: []string{path}, e: s.listed[path].e}
+	if m == nil || m.kept.oid != "" {
+		m = &move{from: path, to: path, names: []string{path}, e: s.listed[path].e, split: m}
 	}
 	q, err := s.v.quad(m.e)
 	return m, q, err
@@ -767,8 +786,10 @@ func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
 
 // judge runs check on each path of cs and returns what it finds. A file
 // that was renamed is checked once, followed to its new path: neither
-// path alone shows what its lines were. A finding must also hold once the
-// original's own steps are known.
+// path alone shows what its lines were. Where the result uses both names,
+// each is checked by itself, and then both together, which shows old lines
+// that one name kept although a side replaced them under the other. A
+// finding must also hold once the original's own steps are known.
 func (s *scope) judge(cs []change, marked map[string]bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
 	var found []report.Check
 	later := 0
@@ -783,6 +804,7 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		followed[m.to] = true
 		return true
 	}
+	var split []*move
 	for _, c := range cs {
 		if marked[c.Path] {
 			continue
@@ -797,6 +819,9 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		}
 		if !first(m) {
 			continue
+		}
+		if m.split != nil && m.split.e[3].oid != "" {
+			split = append(split, m.split)
 		}
 		fs := check(m.to, q)
 		if len(fs) > 0 && s.steps != nil {
@@ -814,6 +839,31 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 				return nil, 0, err
 			}
 			fs = check(by.to, q)
+		}
+		found = append(found, fs...)
+	}
+	for _, m := range split {
+		if !first(m) || slices.ContainsFunc(found, func(c report.Check) bool { return c.Path == m.to }) {
+			continue
+		}
+		q, err := s.v.quad(m.e)
+		if err != nil {
+			return nil, 0, err
+		}
+		kept, err := s.v.obj.content(m.kept)
+		if err != nil {
+			return nil, 0, err
+		}
+		q.r = slices.Concat(q.r, lines(kept))
+		fs := check(m.to, q)
+		if len(fs) > 0 && s.steps != nil {
+			if err := s.readSteps(); err != nil {
+				return nil, 0, err
+			}
+			if err := s.explain(m.names, q); err != nil {
+				return nil, 0, err
+			}
+			fs = check(m.to, q)
 		}
 		found = append(found, fs...)
 	}

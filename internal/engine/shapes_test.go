@@ -352,6 +352,50 @@ func TestLossAcrossARenameIsFlagged(t *testing.T) {
 	}
 }
 
+// When one side replaces a file that the other renames, the replacement
+// stays under the old name. A result that also keeps the file's old lines
+// under the new name undoes the replacement, which neither name shows.
+func TestReplacementUndoneUnderANewNameIsFlagged(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	base := tree{"a.txt": body(nil), "target": text("target", 3, nil)}
+	renamed := base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{3: "edited"})})
+	for name, replacement := range map[string]file{
+		"link": {modeLink, "target"},
+		"text": text("other", 20, nil),
+	} {
+		replaced := base.with(tree{"a.txt": replacement})
+		for side, c := range map[string]struct {
+			upstream, fork tree
+			check          string
+		}{
+			"the fork's": {renamed, replaced, "intent-preserved"},
+			"upstream's": {replaced, renamed, "upstream-preserved"},
+		} {
+			d := repository(t, base, []tree{c.upstream}, []tree{c.fork})
+			r := syncUpstream(t, d)
+			wantOutcome(t, r, report.NeedsResolver)
+			r = repairWith(t, d, r, 0, tree{"a.txt": replacement, "b.txt": renamed["b.txt"]})
+			for where, cs := range map[string][]report.Check{"carry": r.Results[0].Checks, "final": r.FinalChecks} {
+				if !slices.ContainsFunc(cs, func(f report.Check) bool {
+					return f.Open() && f.Name == c.check && f.Path == "b.txt" && slices.Contains(f.Lines, "line 9")
+				}) {
+					t.Errorf("%s %s undone has no %s %s flag\n%s", side, name, where, c.check, evidence(r))
+				}
+			}
+			// Without the new name nothing is undone. That the result removes
+			// a file the carry does not name is a finding of its own.
+			d = repository(t, base, []tree{c.upstream}, []tree{c.fork})
+			r = repairWith(t, d, syncUpstream(t, d), 0, tree{"a.txt": replacement, "b.txt": {}})
+			for _, f := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
+				if f.Open() && f.Name == c.check && f.Path == "b.txt" && f.Kind != "outside-original" {
+					t.Errorf("%s %s kept is flagged: %+v", side, name, f)
+				}
+			}
+		}
+	}
+}
+
 // A mode, a file type and an empty file have no lines to miss, so they
 // are compared by themselves.
 func TestLostFileKindIsFlagged(t *testing.T) {
