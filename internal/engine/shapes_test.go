@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -263,6 +264,43 @@ func TestOctopusMergeIsRefusedWithAWayOn(t *testing.T) {
 }
 
 func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
+
+// Two bumps of one submodule leave no file to edit and no markers. The
+// repair opens, takes nothing for a resolution until one is staged, and
+// flags the side it drops.
+func TestSubmoduleBumpedTwiceIsRepaired(t *testing.T) {
+	t.Parallel()
+	base := tree{"a.txt": text("a", 5, nil), "sub": submodule(1)}
+	dir := repository(t, base, []tree{base.with(tree{"sub": submodule(2)})}, []tree{base.with(tree{"sub": submodule(3)})})
+	r := syncUpstream(t, dir)
+	wantOutcome(t, r, report.NeedsResolver)
+	n, err := engine.Next(dir, "", r.Results[0].Carry.SHA, false, "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unchanged := range []bool{false, true} {
+		if r, err := engine.Continue(dir, "", unchanged); err == nil {
+			t.Errorf("continue with allow-unchanged %v took an unresolved submodule for a resolution: %s\n%s", unchanged, r.Outcome, evidence(r))
+		} else if unchanged {
+			var amb *engine.AmbiguousError
+			if !errors.As(err, &amb) || !slices.ContainsFunc(amb.Choices, func(a report.Action) bool { return strings.HasSuffix(a.Command, "160000,"+submodule(3).data+",sub") }) {
+				t.Errorf("the refusal does not offer the fork's commit: %v", err)
+			}
+		}
+	}
+	run(t, n.Repair.Worktree, nil, "update-index", "--cacheinfo", "160000,"+submodule(3).data+",sub")
+	r, err = engine.Continue(dir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, r, report.VerificationFailed)
+	if got := readTree(t, dir, r.Head)["sub"]; got != submodule(3) {
+		t.Errorf("the result has %v, want the staged commit", got)
+	}
+	if !slices.ContainsFunc(r.FinalChecks, func(c report.Check) bool { return c.Open() && c.Name == "upstream-preserved" && c.Path == "sub" }) {
+		t.Errorf("upstream's bump is dropped without a flag\n%s", evidence(r))
+	}
+}
 
 // Git leaves submodules set to ignore = all out of every listing of
 // changes. A bump of one is still a change.

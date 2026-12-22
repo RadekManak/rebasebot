@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -591,6 +592,8 @@ type wtState struct {
 	nested    []string // untracked directories that are Git repositories of their own
 	staged    []string // paths whose staged version is neither on disk nor in the initial tree
 	unmerged  []string // paths with unmerged index entries
+	// links holds the commits an unmerged submodule has, by index stage.
+	links map[string]map[string]string
 }
 
 // copyIndex copies a worktree's index, so state can stage into it
@@ -637,9 +640,20 @@ func state(rep *report.Repair) (wtState, error) {
 	if err != nil {
 		return st, err
 	}
+	st.links = map[string]map[string]string{}
 	for _, f := range strings.Split(string(out), "\x00") {
-		if _, p, ok := strings.Cut(f, "\t"); ok && !slices.Contains(st.unmerged, p) {
+		meta, p, ok := strings.Cut(f, "\t")
+		if !ok {
+			continue
+		}
+		if !slices.Contains(st.unmerged, p) {
 			st.unmerged = append(st.unmerged, p)
+		}
+		if e := strings.Fields(meta); len(e) == 3 && e[0] == "160000" {
+			if st.links[p] == nil {
+				st.links[p] = map[string]string{}
+			}
+			st.links[p][e[2]] = e[1]
 		}
 	}
 	// The index as staged. Unmerged entries come from the session, so
@@ -665,6 +679,9 @@ func state(rep *report.Repair) (wtState, error) {
 	}
 	defer os.Remove(tmp)
 	env := []string{"GIT_INDEX_FILE=" + tmp}
+	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
+		return st, err
+	}
 	if _, err := wg.RunEnv(env, nil, []string{"add", "-u"}); err != nil {
 		return st, err
 	}
@@ -712,6 +729,36 @@ func state(rep *report.Repair) (wtState, error) {
 		}
 	}
 	return st, nil
+}
+
+// settleLinks replaces each unmerged submodule that is not checked out by
+// its entry in initial, the tree next wrote. git add would fail on it, and
+// its empty directory says nothing about which commit to take.
+func settleLinks(wg git.Repo, env []string, links map[string]map[string]string, initial string) error {
+	var in strings.Builder
+	for _, p := range slices.Sorted(maps.Keys(links)) {
+		if d := filepath.Join(wg.Dir, p); !isDir(d) || exists(filepath.Join(d, ".git")) {
+			continue
+		}
+		e, err := policy.Entry(wg, initial, p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&in, "0 %s\t%s\x00", strings.Repeat("0", len(initial)), p)
+		if e != "" {
+			fmt.Fprintf(&in, "%s\t%s\x00", e, p)
+		}
+	}
+	if in.Len() == 0 {
+		return nil
+	}
+	_, err := wg.RunEnv(env, []byte(in.String()), []string{"update-index", "-z", "--index-info"})
+	return err
+}
+
+func isDir(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.IsDir()
 }
 
 // stagedOnly lists paths whose staged content is neither on disk nor in
@@ -1347,6 +1394,17 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if len(unresolved) > 0 {
 		var as []report.Action
 		for _, p := range unresolved {
+			if sides := st.links[p]; len(sides) > 0 {
+				// git add fails on a submodule that is not checked out.
+				for _, side := range []struct{ stage, who string }{{"2", "the commit it is replayed on"}, {"3", "the original commit"}} {
+					if c := sides[side.stage]; c != "" {
+						as = append(as, report.Action{Command: "git -C " + quote(rep.Worktree) + " update-index --cacheinfo " + quote("160000,"+c+","+p),
+							Description: "take " + short(c) + " for submodule " + p + ", as " + side.who + " has it"})
+					}
+				}
+				as = append(as, report.Action{Command: "git -C " + quote(rep.Worktree) + " rm --cached -- " + quote(pathspec(p)), Description: "delete submodule " + p})
+				continue
+			}
 			as = append(as,
 				report.Action{Command: "git -C " + quote(rep.Worktree) + " add -- " + quote(pathspec(p)), Description: "keep the file as it is now in " + p},
 				report.Action{Command: "git -C " + quote(rep.Worktree) + " rm -- " + quote(pathspec(p)), Description: "delete " + p})
