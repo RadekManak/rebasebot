@@ -274,14 +274,26 @@ func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, 
 
 // contentHash identifies what publishing r to pub records. Everything
 // else in a manifest derives from these, so equal hashes mean nothing
-// new to publish.
+// new to publish. Advice decides nothing, so other advice on the same
+// candidate is not new work.
 func contentHash(r *report.Report, pub *report.Publication, repo string) string {
 	b, _ := json.Marshal(struct {
 		Session                   *report.Report
 		Repo, Branch, Base, Shape string
-	}{published(r), repo, pub.Branch, pub.Base, pub.Shape})
+	}{withoutAdvice(published(r)), repo, pub.Branch, pub.Base, pub.Shape})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// withoutAdvice is r as it would be had no advisory command run.
+func withoutAdvice(r *report.Report) *report.Report {
+	c := *r
+	c.Analysis, c.Triage = nil, nil
+	c.Results = slices.Clone(r.Results)
+	for i := range c.Results {
+		c.Results[i].Checks = slices.DeleteFunc(slices.Clone(c.Results[i].Checks), func(ck report.Check) bool { return ck.Name == report.CheckAnalysis })
+	}
+	return &c
 }
 
 // writeManifest writes m as a commit with no parents. The pinned
@@ -1142,6 +1154,8 @@ type prReviews struct {
 	// commitURL links a commit of the head repository on the forge's web
 	// pages, or is nil on a forge without them.
 	commitURL func(sha string) string
+	// linesURL links lines of a file at one commit there, or is nil too.
+	linesURL func(ct report.Cite) string
 }
 
 // prReviewsFor indexes the review commits for the PR body. On GitHub each
@@ -1152,8 +1166,9 @@ func prReviewsFor(ep *endpoint, repo, base string, rv []review) prReviews {
 		p.byCarry[x.Carry] = x
 	}
 	if ep != nil && ep.gh != nil {
-		host := ep.gh.Host
-		p.commitURL = func(sha string) string { return "https://" + host + "/" + repo + "/commit/" + sha }
+		web := "https://" + ep.gh.Host + "/" + repo
+		p.commitURL = func(sha string) string { return web + "/commit/" + sha }
+		p.linesURL = func(ct report.Cite) string { return linesURL(web, ct) }
 	}
 	return p
 }
@@ -1166,8 +1181,9 @@ func mdText(s string) string { return strings.ReplaceAll(s, "<!--", "&lt;!--") }
 // prText is the managed section of the PR body: what needs attention,
 // the exact resume command, decisions, preparation commits, then
 // per-carry outcomes with their review commits, the rule or resolver
-// behind each settled path, and upstream's delta on owned paths. It
-// stays within maxPRText, cutting the later parts first.
+// behind each settled path, the optional review notes, and upstream's
+// delta on owned paths. It stays within maxPRText, cutting the later
+// parts first.
 func prText(r *report.Report, url string, rv prReviews) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**rebasebot: %s.** %s.\n\n", r.Outcome, mdText(capital(r.Reason)))
@@ -1179,6 +1195,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
+	b.WriteString(prAdvice(r))
 	if url != "" {
 		fmt.Fprintf(&b, "To work on it in any checkout, run\n\n    rebasebot resume %s\n\n", url)
 	}
@@ -1296,6 +1313,11 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		if !add(l+"\n", func() string { return plural(len(settled)-i, "more settled path is", "more settled paths are") }) {
 			break
 		}
+	}
+	if notes := prNotes(r, rv); notes != "" {
+		add(notes, func() string {
+			return plural(r.ReviewNotes(), "optional review note is", "optional review notes are")
+		})
 	}
 	deltas := ownedDeltas(r)
 	for i, d := range deltas {
@@ -1458,8 +1480,15 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 	for _, ck := range r.FinalChecks {
 		add(nil, ck)
 	}
+	// Notes come last, so they never take the place of a required finding.
+	if pub := r.Publication; pub == nil || pub.PublishedHead == pub.ExpectedHead {
+		c.Annotations = append(c.Annotations, noteAnnotations(r)...)
+	}
 	for _, name := range report.SortedKeys(byActor) {
 		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), name)
+	}
+	if s := strings.TrimSpace(unavailable(r)); s != "" {
+		b.WriteString("\n\n" + s)
 	}
 	if len(us) > 0 {
 		b.WriteString("\n\nCommits on the branch that no carry accounts for:")
