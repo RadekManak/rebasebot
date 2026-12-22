@@ -247,3 +247,23 @@ func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
 	}
 	wantOutcome(t, a, report.Ready)
 }
+
+// A file name that is not UTF-8 replays like any other. A decision about
+// one could not be saved, so a sync that needs one is refused and leaves
+// nothing behind.
+func TestFileNameThatIsNotUTF8(t *testing.T) {
+	t.Parallel()
+	const name = "caf\xe9.txt"
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	base := tree{name: body(nil)}
+	up := base.with(tree{name: body(map[int]string{3: "upstream"})})
+	wantOutcome(t, syncUpstream(t, repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{15: "fork"})})})), report.Ready)
+	dir := repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{3: "fork"})})})
+	_, err := engine.Sync(dir, "upstream", "sync", engine.SyncOptions{})
+	if err == nil || !strings.Contains(err.Error(), "not UTF-8") || !strings.Contains(err.Error(), `"caf\xe9.txt"`) {
+		t.Errorf("the refusal does not say which name and why: %v", err)
+	}
+	if refs := run(t, dir, nil, "for-each-ref", "refs/rebasebot"); refs != "" {
+		t.Errorf("the refused sync left %s", refs)
+	}
+}

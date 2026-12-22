@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -1014,6 +1015,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
+	if err := unnamed(r); err != nil {
+		return err
+	}
 	if err := applyAcceptances(g, r); err != nil {
 		return err
 	}
@@ -1145,6 +1149,37 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	checks = append(checks, prep...)
 	repo, err := repositoryChecks(g, r, mode)
 	return append(checks, repo...), err
+}
+
+// unnamed refuses a report whose conflicts or findings are on a path that
+// is not UTF-8. The saved record is JSON, so it could not name that path
+// again and every later command would miss it.
+func unnamed(r *report.Report) error {
+	refuse := func(who, p string) error {
+		return fmt.Errorf("%s needs a decision on %q, and rebasebot cannot save one for a file name that is not UTF-8; nothing was saved. Rename that file on the destination branch, or on the side that added it, and sync again", who, p)
+	}
+	check := func(who string, cs []report.Check) error {
+		for _, c := range cs {
+			for _, p := range about(c) {
+				if c.Result != report.Pass && !utf8.ValidString(p) {
+					return refuse(who, p)
+				}
+			}
+		}
+		return nil
+	}
+	for _, res := range r.Results {
+		who := "carry " + short(res.Carry.SHA)
+		for _, c := range res.Conflicts {
+			if !utf8.ValidString(c.Path) {
+				return refuse(who, c.Path)
+			}
+		}
+		if err := check(who, res.Checks); err != nil {
+			return err
+		}
+	}
+	return check("the final tree", r.FinalChecks)
 }
 
 // driverSettledPaths returns the paths settled by a driver rule in res.
