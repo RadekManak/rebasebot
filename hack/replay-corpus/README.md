@@ -25,7 +25,7 @@ Select cases by id or tag. Exit status is 0 only when every selected case passes
 
 ## What a case checks
 
-`sync` cases run `rebasebot sync --onto <upstream> --no-publish --exit-code --json` in a checkout whose branch is at the old destination. `replay` cases run `replay --sync <synthetic merge> --json`, and `audit` cases run `audit --sync <synthetic merge> --json`, both with the branch at the merge that landed the sync.
+`sync` cases run `rebasebot sync --onto <upstream> --no-publish --exit-code --json --full` in a checkout whose branch is at the old destination. `replay` cases run `replay --sync <synthetic merge> --json --full`, and `audit` cases run `audit --sync <synthetic merge> --json --full`, both with the branch at the merge that landed the sync.
 
 For replay reports the checker
 - requires one JSON object on stdout, the report fields and full object IDs, and the exit code for the outcome,

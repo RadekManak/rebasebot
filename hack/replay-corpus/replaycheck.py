@@ -29,10 +29,10 @@ MARKER = re.compile(rb"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 
 # How each CLI mode is driven: the argv, which commit HEAD points at, and what the report describes.
 MODES = {
-    "sync": {"argv": lambda f: ["sync", "--onto", f["onto"], "--no-publish", "--exit-code", "--json"],
+    "sync": {"argv": lambda f: ["sync", "--onto", f["onto"], "--no-publish", "--exit-code", "--json", "--full"],
              "head": "dest", "kind": "replay"},
-    "replay": {"argv": lambda f: ["replay", "--sync", f["sync"], "--json"], "head": "landing", "kind": "replay"},
-    "audit": {"argv": lambda f: ["audit", "--sync", f["sync"], "--json"], "head": "landing", "kind": "audit"},
+    "replay": {"argv": lambda f: ["replay", "--sync", f["sync"], "--json", "--full"], "head": "landing", "kind": "replay"},
+    "audit": {"argv": lambda f: ["audit", "--sync", f["sync"], "--json", "--full"], "head": "landing", "kind": "audit"},
 }
 
 BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
