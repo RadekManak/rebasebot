@@ -63,6 +63,8 @@ type Verifier struct {
 	// rule in Rules is driver, per-path upstream-preserved and
 	// intent-preserved findings become advisory notes instead of flags.
 	// no-new-markers still fails, and empty-after-conflict stays a flag.
+	// The names are as git.Text gives them, since a saved session holds no
+	// other form.
 	DriverSettled map[string]bool
 }
 
@@ -103,7 +105,7 @@ func (v *Verifier) driverSettled(cs []report.Check, names map[string][]string) [
 	}
 	p := v.policy()
 	for i, c := range cs {
-		if c.Result != report.Flag || c.Path == "" || !v.DriverSettled[c.Path] || slices.ContainsFunc(names[c.Path], func(name string) bool {
+		if c.Result != report.Flag || c.Path == "" || !v.DriverSettled[git.Text([]byte(c.Path))] || slices.ContainsFunc(names[c.Path], func(name string) bool {
 			_, ok := p.Driver(name)
 			return !ok
 		}) {
@@ -452,7 +454,7 @@ func (v *Verifier) Upstream(base, upstream, final string, paths []string) ([]rep
 func (v *Verifier) Advisory(path string) bool {
 	_, generated := v.policy().Generated(path)
 	_, driver := v.policy().Driver(path)
-	return generated || driver && v.DriverSettled[path]
+	return generated || driver && v.DriverSettled[git.Text([]byte(path))]
 }
 
 // Prepared checks a preparation commit, name being regenerate or refresh,

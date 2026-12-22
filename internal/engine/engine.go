@@ -1179,9 +1179,10 @@ func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change,
 	}
 }
 
-// unnamed refuses a report whose conflicts or findings are on a path that
-// is not UTF-8. The saved record is JSON, so it could not name that path
-// again and every later command would miss it.
+// unnamed refuses a report that needs a decision on a path that is not
+// UTF-8. The saved record is JSON, so it could not name that path again and
+// every later command would miss it. A conflict that a rule settled, or a
+// note, asks for nothing.
 func unnamed(r *report.Report) error {
 	refuse := func(who, p string) error {
 		return fmt.Errorf("%s needs a decision on %q, and rebasebot cannot save one for a file name that is not UTF-8; nothing was saved. Rename that file on the destination branch, or on the side that added it, and sync again", who, p)
@@ -1189,7 +1190,7 @@ func unnamed(r *report.Report) error {
 	check := func(who string, cs []report.Check) error {
 		for _, c := range cs {
 			for _, p := range about(c) {
-				if c.Result != report.Pass && !utf8.ValidString(p) {
+				if c.Open() && !utf8.ValidString(p) {
 					return refuse(who, p)
 				}
 			}
@@ -1199,7 +1200,7 @@ func unnamed(r *report.Report) error {
 	for _, res := range r.Results {
 		who := "carry " + short(res.Carry.SHA)
 		for _, c := range res.Conflicts {
-			if !utf8.ValidString(c.Path) {
+			if res.Outcome == report.Pending && !utf8.ValidString(c.Path) {
 				return refuse(who, c.Path)
 			}
 		}
@@ -1243,7 +1244,8 @@ func forkChange(g git.Repo, v *verify.Verifier, r *report.Report) (verify.Change
 	return fork, delta, err
 }
 
-// driverSettledPaths returns the paths settled by a driver rule in res.
+// driverSettledPaths returns the paths settled by a driver rule in res, in
+// the form that verify.DriverSettled has.
 func driverSettledPaths(res report.Result) map[string]bool {
 	var m map[string]bool
 	for _, pr := range res.Rules {
@@ -1251,7 +1253,7 @@ func driverSettledPaths(res report.Result) map[string]bool {
 			if m == nil {
 				m = map[string]bool{}
 			}
-			m[pr.Path] = true
+			m[git.Text([]byte(pr.Path))] = true
 		}
 	}
 	return m
@@ -1270,7 +1272,7 @@ func allDriverSettledPaths(results []report.Result) map[string]bool {
 				if m == nil {
 					m = map[string]bool{}
 				}
-				m[pr.Path] = true
+				m[git.Text([]byte(pr.Path))] = true
 			}
 		}
 	}
