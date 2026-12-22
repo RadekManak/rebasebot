@@ -303,33 +303,17 @@ func about(c report.Check) []string {
 	return c.Paths
 }
 
-// pathEntries returns, for each tree in want, the "<mode> <type> <oid>"
-// entry of each wanted path it has, with one git ls-tree per tree. A path
-// the tree lacks is absent from its map.
+// pathEntries returns, for each tree in want, the entries of the wanted
+// paths it has.
 func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]string, error) {
 	got := map[string]map[string]string{}
 	for tree, paths := range want {
-		m := map[string]string{}
-		got[tree] = m
 		if tree == "" {
 			continue
 		}
-		slices.Sort(paths)
-		paths = slices.Compact(paths)
-		for len(paths) > 0 {
-			n := min(len(paths), 500)
-			batch := paths[:n]
-			paths = paths[n:]
-			out, err := g.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", tree, "--"}, batch...))
-			if err != nil {
-				return nil, err
-			}
-			for _, rec := range strings.Split(string(out), "\x00") {
-				meta, name, ok := strings.Cut(rec, "\t")
-				if _, found := slices.BinarySearch(batch, name); ok && found {
-					m[name] = meta
-				}
-			}
+		var err error
+		if got[tree], err = g.Entries(tree, paths); err != nil {
+			return nil, err
 		}
 	}
 	return got, nil

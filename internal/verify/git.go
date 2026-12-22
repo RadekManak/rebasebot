@@ -3,7 +3,6 @@ package verify
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -12,84 +11,87 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/git"
 )
 
-// objects reads Git objects through two long-lived `git cat-file`
-// processes: one resolves paths to object ids in bulk, the other reads
-// content by id.
+// objects reads the content of Git objects through one long-lived
+// `git cat-file` process.
 type objects struct {
-	check, batch *git.Process
-	checkOut     *bufio.Reader
-	batchOut     *bufio.Reader
+	batch *git.Process
+	out   *bufio.Reader
 }
 
 func openObjects(g git.Repo) (*objects, error) {
-	check, err := g.Start("cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
 	batch, err := g.Start("cat-file", "--batch")
 	if err != nil {
-		check.Close()
 		return nil, err
 	}
-	return &objects{check: check, batch: batch, checkOut: bufio.NewReader(check.Out), batchOut: bufio.NewReader(batch.Out)}, nil
+	return &objects{batch: batch, out: bufio.NewReader(batch.Out)}, nil
 }
 
-func (o *objects) close() error {
-	return errors.Join(o.check.Close(), o.batch.Close())
-}
+func (o *objects) close() error { return o.batch.Close() }
 
-// entry is what a tree holds at a path. A missing path has no oid.
+// File modes as Git writes them.
+const (
+	modeNone    = "000000"
+	modeExec    = "100755"
+	modeLink    = "120000"
+	modeProject = "160000"
+	modeTree    = "040000"
+)
+
+// entry is the file a tree holds at a path. The zero entry is no file.
 type entry struct {
-	oid, typ string
+	mode, oid string
 }
 
-// resolve looks up tree:path for every spec in one pipelined pass.
-func (o *objects) resolve(specs []string) ([]entry, error) {
-	for _, s := range specs {
-		if strings.ContainsAny(s, "\n") {
-			return nil, fmt.Errorf("path %q contains a newline", s)
-		}
+func entryOf(mode, oid string) entry {
+	if mode == modeNone || mode == modeTree {
+		return entry{}
 	}
-	werr := make(chan error, 1)
-	go func() {
-		w := bufio.NewWriter(o.check.In)
-		for _, s := range specs {
-			if _, err := w.WriteString(s + "\n"); err != nil {
-				werr <- err
-				return
-			}
-		}
-		werr <- w.Flush()
-	}()
-	out := make([]entry, len(specs))
-	for i := range specs {
-		line, err := o.checkOut.ReadString('\n')
-		if err != nil {
-			return nil, fmt.Errorf("git cat-file: %w: %s", err, o.check.Stderr())
-		}
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasSuffix(line, " missing") || strings.HasSuffix(line, " ambiguous") {
-			continue
-		}
-		oid, typ, ok := strings.Cut(line, " ")
-		if !ok {
-			return nil, fmt.Errorf("git cat-file: unexpected line %q", line)
-		}
-		out[i] = entry{oid: oid, typ: typ}
-	}
-	return out, <-werr
+	return entry{mode, oid}
 }
 
-// content returns the bytes of a blob. A submodule or tree counts as one
-// line naming it.
+// file reports whether e has content of its own: a submodule has none.
+func (e entry) file() bool { return e.oid != "" && e.mode != modeProject }
+
+// kind says what e is.
+func (e entry) kind() string {
+	switch e.mode {
+	case "":
+		return "no file"
+	case modeExec:
+		return "an executable file"
+	case modeLink:
+		return "a symlink"
+	case modeProject:
+		return "a submodule"
+	}
+	return "a regular file"
+}
+
+// entries looks up each path in tree. A directory is no file.
+func entries(g git.Repo, tree string, paths []string) ([]entry, error) {
+	got, err := g.Entries(tree, paths)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]entry, len(paths))
+	for i, p := range paths {
+		if f := strings.Fields(got[p]); len(f) == 3 {
+			out[i] = entryOf(f[0], f[2])
+		}
+	}
+	return out, nil
+}
+
+// content returns the bytes of a file. A submodule counts as one line
+// naming its commit.
 func (o *objects) content(e entry) ([]byte, error) {
-	if e.typ != "blob" {
-		return []byte(e.typ + " " + e.oid + "\n"), nil
+	if !e.file() {
+		return []byte("commit " + e.oid + "\n"), nil
 	}
 	if _, err := fmt.Fprintf(o.batch.In, "%s\n", e.oid); err != nil {
 		return nil, err
 	}
-	head, err := o.batchOut.ReadString('\n')
+	head, err := o.out.ReadString('\n')
 	if err != nil {
 		return nil, fmt.Errorf("git cat-file: %w: %s", err, o.batch.Stderr())
 	}
@@ -102,7 +104,7 @@ func (o *objects) content(e entry) ([]byte, error) {
 		return nil, err
 	}
 	buf := make([]byte, n+1)
-	if _, err := io.ReadFull(o.batchOut, buf); err != nil {
+	if _, err := io.ReadFull(o.out, buf); err != nil {
 		return nil, err
 	}
 	return buf[:n], nil
@@ -133,6 +135,46 @@ func changes(g git.Repo, a, b string) ([]change, error) {
 		cs = append(cs, change{Path: string(fields[i+1]), OldMode: meta[0], NewMode: meta[1], OldOID: meta[2], NewOID: meta[3]})
 	}
 	return cs, nil
+}
+
+// renamed holds the files Git finds renamed between two trees: to by old
+// path, from by new path. When the new tree adds the same content under
+// several names, any of them may be the rename, so to lists them all.
+type renamed struct {
+	to   map[string][]string
+	from map[string]string
+}
+
+func renames(g git.Repo, a, b string) (*renamed, error) {
+	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--find-renames", "--no-rename-empty", "-l7000", "--diff-filter=AR", "--raw", a, b})
+	if err != nil {
+		return nil, err
+	}
+	r := &renamed{to: map[string][]string{}, from: map[string]string{}}
+	added, content := map[string][]string{}, map[string]string{}
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(fields[i])
+		if len(meta) != 5 {
+			return nil, fmt.Errorf("git diff-tree: unexpected record %q", fields[i])
+		}
+		oid := meta[3]
+		if meta[4] == "A" {
+			added[oid] = append(added[oid], fields[i+1])
+			continue
+		}
+		i++
+		r.to[fields[i]], content[fields[i]] = []string{fields[i+1]}, oid
+	}
+	for from, oid := range content {
+		r.to[from] = append(r.to[from], added[oid]...)
+	}
+	for from, to := range r.to {
+		for _, name := range to {
+			r.from[name] = from
+		}
+	}
+	return r, nil
 }
 
 // gitMerge applies base→theirs onto ours with plain Git, no rules or

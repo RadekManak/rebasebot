@@ -38,17 +38,21 @@ func (v *Verifier) Superseded(orig Change, dest, final string) (bool, error) {
 	if err != nil || len(cs) == 0 {
 		return false, err
 	}
-	specs := make([]string, 0, 2*len(cs))
-	for _, c := range cs {
-		specs = append(specs, dest+":"+c.Path, final+":"+c.Path)
+	paths := make([]string, len(cs))
+	for i, c := range cs {
+		paths[i] = c.Path
 	}
-	at, err := v.obj.resolve(specs)
+	inDests, err := entries(v.g, dest, paths)
+	if err != nil {
+		return false, err
+	}
+	inFinals, err := entries(v.g, final, paths)
 	if err != nil {
 		return false, err
 	}
 	added := false
 	for i, c := range cs {
-		q, err := v.quad([4]entry{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID), at[2*i], at[2*i+1]})
+		q, err := v.quad([4]entry{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID), inDests[i], inFinals[i]})
 		if err != nil || q.same {
 			return false, err
 		}

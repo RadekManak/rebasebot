@@ -313,6 +313,33 @@ func abbrev(s string) string {
 	return s
 }
 
+// Entries returns the "<mode> <type> <id>" entry of each path that tree
+// has. A path it lacks is absent from the map.
+func (r Repo) Entries(tree string, paths []string) (map[string]string, error) {
+	got := map[string]string{}
+	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
+	for len(paths) > 0 {
+		n, size := 0, 0
+		for n < len(paths) && n < 500 && size < 64<<10 {
+			size += len(paths[n])
+			n++
+		}
+		batch := paths[:n]
+		paths = paths[n:]
+		out, err := r.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", tree, "--"}, batch...))
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range strings.Split(string(out), "\x00") {
+			meta, name, ok := strings.Cut(rec, "\t")
+			if _, found := slices.BinarySearch(batch, name); ok && found {
+				got[name] = meta
+			}
+		}
+	}
+	return got, nil
+}
+
 // EmptyTree returns the empty tree ID for the repository's hash.
 func (r Repo) EmptyTree() (string, error) {
 	b, err := r.Run([]byte{}, []string{"hash-object", "-t", "tree", "--stdin"})

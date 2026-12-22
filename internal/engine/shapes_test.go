@@ -263,6 +263,134 @@ func TestOctopusMergeIsRefusedWithAWayOn(t *testing.T) {
 	wantOutcome(t, syncUpstream(t, dir), report.Ready)
 }
 
+// A clean sync stays free of findings when one side renames a file the
+// other edits, in either strategy.
+func TestCleanSyncAcrossARenameHasNoFlags(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	exec := func(f file) file { return file{modeExec, f.data} }
+	base := tree{"a.txt": body(nil), "other.txt": text("other", 5, nil)}
+	up, fork := body(map[int]string{3: "upstream"}), body(map[int]string{15: "fork"})
+	for name, c := range map[string]struct{ upstream, fork []tree }{
+		"upstream renames": {[]tree{base.with(tree{"a.txt": {}, "b.txt": up})}, []tree{base.with(tree{"a.txt": fork})}},
+		"fork renames":     {[]tree{base.with(tree{"a.txt": up})}, []tree{base.with(tree{"a.txt": {}, "b.txt": fork})}},
+		"both rename":      {[]tree{base.with(tree{"a.txt": {}, "b.txt": up})}, []tree{base.with(tree{"a.txt": {}, "b.txt": fork})}},
+		"case only":        {[]tree{base.with(tree{"a.txt": {}, "A.TXT": up})}, []tree{base.with(tree{"a.txt": fork})}},
+		"directory": {[]tree{base.with(tree{"a.txt": {}, "dir/sub/a.txt": up})},
+			[]tree{base.with(tree{"a.txt": fork}), base.with(tree{"a.txt": body(map[int]string{15: "fork", 17: "fork again"})})}},
+		"fork renames later": {[]tree{base.with(tree{"a.txt": up})}, []tree{base.with(tree{"a.txt": fork}), base.with(tree{"a.txt": {}, "b.txt": fork})}},
+		"two copies":         {[]tree{base.with(tree{"a.txt": {}, "x/a.txt": body(nil), "y/a.txt": body(nil)})}, []tree{base.with(tree{"a.txt": fork})}},
+		"mode":               {[]tree{base.with(tree{"a.txt": {}, "b.txt": up})}, []tree{base.with(tree{"a.txt": exec(body(nil))})}},
+		"upstream has the edit": {[]tree{base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{3: "upstream", 15: "fork"})})},
+			[]tree{base.with(tree{"a.txt": fork})}},
+	} {
+		for _, strategy := range []string{"replay", "merge"} {
+			forks := slices.Clone(c.fork)
+			for i := range forks {
+				forks[i] = forks[i].with(tree{".rebasebot.yaml": {modeFile, "strategy: " + strategy + "\n"}})
+			}
+			r := syncUpstream(t, repository(t, base, c.upstream, forks))
+			if r.Outcome != report.Ready {
+				t.Errorf("%s, %s: %s\n%s", name, strategy, r.Outcome, evidence(r))
+			}
+		}
+	}
+}
+
+// A resolver that drops either side's lines across a rename is flagged on
+// the file's new name.
+func TestLossAcrossARenameIsFlagged(t *testing.T) {
+	t.Parallel()
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	base := tree{"a.txt": body(nil)}
+	dir := func() string {
+		return repository(t, base, []tree{base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{3: "upstream", 9: "upstream too"})})},
+			[]tree{base.with(tree{"a.txt": body(map[int]string{9: "fork", 15: "fork too"})})})
+	}
+	for name, c := range map[string]struct {
+		result file
+		check  string
+	}{
+		"fork line":     {body(map[int]string{3: "upstream", 9: "fork"}), "intent-preserved"},
+		"upstream line": {body(map[int]string{9: "fork", 15: "fork too"}), "upstream-preserved"},
+	} {
+		d := dir()
+		r := syncUpstream(t, d)
+		wantOutcome(t, r, report.NeedsResolver)
+		r = repairWith(t, d, r, 0, tree{"b.txt": c.result})
+		wantOutcome(t, r, report.VerificationFailed)
+		if !slices.ContainsFunc(r.FinalChecks, func(f report.Check) bool { return f.Open() && f.Name == c.check && f.Path == "b.txt" }) {
+			t.Errorf("%s: no final %s flag on b.txt\n%s", name, c.check, evidence(r))
+		}
+	}
+	// Neither name alone shows a deletion undone.
+	without := file{modeFile, strings.Replace(body(nil).data, "line 15\n", "", 1)}
+	added := body(map[int]string{15: "line 15\nadded"})
+	for name, c := range map[string]struct {
+		upstream, fork tree
+		check          string
+	}{
+		"the fork's deletion": {tree{"a.txt": added}, tree{"a.txt": {}, "b.txt": without}, "intent-preserved"},
+		"upstream's deletion": {tree{"a.txt": {}, "b.txt": without}, tree{"a.txt": added}, "upstream-preserved"},
+	} {
+		d := repository(t, base, []tree{base.with(c.upstream)}, []tree{base.with(c.fork)})
+		r := repairWith(t, d, syncUpstream(t, d), 0, tree{"b.txt": added})
+		for where, cs := range map[string][]report.Check{"carry": r.Results[0].Checks, "final": r.FinalChecks} {
+			if !slices.ContainsFunc(cs, func(f report.Check) bool {
+				return f.Open() && f.Name == c.check && f.Path == "b.txt" && slices.Contains(f.Lines, "line 15")
+			}) {
+				t.Errorf("%s undone has no %s %s flag\n%s", name, where, c.check, evidence(r))
+			}
+		}
+	}
+	d := dir()
+	r := repairWith(t, d, syncUpstream(t, d), 0, tree{"b.txt": body(map[int]string{3: "upstream", 9: "fork", 15: "fork too"})})
+	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
+		if c.Open() && !slices.Equal(c.Lines, []string{"upstream too"}) {
+			t.Errorf("a resolution that keeps the fork's line on an overlap is flagged beyond upstream's line there: %+v", c)
+		}
+	}
+}
+
+// A mode, a file type and an empty file have no lines to miss, so they
+// are compared by themselves.
+func TestLostFileKindIsFlagged(t *testing.T) {
+	t.Parallel()
+	clash := func(s string) file { return text("clash", 9, map[int]string{4: s}) }
+	run := text("run", 9, nil)
+	exec := file{modeExec, run.data}
+	empty := file{modeFile, ""}
+	base := tree{"clash.txt": clash("base"), "x": run, "gone": empty, "keep.txt": text("keep", 3, nil)}
+	for name, c := range map[string]struct {
+		upstream, fork, damage tree
+		check                  string
+	}{
+		"upstream's exec bit":      {tree{"x": exec}, nil, tree{"x": run}, "upstream-preserved"},
+		"the fork's exec bit":      {nil, tree{"x": exec}, tree{"x": run}, "intent-preserved"},
+		"upstream's empty file":    {tree{"new": empty}, nil, tree{"new": {}}, "upstream-preserved"},
+		"the fork's empty file":    {nil, tree{"new": empty}, tree{"new": {}}, "intent-preserved"},
+		"upstream's deleted empty": {tree{"gone": {}}, nil, tree{"gone": empty}, "upstream-preserved"},
+		"the fork's deleted empty": {nil, tree{"gone": {}}, tree{"gone": empty}, "intent-preserved"},
+		"upstream's symlink":       {tree{"link": {modeLink, "x"}}, nil, tree{"link": {modeFile, "x"}}, "upstream-preserved"},
+		"the fork's symlink":       {nil, tree{"link": {modeLink, "x"}}, tree{"link": {modeFile, "x"}}, "intent-preserved"},
+	} {
+		dir := repository(t, base, []tree{base.with(tree{"clash.txt": clash("upstream")}).with(c.upstream)},
+			[]tree{base.with(tree{"clash.txt": clash("fork")}).with(c.fork)})
+		r := syncUpstream(t, dir)
+		wantOutcome(t, r, report.NeedsResolver)
+		files := maps.Clone(c.damage)
+		files["clash.txt"] = clash("fork")
+		r = repairWith(t, dir, r, 0, files)
+		wantOutcome(t, r, report.VerificationFailed)
+		path := slices.Collect(maps.Keys(c.damage))[0]
+		for where, cs := range map[string][]report.Check{"carry": r.Results[0].Checks, "final": r.FinalChecks} {
+			if !slices.ContainsFunc(cs, func(f report.Check) bool { return f.Open() && f.Name == c.check && f.Path == path }) {
+				t.Errorf("%s: no %s %s flag on %s\n%s", name, where, c.check, path, evidence(r))
+			}
+		}
+	}
+}
+
 func submodule(n int) file { return file{modeSub, fmt.Sprintf("%040x", n)} }
 
 // Two bumps of one submodule leave no file to edit and no markers. The
@@ -369,5 +497,23 @@ func TestFileNameThatIsNotUTF8(t *testing.T) {
 	}
 	if refs := run(t, dir, nil, "for-each-ref", "refs/rebasebot"); refs != "" {
 		t.Errorf("the refused sync left %s", refs)
+	}
+}
+
+// A line break in a file name is unusual but legal, and must neither hide
+// a loss nor raise a flag.
+func TestFileNameWithALineBreak(t *testing.T) {
+	t.Parallel()
+	const name = "two\nlines.txt"
+	body := func(edits map[int]string) file { return text("line", 20, edits) }
+	base := tree{name: body(nil)}
+	up := base.with(tree{name: body(map[int]string{3: "upstream"})})
+	dir := repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{15: "fork"})})})
+	r := syncUpstream(t, dir)
+	wantOutcome(t, r, report.Ready)
+	r = repairWith(t, dir, r, 0, tree{name: body(map[int]string{15: "fork"})})
+	wantOutcome(t, r, report.VerificationFailed)
+	if !slices.ContainsFunc(r.Results[0].Checks, func(c report.Check) bool { return c.Open() && c.Path == name }) {
+		t.Errorf("no finding names %q:\n%s", name, evidence(r))
 	}
 }

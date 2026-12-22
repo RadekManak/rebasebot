@@ -195,21 +195,30 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	specs := make([]string, len(cs))
+	paths := make([]string, len(cs))
 	for i, c := range cs {
-		specs[i] = parent + ":" + c.Path
+		paths[i] = c.Path
 	}
-	ps, err := v.obj.resolve(specs)
-	if err != nil {
+	s := v.scope(orig, parent, parent, cs, nil)
+	if err := s.list(paths); err != nil {
 		return nil, err
 	}
 	var out []string
-	for i, c := range cs {
-		b, want, have := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID), ps[i]
+	for _, c := range cs {
+		e := s.listed[c.Path].e
+		b, want, have := e[0], e[1], e[2]
 		if have == want {
 			continue
 		}
-		if want.typ != "blob" || have.typ != "blob" || b.oid != "" && b.typ != "blob" {
+		if m, err := s.moved(c.Path); err != nil {
+			return nil, err
+		} else if m != nil {
+			b, want, have = m.e[0], m.e[1], m.e[2]
+		}
+		if have == want {
+			continue
+		}
+		if !want.file() || !have.file() || b.oid != "" && !b.file() || b.mode != want.mode && have.mode != want.mode {
 			out = append(out, c.Path)
 			continue
 		}
@@ -349,7 +358,14 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		origPaths[c.Path] = true
 	}
 	for _, c := range rep {
-		if !origPaths[c.Path] && !s.deferred(c.Path) {
+		if origPaths[c.Path] || s.deferred(c.Path) {
+			continue
+		}
+		m, err := s.moved(c.Path)
+		if err != nil {
+			return nil, err
+		}
+		if m == nil || !origPaths[m.from] {
 			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: c.Path, Kind: "outside-original",
 				Evidence: "the result changes a path the original carry did not touch"})
 		}
@@ -482,6 +498,161 @@ type scope struct {
 	// carry's does: the line checks then leave regenerate's outputs to
 	// the final tree.
 	beforeRegen bool
+	// byUpstream and byOriginal are the renames from the original's base
+	// to the parent and to the original's result, once read.
+	byUpstream, byOriginal *renamed
+}
+
+// move is one file that a rename took to another path: its path in the
+// original's base, its path in the result, every path it had, and its
+// four versions.
+type move struct {
+	from, to string
+	names    []string
+	e        [4]entry
+}
+
+// moved returns the file at path, which list has read, when upstream or
+// the original renamed it, and nil when neither did. Where both renamed
+// it, the original's name counts. It also returns nil when a tree holds
+// another file at one of the names, because the renames then do not tell
+// which file is which. Each path then stands for itself.
+func (s *scope) moved(path string) (*move, error) {
+	e := s.listed[path].e
+	// Finding renames costs a listing of all that a side changed, so ask
+	// only for a side that has this path where the base lacks it, or
+	// lacks it where the base has it.
+	upstream := func() (err error) {
+		if s.byUpstream == nil {
+			s.byUpstream, err = renames(s.v.g, s.orig.Base, s.parent)
+		}
+		return err
+	}
+	original := func() (err error) {
+		if s.byOriginal == nil {
+			s.byOriginal, err = renames(s.v.g, s.orig.Base, s.orig.Tree)
+		}
+		return err
+	}
+	from := path
+	var up, or string
+	var err error
+	if e[0].oid == "" {
+		from = ""
+		if e[1].oid != "" {
+			if err := original(); err != nil {
+				return nil, err
+			}
+			from = s.byOriginal.from[path]
+		}
+		if from == "" && e[2].oid != "" {
+			if err := upstream(); err != nil {
+				return nil, err
+			}
+			from = s.byUpstream.from[path]
+		}
+		if from == "" {
+			return nil, nil
+		}
+	}
+	if from != path || e[1].oid == "" {
+		if err := original(); err != nil {
+			return nil, err
+		}
+		if or, err = s.follow(s.byOriginal.to[from], 1); err != nil {
+			return nil, err
+		}
+	}
+	if from != path || e[2].oid == "" {
+		if err := upstream(); err != nil {
+			return nil, err
+		}
+		if up, err = s.follow(s.byUpstream.to[from], 2); err != nil {
+			return nil, err
+		}
+	}
+	m := &move{from: from, names: []string{from}}
+	at := [4]string{from, from, from, from}
+	if up != "" {
+		at[2], at[3] = up, up
+		m.names = append(m.names, up)
+	}
+	if or != "" {
+		at[1], at[3] = or, or
+		if or != up {
+			m.names = append(m.names, or)
+		}
+	}
+	if len(m.names) == 1 || !slices.Contains(m.names, path) {
+		return nil, nil
+	}
+	m.to = at[3]
+	if err := s.list(m.names); err != nil {
+		return nil, err
+	}
+	for _, name := range m.names {
+		for i, e := range s.listed[name].e {
+			if name == at[i] {
+				m.e[i] = e
+			} else if e.oid != "" {
+				return nil, nil
+			}
+		}
+	}
+	return m, nil
+}
+
+// follow picks the name a merge took a renamed file to, out of those that
+// version has it under: the one whose content the result changed, else the
+// first.
+func (s *scope) follow(names []string, version int) (string, error) {
+	if len(names) < 2 {
+		return strings.Join(names, ""), nil
+	}
+	if err := s.list(names); err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if e := s.listed[name].e; e[version] != e[3] {
+			return name, nil
+		}
+	}
+	return names[0], nil
+}
+
+// judge runs check on each path of cs and returns what it finds. A file
+// that was renamed is checked once, followed to its new path: neither
+// path alone shows what its lines were.
+func (s *scope) judge(cs []change, marked map[string]bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
+	var found []report.Check
+	later := 0
+	followed := map[string]bool{}
+	for _, c := range cs {
+		if marked[c.Path] {
+			continue
+		}
+		if s.deferred(c.Path) {
+			later++
+			continue
+		}
+		path, q := c.Path, s.files[c.Path]
+		m, err := s.moved(path)
+		if err != nil {
+			return nil, 0, err
+		}
+		if m != nil {
+			if followed[m.to] || marked[m.to] || s.deferred(m.to) {
+				continue
+			}
+			followed[m.to] = true
+			path = m.to
+			if q, err = s.v.quad(m.e); err != nil {
+				return nil, 0, err
+			}
+		}
+		found = append(found, check(path, q)...)
+	}
+	return found, later, nil
 }
 
 // deferred reports whether the line checks leave path to the final tree,
@@ -511,54 +682,46 @@ func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []chang
 	return s
 }
 
-func entryOf(mode, oid string) entry {
-	switch mode {
-	case "000000":
-		return entry{}
-	case "160000":
-		return entry{oid: oid, typ: "commit"}
-	case "040000":
-		return entry{oid: oid, typ: "tree"}
-	}
-	return entry{oid: oid, typ: "blob"}
-}
-
-// prepare fills in the four versions of every path. A path missing from
+// list fills in what the four trees hold at each path. A path missing from
 // one diff listing is the same in both of that listing's trees, so one
-// lookup fills the pair. It reads content only where the replay differs
-// from the original.
-func (s *scope) prepare(cs []change) error {
-	trees := [2]string{s.orig.Base, s.parent}
-	type lookup struct {
-		path string
-		pair int
-	}
-	var todo []lookup
-	var specs []string
-	for _, c := range cs {
-		if s.files[c.Path] != nil {
-			continue
-		}
-		l := s.listed[c.Path]
+// lookup fills the pair.
+func (s *scope) list(paths []string) error {
+	var todo [2][]string
+	for _, p := range paths {
+		l := s.listed[p]
 		if l == nil {
 			l = &listing{}
-			s.listed[c.Path] = l
+			s.listed[p] = l
 		}
 		for pair := range 2 {
 			if !l.has[pair] {
-				todo = append(todo, lookup{c.Path, pair})
-				specs = append(specs, trees[pair]+":"+c.Path)
+				todo[pair] = append(todo[pair], p)
 			}
 		}
 	}
-	es, err := s.v.obj.resolve(specs)
-	if err != nil {
-		return err
+	for pair, tree := range [2]string{s.orig.Base, s.parent} {
+		es, err := entries(s.v.g, tree, todo[pair])
+		if err != nil {
+			return err
+		}
+		for i, path := range todo[pair] {
+			l := s.listed[path]
+			l.e[2*pair], l.e[2*pair+1] = es[i], es[i]
+			l.has[pair] = true
+		}
 	}
-	for i, t := range todo {
-		l := s.listed[t.path]
-		l.e[2*t.pair], l.e[2*t.pair+1] = es[i], es[i]
-		l.has[t.pair] = true
+	return nil
+}
+
+// prepare reads the four versions of every path. It reads content only
+// where the replay differs from the original.
+func (s *scope) prepare(cs []change) error {
+	paths := make([]string, len(cs))
+	for i, c := range cs {
+		paths[i] = c.Path
+	}
+	if err := s.list(paths); err != nil {
+		return err
 	}
 	for _, c := range cs {
 		if s.files[c.Path] != nil {
@@ -634,25 +797,17 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	var found []report.Check
-	later := 0
-	for _, c := range cs {
-		if marked[c.Path] {
-			continue
-		}
-		if s.deferred(c.Path) {
-			later++
-			continue
-		}
-		fs := upstreamPreserved(c.Path, s.files[c.Path])
-		if rule, ok := s.v.policy().Owned(c.Path); ok {
-			for i := range fs {
-				fs[i].Result = report.Note
-				fs[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, fs[i].Evidence)
-			}
-		}
-		found = append(found, s.v.driverSettled(s.v.regenerated(fs))...)
+	found, later, err := s.judge(cs, marked, upstreamPreserved)
+	if err != nil {
+		return nil, err
 	}
+	for i, f := range found {
+		if rule, ok := s.v.policy().Owned(f.Path); ok {
+			found[i].Result = report.Note
+			found[i].Evidence = fmt.Sprintf("%s declares this path owned (line %d), so the fork's version stands; review upstream's change: %s", policy.File, rule.Line, f.Evidence)
+		}
+	}
+	found = s.v.driverSettled(s.v.regenerated(found))
 	return orPass(found, CheckUpstream, skipped(passEvidence, marked, later)), nil
 }
 
@@ -660,17 +815,11 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	var found []report.Check
-	later := 0
-	for _, c := range cs {
-		switch {
-		case marked[c.Path]:
-		case s.deferred(c.Path):
-			later++
-		default:
-			found = append(found, s.v.driverSettled(s.v.regenerated(editsPresent(c.Path, s.files[c.Path])))...)
-		}
+	found, later, err := s.judge(cs, marked, editsPresent)
+	if err != nil {
+		return nil, err
 	}
+	found = s.v.driverSettled(s.v.regenerated(found))
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }
 
@@ -879,11 +1028,23 @@ func markerLines(ls []string, size int) (int, int) {
 // replay removed or restored. A removed line is lost unless the replay
 // adds the same text back in that region or the original carry deleted
 // that text. A restored line upstream deleted is flagged unless the
-// original carry added it.
+// original carry added it. When no line tells, upstream's change of the
+// file's kind (its mode, its type, or whether it exists) must survive too,
+// unless the original changed the kind to what the result has.
 func upstreamPreserved(path string, q *quad) []report.Check {
 	if q.same {
 		return nil
 	}
+	cs := upstreamLines(path, q)
+	b, c, p, r := q.e[0].mode, q.e[1].mode, q.e[2].mode, q.e[3].mode
+	if len(cs) > 0 || p == b || r == p || r == c && c != b {
+		return cs
+	}
+	return append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
+		Evidence: fmt.Sprintf("upstream changed this path from %s to %s, and the result has %s", q.e[0].kind(), q.e[2].kind(), q.e[3].kind())})
+}
+
+func upstreamLines(path string, q *quad) []report.Check {
 	up := diff(q.b, q.p)
 	if len(up) == 0 {
 		return nil
@@ -959,11 +1120,22 @@ func upstreamPreserved(path string, q *quad) []report.Check {
 // not depend on how two separate diffs pair repeated or moved lines.
 // Upstream may make the same change and also add or remove other copies of
 // a line, which hides the change from the counts, so a line counts as
-// missing only when a block it belongs to is not settled as a whole.
+// missing only when a block it belongs to is not settled as a whole. When
+// no line tells, the result must have the kind of file the original
+// changed the path to: its mode, its type, or whether it exists.
 func editsPresent(path string, q *quad) []report.Check {
 	if q.same {
 		return nil
 	}
+	cs := lineEditsPresent(path, q)
+	if len(cs) == 0 && q.e[1].mode != q.e[0].mode && q.e[3].mode != q.e[1].mode {
+		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-kind",
+			Evidence: fmt.Sprintf("the original carry changed this path from %s to %s, and the result has %s", q.e[0].kind(), q.e[1].kind(), q.e[3].kind())})
+	}
+	return cs
+}
+
+func lineEditsPresent(path string, q *quad) []report.Check {
 	orig := diff(q.b, q.c)
 	rep := diff(q.p, q.r)
 	at := placement{diff(q.b, q.p), rep, diff(q.c, q.r)}
