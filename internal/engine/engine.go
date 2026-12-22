@@ -294,18 +294,30 @@ func Audit(dir string, o PastOptions) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	return auditSync(g, s, o.Landed)
+}
+
+// auditSync audits a sync of either strategy. landed names its last commit
+// when history does not show it.
+func auditSync(g git.Repo, s *pastSync, landed string) (*report.Report, error) {
 	if s.strategy == policy.StrategyMerge {
-		l, err := s.landing(g, o.Landed)
+		l, err := s.landing(g, landed)
 		if err != nil {
 			return nil, err
 		}
 		return auditMerge(g, s, l)
 	}
-	m := s.merge
-	tip, err := landingTip(g, m, o.Landed)
+	tip, err := landingTip(g, s.merge, landed)
 	if err != nil {
 		return nil, err
 	}
+	return auditReplay(g, s, tip)
+}
+
+// auditReplay checks each commit from s's merge to tip as the replay of
+// the carry it pairs with.
+func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
+	m := s.merge
 	r, err := start(&g, "audit", s.dest, s.onto)
 	if err != nil {
 		return nil, err

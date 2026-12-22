@@ -88,8 +88,11 @@ func TestAuditGroupsWhatAMergeVendoredAgain(t *testing.T) {
 			open++
 		}
 	}
-	if n := len(s.Flagged); s.Findings != open || !slices.Contains(s.Flagged[:n-len(moduleA)], "main.go") || !slices.Equal(s.Flagged[n-len(moduleA):], moduleA) {
-		t.Errorf("%d findings in %v", s.Findings, s.Flagged)
+	if s.Findings != open || s.VendoredFiles != len(moduleA) || !slices.Contains(s.Flagged, "main.go") || !slices.Contains(s.Flagged, patched) || slices.Contains(s.Flagged, moduleA[0]) {
+		t.Errorf("%d findings, want %d, in %v and %d vendored files", s.Findings, open, s.Flagged, s.VendoredFiles)
+	}
+	if out := f.cli("audit", "--onto", "upstream").stdout; !strings.Contains(out, "3 vendored files") {
+		t.Errorf("no count of vendored files:\n%s", out)
 	}
 }
 

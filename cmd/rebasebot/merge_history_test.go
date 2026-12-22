@@ -467,14 +467,16 @@ func TestAuditRefusesMergesThatAreNotSyncs(t *testing.T) {
 	}
 }
 
-// Replay syncs in the same history are listed as such and left to
-// audit --sync.
-func TestAuditListsReplaySyncs(t *testing.T) {
+// Plain audit checks a replay sync as audit --sync does.
+func TestAuditChecksReplaySyncs(t *testing.T) {
 	t.Parallel()
 	s := tlsFork(t, awsCarry, awsCarry)
 	h, code := s.history("--onto", "upstream")
-	if code != 0 || len(h.Syncs) != 1 || h.Syncs[0].SyncMerge != s.merge || h.Syncs[0].Strategy != "replay" || h.Syncs[0].Outcome != "" {
+	if code != 3 || len(h.Syncs) != 1 || h.Syncs[0].SyncMerge != s.merge || h.Syncs[0].Strategy != "replay" || h.Syncs[0].Outcome != report.VerificationFailed {
 		t.Fatalf("exit %d %+v", code, h)
+	}
+	if p := h.Syncs[0]; p.Findings == 0 || !slices.Equal(p.Flagged, []string{"aws.go"}) {
+		t.Errorf("%+v", p)
 	}
 	if out := s.sh(h.Syncs[0].Command); out.code != 3 || !strings.Contains(out.stdout, "upstream-preserved (lost) aws.go") {
 		t.Fatalf("%s: exit %d\n%s", h.Syncs[0].Command, out.code, out.stdout)

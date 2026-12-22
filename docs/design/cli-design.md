@@ -31,7 +31,7 @@ Porcelain
 
   Onboard
     rebasebot init       write a commented skeleton .rebasebot.yaml (upstream, onto); infers nothing
-    rebasebot audit      find past syncs in the branch and check what each merge sync lost or brought back
+    rebasebot audit      find past syncs in the branch and check what each one lost or brought back
                          (--sync <merge> checks one past sync of either strategy)
 
 Plumbing
@@ -283,7 +283,9 @@ When none does, the command stops and asks for `--onto`. It also refuses a squas
 
 **Which commits belong to the sync.** A PR's landing merge bounds it: the commits between the sync merge and the PR's head belong, and everything after the landing merge is later work. Each is listed as `regenerate`, `refresh`, `merge` (the PR branch was updated from its destination) or `follow-up`. A second merge of upstream in the same PR starts another sync. Without a landing merge only the commits rebasebot writes after its merge belong, unless `--landed <commit>` names the last one. A finding on the merge is one the sync's last commit still has. A finding a later commit brought in names that commit, and one a later commit settled becomes a note.
 
-**Finding syncs.** `audit` without `--sync` walks the history of the checked-out branch and takes each merge with exactly one parent in upstream's history, or with a recorded range. It audits the merge syncs, lists the replay syncs for `audit --sync`, and exits 3 when a merge sync has a finding or cannot be audited. A squashed sync leaves no merge to find.
+**Finding syncs.** `audit` without `--sync` walks the history of the checked-out branch, newest first. A merge is a sync when upstream's branch holds exactly one of its parents or when it records its upstream range. A replay sync of an upstream release branch has neither parent there. Such a merge has its second parent's tree, and its parents last met in upstream, or on a release branch that an earlier sync took. The parents of a merge that lands a PR last met in the fork. Upstream's own merges on a release branch are left out. A squashed sync leaves no merge to find.
+
+It audits every merge sync and the newest 3 replay syncs, since a replay sync takes a check for each carry. `--replays <n>` or `--replays all` changes that number. Older replay syncs are listed as not checked, the reason counts them, and the next action checks them all. It exits 3 when a sync it checked has a finding or cannot be audited.
 
 ### Past replay syncs
 
