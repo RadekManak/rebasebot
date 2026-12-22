@@ -97,7 +97,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		ruled := false
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
-			tree, recs, unsettled, err := settle(g, pol, drv, res.Tree, res.Conflicts)
+			tree, recs, unsettled, err := settle(g, pol, drv, cur, res.Tree, res.Conflicts)
 			if err != nil {
 				m.close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)

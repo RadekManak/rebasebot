@@ -21,15 +21,19 @@ const maxDelta = 16 << 10
 var (
 	textTypes  = []string{"CONFLICT (contents)", "CONFLICT (add/add)"}
 	ownedTypes = append(slices.Clone(textTypes), "CONFLICT (modify/delete)", "CONFLICT (binary)")
+	// renameTypes are what Git reports when it pairs a removed file, or a
+	// directory, with an added one.
+	renameTypes = []string{"CONFLICT (rename/delete)", "CONFLICT (rename/rename)", "CONFLICT (directory rename suggested)", "CONFLICT(directory rename unclear split)"}
 )
 
 // settle applies the policy's first matching rule per conflicted path.
 // Each path whose rule succeeds is written into the returned tree, even
 // when other conflicted paths in the same carry still need a resolver.
 // Unsettled paths keep Git's merge and are returned in unsettled. Every
-// matched rule is recorded in records. drv is nil where no driver may
+// matched rule is recorded in records. parent is the tree the carry was
+// replayed onto and gitTree Git's merge. drv is nil where no driver may
 // run.
-func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
+func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, parent, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
 	var records []report.PathRule
 	entries := make([]string, len(conflicts))
 	settled := make([]bool, len(conflicts))
@@ -39,7 +43,7 @@ func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, 
 			continue
 		}
 		rec := report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}
-		entry, why, err := apply(g, pol, rule.As, c, &rec)
+		entry, why, err := apply(g, pol, rule.As, parent, c, &rec)
 		if err != nil {
 			return "", nil, nil, err
 		}
@@ -88,10 +92,10 @@ func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, gitTree string, 
 // apply works out one rule's index entry for one conflicted path, or why
 // the rule cannot settle it. For a driver rule it only checks the
 // conflict's shape; runDriver merges.
-func apply(g git.Repo, pol policy.Policy, kind string, c report.Conflict, rec *report.PathRule) (string, string, error) {
+func apply(g git.Repo, pol policy.Policy, kind, parent string, c report.Conflict, rec *report.PathRule) (string, string, error) {
 	st := stages(c)
 	if kind == policy.RuleGenerated {
-		return generated(pol, c, st, rec)
+		return generated(g, pol, parent, c, st, rec)
 	}
 	allowed := textTypes
 	if kind == policy.RuleOwned {
@@ -219,23 +223,42 @@ func runDriver(g git.Repo, pol policy.Policy, drv *policy.Drivers, c report.Conf
 // generated hands a generated path to regenerate: it takes upstream's
 // entry, which regenerate rebuilds after replay, when regenerate's outputs
 // cover the path. Otherwise the carry's change stays in the conflict.
-func generated(pol policy.Policy, c report.Conflict, st map[int]report.Stage, rec *report.PathRule) (string, string, error) {
+func generated(g git.Repo, pol policy.Policy, parent string, c report.Conflict, st map[int]report.Stage, rec *report.PathRule) (string, string, error) {
 	if !pol.CoversGenerated(c.Path) {
 		return "", RegenerationRequired(pol, c.Path), nil
 	}
+	renamed := false
 	for _, t := range c.Types {
-		if !slices.Contains(ownedTypes, t) {
+		renamed = renamed || slices.Contains(renameTypes, t)
+		if !slices.Contains(ownedTypes, t) && !slices.Contains(renameTypes, t) {
 			return "", fmt.Sprintf("a generated rule cannot settle %s; it needs a resolver", t), nil
 		}
 	}
 	line := pol.Regenerate.Line
-	up, ok := st[2]
-	if !ok {
+	entry := ""
+	if up, ok := st[2]; ok {
+		entry = up.Mode + " " + up.OID
+	}
+	if renamed {
+		// Git moved content between paths, so upstream's stage can hold a
+		// file upstream has elsewhere. Every path of the rename that is
+		// generated takes what upstream has at that very path. A path can
+		// also name a directory, which has no entry of its own.
+		up, err := entries(g, parent, []string{c.Path})
+		if err != nil {
+			return "", "", err
+		}
+		entry = up[c.Path]
+	}
+	if entry == "" {
 		rec.Evidence = fmt.Sprintf("deleted the path as upstream did, pending regeneration: regenerate (line %d) lists it in its outputs and rebuilds it after replay, so the carry's change here must come back from regeneration", line)
-		return remove(c.Path, cmp.Or(st[1].OID, st[3].OID)), "", nil
+		if renamed {
+			rec.Evidence = fmt.Sprintf("left the path out, since upstream has no file here, pending regeneration: regenerate (line %d) lists it in its outputs and rebuilds it after replay, so the carry's change here must come back from regeneration", line)
+		}
+		return remove(c.Path, parent), "", nil
 	}
 	rec.Evidence = fmt.Sprintf("kept upstream's version pending regeneration: regenerate (line %d) lists the path in its outputs and rebuilds it after replay, so the carry's change here must come back from regeneration", line)
-	return fmt.Sprintf("%s %s\t%s\x00", up.Mode, up.OID, c.Path), "", nil
+	return fmt.Sprintf("%s\t%s\x00", entry, c.Path), "", nil
 }
 
 // RegenerationRequired says why a generated path that regenerate does not
