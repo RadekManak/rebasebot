@@ -1,0 +1,979 @@
+package engine_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/openshift-eng/rebasebot/internal/engine"
+	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/forge/local"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// publishingSeeds is how many stories the ordinary test run covers.
+const publishingSeeds = 10
+
+// TestPublishing lets two people and a scheduled job work on one branch in
+// a random order, while the PR is closed and merged, the branch is deleted,
+// upstream moves, and pushes and the forge fail. After every command it
+// checks that
+//
+//   - no decision that applied on the remote is gone, unless the PR ended,
+//     or the person whose command removed it had it in their session and was
+//     told;
+//   - no commit a person pushed by hand is gone, unless it was folded in;
+//   - no decision anybody made is lost from their checkout;
+//   - the job replaces its own untouched output and changes nothing else.
+//
+// At the end, each person gets their work published by following the
+// commands that refusals print. The ordinary run covers seeds 1 to
+// publishingSeeds. REBASEBOT_SEED=<n> runs one seed, and
+// REBASEBOT_PUBLISHING=<time> runs new seeds for that long, starting there.
+func TestPublishing(t *testing.T) {
+	first, last := uint64(1), uint64(publishingSeeds)
+	seed := os.Getenv("REBASEBOT_SEED")
+	if seed != "" {
+		n, err := strconv.ParseUint(seed, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, last = n, n
+	}
+	var seen counts
+	defer func() { t.Log(seen.String()) }()
+	if long := os.Getenv("REBASEBOT_PUBLISHING"); long != "" {
+		d, err := time.ParseDuration(long)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seed == "" {
+			first = publishingSeeds + 1
+		}
+		end, next := time.Now().Add(d), make(chan uint64)
+		go func() {
+			defer close(next)
+			for n := first; time.Now().Before(end); n++ {
+				next <- n
+			}
+		}()
+		t.Run("new", func(t *testing.T) {
+			for i := range 4 {
+				t.Run(fmt.Sprint("worker", i), func(t *testing.T) {
+					t.Parallel()
+					for n := range next {
+						t.Run(fmt.Sprint(n), func(t *testing.T) { tell(t, n, &seen) })
+					}
+				})
+			}
+		})
+		return
+	}
+	t.Run("seeds", func(t *testing.T) {
+		for n := first; n <= last; n++ {
+			t.Run(fmt.Sprint(n), func(t *testing.T) {
+				t.Parallel()
+				tell(t, n, &seen)
+			})
+		}
+	})
+}
+
+// counts says how often each event happened.
+type counts struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c *counts) add(event string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	c.n[event]++
+}
+
+func (c *counts) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var b strings.Builder
+	for _, k := range report.SortedKeys(c.n) {
+		fmt.Fprintf(&b, "\n%6d  %s", c.n[k], k)
+	}
+	return b.String()
+}
+
+// receive runs in the remote before it takes a push. It refuses the push
+// that fail-push counts down to, and holds one while pause exists, so that
+// another command can run between a command's read and its last push.
+const receive = `#!/bin/sh
+if [ -e fail-push ]; then
+	n=$(cat fail-push)
+	if [ "$n" -le 1 ]; then rm fail-push; echo "the test refuses this push" >&2; exit 1; fi
+	echo $((n-1)) > fail-push
+fi
+if [ -e pause ]; then
+	mv pause paused
+	while [ ! -e go ]; do sleep 0.01; done
+	rm go
+fi
+`
+
+// received breaks the forge right after a push reached the branch.
+const received = `#!/bin/sh
+if [ -e break-pulls ] && grep -q refs/heads/sync; then mv rebasebot-forge/pulls broken 2>/dev/null; mkdir -p rebasebot-forge; : > rebasebot-forge/pulls; fi
+exit 0
+`
+
+// person is somebody with a checkout.
+type person struct {
+	name, dir string
+	// read is everything their commands said, one summary line each.
+	read []string
+	// resolved are the carries they resolved themselves.
+	resolved map[string]bool
+	// made are the decisions ever seen in their sessions, by identity.
+	made map[string]string
+}
+
+// story is one random interleaving.
+type story struct {
+	t      *testing.T
+	rnd    *rand.Rand
+	seen   *counts
+	remote string
+	forge  *local.Forge
+	people []*person
+	favor  [4]int
+	ci     string
+	log    []string
+	n      int
+	// hand are the commits people pushed to the branch themselves.
+	hand []string
+	// closed is the session record the branch had when its PR was closed.
+	closed string
+}
+
+// remoteState is what the remote shows of the branch.
+type remoteState struct {
+	head, record string
+	sync         string
+	revision     int
+	published    string
+	inputs       report.Inputs
+	outcome      report.Outcome
+	decisions    []report.Decision
+	pr           *forge.PR
+	pulls        string
+}
+
+func identity(d report.Decision) string {
+	flag := ""
+	if d.Flag != nil {
+		flag = d.Flag.ID
+	}
+	return strings.Join([]string{d.Kind, d.Carry, d.ParentTree, d.Tree, flag, d.Reason}, " ")
+}
+
+func (s *story) git(args ...string) string {
+	out, _ := try(s.remote, nil, args...)
+	return strings.TrimSpace(out)
+}
+
+func (s *story) state() remoteState {
+	s.t.Helper()
+	st := remoteState{head: s.git("rev-parse", "-q", "--verify", "refs/heads/sync"), record: s.git("rev-parse", "-q", "--verify", "refs/rebasebot/heads/sync")}
+	if st.record != "" {
+		var m struct {
+			SyncID        string         `json:"sync_id"`
+			Revision      int            `json:"revision"`
+			PublishedHead string         `json:"published_head"`
+			Session       *report.Report `json:"session"`
+		}
+		if err := json.Unmarshal([]byte(s.git("cat-file", "blob", st.record+":manifest.json")), &m); err != nil {
+			s.t.Fatal(err)
+		}
+		st.sync, st.revision, st.published = m.SyncID, m.Revision, m.PublishedHead
+		st.inputs, st.outcome, st.decisions = m.Session.Inputs, m.Session.Outcome, m.Session.Decisions
+	}
+	prs, err := s.forge.PRs(s.forge.Repo, "sync")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if len(prs) > 0 {
+		st.pr = &prs[len(prs)-1]
+	}
+	b, _ := json.Marshal(prs)
+	st.pulls = string(b)
+	return st
+}
+
+func (st remoteState) applied() []report.Decision {
+	return slices.DeleteFunc(slices.Clone(st.decisions), func(d report.Decision) bool { return d.Status != report.DecisionActive })
+}
+
+// ended reports whether nobody waits for the branch: it is gone or landed,
+// or its PR was closed as the branch is now.
+func (s *story) ended(st remoteState) bool {
+	if st.head == "" || s.git("merge-base", st.head, "refs/heads/main") == st.head {
+		return true
+	}
+	return st.pr != nil && st.pr.State != forge.Open && st.pr.HeadSHA == st.head && (st.pr.State == forge.Merged || st.record == s.closed)
+}
+
+// untouched reports whether the branch is as rebasebot built it.
+func untouched(st remoteState) bool {
+	return st.head != "" && st.head == st.published && len(st.applied()) == 0
+}
+
+func (s *story) say(format string, args ...any) {
+	s.log = append(s.log, fmt.Sprintf(format, args...))
+}
+
+func (s *story) errorf(format string, args ...any) {
+	s.t.Helper()
+	s.t.Errorf(format, args...)
+	s.t.Logf("the story:\n%s", strings.Join(s.log, "\n"))
+	s.t.FailNow()
+}
+
+func (s *story) chance(percent int) bool { return s.rnd.IntN(100) < percent }
+
+// tell runs the story of one seed.
+func tell(t *testing.T, seed uint64, seen *counts) {
+	s := &story{t: t, rnd: rand.New(rand.NewPCG(seed, 1)), seen: seen}
+	dir := crashFork(t)
+	if s.chance(50) {
+		// The rule settles the conflict and leaves a finding, so the job's
+		// own output has something to accept.
+		run(t, dir, nil, "checkout", "-q", "main")
+		if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte("rules:\n- {paths: [a.txt], as: prefer-fork}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, nil, "add", ".rebasebot.yaml")
+		run(t, dir, nil, "commit", "-qm", "Add a policy")
+	}
+	withRemote(t, dir)
+	s.remote = filepath.Join(filepath.Dir(dir), "origin.git")
+	for name, hook := range map[string]string{"pre-receive": receive, "post-receive": received} {
+		if err := os.WriteFile(filepath.Join(s.remote, "hooks", name), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var err error
+	if s.forge, err = local.Open(s.remote, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ann", "bob"} {
+		s.people = append(s.people, &person{name: name, dir: checkout(t, dir, name), resolved: map[string]bool{}, made: map[string]string{}})
+	}
+	s.ci = checkout(t, dir, "ci")
+	for i := range s.favor {
+		s.favor[i] = 1 + s.rnd.IntN(3)
+	}
+	s.favor[s.rnd.IntN(len(s.favor))] = 12
+	if s.chance(80) {
+		s.job()
+		for _, p := range s.people {
+			if s.chance(60) {
+				s.resume(p)
+			}
+		}
+	}
+	for range 7 {
+		s.step()
+	}
+	s.finish()
+}
+
+// step is a run of the job, a change outside rebasebot, or a person's turn:
+// they may look at the branch again, decide something and publish it. The
+// others can act in between, so people often work from an old view.
+func (s *story) step() {
+	p := s.people[s.rnd.IntN(len(s.people))]
+	switch k := s.rnd.IntN(100); {
+	case k < 15:
+		s.job()
+		return
+	case k < 26:
+		s.world()
+		return
+	case k < 30:
+		s.pushByHand(p)
+		return
+	}
+	_, err := engine.Status(p.dir, "")
+	switch k := s.rnd.IntN(100); {
+	case k < 15, err != nil && k < 75:
+		s.resume(p)
+	case k < 25, err != nil:
+		s.sync(p)
+	}
+	if s.chance(15) {
+		s.job()
+	}
+	if s.chance(80) {
+		s.decide(p)
+	}
+	if s.chance(15) {
+		s.publish(s.people[s.rnd.IntN(len(s.people))])
+	}
+	if s.chance(65) {
+		s.publish(p)
+	}
+}
+
+// decide lets p decide something. Each story has its own favorites, which
+// leads to places that an even mix rarely reaches.
+func (s *story) decide(p *person) {
+	total := 0
+	for _, w := range s.favor {
+		total += w
+	}
+	k, i := s.rnd.IntN(total), 0
+	for ; k >= s.favor[i]; i++ {
+		k -= s.favor[i]
+	}
+	switch i {
+	case 0:
+		s.resolve(p)
+	case 1:
+		if !s.accept(p) {
+			s.drop(p)
+		}
+	case 2:
+		s.drop(p)
+	case 3:
+		if !s.undo(p) {
+			s.drop(p)
+		}
+	}
+}
+
+// world is what happens outside rebasebot.
+func (s *story) world() {
+	st := s.state()
+	switch s.rnd.IntN(6) {
+	case 0, 1:
+		c := s.git("commit-tree", "upstream^{tree}", "-p", "upstream", "-m", fmt.Sprint("upstream ", s.next()))
+		s.git("update-ref", "refs/heads/upstream", c)
+		s.say("upstream moves")
+	case 2:
+		if st.pr != nil && st.pr.State == forge.Open {
+			// A person closes what the PR shows. A revision it does not
+			// describe yet is work that nobody decided to end.
+			if rec, err := forge.ParseRecord(st.pr.Body); err == nil && rec != nil && rec.Revision == st.revision {
+				s.closed = st.record
+			}
+			if err := s.forge.SetState(st.pr.Number, forge.Closed); err != nil {
+				s.t.Fatal(err)
+			}
+			s.say("PR #%d is closed", st.pr.Number)
+			s.seen.add("PR closed")
+		}
+	case 3, 5:
+		if st.pr != nil && st.pr.State == forge.Open && st.outcome == report.Ready && st.head == st.published {
+			s.git("update-ref", "refs/heads/main", st.head)
+			if err := s.forge.SetState(st.pr.Number, forge.Merged); err != nil {
+				s.t.Fatal(err)
+			}
+			s.say("PR #%d is merged", st.pr.Number)
+			s.seen.add("PR merged")
+		}
+	case 4:
+		if st.head != "" && s.chance(40) {
+			s.git("update-ref", "-d", "refs/heads/sync")
+			if st.pr != nil && st.pr.State == forge.Open {
+				if err := s.forge.SetState(st.pr.Number, forge.Closed); err != nil {
+					s.t.Fatal(err)
+				}
+			}
+			s.say("the branch is deleted")
+			s.seen.add("branch deleted")
+		}
+	}
+}
+
+func (s *story) next() int { s.n++; return s.n }
+
+// pull brings a checkout's main and remote branches up to date.
+func (s *story) pull(dir string) {
+	run(s.t, dir, nil, "fetch", "-q", "--prune", "origin")
+	run(s.t, dir, nil, "checkout", "-q", "-f", "-B", "main", "origin/main")
+}
+
+// trouble makes something fail in the next publication, and returns what
+// undoes it and whether it chose anything.
+func (s *story) trouble() (func(), bool) {
+	if !s.chance(25) {
+		return func() {}, false
+	}
+	at := func(name string) string { return filepath.Join(s.remote, name) }
+	if s.chance(40) {
+		s.say("  (the forge fails after the push)")
+		if err := os.WriteFile(at("break-pulls"), nil, 0o644); err != nil {
+			s.t.Fatal(err)
+		}
+		return func() {
+			os.Remove(at("break-pulls"))
+			pulls := filepath.Join(s.remote, local.DirName, "pulls")
+			if fi, err := os.Stat(pulls); err == nil && !fi.IsDir() {
+				os.Remove(pulls)
+				s.seen.add("forge failed after the push")
+			}
+			if exists(at("broken")) {
+				if err := os.Rename(at("broken"), pulls); err != nil {
+					s.t.Fatal(err)
+				}
+			}
+		}, true
+	}
+	n := 1 + s.rnd.IntN(3)
+	s.say("  (push %d is refused)", n)
+	if err := os.WriteFile(at("fail-push"), []byte(fmt.Sprintln(n)), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	return func() {
+		if !exists(at("fail-push")) {
+			s.seen.add("push refused")
+		}
+		os.Remove(at("fail-push"))
+	}, true
+}
+
+// race holds a publication between its read and its push while another one
+// runs, one time in seven.
+func (s *story) race(by string, cmd func() (*report.Report, error)) (*report.Report, error) {
+	pause, paused := filepath.Join(s.remote, "pause"), filepath.Join(s.remote, "paused")
+	if !s.chance(15) {
+		return cmd()
+	}
+	if err := os.WriteFile(pause, nil, 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	type result struct {
+		r   *report.Report
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := cmd()
+		done <- result{r, err}
+	}()
+	for {
+		select {
+		case d := <-done:
+			os.Remove(pause)
+			return d.r, d.err
+		case <-time.After(5 * time.Millisecond):
+		}
+		if !exists(paused) {
+			continue
+		}
+		s.say("  (while %s publishes:)", by)
+		s.seen.add("race")
+		os.Remove(paused)
+		var before remoteState
+		if other := s.people[s.rnd.IntN(len(s.people))]; other.name != by {
+			before = s.state()
+			r, err := engine.Publish(other.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
+			s.command(other, "  publish", before, r, err)
+		} else {
+			s.jobOnce(func() {}, false)
+		}
+		if err := os.WriteFile(filepath.Join(s.remote, "go"), nil, 0o644); err != nil {
+			s.t.Fatal(err)
+		}
+		d := <-done
+		return d.r, d.err
+	}
+}
+
+// job is the scheduled sync, in one command or in two.
+func (s *story) job() {
+	s.jobOnce(s.trouble())
+}
+
+func (s *story) jobOnce(mend func(), failing bool) {
+	dir := s.ci
+	if s.chance(50) {
+		dir = checkout(s.t, s.ci, fmt.Sprint("ci", s.next()))
+	}
+	s.pull(dir)
+	before := s.state()
+	if !s.ended(before) && !untouched(before) {
+		rec := (*forge.Record)(nil)
+		if before.pr != nil && before.pr.State == forge.Open {
+			rec, _ = forge.ParseRecord(before.pr.Body)
+		}
+		if rec == nil || !rec.HasResolverWork {
+			s.seen.add("(job meets work that no PR shows)")
+		}
+	}
+	to := &engine.PublishOptions{To: "origin/sync", Base: "main"}
+	var r *report.Report
+	var err error
+	if two := s.chance(30); two {
+		if r, err = engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{}); err == nil && r.Head != "" {
+			r, err = engine.Publish(dir, "", *to)
+		}
+	} else {
+		r, err = engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{Publish: to})
+	}
+	mend()
+	after := s.state()
+	s.told("the job", r, err)
+	s.keepsPublished(before, after, nil, r)
+	if err != nil {
+		if !failing {
+			s.errorf("the job failed: %v", err)
+		}
+		return
+	}
+	if r.Publish == nil {
+		// Nothing to sync.
+		return
+	}
+	s.seen.add("job " + r.Publish.Action)
+	switch free := before.head == "" || s.ended(before) || untouched(before); {
+	case !free:
+		if r.Publish.Action != "left-alone" && r.Publish.Action != "up-to-date" || after.head != before.head || after.record != before.record || after.pulls != before.pulls {
+			s.errorf("the job did not leave work alone: %s", r.Publish.Action)
+		}
+		if len(r.NextActions) == 0 {
+			s.errorf("the job left work alone without a next step: %q", r.Summary)
+		}
+	case r.Publish.Action == "up-to-date":
+	case after.head != r.Head || after.pr == nil || after.pr.State != forge.Open:
+		s.errorf("the job did not publish over its own output: %s, head %s", r.Publish.Action, after.head)
+	default:
+		if rec, err := forge.ParseRecord(after.pr.Body); err != nil || rec.Revision != after.revision || rec.PublishedHead != after.head {
+			s.errorf("the PR describes %+v, not revision %d at %s (%v)", rec, after.revision, after.head, err)
+		}
+	}
+}
+
+// told records what a command printed.
+func (s *story) told(who string, r *report.Report, err error) {
+	line := who
+	if r != nil {
+		line = fmt.Sprintf("%s: %s", who, r.Outcome)
+		if r.Publish != nil {
+			line += ", " + r.Publish.Action
+		}
+		line += "\n    " + strings.Join(r.Summary, "\n    ")
+	}
+	if err != nil {
+		line += "\n    error: " + err.Error()
+	}
+	s.say("%s", line)
+}
+
+// command judges a command of p that ran from before.
+func (s *story) command(p *person, name string, before remoteState, r *report.Report, err error) {
+	s.t.Helper()
+	s.told(p.name+" "+name, r, err)
+	if r != nil {
+		p.read = append(p.read, r.Summary...)
+	}
+	s.keepsPublished(before, s.state(), p, r)
+	s.keepsLocal(p)
+}
+
+// keepsPublished checks that what applied on the remote before a command of
+// p, or of the job without one, still does, or that p was told.
+func (s *story) keepsPublished(before, after remoteState, p *person, r *report.Report) {
+	s.t.Helper()
+	if s.ended(before) {
+		return
+	}
+	status := map[string]string{}
+	folded := map[string]bool{}
+	for _, d := range after.decisions {
+		if id := identity(d); status[id] != report.DecisionActive {
+			status[id] = d.Status
+		}
+		for _, sha := range d.FoldedIn {
+			folded[sha] = true
+		}
+	}
+	for _, d := range before.applied() {
+		now := status[identity(d)]
+		if now == report.DecisionActive {
+			continue
+		}
+		if p == nil {
+			s.errorf("an unattended command removed %s %s %q", d.ID, d.Kind, d.Reason)
+		}
+		if now == "" {
+			// Hearing of it afterwards is too late.
+			s.errorf("%s removed %s %s %q, which their session never held", p.name, d.ID, d.Kind, d.Reason)
+		}
+		carry := d.Carry
+		if len(carry) > 12 {
+			carry = carry[:12]
+		}
+		kind := map[string]string{report.DecisionResolve: "resolution", report.DecisionDrop: "drop", report.DecisionAccept: "acceptance"}[d.Kind]
+		if now == report.DecisionSuperseded && (p.resolved[d.Carry] || slices.ContainsFunc(p.read, func(l string) bool {
+			return strings.Contains(l, "is set aside") && strings.Contains(l, carry)
+		})) {
+			continue
+		}
+		if r != nil && slices.ContainsFunc(r.Summary, func(l string) bool {
+			return strings.Contains(l, "applied what this one does not") && strings.Contains(l, kind) &&
+				(strings.Contains(l, carry) || regexp.MustCompile(`\d+ `+kind).MatchString(l))
+		}) {
+			s.seen.add("told what a publication removes")
+			continue
+		}
+		s.errorf("%s removed %s %s of %s (now %q) without a word", p.name, d.ID, d.Kind, carry, now)
+	}
+	for _, sha := range s.hand {
+		if before.head == "" || s.git("merge-base", sha, before.head) != sha {
+			continue
+		}
+		if after.head != "" && s.git("merge-base", sha, after.head) == sha || folded[sha] {
+			continue
+		}
+		s.errorf("commit %s, pushed by hand, is gone from the branch", sha)
+	}
+}
+
+// keepsLocal checks that every decision p ever made is in one of their
+// sessions or in a published revision, with its resolution.
+func (s *story) keepsLocal(p *person) {
+	s.t.Helper()
+	have := map[string]bool{}
+	add := func(d report.Decision) { have[identity(d)] = true }
+	records, _ := filepath.Glob(filepath.Join(p.dir, ".git/rebasebot/*/report.json"))
+	for _, path := range records {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		var r report.Report
+		if err := json.Unmarshal(b, &r); err != nil {
+			s.t.Fatal(err)
+		}
+		for _, d := range r.Decisions {
+			add(d)
+			p.made[identity(d)] = d.ID + " in session " + r.Session.ID
+			if d.Kind == report.DecisionResolve {
+				if got, err := try(p.dir, nil, "rev-parse", d.Saved+"^{tree}"); err != nil || strings.TrimSpace(got) != d.Tree {
+					s.errorf("%s's session %s: %s holds %.12s, not the resolution %s with tree %.12s", p.name, r.Session.ID, d.Saved, got, d.ID, d.Tree)
+				}
+			}
+		}
+	}
+	missing := func() []string {
+		return slices.DeleteFunc(report.SortedKeys(p.made), func(id string) bool { return have[id] })
+	}
+	if len(missing()) == 0 {
+		return
+	}
+	for _, ref := range strings.Fields(s.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/sync/*/rev-*")) {
+		var m struct{ Session *report.Report }
+		if json.Unmarshal([]byte(s.git("cat-file", "blob", ref+":manifest.json")), &m) == nil {
+			for _, d := range m.Session.Decisions {
+				add(d)
+			}
+		}
+	}
+	for _, id := range missing() {
+		s.errorf("%s lost %s: %s", p.name, p.made[id], id)
+	}
+}
+
+func (s *story) sync(p *person) {
+	if s.chance(60) {
+		s.pull(p.dir)
+	}
+	before := s.state()
+	r, err := engine.Sync(p.dir, "origin/upstream", "sync", engine.SyncOptions{})
+	s.command(p, "syncs", before, r, err)
+}
+
+func (s *story) resume(p *person) {
+	before := s.state()
+	if before.record == "" {
+		return
+	}
+	to, o := "origin/sync", engine.ResumeOptions{}
+	if before.pr != nil && before.pr.State == forge.Open && s.chance(70) {
+		to = before.pr.URL
+	}
+	if s.chance(25) {
+		run(s.t, p.dir, nil, "fetch", "-q", "origin")
+		o.Onto = "origin/upstream"
+	}
+	r, err := engine.Resume(p.dir, to, o)
+	s.command(p, "resumes "+to+" "+o.Onto, before, r, err)
+}
+
+// resolve edits a carry in a repair worktree, with or without the fork's
+// change.
+func (s *story) resolve(p *person) {
+	before, carry, name := s.state(), "", "next"
+	st, err := engine.Status(p.dir, "")
+	if err != nil {
+		return
+	}
+	if s.chance(40) && len(st.Results) > 0 {
+		carry, name = st.Results[s.rnd.IntN(len(st.Results))].Carry.SHA, "edit"
+	}
+	r, err := engine.Next(p.dir, "", carry, false, name)
+	s.command(p, name+" "+carry, before, r, err)
+	if err != nil || r.Repair == nil {
+		return
+	}
+	edits := map[int]string{5: "upstream five\nfork five", 30: "fork thirty"}
+	if s.chance(40) {
+		edits[5] = "upstream five"
+	}
+	if s.chance(50) {
+		edits[20] = fmt.Sprintf("%s %d", p.name, s.next())
+	}
+	if err := os.WriteFile(filepath.Join(r.Repair.Worktree, "a.txt"), []byte(text("a", 40, edits).data), 0o644); err != nil {
+		return
+	}
+	p.resolved[r.Repair.Carry] = true
+	r, err = engine.Continue(p.dir, "", true)
+	s.command(p, "continues", before, r, err)
+}
+
+func (s *story) accept(p *person) bool {
+	before := s.state()
+	st, err := engine.Status(p.dir, "")
+	if err != nil {
+		return false
+	}
+	flags := map[string][]string{}
+	add := func(carry string, cs []report.Check) {
+		for _, c := range cs {
+			if c.Result == report.Flag && c.Accepted == nil {
+				flags[carry] = append(flags[carry], c.ID)
+			}
+		}
+	}
+	for _, res := range st.Results {
+		add(res.Carry.SHA, res.Checks)
+	}
+	add("final", st.FinalChecks)
+	if len(flags) == 0 {
+		return false
+	}
+	carries := report.SortedKeys(flags)
+	carry := carries[s.rnd.IntN(len(carries))]
+	r, err := engine.Accept(p.dir, "", carry, "", flags[carry], fmt.Sprintf("%s checked it, %d", p.name, s.next()), false)
+	s.command(p, "accepts "+carry, before, r, err)
+	return true
+}
+
+func (s *story) drop(p *person) {
+	before := s.state()
+	st, err := engine.Status(p.dir, "")
+	if err != nil || len(st.Results) == 0 {
+		return
+	}
+	carry := st.Results[s.rnd.IntN(len(st.Results))].Carry.SHA
+	r, err := engine.Drop(p.dir, "", carry, fmt.Sprintf("%s does not want it, %d", p.name, s.next()), false, false)
+	s.command(p, "drops "+carry, before, r, err)
+}
+
+func (s *story) undo(p *person) bool {
+	before := s.state()
+	st, err := engine.Status(p.dir, "")
+	if err != nil {
+		return false
+	}
+	for _, d := range st.Decisions {
+		if d.Kind == report.DecisionDrop && d.Status == report.DecisionActive {
+			r, err := engine.Drop(p.dir, "", d.Carry, "", true, false)
+			s.command(p, "undoes the drop of "+d.Carry, before, r, err)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *story) publish(p *person) {
+	mend, failing := s.trouble()
+	before := s.state()
+	if st, err := engine.Status(p.dir, ""); err == nil && !s.ended(before) {
+		has := map[string]bool{}
+		for _, d := range st.Decisions {
+			has[identity(d)] = d.Status != report.DecisionUndone
+		}
+		if slices.ContainsFunc(before.applied(), func(d report.Decision) bool { return !has[identity(d)] }) {
+			s.seen.add("(publishing without something published)")
+			if st.Publication != nil && st.Publication.ExpectedHead == before.head {
+				s.seen.add("(publishing over the same head with another record)")
+			}
+		}
+	}
+	o, name := engine.PublishOptions{To: "origin/sync", Base: "main"}, "publishes"
+	if s.chance(25) {
+		o.PushOnly, name = true, "pushes"
+	}
+	cmd := func() (*report.Report, error) { return engine.Publish(p.dir, "", o) }
+	r, err := (*report.Report)(nil), error(nil)
+	if failing {
+		r, err = cmd()
+	} else {
+		r, err = s.race(p.name, cmd)
+	}
+	mend()
+	if err == nil {
+		s.seen.add(name + " " + r.Publish.Action)
+		if r.Publish.Action == "left-alone" {
+			before = s.state()
+		}
+	} else {
+		s.seen.add(name + " refused")
+		// Another publication may have finished during this one.
+		before = s.state()
+	}
+	s.command(p, name, before, r, err)
+	var ae *engine.AmbiguousError
+	if errors.As(err, &ae) && s.chance(60) && s.follow(p, ae.Choices) {
+		before = s.state()
+		r, err = cmd()
+		s.command(p, name, before, r, err)
+		if err == nil {
+			s.seen.add(name + " " + r.Publish.Action + " after a refusal")
+		}
+	}
+}
+
+// pushByHand adds a commit to the branch with plain Git.
+func (s *story) pushByHand(p *person) {
+	st := s.state()
+	if st.head == "" || st.pr == nil || st.pr.State != forge.Open {
+		return
+	}
+	run(s.t, p.dir, nil, "fetch", "-q", "origin")
+	tree := strings.TrimSpace(run(s.t, p.dir, []byte(text("b", 20, map[int]string{15: fmt.Sprint(p.name, " by hand ", s.next())}).data), "hash-object", "-w", "--stdin"))
+	ls := regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(run(s.t, p.dir, nil, "ls-tree", st.head), "100644 blob "+tree+"\tb.txt")
+	made := strings.TrimSpace(run(s.t, p.dir, []byte(ls), "mktree"))
+	c := strings.TrimSpace(run(s.t, p.dir, nil, "commit-tree", made, "-p", st.head, "-m", p.name+" fixes it by hand"))
+	run(s.t, p.dir, nil, "push", "-q", "origin", c+":refs/heads/sync")
+	s.hand = append(s.hand, c)
+	s.say("%s pushes %.12s by hand", p.name, c)
+	s.seen.add("pushed by hand")
+}
+
+// finish lets each person publish what they have, by the commands that
+// rebasebot suggests, and then runs the job twice.
+func (s *story) finish() {
+	s.say("the end:")
+	for _, p := range s.people {
+		s.pull(p.dir)
+		before := s.state()
+		r, err := engine.Publish(p.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
+		s.command(p, "publishes", before, r, err)
+		for tries := 0; ; tries++ {
+			as := []report.Action(nil)
+			var ae *engine.AmbiguousError
+			switch {
+			case errors.As(err, &ae):
+				as = ae.Choices
+			case err != nil:
+				if strings.Contains(err.Error(), "replayed nothing") || strings.Contains(err.Error(), "no saved session") {
+					break
+				}
+				s.errorf("%s has no way on: %v", p.name, err)
+			case r.Publish != nil && r.Publish.Action == "left-alone":
+				as = r.NextActions
+			}
+			if len(as) == 0 {
+				break
+			}
+			if tries == 8 {
+				s.errorf("%s followed 8 suggestions and is still told %v", p.name, as)
+			}
+			if !s.follow(p, as) {
+				break
+			}
+			before = s.state()
+			r, err = engine.Publish(p.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
+			s.command(p, "publishes", before, r, err)
+		}
+	}
+	s.jobOnce(func() {}, false)
+	before := s.state()
+	s.jobOnce(func() {}, false)
+	if after := s.state(); untouched(before) && (after.head != before.head || after.record != before.record || after.pulls != before.pulls) {
+		s.errorf("a second run of the job changed the remote")
+	}
+}
+
+var (
+	resumes = regexp.MustCompile(`^rebasebot resume (\S+)(?: --dest (\S+))?(?: --onto (\S+))?$`)
+	folds   = regexp.MustCompile(`^rebasebot edit (\S+) --fold-in (\S+)$`)
+	shows   = regexp.MustCompile(`^git show (\S+)$`)
+	undoes  = regexp.MustCompile(`^rebasebot drop --undo (\S+)$`)
+)
+
+// follow runs the first command of as. It returns false where a person has
+// to start a new sync, or decides to leave things as they are.
+func (s *story) follow(p *person, as []report.Action) bool {
+	before, cmd := s.state(), as[0].Command
+	switch {
+	case resumes.MatchString(cmd):
+		m := resumes.FindStringSubmatch(cmd)
+		r, err := engine.Resume(p.dir, m[1], engine.ResumeOptions{Dest: m[2], Onto: m[3]})
+		s.command(p, "follows "+cmd, before, r, err)
+		if err != nil {
+			s.errorf("%s was told to run %s, which fails: %v", p.name, cmd, err)
+		}
+	case folds.MatchString(cmd), shows.MatchString(cmd):
+		m := folds.FindStringSubmatch(cmd)
+		if m == nil {
+			st, err := engine.Status(p.dir, "")
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			// No carry touches those files. Any that is replayed will do.
+			k := slices.IndexFunc(st.Results, func(r report.Result) bool { return r.Outcome != report.Pending && r.Outcome != report.Dropped })
+			if k < 0 {
+				return false
+			}
+			m = []string{"", st.Results[k].Carry.SHA, shows.FindStringSubmatch(cmd)[1]}
+		}
+		r, err := engine.FoldIn(p.dir, "", m[1], m[2], false, false)
+		s.command(p, "follows "+cmd, before, r, err)
+		if ae := (*engine.AmbiguousError)(nil); errors.As(err, &ae) && undoes.MatchString(ae.Choices[0].Command) {
+			return s.follow(p, ae.Choices)
+		}
+		if err != nil {
+			s.errorf("%s was told to run %s, which fails: %v", p.name, cmd, err)
+		}
+		p.resolved[r.Repair.Carry] = true
+		r, err = engine.Continue(p.dir, "", true)
+		s.command(p, "continues", before, r, err)
+		if err != nil {
+			s.errorf("%s cannot continue after %s: %v", p.name, cmd, err)
+		}
+	case undoes.MatchString(cmd):
+		r, err := engine.Drop(p.dir, "", undoes.FindStringSubmatch(cmd)[1], "", true, false)
+		s.command(p, "follows "+cmd, before, r, err)
+		if err != nil {
+			s.errorf("%s was told to run %s, which fails: %v", p.name, cmd, err)
+		}
+	default:
+		s.say("%s stops at %s", p.name, cmd)
+		return false
+	}
+	return true
+}
