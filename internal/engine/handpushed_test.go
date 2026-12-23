@@ -176,3 +176,46 @@ func TestFoldInAfterAResolutionThatIsNotStaged(t *testing.T) {
 		t.Error("the fold went over an edit that was not saved")
 	}
 }
+
+// Two branches that each merged the other's first commit have two merge bases.
+// By either one alone they conflict. Git goes by both, so the merge has no
+// change of its own to fold in.
+func TestResumeSeesThatAMergeWithTwoBasesIsClean(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	published(t, dir)
+	p := checkout(t, dir, "person")
+	git := func(args ...string) { run(t, p, nil, slices.Insert(args, 1, "-q")...) }
+	set := func(b string, edits map[int]string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(p, "b.txt"), []byte(text("b", 20, edits).data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("commit", "-a", "-m", b)
+	}
+	git("checkout", "sync")
+	git("branch", "side")
+	set("Change line three", map[int]string{3: "person three"})
+	git("checkout", "side")
+	set("Change line fifteen", map[int]string{3: "fork three", 15: "side fifteen"})
+	git("merge", "--no-edit", "sync")
+	set("Change line fifteen again", map[int]string{3: "person three", 15: "side fifteen again"})
+	git("checkout", "sync")
+	git("merge", "--no-edit", "side~2")
+	set("Change line three again", map[int]string{3: "person three again", 15: "side fifteen"})
+	if n := len(strings.Fields(run(t, p, nil, "merge-base", "--all", "sync", "side"))); n != 2 {
+		t.Fatalf("the branches have %d merge bases, want 2", n)
+	}
+	git("merge", "--no-ff", "-m", "Merge the side branch", "side")
+	git("push", "origin", "sync")
+
+	r := must(t, dir, "resume")
+	for _, u := range r.Publication.Unmapped {
+		if strings.HasPrefix(u.Subject, "Merge ") {
+			t.Errorf("resume asks for a fold of %q", u.Subject)
+		}
+	}
+	if n := len(r.Publication.Unmapped); n != 4 {
+		t.Errorf("resume asks for %d folds, want the 4 commits that change something: %v", n, r.Publication.Unmapped)
+	}
+}

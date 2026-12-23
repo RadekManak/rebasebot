@@ -101,7 +101,7 @@ func findHandPushed(g git.Repo, r *report.Report, published, observed, base stri
 	}
 	defer picker.Close()
 	for _, c := range pushed {
-		idle, err := changesNothing(g, c)
+		idle, err := changesNothing(picker, c)
 		if err != nil {
 			return h, err
 		}
@@ -171,20 +171,15 @@ func findHandPushed(g git.Repo, r *report.Report, published, observed, base stri
 }
 
 // changesNothing reports whether c leaves its parent's files as they are, or
-// is a merge that holds just what Git makes of its parents.
-func changesNothing(g git.Repo, c branchCommit) (bool, error) {
+// is a merge that holds just what Git makes of its parents. Those can have
+// several merge bases, as after both sides merged upstream, and Git goes by all
+// of them.
+func changesNothing(p *replay.Picker, c branchCommit) (bool, error) {
 	if c.tree == c.base || len(c.parents) != 2 {
 		return c.tree == c.base, nil
 	}
-	base, err := g.Out("merge-base", c.parents[0], c.parents[1])
-	if err != nil {
-		if git.ExitCode(err) == 1 {
-			return false, nil
-		}
-		return false, err
-	}
-	tree, clean, _, err := mergeTrees(g, base, c.parents[0], c.parents[1])
-	return clean && tree == c.tree, err
+	pick, err := p.Commits(c.parents[0], c.parents[1])
+	return pick.Clean && pick.Tree == c.tree, err
 }
 
 // sameChange reports whether a and b change the same files in the same way,
