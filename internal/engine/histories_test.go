@@ -103,9 +103,10 @@ type history struct {
 	// empty when it never did.
 	landing string
 	// fixes are the carries that wait for upstream's pull request 7. fixed says
-	// that upstream has it.
-	fixes []*node
-	fixed bool
+	// that upstream has it, and merged is the commit that brought it there.
+	fixes  []*node
+	fixed  bool
+	merged *node
 	// patched is the file, and the line of it, that the fork patched and
 	// that upstream then edits and moves into a generated directory.
 	patched     string
@@ -1013,7 +1014,10 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 	case "reverted-sync":
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
 		tip = h.commit("Revert \"Merge pull request #1 from bot/sync\"\n", fork.tree, tip)
-		h.base, h.mixed = up, tip
+		h.base = up
+		if !maps.Equal(tip.parents[0].tree, tip.tree) {
+			h.mixed = tip
+		}
 	}
 	for range h.rng.IntN(3) {
 		tip = h.change("f", tip)
@@ -1068,6 +1072,10 @@ func (h *history) upstream(up, first, fork *node) *node {
 		} else {
 			h.mixed = nil
 		}
+		if h.shapes["force-moved-upstream"] > 0 {
+			// Nothing shows that the fork's copies were upstream's.
+			h.base = nil
+		}
 	}
 	for range 1 + h.rng.IntN(3) {
 		if h.rng.IntN(5) == 0 {
@@ -1095,6 +1103,7 @@ func (h *history) pullRequest(up *node) *node {
 		with = h.combine(n.parents[0].tree, with, n.tree)
 	}
 	up = h.commit("Fix (#7)\n", with, up)
+	h.merged = up
 	switch h.seed / 10 % 3 {
 	case 0:
 		h.saw("reverted-pull-request")
@@ -1114,10 +1123,10 @@ func (h *history) pullRequest(up *node) *node {
 }
 
 // carries are the fork's commits that a sync has to replay, by ID, and those
-// that a plan can start with where a replay branch landed: what the branch
-// replaced, since the plan is right from the branch's start and from the
-// old destination's. Merges are not among them.
-func (h *history) carries() (want, before []string) {
+// that a plan can have besides: the ones that change nothing, and where a
+// replay branch landed what it replaced, since the plan is right from the
+// branch's start and from the old destination's. Merges are in neither.
+func (h *history) carries() (want, spare []string) {
 	theirs := map[*node]bool{}
 	var walk func(n *node, do func(*node))
 	walk = func(n *node, do func(*node)) {
@@ -1129,9 +1138,13 @@ func (h *history) carries() (want, before []string) {
 			}
 		}
 	}
+	var before, same []string
 	list := func(ids *[]string) func(*node) {
 		return func(n *node) {
-			if len(n.parents) < 2 {
+			switch {
+			case len(n.parents) == 1 && maps.Equal(n.parents[0].tree, n.tree):
+				same = append(same, n.sha)
+			case len(n.parents) < 2:
 				*ids = append(*ids, n.sha)
 			}
 		}
@@ -1146,7 +1159,37 @@ func (h *history) carries() (want, before []string) {
 		before = nil
 	}
 	walk(h.dest, list(&want))
-	return want, before
+	return want, append(before, same...)
+}
+
+// has reports whether n has every file that o changed as o left it.
+func (n *node) has(o *node) bool {
+	was := o.parents[0].tree
+	for p := range union(was, o.tree) {
+		if was[p] != o.tree[p] && n.tree[p] != o.tree[p] {
+			return false
+		}
+	}
+	return true
+}
+
+// theirs reports whether upstream ever had the commit that prefix names.
+func (h *history) theirs(prefix string) (string, bool) {
+	seen := map[*node]bool{}
+	next := []*node{h.onto, h.oldUp, h.left, h.base}
+	for len(next) > 0 {
+		n := next[0]
+		next = next[1:]
+		if n == nil || seen[n] {
+			continue
+		}
+		if strings.HasPrefix(n.sha, prefix) {
+			return n.sha, true
+		}
+		seen[n] = true
+		next = append(next, n.parents...)
+	}
+	return "", false
 }
 
 // write creates the history in dir, checked out at the fork's tip on main

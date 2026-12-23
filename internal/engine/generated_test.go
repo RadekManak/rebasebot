@@ -378,6 +378,8 @@ func (c *checker) shown(command string, r *report.Report) {
 // names the upstream commit that goes.
 func (c *checker) planned(command string, r *report.Report) {
 	c.t.Helper()
+	taken := c.taken(command, r)
+	c.reviewed(command, r)
 	if r.Outcome != report.UpToDate && !r.Plan.Merge() && r.Plan.Reproduction.Result == report.Pass {
 		var got []string
 		for i, k := range r.Plan.Carries {
@@ -397,8 +399,10 @@ func (c *checker) planned(command string, r *report.Report) {
 				c.partly(r, i, k)
 			}
 		}
-		want, before := c.h.carries()
-		got = slices.DeleteFunc(got, func(sha string) bool { return slices.Contains(before, sha) })
+		want, spare := c.h.carries()
+		spare = append(spare, taken...)
+		got = slices.DeleteFunc(got, func(sha string) bool { return slices.Contains(spare, sha) })
+		want = slices.DeleteFunc(want, func(sha string) bool { return slices.Contains(taken, sha) })
 		slices.Sort(got)
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
@@ -430,11 +434,84 @@ func (c *checker) planned(command string, r *report.Report) {
 			c.errorf("the plan of %s starts from %s and not from %s, and no finding says so:\n%s\n%s", command, r.Plan.SourceOld, h.base.sha, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
-	if c.h.left != nil && !r.Plan.Merge() {
+	if left := c.h.left; left != nil && !r.Plan.Merge() && !slices.Contains(taken, left.sha) && !c.h.onto.has(left) {
 		c.saw("old upstream commit leaves")
 		note := r.OldUpstream()
 		if note == nil || !slices.ContainsFunc(note.Lines, func(l string) bool { return strings.HasPrefix(l, c.h.left.sha[:12]) }) {
 			c.errorf("%s does not say that %s leaves:\n%s", command, c.h.left.sha, evidence(r))
+		}
+	}
+}
+
+// taken are upstream's commits that the plan has as the fork's and that a
+// flag on the merge which took them names. It may name none of the fork's.
+func (c *checker) taken(command string, r *report.Report) []string {
+	c.t.Helper()
+	var shas []string
+	for _, k := range r.FinalChecks {
+		if k.Name != report.CheckCarryOrigin {
+			continue
+		}
+		c.saw("merge took upstream's commits")
+		for _, l := range k.Lines {
+			prefix, _, _ := strings.Cut(l, " ")
+			sha, ok := c.h.theirs(prefix)
+			if !ok {
+				c.errorf("%s says of the fork's %s that a merge took it from upstream:\n%s", command, l, evidence(r))
+			}
+			shas = append(shas, sha)
+		}
+	}
+	return shas
+}
+
+// reviewed checks that a note names each file of a dropped fix where
+// upstream's version does not contain all that the fork's has, and no line
+// that upstream took.
+func (c *checker) reviewed(command string, r *report.Report) {
+	c.t.Helper()
+	if !c.h.fixed {
+		return
+	}
+	count := func(fs ...file) map[string]int {
+		m := map[string]int{}
+		for _, f := range fs {
+			for _, k := range tokenRE.FindAllString(f.data, -1) {
+				m[k]++
+			}
+		}
+		return m
+	}
+	all := func(t tree) map[string]int { return count(slices.Collect(maps.Values(t))...) }
+	was, theirs, final := all(c.h.merged.parents[0].tree), all(c.h.merged.tree), readTree(c.t, c.dir, r.Head)
+	for _, n := range c.h.fixes {
+		if !slices.ContainsFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == n.sha && x.Outcome == report.Dropped }) {
+			continue
+		}
+		i := slices.IndexFunc(r.FinalChecks, func(k report.Check) bool {
+			return k.Name == report.CheckForkChange && k.Kind == "merged-differs" && k.Advisory() && strings.Contains(k.Evidence, n.sha[:12])
+		})
+		var note report.Check
+		if i >= 0 {
+			note = r.FinalChecks[i]
+			c.saw("upstream merged a fix in another form")
+		}
+		for _, l := range note.Lines {
+			if _, add, ok := strings.Cut(l, ": +"); ok {
+				for _, k := range tokenRE.FindAllString(add, -1) {
+					if theirs[k] > was[k] {
+						c.errorf("%s says that upstream's version of %s lacks %s:\n%s", command, n.sha, l, evidence(r))
+					}
+				}
+			}
+		}
+		for p, f := range n.tree {
+			old, now := count(n.parents[0].tree[p]), count(final[p])
+			for k, m := range count(f) {
+				if m > old[k] && c.h.dest.tree[p] == f && theirs[k] <= was[k] && now[k] < m && !slices.Contains(note.Paths, p) {
+					c.errorf("%s drops %s, upstream's version lacks %s in %q, and no note says so:\n%s", command, n.sha, k, p, evidence(r))
+				}
+			}
 		}
 	}
 }
@@ -565,7 +642,8 @@ func (c *checker) excused(r *report.Report) bool {
 		return slices.ContainsFunc(names, func(s string) bool { return c.h.shapes[s] > 0 })
 	}
 	flagged := func(k report.Check) bool {
-		if k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
+		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
+			k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
 			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
 			return false
 		}
@@ -977,6 +1055,9 @@ func (c *checker) independent(r *report.Report) {
 	}
 	run(c.t, clone, nil, "checkout", "-q", "-f", "--detach", r.Inputs.Onto)
 	for _, res := range r.Results {
+		if res.Outcome == report.Dropped {
+			continue
+		}
 		sha := res.Carry.SHA
 		ok := step("cherry-pick", "--allow-empty", "--allow-empty-message", "--keep-redundant-commits", sha)
 		if refused(ok) {
@@ -1230,7 +1311,7 @@ func (c *checker) dropped(r *report.Report) {
 	})
 	if err != nil {
 		// A resolution that could not be saved is still open.
-		if !strings.Contains(err.Error(), "has unsaved edits") {
+		if !strings.Contains(err.Error(), "has unsaved edits") && !known(err) {
 			c.errorf("drop failed: %v", err)
 		}
 		return
