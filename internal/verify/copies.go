@@ -237,7 +237,7 @@ func (m miss) moved(q *quad) bool {
 func (m miss) beside(found map[string]bag) int {
 	kinds, back := [2]string{"lost-addition", "lost"}, false
 	switch m.kind {
-	case "dropped":
+	case "dropped", "repeated":
 		return 0
 	case "lost-deletion", "resurrected":
 		kinds, back = [2]string{"lost-deletion", "resurrected"}, true
@@ -267,6 +267,7 @@ var miscounts = []struct{ check, kind, says string }{
 	{CheckUpstream, "lost", "upstream added missing from the result"},
 	{CheckUpstream, "dropped", "neither side changed missing from the result"},
 	{CheckUpstream, "resurrected", "upstream deleted back in the result"},
+	{CheckUpstream, "repeated", "in the result more often than both sides together have it"},
 	{CheckIntent, "lost-addition", "the original carry added missing from the result"},
 	{CheckIntent, "lost-deletion", "the original carry deleted still in the result"},
 }
@@ -276,8 +277,10 @@ var miscounts = []struct{ check, kind, says string }{
 // counts copies within each stretch instead. A line that is short in one
 // stretch and over in another moved. found is what the line checks say of
 // the path. Lines that it names for the same check are left out, and so is
-// the rest of a block of which it names a line.
-func miscounted(path, check string, q *quad, found []report.Check) []report.Check {
+// the rest of a block of which it names a line. With union, copies that no
+// side wrote or deleted count too: Git's union driver repeats lines that
+// stand between two conflicts.
+func miscounted(path, check string, q *quad, found []report.Check, union bool) []report.Check {
 	var short, over []miss
 	total, spare := bag{}, bag{}
 	b, c, p := counts(q.b), counts(q.c), counts(q.p)
@@ -310,6 +313,9 @@ func miscounted(path, check string, q *quad, found []report.Check) []report.Chec
 	for i, ms := range [2][]miss{short, over} {
 		sign := 1 - 2*i
 		for _, m := range ms {
+			if union && m.kind == "" {
+				m.kind = "repeated"
+			}
 			m.n = min(m.n, sign*total[m.text])
 			if spare[m.text] > 0 && i == 0 && m.kind != "dropped" && m.moved(q) {
 				m.n = min(m.n, total[m.text]-spare[m.text])

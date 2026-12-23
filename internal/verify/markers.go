@@ -220,7 +220,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 	for i, c := range cs {
 		paths[i] = c.Path
 	}
-	if err := s.v.markerSizes(paths); err != nil {
+	if err := s.v.attributes(paths); err != nil {
 		return nil, nil, err
 	}
 	var found []report.Check
@@ -231,7 +231,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		if err != nil {
 			return nil, nil, err
 		}
-		size := s.v.sizes[c.Path]
+		size := s.v.attrs[c.Path].size
 		if len(markerLines(r, size)) == 0 {
 			continue
 		}
@@ -285,29 +285,39 @@ func (v *Verifier) mergedMarkers(e [3]entry, r entry) (bool, error) {
 	return v.mergesTo(e[0], e[2], e[1], r)
 }
 
-// markerSizes looks up conflict-marker-size for every path not yet known,
-// in one git check-attr run. Attributes come from the pinned source
-// commit, never the working tree. An unset or invalid size is Git's 7.
-func (v *Verifier) markerSizes(paths []string) error {
+// attributes are the Git attributes of a path that the checks use.
+type attributes struct {
+	// size is conflict-marker-size. Git takes 7 for an unset or invalid one.
+	size int
+	// union is set where Git merges with its union driver.
+	union bool
+}
+
+// attributes looks up every path not yet known, in one git check-attr run.
+// Attributes come from the pinned source commit, never the working tree.
+func (v *Verifier) attributes(paths []string) error {
 	var in bytes.Buffer
 	for _, p := range paths {
-		if _, ok := v.sizes[p]; !ok {
+		if _, ok := v.attrs[p]; !ok {
 			in.WriteString(p + "\x00")
-			v.sizes[p] = 7
+			v.attrs[p] = attributes{size: 7}
 		}
 	}
 	if in.Len() == 0 {
 		return nil
 	}
-	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size"})
+	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size", "merge"})
 	if err != nil {
 		return err
 	}
 	f := strings.Split(string(out), "\x00")
 	for i := 0; i+2 < len(f); i += 3 {
-		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 {
-			v.sizes[f[i]] = n
+		a := v.attrs[f[i]]
+		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 && f[i+1] == "conflict-marker-size" {
+			a.size = n
 		}
+		a.union = a.union || f[i+1] == "merge" && f[i+2] == "union"
+		v.attrs[f[i]] = a
 	}
 	return nil
 }
