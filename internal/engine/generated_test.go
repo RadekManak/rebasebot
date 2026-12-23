@@ -416,8 +416,22 @@ func (c *checker) planned(command string, r *report.Report) {
 	about := func(k report.Check) bool {
 		return (k.Name == report.CheckCarryOrigin || k.Name == report.CheckForkChange) && (k.Open() || k.Advisory())
 	}
+	// What upstream removed, brought back and then moved is under neither name
+	// that the plan compares. The replay conflicts there, which asks as well.
+	moved := func(n *node) bool {
+		for p := range n.parents[0].tree {
+			if n.tree[p].mode == "" && c.h.onto.tree[p].mode == "" {
+				return true
+			}
+		}
+		return false
+	}
 	for i, res := range r.Results {
 		if command == "sync" && c.h.mixed != nil && res.Outcome != report.Empty && (r.Plan.Merge() || r.Plan.Carries[i].SHA == c.h.mixed.sha) && !slices.ContainsFunc(res.Checks, about) {
+			if res.Outcome == report.Pending && moved(c.h.mixed) {
+				c.saw("upstream moved what the copied commit removed")
+				continue
+			}
 			c.errorf("%s replays %s, which holds upstream's changes, and no finding says so:\n%s", command, c.h.mixed.sha, evidence(r))
 		}
 	}
@@ -584,7 +598,18 @@ func (c *checker) reviewed(command string, r *report.Report) {
 	all := func(t tree) map[string]int { return count(slices.Collect(maps.Values(t))...) }
 	was, theirs, final := all(c.h.merged.parents[0].tree), all(c.h.merged.tree), readTree(c.t, c.dir, r.Head)
 	dest, onto, now := all(c.h.dest.tree), all(c.h.onto.tree), all(final)
-	more := func(k string) bool { return now[k] > max(dest[k], onto[k]) }
+	// Each side can have its copy in a file of its own, and the result both.
+	more := func(k string) bool {
+		if now[k] <= max(dest[k], onto[k]) {
+			return false
+		}
+		for p, f := range final {
+			if n := count(f)[k]; n > max(count(c.h.dest.tree[p])[k], count(c.h.onto.tree[p])[k]) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, k := range r.FinalChecks {
 		if k.Name != report.CheckForkChange || k.Kind != "restored" {
 			continue
