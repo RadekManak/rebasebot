@@ -727,8 +727,8 @@ func (c *checker) unnamed(r *report.Report, lost []string) []string {
 	}
 	// A finding gives the hash of binary content in place of its lines.
 	binary := map[string]string{}
-	for _, t := range trees {
-		for _, f := range t {
+	for _, n := range c.h.nodes {
+		for _, f := range n.tree {
 			if f.binary() {
 				sum := sha256.Sum256([]byte(f.data))
 				binary["binary content "+hex.EncodeToString(sum[:8])] = f.data
