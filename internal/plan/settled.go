@@ -206,7 +206,8 @@ func (t *threeWay) settles() bool {
 // for good. After a sync the carries are back in tip. Without a sync's subject
 // that takes a quarter of what is gone: any later commit can have one of its
 // lines by chance. With one, a single line, file or commit is enough, since
-// people drop carries in a sync too.
+// people drop carries in a sync too. Where the merge only settled conflicts,
+// neither that nor a subject shows a sync, so all of it has to be back.
 func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, error) {
 	later, err := t.later(g, tip)
 	if err != nil {
@@ -218,8 +219,14 @@ func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, err
 		return false, nil
 	}
 	gone, back, err := t.returned(g, i, later)
-	if err != nil || !titled {
-		return 4*back < gone, err
+	switch {
+	case err != nil:
+		return false, err
+	case !titled && t.settles():
+		kept := !slices.ContainsFunc(later, func(k track) bool { return mode(k.side[i]) != mode(k.base) && mode(k.now) != mode(k.side[i]) })
+		return gone == 0 || back < gone || !kept, nil
+	case !titled:
+		return 4*back < gone, nil
 	}
 	if gone == 0 || back > 0 {
 		return false, nil

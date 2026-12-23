@@ -308,7 +308,8 @@ type Sync struct {
 // Git's own merge of its parents where that has no conflict, or have a sync
 // subject. An ordinary merge gets upstream's tree as well, when upstream has
 // the branch's changes too, or when a person took upstream's side in every
-// conflict. It replaces nothing, and the plan has to show what they gave up.
+// conflict. It replaces nothing, and the plan has to show what they gave up,
+// unless all of that is back in dest.
 // The same goes for a merge that took upstream's side everywhere when what
 // that took out is not back in dest, unless its subject is this tool's: after
 // a sync come the carries. A shallow clone can hide what a merge took out,
@@ -352,9 +353,6 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 			t, err := readThreeWay(g, c.sha)
 			if err != nil {
 				return "", Sync{}, "", err
-			}
-			if !c.titled && t.settles() {
-				continue
 			}
 			if buried, err := t.buries(g, slices.Index(t.parents[:], c.sync.Dest), dest, c.titled); err != nil {
 				return "", Sync{}, "", err

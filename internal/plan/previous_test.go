@@ -252,6 +252,10 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 		copied  string // When the author wrote an empty commit that follows.
 	}{
 		"upstream's side of the only file":  {one, "x", nil, false, 2, ""},
+		"and all of it comes back":          {one, "x", one, true, 1, ""},
+		"and half of it comes back":         {tree{"a": text("1 2 fork1 fork2 5 6 7 8"), "b": text("x")}, "x", tree{"a": text("1 2 fork1 up 5 6 7 8"), "b": text("x")}, false, 3, ""},
+		"and all but its mode comes back":   {tree{"a*": one["a"], "b": text("x")}, "x", one, false, 3, ""},
+		"and its mode comes back too":       {tree{"a*": one["a"], "b": text("x")}, "x", tree{"a*": one["a"], "b": text("x")}, true, 1, ""},
 		"a file that the fork had renamed":  {tree{"c": one["a"], "b": text("x")}, "x", nil, false, 2, ""},
 		"a file that the fork had deleted":  {tree{"b": text("x")}, "x", nil, false, 1, ""}, // Git's own merge keeps the file.
 		"another file of the fork's goes":   {both, "x", nil, false, 2, ""},
