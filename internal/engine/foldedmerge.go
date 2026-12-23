@@ -183,10 +183,21 @@ func droppedBefore(r *report.Report, c report.Carry) []report.Carry {
 // commit says so itself. What a folded merge changed depends on the commits
 // that replay before it, which the plan knows.
 func originalOf(v *verify.Verifier, c report.Carry) (verify.Change, error) {
-	if c.Kind == report.KindFolded {
-		return verify.Change{Base: c.BaseTree, Tree: c.Tree}, nil
+	name := short(c.SHA) + " " + c.Subject
+	if c.Kind != report.KindFolded {
+		o, err := v.Original(c.SHA)
+		o.Name = name
+		return o, err
 	}
-	return v.Original(c.SHA)
+	o := verify.Change{Base: c.BaseTree, Tree: c.Tree, Name: name, Merges: []string{c.SHA}}
+	for _, x := range c.Folds {
+		if x.Kind == report.KindCommit {
+			o.Commits = append(o.Commits, verify.Change{Base: x.BaseTree, Tree: x.Tree, Name: short(x.SHA) + " " + x.Subject})
+		} else if x.SHA != c.SHA {
+			o.Merges = append(o.Merges, x.SHA)
+		}
+	}
+	return o, nil
 }
 
 // plannedTrees makes the trees that a plan starts carries from and that no

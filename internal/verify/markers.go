@@ -2,12 +2,15 @@ package verify
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -20,16 +23,30 @@ type markerText struct {
 	// many the parent has.
 	parent, own bag
 	before      int
+	// has is the parent's version.
+	has []string
 	// removes is set when the original removes such lines. The parent then
 	// has more of them than the result should.
 	removes bool
 	// files are the versions of the file that hold them.
 	files [][]string
+	// made are the marker lines that a merge in the original wrote itself,
+	// each with that merge: a conflict that nobody resolved.
+	made map[string]string
+	// by are the commits known to have written such lines, with the file as
+	// each left it.
+	by []version
 	// landed is set when the original commits a conflict that an earlier
 	// sync left (see leftBySync).
 	landed bool
 	// e is the file in the original's base, the original and the parent.
 	e [3]entry
+}
+
+// version is a file as commit name left it, and as it was before.
+type version struct {
+	name     string
+	old, now []string
 }
 
 // leftBySync matches the marker lines whose label only a replay writes: it
@@ -150,10 +167,75 @@ func (t *markerText) placed(r []string) []bool {
 // added and another took out again, so the steps count too, if there are
 // any. A scope without a tree of its own has only steps.
 func (s *scope) markerText(path string, size int) (*markerText, error) {
-	t := &markerText{size: size, own: bag{}}
+	t := &markerText{size: size, own: bag{}, made: map[string]string{}}
 	read := func(e entry) ([]string, error) {
 		ls, err := s.v.text(e)
 		return unended(ls), err
+	}
+	// adds counts what a change from one pair of versions to another adds.
+	adds := func(name string, pairs [][2]entry) (bag, error) {
+		added := bag{}
+		for _, pair := range pairs {
+			old, err := read(pair[0])
+			if err != nil {
+				return nil, err
+			}
+			now, err := read(pair[1])
+			if err != nil {
+				return nil, err
+			}
+			added.join(t.adds(old, now))
+			t.by = append(t.by, version{name, old, now})
+		}
+		return added, nil
+	}
+	// made are the lines that merges wrote themselves.
+	made := bag{}
+	// owned is adds for the change c, less what a merge in it wrote itself. A
+	// later commit can have resolved that, so what the other commits in c
+	// add counts in any case.
+	owned := func(c Change, names []string, pairs [][2]entry) (bag, error) {
+		if len(c.Merges)+len(c.Range) == 0 {
+			return adds(c.Name, pairs)
+		}
+		files := len(t.files)
+		whole, err := adds(c.Name, pairs)
+		if err != nil || len(whole) == 0 {
+			return whole, err
+		}
+		in, err := s.v.within(c, names)
+		if err != nil {
+			return nil, err
+		}
+		wrote := bag{}
+		for _, m := range in.merges {
+			ls, err := s.v.mergeMade(m, names, size)
+			if err != nil {
+				return nil, err
+			}
+			wrote.join(ls)
+			for l := range ls {
+				t.made[l] = m
+			}
+		}
+		if len(wrote) > 0 {
+			t.files = t.files[:files]
+			made.join(wrote)
+		}
+		t.by = t.by[:len(t.by)-len(pairs)]
+		each := bag{}
+		for _, x := range in.commits {
+			ls, err := adds(x.name, x.pairs)
+			if err != nil {
+				return nil, err
+			}
+			each.join(ls)
+		}
+		own := bag{}
+		for l, n := range whole {
+			own[l] = min(n, max(n-wrote[l], each[l]))
+		}
+		return own, nil
 	}
 	// file is trace, or the path itself where that finds no other name.
 	file := func(byOriginal *renamed) (*move, error) {
@@ -171,18 +253,12 @@ func (s *scope) markerText(path string, size int) (*markerText, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, cs := range s.stepped {
-			for _, pair := range stepPairs(cs, m.names) {
-				old, err := read(pair[0])
-				if err != nil {
-					return nil, err
-				}
-				now, err := read(pair[1])
-				if err != nil {
-					return nil, err
-				}
-				t.own.join(t.adds(old, now))
+		for i, cs := range s.stepped {
+			own, err := owned(s.each[i], m.names, stepPairs(cs, m.names))
+			if err != nil {
+				return nil, err
 			}
+			t.own.join(own)
 		}
 	}
 	m, err := file(nil)
@@ -197,13 +273,170 @@ func (s *scope) markerText(path string, size int) (*markerText, error) {
 		}
 	}
 	if !s.onlySteps {
-		for l, n := range t.adds(vs[0], vs[1]) {
-			t.own[l] = max(t.own[l], n)
+		wrote := maps.Clone(made)
+		own, err := owned(s.orig, m.names, [][2]entry{{t.e[0], t.e[1]}})
+		if err != nil {
+			return nil, err
+		}
+		for l, n := range own {
+			t.own[l] = max(t.own[l], n-wrote[l])
 		}
 	}
-	t.parent, t.before = tagged(vs[2], size), len(markerLines(vs[2], size))
+	t.has, t.parent, t.before = vs[2], tagged(vs[2], size), len(markerLines(vs[2], size))
 	t.files = append(t.files, vs[2])
 	return t, nil
+}
+
+// history is what git says of a change that is no single commit.
+type history struct {
+	merges  []string
+	commits []step
+}
+
+// step is what one commit did to a file.
+type step struct {
+	name  string
+	pairs [][2]entry
+}
+
+// within reads which merges c holds, and what the commits in it did to the
+// file with these names.
+func (v *Verifier) within(c Change, names []string) (history, error) {
+	h := history{merges: c.Merges}
+	each := c.Commits
+	if len(c.Range) > 0 {
+		list := func(args ...string) ([]string, error) {
+			args = append(append([]string{"log", "--full-history", "--reverse", "--topo-order"}, args...), c.Range...)
+			return v.g.Lines(append(append(args, "--"), names...)...)
+		}
+		var err error
+		if h.merges, err = list("--merges", "--format=%H"); err != nil {
+			return h, err
+		}
+		shas, err := list("--no-merges", "--format=%H %s")
+		if err != nil {
+			return h, err
+		}
+		for _, l := range shas {
+			sha, subject, _ := strings.Cut(l, " ")
+			x, err := v.Original(sha)
+			if err != nil {
+				return h, err
+			}
+			x.Name = sha[:12] + " " + subject
+			each = append(each, x)
+		}
+	}
+	for _, x := range each {
+		was, err := entries(v.g, x.Base, names)
+		if err != nil {
+			return h, err
+		}
+		is, err := entries(v.g, x.Tree, names)
+		if err != nil {
+			return h, err
+		}
+		cs := map[string]change{}
+		for i, name := range names {
+			if was[i] != is[i] {
+				cs[name] = change{Path: name, OldOID: was[i].oid, NewOID: is[i].oid, OldMode: was[i].mode, NewMode: is[i].mode}
+			}
+		}
+		h.commits = append(h.commits, step{x.Name, stepPairs(cs, names)})
+	}
+	return h, nil
+}
+
+// mergeMade counts the marker lines that merge sha has in the file with these
+// names, and that it cannot have from its parents: more of them than all
+// parents have, less what those have from their merge base. A parent can have
+// the file under another name.
+func (v *Verifier) mergeMade(sha string, names []string, size int) (bag, error) {
+	l, err := v.g.Out("rev-list", "--no-walk", "--parents", "-n1", sha)
+	if err != nil {
+		return nil, err
+	}
+	parents := strings.Fields(l)[1:]
+	made := bag{}
+	var at []string
+	es, err := entries(v.g, sha, names)
+	if err != nil {
+		return nil, err
+	}
+	count := func(e entry) (bag, error) {
+		ls, err := v.text(e)
+		return tagged(unended(ls), size), err
+	}
+	for i, e := range es {
+		ls, err := count(e)
+		if err != nil {
+			return nil, err
+		}
+		if made.join(ls); len(ls) > 0 {
+			at = append(at, names[i])
+		}
+	}
+	if len(made) == 0 {
+		return made, nil
+	}
+	in := func(rev string) (bag, error) {
+		was := slices.Clone(names)
+		es, err := entries(v.g, rev, at)
+		if err != nil {
+			return nil, err
+		}
+		var by *renamed
+		for i, e := range es {
+			if e.oid != "" {
+				continue
+			}
+			if by == nil {
+				if by, err = renames(v.g, rev, sha); err != nil {
+					return nil, err
+				}
+			}
+			if from := by.from[at[i]]; from != "" && !slices.Contains(was, from) {
+				was = append(was, from)
+			}
+		}
+		if es, err = entries(v.g, rev, was); err != nil {
+			return nil, err
+		}
+		all := bag{}
+		for _, e := range es {
+			ls, err := count(e)
+			if err != nil {
+				return nil, err
+			}
+			all.join(ls)
+		}
+		return all, nil
+	}
+	most, sum := bag{}, bag{}
+	for _, p := range parents {
+		ls, err := in(p)
+		if err != nil {
+			return nil, err
+		}
+		sum.join(ls)
+		for s, n := range ls {
+			most[s] = max(most[s], n)
+		}
+	}
+	base, err := v.g.Out(append([]string{"merge-base", "--octopus"}, parents...)...)
+	if err != nil && git.ExitCode(err) != 1 {
+		return nil, err
+	}
+	if err == nil {
+		shared, err := in(base)
+		if err != nil {
+			return nil, err
+		}
+		for s, n := range shared {
+			sum[s] = max(most[s], sum[s]-(len(parents)-1)*n)
+		}
+	}
+	return made.beyond(sum), nil
 }
 
 // markers checks the changed paths for conflict markers that neither side
@@ -223,7 +456,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 	if err := s.v.attributes(paths); err != nil {
 		return nil, nil, err
 	}
-	var found []report.Check
+	var found, notes []report.Check
 	marked := map[string]bool{}
 	var own []string
 	for _, c := range cs {
@@ -241,7 +474,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 			return nil, nil, err
 		}
 		left := t.left(r)
-		if len(left) > 0 && !t.landed {
+		if len(left) > 0 && !t.landed && len(t.made) == 0 {
 			if merged, err := s.v.mergedMarkers(t.e, s.listed[c.Path].e[3]); err != nil {
 				return nil, nil, err
 			} else if merged {
@@ -251,14 +484,23 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		if len(left) == 0 {
 			if len(tagged(r, size).beyond(t.parent)) > 0 {
 				own = append(own, c.Path)
+				if s.ofCarry {
+					notes = append(notes, s.wholeConflicts(c.Path, r, t)...)
+				}
 			}
 			continue
 		}
 		n := len(markerLines(r, size))
 		ev := fmt.Sprintf("%d conflict marker lines, %d more than %s", n, len(left), than)
+		of := ""
+		for _, i := range left {
+			of = cmp.Or(of, t.made[r[i]])
+		}
 		switch {
 		case t.landed && slices.ContainsFunc(left, func(i int) bool { return leftBySync.MatchString(r[i]) }):
 			ev = fmt.Sprintf("%d conflict marker lines; an earlier sync left the conflict unresolved, and the fork has carried it since", n)
+		case of != "":
+			ev = fmt.Sprintf("%d conflict marker lines; merge %s was committed with its conflict unresolved", n, of[:12])
 		case len(t.own) > 0 || n-len(left) != t.before:
 			ev = fmt.Sprintf("%d conflict marker lines, and %d of them are neither %s own", n, len(left), whose)
 		}
@@ -272,7 +514,65 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		}
 		passEvidence += fmt.Sprintf("; in %s%s, lines that look like markers are text that the fork itself adds", strings.Join(own, ", "), more)
 	}
-	return orPass(found, CheckMarkers, passEvidence), marked, nil
+	return append(orPass(found, CheckMarkers, passEvidence), notes...), marked, nil
+}
+
+// wholeConflicts notes the blocks of r that the parent lacks and that read as
+// a conflict in full, with text around the separator. The original writes
+// them, so they pass as its own text. A person who committed a conflict by
+// mistake leaves the same.
+func (s *scope) wholeConflicts(path string, r []string, t *markerText) []report.Check {
+	read := func(ls []string) (at [][2]int, count bag) {
+		count = bag{}
+		for _, b := range blocks(ls, t.size) {
+			middle, text := false, false
+			for _, l := range ls[b[0]+1 : b[1]-1] {
+				middle = middle || marker(l, t.size) == '='
+				text = text || marker(l, t.size) == 0 && !blank(l)
+			}
+			if middle && text {
+				at = append(at, b)
+				count[strings.Join(ls[b[0]:b[1]], "\n")]++
+			}
+		}
+		return at, count
+	}
+	var by []string
+	from := map[string][][2]int{}
+	_, had := read(t.has)
+	at, _ := read(r)
+	for _, b := range at {
+		text := strings.Join(r[b[0]:b[1]], "\n")
+		if had.take(text) {
+			continue
+		}
+		who := s.orig.Name
+		for _, x := range t.by {
+			_, old := read(x.old)
+			if _, now := read(x.now); now[text] > old[text] && x.name != "" {
+				who = x.name
+			}
+		}
+		if from[who] == nil {
+			by = append(by, who)
+		}
+		from[who] = append(from[who], b)
+	}
+	var out []report.Check
+	for _, who := range by {
+		at := from[who]
+		c := report.Check{Name: CheckMarkers, Result: report.Note, Kind: "whole-conflict", Path: path, Line: at[0][0] + 1}
+		if who == "" {
+			who = "the fork"
+		}
+		what := "read as a whole conflict"
+		if n := len(at) - 1; n > 0 {
+			what = fmt.Sprintf("and %s below read as whole conflicts", count(n, "block"))
+		}
+		c.Evidence = fmt.Sprintf("lines %d to %d %s, which %s adds. It stays, as text that the fork keeps on purpose. If that commit left a conflict by mistake, resolve it in the carry", at[0][0]+1, at[0][1], what, who)
+		out = append(out, c)
+	}
+	return out
 }
 
 // mergedMarkers reports whether r is Git's own clean merge of the three

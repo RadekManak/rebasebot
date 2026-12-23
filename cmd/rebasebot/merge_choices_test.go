@@ -172,3 +172,180 @@ func TestARecoveredMergeNamesWhatItsSidesLost(t *testing.T) {
 		t.Errorf("%s (%s) %+v, want lines %q", rep.Outcome, rep.Reason, open, want)
 	}
 }
+
+// A conflict that nobody settled is no text that the fork keeps, whatever
+// text it keeps beside it, and no person can accept it.
+func TestAConflictLeftInAMergeFails(t *testing.T) {
+	t.Parallel()
+	file := func(at9 string) map[string]string {
+		return map[string]string{"a.txt": strings.Replace(numbered(14, map[int]string{9: at9}), "line 4\n", fixture+"line 4\n", 1)}
+	}
+	conflict := func(theirs string) map[string]string {
+		return file("<<<<<<< HEAD\nfork 9\n=======\n" + theirs + "\n>>>>>>> upstream")
+	}
+	ofUpstream := func(r *repo) string {
+		r.commit("UPSTREAM: <carry>: test data", file("fork 9"))
+		r.upstreamHas("upstream: 9", map[string]string{"a.txt": numbered(14, map[int]string{9: "upstream 9"})})
+		return r.landBy("upstream", conflict("upstream 9"))
+	}
+	for name, c := range map[string]struct {
+		history func(*repo) string // Returns the merge that has the conflict.
+		policy  string
+	}{
+		"a merge of upstream":                       {ofUpstream, foldedPolicy},
+		"a merge of upstream, under strategy merge": {ofUpstream, "strategy: merge\n"},
+		"a merge of two branches": {func(r *repo) string {
+			r.git("checkout", "-q", "-b", "feature")
+			r.commit("UPSTREAM: <carry>: feature", map[string]string{"a.txt": numbered(14, map[int]string{9: "feature 9"})})
+			r.git("checkout", "-q", "main")
+			r.commit("UPSTREAM: <carry>: test data", file("fork 9"))
+			return r.landBy("feature", conflict("feature 9"))
+		}, foldedPolicy},
+		"a merge that no commit folds into": {func(r *repo) string {
+			r.commit("UPSTREAM: <carry>: test data", file("line 9"))
+			r.upstreamHas("upstream: 9", map[string]string{"up.txt": lines("upstream")})
+			return r.landBy("upstream", conflict("other 9"))
+		}, foldedPolicy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := settledFork(t, nil)
+			r.git("checkout", "-q", "upstream")
+			r.commit("policy", map[string]string{".rebasebot.yaml": c.policy})
+			r.git("checkout", "-q", "main")
+			r.git("reset", "-q", "--hard", "upstream")
+			m := c.history(r)
+			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
+			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+			if rep.Outcome != report.VerificationFailed || !slices.Equal(markerFailures(rep), []string{"a.txt"}) {
+				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
+			}
+			for _, k := range failing(rep) {
+				if k.Name == "no-new-markers" && (k.Result != report.Fail || !strings.Contains(k.Evidence, "merge "+m[:12])) {
+					t.Errorf("%+v does not name merge %s", k, m[:12])
+				}
+			}
+		})
+	}
+}
+
+// The fork merged with a conflict and settled it in the next commit. The final
+// tree is fine, but the sync would write the conflict into the history again,
+// so a person settles it in the carry, once.
+func TestAConflictThatALaterCommitSettledIsEditedOnce(t *testing.T) {
+	t.Parallel()
+	r := settledFork(t, map[int]string{9: "fork 9"})
+	r.upstreamHas("upstream: 9", map[string]string{"a.txt": numbered(14, map[int]string{9: "upstream 9"})})
+	m := r.landBy("upstream", map[string]string{"a.txt": numbered(14, map[int]string{9: "<<<<<<< HEAD\nfork 9\n=======\nupstream 9\n>>>>>>> upstream"})})
+	settled := numbered(14, map[int]string{9: "both 9"})
+	last := r.commit("UPSTREAM: <carry>: settle it", map[string]string{"a.txt": settled})
+	r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	if rep.Outcome != report.VerificationFailed || r.blob(rep.Head, "a.txt") != settled || !slices.Equal(markerFailures(rep), []string{"a.txt"}) {
+		t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
+	}
+	resolveWith(t, r, []string{"edit", m[:12]}, "a.txt", settled)
+	rep, _ = r.json("report")
+	if rep.Outcome == report.NeedsResolver {
+		resolveWith(t, r, []string{"next"}, "a.txt", settled)
+		rep, _ = r.json("report")
+	}
+	if len(markerFailures(rep)) > 0 || r.blob(rep.Head, "a.txt") != settled {
+		t.Errorf("%s (%s) after the edit, with %s: %+v", rep.Outcome, rep.Reason, last[:7], failing(rep))
+	}
+}
+
+// A commit that holds a whole conflict may be a test fixture or a merge that
+// somebody squashed without settling it. It stays, and a note names it.
+func TestAWholeConflictInACommitIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		policy string
+		text   string
+		noted  bool
+	}{
+		"rebase":              {foldedPolicy, fixture, true},
+		"merge":               {"strategy: merge\n", fixture, true},
+		"with a diff3 middle": {foldedPolicy, "<<<<<<< HEAD\nours\n||||||| base\nwas\n=======\ntheirs\n>>>>>>> upstream\n", true},
+		"only an opening":     {foldedPolicy, "<<<<<<< HEAD\n", false},
+		"no middle":           {foldedPolicy, "<<<<<<< HEAD\nours\n>>>>>>> upstream\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"a.txt": numbered(14, nil), "up.txt": lines("up"), ".rebasebot.yaml": c.policy})
+			r.git("branch", "upstream")
+			sha := r.commit("UPSTREAM: <carry>: some data", map[string]string{"a.txt": strings.Replace(numbered(14, nil), "line 4\n", c.text+"line 4\n", 1)})
+			r.commit("UPSTREAM: <carry>: later", map[string]string{"a.txt": strings.Replace(numbered(14, map[int]string{12: "fork 12"}), "line 4\n", c.text+"line 4\n", 1)})
+			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			if code != 0 || rep.Outcome != report.Ready {
+				t.Fatalf("exit %d, %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+			}
+			cs := slices.Clone(rep.FinalChecks)
+			for _, res := range rep.Results {
+				cs = append(cs, res.Checks...)
+			}
+			cs = slices.DeleteFunc(cs, func(k report.Check) bool { return k.Kind != "whole-conflict" })
+			if !c.noted {
+				if len(cs) > 0 {
+					t.Errorf("noted %+v", cs)
+				}
+				return
+			}
+			if len(cs) != 1 || cs[0].Result != report.Note || cs[0].Path != "a.txt" || cs[0].Line != 4 || !strings.Contains(cs[0].Evidence, sha[:12]+" UPSTREAM: <carry>: some data") {
+				t.Fatalf("notes %+v, want one that names %s", cs, sha[:12])
+			}
+			if out := r.cli("report").stdout; !strings.Contains(out, sha[:7]) || !strings.Contains(out, "whole conflict") {
+				t.Errorf("report does not show it:\n%s", out)
+			}
+		})
+	}
+}
+
+// The union driver keeps what both sides have. Upstream took the fork's entry
+// and added one of its own, so the carry is empty and nothing is lost. An
+// entry that the fork had taken out is back when upstream changed the line
+// next to it, and a person has to say whether that is right.
+func TestAnEmptyCarryOfAUnionFile(t *testing.T) {
+	t.Parallel()
+	const base = "a v1\nb v1\n"
+	for name, c := range map[string]struct {
+		fork, up string
+		lines    []string
+	}{
+		"upstream has the entry":      {base + "c v1\n", base + "c v1\nd v1\n", nil},
+		"upstream keeps a taken line": {"a v1\nc v1\n", base + "c v1\n", []string{"-b v1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"go.sum": base, ".gitattributes": "go.sum merge=union\n"})
+			r.git("branch", "upstream")
+			sha := r.commit("carry: use c", map[string]string{"go.sum": c.fork})
+			r.upstreamHas("upstream: use c", map[string]string{"go.sum": c.up})
+			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+			if got := r.blob(rep.Head, "go.sum"); got != c.up {
+				t.Fatalf("go.sum is\n%swant\n%s", got, c.up)
+			}
+			open := openChecks(resultFor(t, rep, sha).Checks)
+			if c.lines == nil {
+				if rep.Outcome != report.Ready || len(open) > 0 {
+					t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
+				}
+				return
+			}
+			if len(open) != 1 || open[0].Name != "empty-replay" || open[0].Kind != "union" || open[0].Path != "go.sum" || !slices.Equal(open[0].Lines, c.lines) {
+				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, open)
+			}
+			// The final tree asks about the line as well.
+			args := []string{"accept", "--reason", "keep it"}
+			for _, k := range failing(rep) {
+				args = append(args, "--flag", k.ID)
+			}
+			if rep, code := r.json(args...); code != 0 || rep.Outcome != report.Ready {
+				t.Errorf("accept: exit %d, %s (%s)", code, rep.Outcome, rep.Reason)
+			}
+		})
+	}
+}

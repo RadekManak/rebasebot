@@ -63,7 +63,8 @@ func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
 	for _, n := range []int{3, 9} {
 		r := sizedMarkerFork(t, fmt.Sprintf("f conflict-marker-size=%d\n", n), sized(n))
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-		if cs := checksNamed(rep.Results[0].Checks, "no-new-markers"); code != 0 || len(cs) != 1 || !strings.Contains(cs[0].Evidence, "; in f, lines that look like markers are text that the fork itself adds") {
+		if cs := checksNamed(rep.Results[0].Checks, "no-new-markers"); code != 0 || len(cs) != 2 || !strings.Contains(cs[0].Evidence, "; in f, lines that look like markers are text that the fork itself adds") ||
+			cs[1].Kind != "whole-conflict" || cs[1].Path != "f" || !cs[1].Advisory() {
 			t.Fatalf("size %d: exit %d outcome %s (%s), carry checks %+v", n, code, rep.Outcome, rep.Reason, cs)
 		}
 	}

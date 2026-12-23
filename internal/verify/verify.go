@@ -34,6 +34,17 @@ const (
 // Change is what a carry did: the tree before it and the tree after it.
 type Change struct {
 	Base, Tree string
+	// Name is the commit that made it, for a finding to name.
+	Name string
+	// Merges are the merges whose own changes are in it, and Commits the
+	// changes of the commits in it, when a merge made it or it stands for
+	// several commits. A conflict that such a merge holds is no text of the
+	// fork's, however its labels read.
+	Merges  []string
+	Commits []Change
+	// Range lists the commits of a change that is a whole branch, as
+	// arguments for git rev-list. It stands for Merges and Commits.
+	Range []string
 }
 
 // Verifier runs the checks against one repository.
@@ -163,7 +174,7 @@ func (v *Verifier) Original(sha string) (Change, error) {
 			return Change{}, err
 		}
 		base, _, _ := strings.Cut(string(out), "\x00")
-		return Change{Base: base, Tree: tree}, nil
+		return Change{Base: base, Tree: tree, Merges: []string{sha}}, nil
 	}
 	return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(f)-1)
 }
@@ -181,7 +192,7 @@ func (v *Verifier) Downstream(dest, onto string) (Change, error) {
 		return Change{}, err
 	}
 	tree, err := v.g.Tree(dest)
-	return Change{Base: base, Tree: tree}, err
+	return Change{Base: base, Tree: tree, Range: []string{dest, "^" + onto}}, err
 }
 
 // Empty confirms that the original change is already present on parent:
@@ -194,7 +205,7 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 	if !clean || tree != parent {
 		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Evidence: "the carry is reported empty, but plain Git's replay of the original on the same parent changes the tree"}}, nil
 	}
-	absent, err := v.absent(orig, parent)
+	absent, union, err := v.absent(orig, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -202,36 +213,46 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Lines: absent,
 			Evidence: fmt.Sprintf("the carry is reported empty, but merging each changed file on its own shows %s of the original missing from the parent", count(len(absent), "path"))}}, nil
 	}
+	if len(union) > 0 {
+		return union, nil
+	}
 	return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged, and each file the original changed already has that change on the parent"}}, nil
 }
 
 // absent lists the paths whose original change is not already on parent.
 // It merges each file with git merge-file, which reads no attributes and
 // runs no merge driver, so it does not share the tree merge's settings.
-func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
+//
+// Where Git merges with its union driver, a conflict there is none here: the
+// parent can have the original's lines beside its own. Such a file is
+// compared by line, and what it lacks is a finding in union.
+func (v *Verifier) absent(orig Change, parent string) (out []string, union []report.Check, err error) {
 	cs, err := changes(v.g, orig.Base, orig.Tree)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	paths := make([]string, len(cs))
 	for i, c := range cs {
 		paths[i] = c.Path
 	}
+	if err := v.attributes(paths); err != nil {
+		return nil, nil, err
+	}
 	s := v.scope(orig, parent, parent, cs, nil)
 	if err := s.list(paths); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []string
 	for _, c := range cs {
 		e := s.listed[c.Path].e
 		b, want, have := e[0], e[1], e[2]
 		if have == want {
 			continue
 		}
+		path := c.Path
 		if m, err := s.moved(c.Path, nil); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if m != nil {
-			b, want, have = m.e[0], m.e[1], m.e[2]
+			path, b, want, have = m.to, m.e[0], m.e[1], m.e[2]
 		}
 		if have == want {
 			continue
@@ -242,13 +263,42 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 		}
 		ok, err := v.mergesTo(b, have, want, have)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if !ok {
+		if ok {
+			continue
+		}
+		if !v.attrs[c.Path].union && !v.attrs[path].union {
 			out = append(out, c.Path)
+			continue
+		}
+		q, err := v.quad([4]entry{b, want, have, have})
+		if err != nil {
+			return nil, nil, err
+		}
+		if ls := unionLacks(counts(q.b), counts(q.c), counts(q.p)); len(ls) > 0 {
+			union = append(union, report.Check{Name: CheckEmpty, Result: report.Flag, Kind: "union", Path: path, Lines: ls,
+				Evidence: "the carry replays to nothing only because merge=union makes Git keep both sides of a conflict, and the parent lacks a part of the original: + is a line that it adds, and - one that it deletes and the parent still has. Edit the carry to make the change, or accept that it goes"})
 		}
 	}
-	return out, nil
+	return out, union, nil
+}
+
+// unionLacks lists the lines that a change from b to c adds and p lacks, and
+// those that it deletes and p has.
+func unionLacks(b, c, p bag) []string {
+	var out []string
+	for _, l := range slices.Sorted(maps.Keys(c)) {
+		if c[l] > b[l] && p[l] < c[l] && !blank(l) {
+			out = append(out, "+"+l)
+		}
+	}
+	for _, l := range slices.Sorted(maps.Keys(b)) {
+		if b[l] > c[l] && p[l] > c[l] && !blank(l) {
+			out = append(out, "-"+l)
+		}
+	}
+	return out
 }
 
 // mergesTo reports whether merging base→theirs into ours with Git's file
@@ -614,13 +664,14 @@ type scope struct {
 	// to the parent and to the original's result, once read.
 	byUpstream, byOriginal *renamed
 	// steps returns the changes orig is made of, if any. Once read,
-	// stepped holds what each one changed by path, and byStep the renames
-	// they made one after another.
+	// each has them, stepped holds what each one changed by path, and byStep
+	// the renames they made one after another.
 	steps func() ([]Change, error)
 	// onlySteps is set when orig as a whole is no change of the fork's,
 	// because the steps are only some of those between its two trees.
 	onlySteps bool
 	stepped   []map[string]change
+	each      []Change
 	byStep    *renamed
 	// names holds every path of each file that judge followed through a
 	// rename, by its path in the result.
@@ -782,6 +833,7 @@ func (s *scope) readSteps() error {
 	if err != nil {
 		return err
 	}
+	s.each = steps
 	// from holds the path in the original's base of each renamed file, by
 	// its path after the steps so far.
 	from := map[string]string{}
