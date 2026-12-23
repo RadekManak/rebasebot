@@ -48,6 +48,9 @@ func save(g git.Repo, r *report.Report) error {
 	if err != nil {
 		return err
 	}
+	if err := forgetNothing(g); err != nil {
+		return err
+	}
 	if err := stage(g, r); err != nil {
 		return err
 	}
@@ -180,6 +183,8 @@ func (e *AmbiguousError) Error() string {
 	return fmt.Sprintf("%d saved sessions match; choose one with --state-dir", len(e.Choices))
 }
 
+var errNoSession = errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first, or rebasebot resume <pr-url> to pick up a published PR")
+
 // Load reads a saved session for cmd. Without stateDir it takes the only
 // session, the one whose open repair is the current worktree, the one
 // this worktree is bound to, or the only one whose destination is HEAD,
@@ -199,7 +204,7 @@ func Load(g git.Repo, stateDir, cmd string) (*report.Report, error) {
 	}
 	switch len(dirs) {
 	case 0:
-		return nil, errors.New("no saved session in this repository; run rebasebot sync --onto <upstream> --no-publish first, or rebasebot resume <pr-url> to pick up a published PR")
+		return nil, errNoSession
 	case 1:
 		return read(dirs[0])
 	}

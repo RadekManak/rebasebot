@@ -80,7 +80,9 @@ type SyncOptions struct {
 // local session, then publishes it when o.Publish is set. Without onto it
 // replays onto the upstream the destination policy's onto: selects.
 // Repeating it with the same inputs keeps the session's decisions and
-// open repair. The worktree it runs in is bound to the saved session.
+// open repair. The worktree it runs in is bound to the saved session. One
+// that finds nothing to do saves no session. Without o.Publish and with no
+// session from before, it records that for a publish that follows.
 func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if len(o.Exclude) > 0 && strings.TrimSpace(o.Reason) == "" {
 		return nil, fmt.Errorf("--exclude-commits needs --reason \"explain why\"")
@@ -90,6 +92,12 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		return nil, fmt.Errorf("--force-rebase needs an explicit --onto <commit>; it never replays onto what onto: selects")
 	}
 	g := git.Repo{Dir: dir}
+	if o.Publish == nil || !o.Publish.DryRun {
+		// Whatever stops this sync, the last one no longer speaks for it.
+		if err := forgetNothing(g); err != nil {
+			return nil, err
+		}
+	}
 	cmdLine := "rebasebot " + command
 	switch {
 	case command != "sync":
@@ -124,13 +132,18 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
 		// Only refresh can find work on a destination that already
 		// contains onto, and only a sync runs it.
-		if err != nil || command != "sync" || r.Inputs.Policy.Refresh == nil {
+		if err != nil || command != "sync" {
 			return r, err
 		}
-		if err := refreshOnly(g, r); err != nil {
-			return nil, err
+		if r.Inputs.Policy.Refresh != nil {
+			if err := refreshOnly(g, r); err != nil {
+				return nil, err
+			}
 		}
 		if r.Head == "" {
+			if o.Publish == nil && r.Outcome == report.UpToDate {
+				return r, foundNothing(g, r)
+			}
 			return r, nil
 		}
 	} else {

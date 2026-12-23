@@ -2,12 +2,22 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
+
+// take copies what a sync in from saved, with the README's commands.
+func (r *repo) take(from *repo) {
+	r.t.Helper()
+	r.git("fetch", "-q", from.dir, "refs/rebasebot/*:refs/rebasebot/*")
+	if out, err := exec.Command("cp", "-r", filepath.Join(from.dir, ".git", "rebasebot"), filepath.Join(r.dir, ".git")).CombinedOutput(); err != nil {
+		r.t.Fatalf("cp -r of the saved sessions: %v: %s", err, out)
+	}
+}
 
 // The README's setup for a job whose repository commands must not reach its
 // credentials: sync --no-publish without them, then publish with them from
@@ -48,10 +58,7 @@ func TestPublishFromItsOwnCloneKeepsTheTokenFromCommands(t *testing.T) {
 	}
 	os.Remove(stolen)
 
-	publisher.git("fetch", "-q", synced.dir, "refs/rebasebot/*:refs/rebasebot/*")
-	if err := os.CopyFS(filepath.Join(publisher.dir, ".git", "rebasebot"), os.DirFS(filepath.Join(synced.dir, ".git", "rebasebot"))); err != nil {
-		t.Fatal(err)
-	}
+	publisher.take(synced)
 	pub, code := publisher.json("publish", "--to", "origin/rebase/main")
 	if code != 0 || pub.Outcome != report.Ready || pub.Publish == nil || pub.Publish.PR == nil {
 		t.Fatalf("publish from its own clone: exit %d outcome %s publish %+v", code, pub.Outcome, pub.Publish)
@@ -105,6 +112,109 @@ func TestPublishOfASessionThatNeverReadThePR(t *testing.T) {
 			person.json("resume", f.url, "--onto", "origin/upstream")
 			if rep, _ := person.json("publish"); rep.Publish == nil || rep.Publish.Action != "pushed" {
 				t.Errorf("publish after resume: %+v %q", rep.Publish, rep.Summary)
+			}
+		})
+	}
+}
+
+// On most days upstream has nothing new. The sync then saves no session, and
+// the publish of a job in two steps ends with success and says why it did
+// nothing. The next sync that finds work is published as ever.
+func TestPublishAfterASyncThatFoundNothing(t *testing.T) {
+	t.Parallel()
+	for name, policy := range map[string]string{
+		"no refresh":                   lines("pr: {pause-labels: [hold]}"),
+		"a refresh that found nothing": refreshPolicy("true"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			isolate(t)
+			f := attachBareRemote(t, upToDateFork(t, policy))
+			synced, publisher := f.clone(), f.clone()
+			if rep, code := synced.json("sync", "--onto", "origin/upstream", "--no-publish"); code != 0 || rep.Outcome != report.UpToDate {
+				t.Fatalf("sync: exit %d outcome %s", code, rep.Outcome)
+			}
+			publisher.take(synced)
+			before := f.remoteState()
+			for _, command := range [][]string{
+				{"publish", "--to", "origin/rebase/main"},
+				{"publish", "--to", "origin/rebase/main", "--dry-run"},
+				{"push", "--to", "origin/rebase/main"},
+				{"pr", "--to", "origin/rebase/main"},
+			} {
+				if res := publisher.cli(command...); res.code != 0 || !strings.Contains(res.stdout, "Outcome: up-to-date") && !strings.Contains(res.stdout, "Up to date") {
+					t.Errorf("%v: exit %d\n%s%s", command, res.code, res.stdout, res.stderr)
+				}
+			}
+			if res := publisher.cli("publish", "--to", "origin/rebase/main"); !strings.Contains(res.stdout, "Nothing to publish.") {
+				t.Errorf("publish does not say that there is nothing to publish:\n%s", res.stdout)
+			}
+			if rep, code := publisher.compactJSON("publish", "--to", "origin/rebase/main"); code != 0 || rep.Outcome != report.UpToDate || rep.Publish == nil || rep.Publish.Action != "up-to-date" {
+				t.Errorf("publish --json: exit %d outcome %s publish %+v", code, rep.Outcome, rep.Publish)
+			}
+			if f.remoteState() != before {
+				t.Error("the remote changed")
+			}
+
+			f.advanceUpstream()
+			synced.git("fetch", "-q", "origin")
+			rep, code := synced.json("sync", "--onto", "origin/upstream", "--no-publish")
+			if code != 0 || rep.Outcome != report.Ready {
+				t.Fatalf("sync with work: exit %d outcome %s", code, rep.Outcome)
+			}
+			publisher = f.clone()
+			publisher.take(synced)
+			if pub, code := publisher.json("publish", "--to", "origin/rebase/main"); code != 0 || pub.Head != rep.Head || pub.Publish == nil || pub.Publish.Action != "pushed" {
+				t.Errorf("publish of the work: exit %d outcome %s publish %+v", code, pub.Outcome, pub.Publish)
+			}
+		})
+	}
+}
+
+// Without the word of the last sync that there was nothing to do, a session
+// that is not there is an error, so a job that lost its sync turns red.
+func TestPublishWithoutItsSessionIsAnError(t *testing.T) {
+	t.Parallel()
+	current := func(t *testing.T, r *repo) {
+		t.Helper()
+		if rep, code := r.json("sync", "--onto", "origin/upstream", "--no-publish"); code != 0 || rep.Outcome != report.UpToDate {
+			t.Fatalf("sync: exit %d outcome %s: %s", code, rep.Outcome, rep.Reason)
+		}
+	}
+	for name, prepare := range map[string]func(t *testing.T, f *publishFork, synced, publisher *repo){
+		"no sync ran": func(*testing.T, *publishFork, *repo, *repo) {},
+		"nothing was handed over": func(t *testing.T, f *publishFork, synced, publisher *repo) {
+			current(t, synced)
+		},
+		"the last sync failed": func(t *testing.T, f *publishFork, synced, publisher *repo) {
+			current(t, synced)
+			if res := synced.cli("sync", "--onto", "origin/gone", "--no-publish"); res.code != 1 {
+				t.Fatalf("a sync onto a branch that is gone: exit %d", res.code)
+			}
+			publisher.take(synced)
+		},
+		"its session was deleted": func(t *testing.T, f *publishFork, synced, publisher *repo) {
+			current(t, synced)
+			f.advanceUpstream()
+			synced.git("fetch", "-q", "origin")
+			rep, code := synced.json("sync", "--onto", "origin/upstream", "--no-publish")
+			if code != 0 || rep.Session == nil {
+				t.Fatalf("sync with work: exit %d outcome %s: %s", code, rep.Outcome, rep.Reason)
+			}
+			if err := os.RemoveAll(rep.Session.Dir); err != nil {
+				t.Fatal(err)
+			}
+			publisher.take(synced)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			isolate(t)
+			f := attachBareRemote(t, upToDateFork(t, lines("pr: {pause-labels: [hold]}")))
+			synced, publisher := f.clone(), f.clone()
+			prepare(t, f, synced, publisher)
+			if res := publisher.cli("publish", "--to", "origin/rebase/main"); res.code != 1 || !strings.Contains(res.stderr, "no saved session") {
+				t.Errorf("publish: exit %d\n%s%s", res.code, res.stdout, res.stderr)
 			}
 		})
 	}

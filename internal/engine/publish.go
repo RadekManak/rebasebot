@@ -74,7 +74,8 @@ type mapping struct {
 
 // Publish pushes the saved session and updates its PR. With PushOnly it
 // is the push plumbing and leaves the PR alone; with PROnly it is the pr
-// plumbing and pushes nothing.
+// plumbing and pushes nothing. When no session is saved because the last
+// sync found nothing to do, it reports that instead.
 func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err error) {
 	cmd := "publish"
 	switch {
@@ -86,6 +87,11 @@ func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err erro
 		cmd = "pr"
 	}
 	s, err := open(dir, stateDir, cmd, !o.DryRun)
+	if errors.Is(err, errNoSession) {
+		if r := nothingToPublish(git.Repo{Dir: dir}, cmd, o); r != nil {
+			return r, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
