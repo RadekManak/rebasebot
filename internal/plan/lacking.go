@@ -159,8 +159,9 @@ type Restored struct {
 // FindRestored looks for what comes back when p drops a carry for a merged
 // pull request. An earlier carry can have written lines that the dropped one
 // replaced, and a folded carry can hold a merge that decided against them.
-// The replay of the earlier carry then writes them again. A line counts when
-// final has it and neither the destination nor the new upstream does.
+// The replay of the earlier carry then writes them again, or a file that the
+// dropped one had moved. A line counts when final has it and neither the
+// destination nor the new upstream does, and so does a file.
 func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]Restored, error) {
 	var cs []report.Carry
 	for _, c := range p.Carries {
@@ -216,6 +217,10 @@ func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([
 
 func (f versions) restored(lines map[string]map[string]int) LackingFile {
 	x := LackingFile{Path: f.path}
+	if f.to == "" && f.dest == "" && f.up == "" {
+		x.Whole = true // Its lines may be in both under another name.
+		return x
+	}
 	if lines[f.from] == nil || lines[f.is] == nil {
 		x.Whole = f.is == f.from
 		return x

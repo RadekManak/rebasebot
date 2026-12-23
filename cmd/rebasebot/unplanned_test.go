@@ -599,6 +599,32 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	}
 }
 
+// Upstream merged the pull request that had moved a file of the fork's own.
+// The sync drops that carry, and the earlier one adds the file under its old
+// name again, beside upstream's.
+func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": lines("up")})
+	r.git("branch", "upstream")
+	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
+		"classify:",
+		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
+	)})
+	r.commit("UPSTREAM: <carry>: add a tool", map[string]string{"old/tool.txt": lines("tool")})
+	moved := map[string]string{"old/tool.txt": "", "new/tool.txt": lines("tool")}
+	carry := r.commit("UPSTREAM: 7: move the tool", moved)
+	r.git("checkout", "-q", "upstream")
+	r.commit("Move the tool (#7)", moved)
+
+	rep, quiet := r.quietSync()
+	cs := finalCheck(rep, report.CheckForkChange)
+	if quiet || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, []string{"old/tool.txt as a whole"}) ||
+		!strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, "had taken out 1 file of an earlier carry") {
+		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
+	}
+}
+
 // A CI clone need not hold the whole history. One that reaches back past
 // the last sync, or that leaves out file contents, plans what a full clone
 // does. A person who follows the refusal's advice gets there too.

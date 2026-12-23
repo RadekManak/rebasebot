@@ -154,24 +154,27 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 func restoredCheck(x plan.Restored) report.Check {
 	c := x.Carry
 	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: "restored"}
-	n := 0
+	n, whole := 0, 0
 	for _, f := range x.Files {
 		k.Paths = append(k.Paths, f.Path)
 		for _, l := range f.Removed {
 			k.Lines = append(k.Lines, f.Path+": "+clipTo(l, 160))
 		}
 		if f.Whole {
+			whole++
 			k.Lines = append(k.Lines, f.Path+" as a whole")
 		}
 		n += len(f.Removed)
 	}
-	what := plural(n, "line", "lines")
-	if n == 0 {
-		n = len(x.Files)
-		what = plural(n, "file", "files")
+	var what []string
+	if n > 0 {
+		what = append(what, plural(n, "line", "lines"))
+	}
+	if whole > 0 {
+		what = append(what, plural(whole, "file", "files"))
 	}
 	them, comes := "them", "they return"
-	if n == 1 {
+	if n+whole == 1 {
 		them, comes = "it", "it returns"
 	}
 	took := "It"
@@ -179,7 +182,7 @@ func restoredCheck(x plan.Restored) report.Check {
 		took = "Its merge"
 	}
 	k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream has its pull request. %s had taken out %s of an earlier carry, and without that the replay of the earlier carry writes %[5]s again. Neither the destination nor the new upstream has %[5]s. Take %[5]s out of the earlier carry's result, or accept that %[6]s",
-		short(c.SHA), c.Subject, took, what, them, comes)
+		short(c.SHA), c.Subject, took, strings.Join(what, " and "), them, comes)
 	return k
 }
 
