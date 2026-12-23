@@ -63,7 +63,7 @@ var pinned = []string{
 	"log.showRoot=true", "log.showSignature=false", "color.ui=false",
 	"i18n.commitEncoding=UTF-8", "i18n.logOutputEncoding=UTF-8",
 	"core.autocrlf=false", "core.safecrlf=false", "core.eol=lf", "core.attributesFile=" + os.DevNull, "core.hooksPath=" + os.DevNull,
-	"submodule.recurse=false",
+	"diff.ignoreSubmodules=none", "submodule.recurse=false",
 }
 
 // listsChanges are the commands that leave out a submodule whose ignore
