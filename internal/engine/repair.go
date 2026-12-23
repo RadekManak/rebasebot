@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/plan"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -1695,6 +1696,7 @@ func doneActions(r *report.Report) []report.Action {
 		}
 	}
 	if r.Outcome != report.Ready {
+		as = append(as, partlyMergedActions(r)...)
 		if a, ok := acceptAll(r, -1); ok {
 			as = append(as, a)
 		}
@@ -1745,6 +1747,10 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		}
 		r.Summary = append(r.Summary, msg+". Nothing changed.")
 		r.NextActions = []report.Action{a}
+		if k, ok := partlyMergedFlag(r, res.Carry.SHA); ok {
+			r.Summary = append(r.Summary, "The sync still asks about what upstream did not merge of it. Accept that to let it go.")
+			r.NextActions = append([]report.Action{{Command: "rebasebot accept --flag " + k.ID + " --dry-run", Description: "preview letting it go"}}, a)
+		}
 		return r, nil
 	}
 	if undo {
@@ -1985,6 +1991,9 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			d.Carry, d.Subject, d.ParentTree, d.Tree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
 		} else {
 			d.ParentTree, d.Tree = r.SyncMerge, r.FinalTree
+			if partlyMerged(p.c) {
+				d.Subject = "final tree, without the rest of " + short(p.c.Commit) + " " + subjectOf(r.Plan, p.c.Commit)
+			}
 		}
 		c := p.c
 		c.Accepted = nil
@@ -2065,6 +2074,18 @@ func Show(dir, stateDir, carry string) (out *report.Report, err error) {
 		msg, a := classifyOmitted(r, carryOf(r, i))
 		r.Summary = append(r.Summary, msg+".")
 		r.NextActions = []report.Action{a}
+		if k, ok := partlyMergedFlag(r, res.Carry.SHA); ok {
+			f.Checks = append(slices.Clone(f.Checks), k)
+			as := []report.Action{{Command: "rebasebot accept --flag " + k.ID + ` --reason "explain why"`, Description: "let go what upstream did not merge"}}
+			touched, err := plan.Touched(s.g, r.Plan.Carries)
+			if err != nil {
+				return nil, err
+			}
+			if into := keepIn(r, k.Paths, touched); into != "" {
+				as = append(as, report.Action{Command: "rebasebot edit " + into + " --fold-in " + sha, Description: "keep it in " + into + " instead, after taking out what upstream has"})
+			}
+			r.NextActions = append(as, a)
+		}
 	case res.Outcome == report.Dropped:
 		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
 	case needsWork(res):

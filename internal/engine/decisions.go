@@ -193,8 +193,9 @@ func flagID(c report.Check, scope ...string) string {
 // that path in upstream, the destination and the final tree. Neither
 // changes ID, so an acceptance of it holds, while other paths change.
 // What a folded carry's merge decided depends on the merge alone, so its
-// acceptance holds when upstream moves. Findings with no path depend on the
-// whole trees.
+// acceptance holds when upstream moves. What upstream did not merge of a
+// dropped carry depends on the carry and the lines, and an acceptance also
+// covers fewer of them. Findings with no path depend on the whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
 	var ontoTree, destTree string
 	var err error
@@ -219,7 +220,7 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		}
 	}
 	for _, c := range r.FinalChecks {
-		if ps := about(c); named(c) && len(ps) > 0 {
+		if ps := about(c); named(c) && len(ps) > 0 && !partlyMerged(c) {
 			for _, t := range []string{ontoTree, destTree, r.FinalTree} {
 				want[t] = append(want[t], ps...)
 			}
@@ -268,6 +269,11 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		if !named(*c) {
 			continue
 		}
+		if partlyMerged(*c) {
+			c.ID = partlyMergedID(*c)
+			byID[c.ID] = c
+			continue
+		}
 		scope := []string{"final"}
 		for _, p := range about(*c) {
 			scope = append(scope, slot(ontoTree, p), slot(destTree, p), entries[r.FinalTree][p])
@@ -284,6 +290,13 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 			continue
 		}
 		c := byID[d.Flag.ID]
+		if c == nil && partlyMerged(*d.Flag) {
+			var more []string
+			if c, more = stillPartlyMerged(r, *d.Flag); len(more) > 0 {
+				d.Status, d.Note = report.DecisionStale, "the flag now also names "+strings.Join(limit(more, 3), ", ")+map[bool]string{true: " and more"}[len(more) > 3]+", which this acceptance did not see"
+				continue
+			}
+		}
 		if c == nil && notReported(r, *d) {
 			d.Status, d.Note = report.DecisionStale, report.NotReported
 			continue
@@ -300,6 +313,73 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		d.Status, d.Note = report.DecisionActive, ""
 	}
 	return nil
+}
+
+func partlyMerged(c report.Check) bool { return c.Kind == report.ForkChangePartlyMerged }
+
+// partlyMergedID names such a flag by its carry and lines alone, so an
+// acceptance holds in later syncs.
+func partlyMergedID(c report.Check) string {
+	return flagID(report.Check{Name: c.Name, Kind: c.Kind, Lines: c.Lines}, "final", c.Commit)
+}
+
+// partlyMergedFlag is the open flag about what upstream did not merge of the
+// dropped carry sha.
+func partlyMergedFlag(r *report.Report, sha string) (report.Check, bool) {
+	i := slices.IndexFunc(r.FinalChecks, func(c report.Check) bool { return partlyMerged(c) && c.Open() && c.Commit == sha })
+	if i < 0 {
+		return report.Check{}, false
+	}
+	return r.FinalChecks[i], true
+}
+
+// subjectOf is the subject of a planned carry, or of a commit that one folds.
+func subjectOf(p report.Plan, sha string) string {
+	for _, c := range p.Carries {
+		for _, x := range append(c.FoldedCommits(), c) {
+			if x.SHA == sha {
+				return x.Subject
+			}
+		}
+	}
+	return ""
+}
+
+// partlyMergedActions lead to each such flag of the sync.
+func partlyMergedActions(r *report.Report) []report.Action {
+	var as []report.Action
+	for _, c := range r.FinalChecks {
+		if partlyMerged(c) && c.Open() {
+			as = append(as, report.Action{Command: "rebasebot show " + short(c.Commit), Description: "see what upstream did not merge of a dropped carry, and let it go or keep it"})
+		}
+	}
+	return limit(as, 3)
+}
+
+// stillPartlyMerged finds the flag on the carry that was is about, and
+// returns it when it has no line that was did not have, or else those lines.
+func stillPartlyMerged(r *report.Report, was report.Check) (*report.Check, []string) {
+	for i := range r.FinalChecks {
+		c := &r.FinalChecks[i]
+		if !partlyMerged(*c) || c.Result != report.Flag || c.Commit != was.Commit {
+			continue
+		}
+		seen := map[string]int{}
+		for _, l := range was.Lines {
+			seen[l]++
+		}
+		var more []string
+		for _, l := range c.Lines {
+			if seen[l]--; seen[l] < 0 {
+				more = append(more, l)
+			}
+		}
+		if len(more) > 0 {
+			return nil, more
+		}
+		return c, nil
+	}
+	return nil, nil
 }
 
 // notReported reports whether the finding that d accepted is gone, rather

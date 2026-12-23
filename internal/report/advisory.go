@@ -136,7 +136,10 @@ func (c Check) Shown() []string {
 		return c.Lines
 	}
 	where := "rebasebot show"
-	if c.Name == CheckForkChange {
+	switch {
+	case c.Kind == ForkChangePartlyMerged && c.Result == Flag:
+		where += " " + abbrev(c.Commit)
+	case c.Name == CheckForkChange:
 		where = "rebasebot report --json --full"
 	}
 	return append(slices.Clone(c.Lines[:n]), fmt.Sprintf("and %d more, which %s lists", len(c.Lines)-n, where))

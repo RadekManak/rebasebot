@@ -1,0 +1,442 @@
+package main
+
+import (
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+const partlyPolicy = `classify:
+  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
+  - {trailer: Upstream-PR, as: upstream-pr}
+  - {subject: '^UPSTREAM: <drop>:', as: drop}
+`
+
+// partlyMerged are the flags about what upstream did not merge.
+func partlyMerged(rep report.Report) []report.Check {
+	return slices.DeleteFunc(finalCheck(rep, report.CheckForkChange), func(c report.Check) bool { return c.Kind != report.ForkChangePartlyMerged })
+}
+
+// onlyLacks reports that the sync stops at one question, about these lines
+// that upstream did not merge.
+func onlyLacks(rep report.Report, lines ...string) bool {
+	cs := partlyMerged(rep)
+	return rep.Outcome == report.VerificationFailed && rep.OpenChecks() == 1 && len(cs) == 1 && cs[0].Open() && slices.Equal(cs[0].Lines, lines)
+}
+
+// partlyFork is a fork whose carry of pull request 7 fixes lines 2, 5 and 8
+// of up.txt and adds guard.txt. Upstream merges the part of it in merged.
+type partlyFork struct {
+	*publishFork
+	carry, own, merged string
+}
+
+func newPartlyFork(t *testing.T, subject string, merged map[string]string) *partlyFork {
+	t.Helper()
+	r := newRepo(t)
+	f := &partlyFork{publishFork: &publishFork{repairFork: &repairFork{repo: r}, remote: t.TempDir()}}
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil), ".rebasebot.yaml": partlyPolicy})
+	r.git("branch", "upstream")
+	f.carry = r.commit(subject, map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"}), "guard.txt": lines("guard")})
+	f.own = r.commit("UPSTREAM: <carry>: own", map[string]string{"own.txt": lines("own")})
+	r.upstreamHas("Fix a crash (#7)", merged)
+	f.merged = r.git("rev-parse", "upstream")
+	r.git("init", "-q", "--bare", "-b", "main", f.remote)
+	r.git("remote", "add", "origin", f.remote)
+	r.git("push", "-q", "origin", "main", "upstream")
+	return f
+}
+
+// asks requires that the sync stops at one question, about the carry and
+// these lines.
+func (f *partlyFork) asks(rep report.Report, lines ...string) report.Check {
+	f.t.Helper()
+	cs := partlyMerged(rep)
+	if !onlyLacks(rep, lines...) || cs[0].Commit != f.carry {
+		f.t.Fatalf("%s (%s) with %+v, want one question about %q", rep.Outcome, rep.Reason, cs, lines)
+	}
+	return cs[0]
+}
+
+// settled requires a ready sync, with the question accepted or none.
+func (f *partlyFork) settled(rep report.Report, accepted bool) {
+	f.t.Helper()
+	cs := partlyMerged(rep)
+	if rep.Outcome != report.Ready || len(cs) > 1 || accepted != (len(cs) == 1 && cs[0].Accepted != nil) {
+		f.t.Fatalf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
+	}
+}
+
+// acceptEdit accepts what the checks say about a person's edit of a carry.
+func (f *partlyFork) acceptEdit(carry string) report.Report {
+	f.t.Helper()
+	rep, _ := f.json("report")
+	args := []string{"accept"}
+	for _, c := range openChecks(resultFor(f.t, rep, carry).Checks) {
+		args = append(args, "--flag", c.ID)
+	}
+	rep, code := f.json(append(args, "--reason", "keep the fix")...)
+	if code != 0 && rep.Outcome != report.VerificationFailed {
+		f.t.Fatalf("accept: exit %d, %s (%s)", code, rep.Outcome, rep.Reason)
+	}
+	return rep
+}
+
+// moves gives upstream a commit and takes the published sync onto it.
+func (f *partlyFork) moves(url, msg string, files map[string]string) report.Report {
+	f.t.Helper()
+	f.upstreamHas(msg, files)
+	f.git("push", "-q", "origin", "upstream")
+	rep, _ := f.json("resume", url, "--onto", "upstream")
+	return rep
+}
+
+// Three carries that syncs dropped because upstream had merged their pull
+// request, each in a form that left out something the fork needed: the
+// health check of openshift/cloud-provider-aws needed an option that the
+// fork did not set, openshift/kubernetes-autoscaler lost the flag that its
+// operator passes, and a fork of t3code lost its files of its own.
+func TestPartlyMergedCarriesThatForksNeededStopTheSync(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		message               string
+		base, carry, upstream map[string]string
+		merge                 string
+		lines                 []string
+	}{
+		"cloud-provider-aws 622": {
+			message: "UPSTREAM: 622: Update health checks to use Kube-Proxy when no other configuration is provided",
+			base: map[string]string{
+				"pkg/providers/v1/aws.go": lines("package aws", "", "func (c *Cloud) EnsureLoadBalancer() error {",
+					"	klog.V(4).Infof(\"service %v does not need custom health checks\", apiService.Name)",
+					"	annotationProtocol := strings.ToLower(annotations[ServiceAnnotationLoadBalancerBEProtocol])",
+					"	var hcProtocol string",
+					"	if annotationProtocol == \"https\" || annotationProtocol == \"ssl\" {", "		hcProtocol = \"SSL\"", "	} else {", "		hcProtocol = \"TCP\"", "	}",
+					"	// there must be no path on TCP health check",
+					"	err = c.ensureLoadBalancerHealthCheck(loadBalancer, hcProtocol, tcpHealthCheckPort, \"\", annotations)", "	return err", "}"),
+				"pkg/providers/v1/aws_loadbalancer.go": lines("package aws", "", "var (", "	defaultHealthCheckPath = \"/\"", ")"),
+			},
+			carry: map[string]string{
+				"pkg/providers/v1/aws.go": lines("package aws", "", "func (c *Cloud) EnsureLoadBalancer() error {",
+					"	klog.V(4).Infof(\"service %v does not need custom health checks\", apiService.Name)", "",
+					"	// Use the kube-proxy port as the health check port for non-local services.",
+					"	err = c.ensureLoadBalancerHealthCheck(loadBalancer, \"HTTP\", kubeProxyHealthCheckPortInt, kubeProxyHealthCheckPath, annotations)", "	return err", "}"),
+				"pkg/providers/v1/aws_loadbalancer.go": lines("package aws", "", "var (", "	defaultHealthCheckPath = \"/\"", "",
+					"	kubeProxyHealthCheckPortInt = int32(10256)", "	kubeProxyHealthCheckPath    = \"/healthz\"", ")"),
+			},
+			merge: "Merge pull request #622 from someone/kube-proxy-health-checks",
+			upstream: map[string]string{
+				"pkg/providers/v1/aws.go": lines("package aws", "", "func (c *Cloud) EnsureLoadBalancer() error {",
+					"	klog.V(4).Infof(\"service %v does not need custom health checks\", apiService.Name)", "	var hcPath string", "	hcPort := tcpHealthCheckPort", "",
+					"	annotationProtocol := strings.ToLower(annotations[ServiceAnnotationLoadBalancerBEProtocol])",
+					"	var hcProtocol string",
+					"	if annotationProtocol == \"https\" || annotationProtocol == \"ssl\" {", "		hcProtocol = \"SSL\"", "	} else {", "		hcProtocol = \"TCP\"", "	}", "",
+					"	if c.cfg.Global.ClusterServiceLoadBalancerHealthProbeMode == config.ClusterServiceLoadBalancerHealthProbeModeShared {",
+					"		// Use the kube-proxy port as the health check port for non-local services.", "		hcProtocol = \"HTTP\"", "		hcPath = defaultKubeProxyHealthCheckPath", "		hcPort = int32(defaultKubeProxyHealthCheckPort)", "	}", "",
+					"	err = c.ensureLoadBalancerHealthCheck(loadBalancer, hcProtocol, hcPort, hcPath, annotations)", "	return err", "}"),
+				"pkg/providers/v1/aws_loadbalancer.go": lines("package aws", "", "var (", "	defaultHealthCheckPath = \"/\"", "",
+					"	defaultKubeProxyHealthCheckPort = 10256", "	defaultKubeProxyHealthCheckPath = \"/healthz\"", ")"),
+			},
+			lines: []string{
+				"pkg/providers/v1/aws.go: +err = c.ensureLoadBalancerHealthCheck(loadBalancer, \"HTTP\", kubeProxyHealthCheckPortInt, kubeProxyHealthCheckPath, annotations)",
+				"pkg/providers/v1/aws.go: -annotationProtocol := strings.ToLower(annotations[ServiceAnnotationLoadBalancerBEProtocol])",
+				"pkg/providers/v1/aws.go: -hcProtocol = \"SSL\"", "pkg/providers/v1/aws.go: -hcProtocol = \"TCP\"",
+				"pkg/providers/v1/aws.go: -if annotationProtocol == \"https\" || annotationProtocol == \"ssl\" {",
+				"pkg/providers/v1/aws.go: -var hcProtocol string", "pkg/providers/v1/aws.go: -} else {",
+				"pkg/providers/v1/aws_loadbalancer.go: +kubeProxyHealthCheckPath = \"/healthz\"",
+				"pkg/providers/v1/aws_loadbalancer.go: +kubeProxyHealthCheckPortInt = int32(10256)",
+			},
+		},
+		"kubernetes-autoscaler 6066": {
+			message: "UPSTREAM: 6066: Allow overriding the kubernetes.io/arch label set by the scale from zero methods via a new cmdline arg",
+			base: map[string]string{
+				"main.go":                    lines("package main", "", "import (", "	\"fmt\"", "	\"net/http\"", ")", "", "func main() {", "	utilfeature.DefaultMutableFeatureGate.AddFlag(pflag.CommandLine)", "	kube_flag.InitFlags()", "}"),
+				"clusterapi/nodegroup.go":    lines("package clusterapi", "", "func buildGenericLabels() {", "	m[corev1.LabelArchStable] = cloudprovider.DefaultArch", "	m[corev1.LabelOSStable] = cloudprovider.DefaultOS", "}"),
+				"clusterapi/capi_utils.go":   lines("package clusterapi", "", "const maxPodsKey = \"maxPods\""),
+				"clusterapi/README.md":       lines("# Scale from zero", "", "## Specifying a Custom Resource Group"),
+				"utils/cpu/another_thing.go": lines("package cpu"),
+			},
+			carry: map[string]string{
+				"main.go":                   lines("package main", "", "import (", "	\"fmt\"", "	\"k8s.io/autoscaler/cluster-autoscaler/utils/cpu\"", "	\"net/http\"", ")", "", "func main() {", "	utilfeature.DefaultMutableFeatureGate.AddFlag(pflag.CommandLine)", "	cpu.BindFlags(pflag.CommandLine)", "	kube_flag.InitFlags()", "}"),
+				"clusterapi/nodegroup.go":   lines("package clusterapi", "", "func buildGenericLabels() {", "	m[corev1.LabelArchStable] = cpu.GetDefaultScaleFromZeroArchitecture().Name()", "	m[corev1.LabelOSStable] = cloudprovider.DefaultOS", "}"),
+				"utils/cpu/architecture.go": lines("package cpu", "", "// Amd64 is used if the Architecture is x86_64", "const scaleUpFromZeroDefaultArchFlag = \"scale-up-from-zero-default-arch\"", "", "func GetDefaultScaleFromZeroArchitecture() SystemArchitecture {"),
+			},
+			merge: "Merge pull request #6066 from someone/fix-default-label-arch",
+			upstream: map[string]string{
+				"clusterapi/nodegroup.go":  lines("package clusterapi", "", "func buildGenericLabels() {", "	m[corev1.LabelArchStable] = GetDefaultScaleFromZeroArchitecture().Name()", "	m[corev1.LabelOSStable] = cloudprovider.DefaultOS", "}"),
+				"clusterapi/capi_utils.go": lines("package clusterapi", "", "const maxPodsKey = \"maxPods\"", "", "// Amd64 is used if the Architecture is x86_64", "const scaleUpFromZeroDefaultEnvVar = \"CAPI_SCALE_ZERO_DEFAULT_ARCH\"", "", "func GetDefaultScaleFromZeroArchitecture() SystemArchitecture {"),
+				"clusterapi/README.md":     lines("# Scale from zero", "", "should also set the `CAPI_SCALE_ZERO_DEFAULT_ARCH` environment variable", "", "## Specifying a Custom Resource Group"),
+			},
+			lines: []string{
+				"clusterapi/nodegroup.go: +m[corev1.LabelArchStable] = cpu.GetDefaultScaleFromZeroArchitecture().Name()",
+				"main.go: +\"k8s.io/autoscaler/cluster-autoscaler/utils/cpu\"", "main.go: +cpu.BindFlags(pflag.CommandLine)",
+				"utils/cpu/architecture.go: +const scaleUpFromZeroDefaultArchFlag = \"scale-up-from-zero-default-arch\"",
+				"utils/cpu/architecture.go: +package cpu",
+			},
+		},
+		"t3code 25069": {
+			message: "fork: filter the sidebar by environment\n\nThis adapts the environment filter to the fork's hook rules.\n\nUpstream-PR: 25069",
+			base: map[string]string{
+				".github/fork/surface.txt":            lines("apps/web/src/main.tsx # fork: start"),
+				"apps/web/src/components/Sidebar.tsx": lines("const projectGroups = useSidebarProjectGroups();", "const threadSearch = useThreadSearch(connectedEnvironmentIds, query);", "return <SidebarContent projectGroups={projectGroups} />;"),
+				"apps/web/src/i18n/en.json":           lines("{", "  \"sidebar.title\": \"Projects\"", "}"),
+			},
+			carry: map[string]string{
+				".github/fork/surface.txt": lines("apps/web/src/main.tsx # fork: start", "apps/web/src/components/Sidebar.tsx # fork: filter the sidebar by environment"),
+				"apps/web/src/components/Sidebar.tsx": lines("const allProjectGroups = useSidebarProjectGroups();", "const environmentFilter = useSidebarEnvironmentFilter(allProjectGroups);", "const { projectGroups } = environmentFilter;",
+					"const threadSearch = useThreadSearch(environmentFilter.visibleEnvironmentIds(connectedEnvironmentIds), query);", "return <SidebarContent projectGroups={projectGroups} />;"),
+				"apps/web/src/fork/environmentFilter/filter.ts": lines("export const HIDDEN_ENVIRONMENTS_KEY = \"fork.hiddenEnvironments\";"),
+				"apps/web/src/i18n/en.json":                     lines("{", "  \"sidebar.title\": \"Projects\",", "  \"sidebar.environments\": \"Environments\"", "}"),
+			},
+			merge: "feat(web): filter sidebar projects and threads by environment (#25069)",
+			upstream: map[string]string{
+				"apps/web/src/components/Sidebar.tsx":                  lines("const projectGroups = useSidebarProjectGroups(selectedEnvironment);", "const threadSearch = useThreadSearch(searchableEnvironmentIds, query);", "return <SidebarContent projectGroups={projectGroups} />;"),
+				"apps/web/src/components/SidebarEnvironmentFilter.tsx": lines("export function SidebarEnvironmentFilter() {"),
+				"apps/web/src/i18n/en.json":                            lines("{", "  \"sidebar.title\": \"Projects\",", "  \"sidebar.environments\": \"Environments\"", "}"),
+			},
+			lines: []string{
+				".github/fork/surface.txt: +apps/web/src/components/Sidebar.tsx # fork: filter the sidebar by environment",
+				"apps/web/src/components/Sidebar.tsx: +const allProjectGroups = useSidebarProjectGroups();",
+				"apps/web/src/components/Sidebar.tsx: +const environmentFilter = useSidebarEnvironmentFilter(allProjectGroups);",
+				"apps/web/src/components/Sidebar.tsx: +const threadSearch = useThreadSearch(environmentFilter.visibleEnvironmentIds(connectedEnvironmentIds), query);",
+				"apps/web/src/components/Sidebar.tsx: +const { projectGroups } = environmentFilter;",
+				"apps/web/src/fork/environmentFilter/filter.ts: +export const HIDDEN_ENVIRONMENTS_KEY = \"fork.hiddenEnvironments\";",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", c.base)
+			r.git("branch", "upstream")
+			r.commit("policy", map[string]string{".rebasebot.yaml": partlyPolicy})
+			carry := r.commit(c.message, c.carry)
+			r.git("checkout", "-q", "upstream")
+			if strings.HasPrefix(c.merge, "Merge ") {
+				r.git("checkout", "-q", "-b", "feature")
+				r.commit("the change", c.upstream)
+				r.git("checkout", "-q", "upstream")
+				r.mergeNoFF("feature", c.merge)
+			} else {
+				r.commit(c.merge, c.upstream)
+			}
+			r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
+			r.git("checkout", "-q", "main")
+
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			cs := partlyMerged(rep)
+			if code == 0 || rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || !cs[0].Open() || cs[0].Commit != carry || !slices.Equal(cs[0].Lines, c.lines) {
+				t.Fatalf("exit %d, %s (%s) with %+v", code, rep.Outcome, rep.Reason, cs)
+			}
+			out := r.cli("show", carry[:10]).stdout
+			for _, l := range append([]string{carry[:7], cs[0].ID}, c.lines...) {
+				if !strings.Contains(out, l) {
+					t.Errorf("show lacks %q:\n%s", l, out)
+				}
+			}
+			if rep, code = r.json("accept", "--flag", cs[0].ID, "--reason", "upstream's form is enough"); code != 0 || rep.Outcome != report.Ready {
+				t.Errorf("accept: exit %d, %s (%s)", code, rep.Outcome, rep.Reason)
+			}
+		})
+	}
+}
+
+// A person lets the missing lines go once. That holds while the PR is open,
+// in another clone and on a newer upstream, for the same lines or fewer of
+// them, and the next sync asks nothing. When more of the carry goes missing
+// it holds no longer.
+func TestWhatUpstreamDidNotMergeIsAcceptedOnce(t *testing.T) {
+	t.Parallel()
+	const carry = "UPSTREAM: 7: fix a crash"
+	only2 := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2"})}
+	t.Run("the same lines or fewer", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, carry, only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		k := f.asks(rep, "guard.txt: +guard", "up.txt: +fix 5", "up.txt: +fix 8", "up.txt: -line 5", "up.txt: -line 8")
+		if body := f.pr(1).Body; !strings.Contains(body, "up.txt: +fix 5") || !strings.Contains(body, k.ID) || !strings.Contains(body, f.carry[:7]) {
+			t.Errorf("the PR does not ask about it:\n%s", body)
+		}
+		url := rep.Publish.PR.URL
+		rep, _ = f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.settled(rep, true)
+		if _, code := f.json("publish"); code != 0 {
+			t.Fatalf("publish: exit %d", code)
+		}
+		if body := f.pr(1).Body; !strings.Contains(body, "not needed") || !strings.Contains(body, "without the rest of "+f.carry[:12]+" "+carry) {
+			t.Errorf("the PR does not say what was accepted:\n%s", body)
+		}
+		c := f.clone()
+		rep, _ = c.json("resume", url)
+		f.settled(rep, true)
+		rep, _ = c.json("verify")
+		f.settled(rep, true)
+
+		f.settled(f.moves(url, "upstream: other", map[string]string{"other.txt": lines("other")}), true)
+		f.settled(f.moves(url, "upstream: fix 8 too", map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 8: "fix 8"})}), true)
+		rep = f.moves(url, "upstream: not fix 8", only2)
+		f.settled(rep, true)
+
+		f.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1", rep.Head)
+		past, _ := f.json("audit", "--sync", rep.SyncMerge)
+		if cs := partlyMerged(past); len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, k.Lines) || !strings.Contains(cs[0].Evidence, "Put what the fork still needs in a commit of its own") || strings.Contains(cs[0].Evidence, "accept") {
+			t.Errorf("the audit says %+v", cs)
+		}
+		f.upstreamHas("upstream: later", map[string]string{"later.txt": lines("later")})
+		rep, _ = f.json("sync", "--onto", "upstream", "--no-publish")
+		f.settled(rep, false)
+	})
+	t.Run("more lines", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, carry, only2)
+		f.upstreamHas("upstream: fix 8 too", map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 8: "fix 8"})})
+		f.git("push", "-q", "origin", "upstream")
+		rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		k := f.asks(rep, "guard.txt: +guard", "up.txt: +fix 5", "up.txt: -line 5")
+		url := rep.Publish.PR.URL
+		rep, _ = f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.settled(rep, true)
+		f.json("publish")
+		rep = f.moves(url, "upstream: not fix 8", only2)
+		f.asks(rep, "guard.txt: +guard", "up.txt: +fix 5", "up.txt: +fix 8", "up.txt: -line 5", "up.txt: -line 8")
+		if d := rep.Decisions[len(rep.Decisions)-1]; d.Status != report.DecisionStale || !strings.Contains(d.Note, "up.txt: +fix 8, up.txt: -line 8, which this acceptance did not see") {
+			t.Errorf("the decision is %+v", d)
+		}
+	})
+}
+
+// The question names the commands that keep what upstream did not merge,
+// and they do.
+func TestWhatUpstreamDidNotMergeCanBeKept(t *testing.T) {
+	t.Parallel()
+	only2 := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2"})}
+	whole := numbered(9, map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"})
+	missing := []string{"guard.txt: +guard", "up.txt: +fix 5", "up.txt: +fix 8", "up.txt: -line 5", "up.txt: -line 8"}
+	// next lands the sync and requires that the one after it is ready and
+	// keeps the fix.
+	next := func(f *partlyFork, rep report.Report) {
+		f.t.Helper()
+		f.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1", rep.Head)
+		f.upstreamHas("upstream: later", map[string]string{"later.txt": lines("later")})
+		rep, _ = f.json("sync", "--onto", "upstream", "--no-publish")
+		f.settled(rep, false)
+		if got := f.blob(rep.Head, "up.txt"); got != whole {
+			f.t.Errorf("up.txt after the next sync is\n%s", got)
+		}
+	}
+	t.Run("in a carry that stays", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		k := f.asks(rep, missing...)
+		cmd := regexp.MustCompile(`rebasebot edit (\w+) --fold-in (\w+),`).FindStringSubmatch(k.Evidence)
+		if cmd == nil || !strings.HasPrefix(f.own, cmd[1]) || !strings.HasPrefix(f.carry, cmd[2]) {
+			t.Fatalf("no command to keep it in %s: %s", f.own[:7], k.Evidence)
+		}
+		opened, code := f.json("edit", cmd[1], "--fold-in", cmd[2])
+		if code != 0 || opened.Repair == nil {
+			t.Fatalf("edit: exit %d (%s)", code, opened.Reason)
+		}
+		if got := f.read(filepath.Join(opened.Repair.Worktree, "up.txt")); got != whole {
+			t.Errorf("the worktree has up.txt\n%s", got)
+		}
+		f.json("continue")
+		rep = f.acceptEdit(f.own)
+		f.settled(rep, false)
+		if got := f.blob(rep.Head, "guard.txt"); got != lines("guard") {
+			t.Errorf("guard.txt is %q", got)
+		}
+		next(f, rep)
+	})
+	t.Run("part of it in a carry that stays", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", only2)
+		f.json("sync", "--onto", "upstream", "--no-publish")
+		opened, _ := f.json("edit", f.own[:7])
+		f.write(filepath.Join(opened.Repair.Worktree, "guard.txt"), lines("guard"))
+		f.git("-C", opened.Repair.Worktree, "add", "guard.txt")
+		f.json("continue")
+		f.asks(f.acceptEdit(f.own), missing[1:]...)
+	})
+	t.Run("as the whole carry", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: don't [crash] on a.b (again)", only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		k := f.asks(rep, missing...)
+		entry := regexp.MustCompile(`commit (- \{.*\}) as the first classify entry`).FindStringSubmatch(k.Evidence)
+		if entry == nil {
+			t.Fatalf("no entry to keep it: %s", k.Evidence)
+		}
+		f.commit("policy: keep the fix", map[string]string{".rebasebot.yaml": strings.Replace(partlyPolicy, "classify:\n", "classify:\n  "+entry[1]+"\n", 1)})
+		rep, _ = f.json("sync", "--onto", "upstream", "--no-publish")
+		f.settled(rep, false)
+		if res := resultFor(t, rep, f.carry); res.Outcome == report.Dropped {
+			t.Fatalf("the carry is %s: %s", res.Outcome, res.Evidence)
+		}
+		next(f, rep)
+	})
+}
+
+// Nobody is asked about a carry that a person or the policy drops as such,
+// nor about one whose change is all there. A sync by merge drops no carry.
+func TestNoQuestionAboutOtherDroppedCarries(t *testing.T) {
+	t.Parallel()
+	only2 := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2"})}
+	quiet := func(f *partlyFork, rep report.Report) {
+		f.t.Helper()
+		f.settled(rep, false)
+		if len(partlyMerged(rep)) > 0 {
+			f.t.Errorf("a question about %+v", partlyMerged(rep))
+		}
+	}
+	t.Run("a person excludes it", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish", "--exclude-commits", f.carry, "--reason", "not needed")
+		quiet(f, rep)
+	})
+	t.Run("a person drops it", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: <carry>: fix a crash", only2)
+		f.json("sync", "--onto", "upstream", "--no-publish")
+		rep, _ := f.json("drop", f.carry, "--reason", "not needed")
+		quiet(f, rep)
+	})
+	t.Run("the policy drops it", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: <drop>: fix a crash", only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		quiet(f, rep)
+	})
+	t.Run("upstream merged all of it", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", map[string]string{"up.txt": numbered(9, map[int]string{1: "new 1", 2: "fix 2", 5: "fix 5", 8: "fix 8"}), "guard.txt": lines("guard")})
+		f.upstreamHas("upstream: work on it", map[string]string{"up.txt": numbered(9, map[int]string{5: "fixed better", 8: "fix 8"}), "guard.txt": ""})
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		quiet(f, rep)
+	})
+	t.Run("a sync by merge", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", only2)
+		f.commit("policy: merge", map[string]string{".rebasebot.yaml": "strategy: merge\n"})
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		quiet(f, rep)
+		if got := f.blob(rep.Head, "up.txt"); got != numbered(9, map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"}) {
+			t.Errorf("up.txt is\n%s", got)
+		}
+	})
+	t.Run("a drop of it leads to the question", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", only2)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		k := partlyMerged(rep)[0]
+		rep, _ = f.json("drop", f.carry, "--reason", "not needed")
+		if len(rep.NextActions) == 0 || rep.NextActions[0].Command != "rebasebot accept --flag "+k.ID+" --dry-run" {
+			t.Errorf("drop leads to %+v", rep.NextActions)
+		}
+	})
+}

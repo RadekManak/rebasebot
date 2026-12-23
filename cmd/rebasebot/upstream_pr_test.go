@@ -26,7 +26,8 @@ func carryNamed(t *testing.T, cs []report.Carry, sha string) report.Carry {
 // A carry whose Upstream-PR trailer names a PR upstream squash-merged in
 // onto's history, with its own implementation, replays in the
 // reproduction check and is then omitted from the sync with its diff,
-// and the final tree keeps upstream's version without intent flags.
+// and the final tree keeps upstream's version without intent flags. The one
+// question is about the line that upstream did not merge.
 func TestUpstreamPRTrailerSquashMergeDropsTheCarry(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -72,7 +73,7 @@ func TestUpstreamPRTrailerSquashMergeDropsTheCarry(t *testing.T) {
 	}
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 0 || rep.Outcome != report.Ready {
+	if code != 3 || !onlyLacks(rep, "sidebar.txt: +fork filter") {
 		t.Fatalf("sync exit %d %s: %s", code, rep.Outcome, rep.Reason)
 	}
 	d := resultFor(t, rep, carry)
@@ -116,7 +117,7 @@ func TestUpstreamPRTrailerSquashMergeDropsTheCarry(t *testing.T) {
 		t.Fatalf("edit --fold-in exit %d: %s", code, fold.Reason)
 	}
 	dropped, code := r.json("drop", carry[:10], "--reason", "manual")
-	if code != 0 || len(dropped.Decisions) != 0 || !strings.Contains(strings.Join(dropped.Summary, " "), why+". Nothing changed.") {
+	if code != 3 || len(dropped.Decisions) != 0 || !strings.Contains(strings.Join(dropped.Summary, " "), why+". Nothing changed.") {
 		t.Fatalf("drop exit %d decisions %+v summary %q", code, dropped.Decisions, dropped.Summary)
 	}
 	undo, code := r.json("drop", "--undo", carry[:10])
@@ -222,7 +223,7 @@ func TestUpstreamPRSubjectMergeCommitDropsTheCarry(t *testing.T) {
 	}
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 0 || rep.Outcome != report.Ready {
+	if code != 3 || !onlyLacks(rep, "c.txt: +c") {
 		t.Fatalf("sync exit %d %s: %s", code, rep.Outcome, rep.Reason)
 	}
 	if d := resultFor(t, rep, both); d.Outcome != report.Dropped || !strings.Contains(d.Diff, "+c") || !strings.Contains(d.Evidence, "upstream merged #456 in "+merge[:12]) {
@@ -237,7 +238,8 @@ func TestUpstreamPRSubjectMergeCommitDropsTheCarry(t *testing.T) {
 }
 
 // The absorbed map follows onto: the carry stays while onto lacks the
-// PR, and a later sync onto an upstream that merged it omits it.
+// PR, and a later sync onto an upstream that merged it omits it and asks about
+// what upstream did not merge.
 func TestUpstreamPRCarryIsDroppedOnceOntoMergesIt(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -258,7 +260,7 @@ func TestUpstreamPRCarryIsDroppedOnceOntoMergesIt(t *testing.T) {
 	}
 
 	second, code := r.json("sync", "--onto", merged, "--no-publish", "--exit-code")
-	if code != 0 || second.Outcome != report.Ready {
+	if code != 3 || !onlyLacks(second, "sidebar.txt: +fork filter") {
 		t.Fatalf("second sync exit %d %s: %s", code, second.Outcome, second.Reason)
 	}
 	if res := resultFor(t, second, carry); res.Outcome != report.Dropped || !strings.Contains(res.Evidence, "upstream merged #25069 in "+merged[:12]) {

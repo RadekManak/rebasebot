@@ -558,9 +558,8 @@ func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
 }
 
 // Upstream merged the pull request a carry names in another form, so the sync
-// drops the carry. The plan, the report and the PR name what upstream's
-// version does not contain. That is a note, since a review may have reworked
-// it.
+// drops the carry and stops. The plan, the report and the PR name what
+// upstream's version does not contain.
 func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -577,10 +576,10 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
 	p := attachBareRemote(t, r)
 
-	rep, quiet := r.quietSync()
+	rep, _ := r.quietSync()
 	cs := finalCheck(rep, report.CheckForkChange)
 	want := []string{"guard.txt: +guard", "old.txt as a whole", "up.txt: +fix", "up.txt: -line 2", "up.txt: -line 8"}
-	if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, merged[:12]) {
+	if rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, merged[:12]) {
 		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
 	}
 	for _, args := range [][]string{{"plan", "--onto", "upstream"}, {"report"}} {
@@ -595,7 +594,7 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 		t.Errorf("the PR does not name what goes:\n%s", body)
 	}
 	planned, _ := r.json("plan", "--onto", "upstream")
-	if got := finalCheck(planned, report.CheckForkChange); planned.Outcome != report.Ready || len(got) != 1 || !slices.Equal(got[0].Lines, want) {
+	if got := finalCheck(planned, report.CheckForkChange); planned.Outcome != report.Ready || len(got) != 1 || !got[0].Advisory() || !slices.Equal(got[0].Lines, want) {
 		t.Errorf("the plan is %s with %+v", planned.Outcome, got)
 	}
 }
@@ -658,15 +657,15 @@ func TestDroppedCarryInAFileThatTheForkRenamed(t *testing.T) {
 			r.git("checkout", "-q", "upstream")
 			r.commit("Fix a crash (#7)", map[string]string{"more.txt": lines("more", "fixed")})
 
-			rep, quiet := r.quietSync()
+			rep, _ := r.quietSync()
 			if got := r.blob(rep.Head, "ours.txt"); got != numbered(9, nil) {
 				t.Fatalf("ours.txt is\n%s", got)
 			}
 			cs := finalCheck(rep, report.CheckForkChange)
 			want := []string{"more.txt: +fix", file + ": +fix", file + ": -line 2"}
 			slices.Sort(want)
-			if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Lines, want) {
-				t.Fatalf("%s (%s): %+v, want a note with %q", rep.Outcome, rep.Reason, cs, want)
+			if rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, want) {
+				t.Fatalf("%s (%s): %+v, want one question with %q", rep.Outcome, rep.Reason, cs, want)
 			}
 		})
 	}

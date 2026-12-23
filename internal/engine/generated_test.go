@@ -658,14 +658,14 @@ func (c *checker) reviewed(command string, r *report.Report) {
 			}
 		}
 		i := slices.IndexFunc(r.FinalChecks, func(k report.Check) bool {
-			return k.Name == report.CheckForkChange && k.Kind == "merged-differs" && k.Advisory() && strings.Contains(k.Evidence, n.sha[:12])
+			return k.Kind == report.ForkChangePartlyMerged && k.Commit == n.sha && (k.Open() || command == "plan" && k.Advisory())
 		})
-		var note report.Check
+		var asked report.Check
 		if i >= 0 {
-			note = r.FinalChecks[i]
+			asked = r.FinalChecks[i]
 			c.saw("upstream merged a fix in another form")
 		}
-		for _, l := range note.Lines {
+		for _, l := range asked.Lines {
 			if _, add, ok := strings.Cut(l, ": +"); ok {
 				for _, k := range tokenRE.FindAllString(add, -1) {
 					if theirs[k] > was[k] {
@@ -681,8 +681,8 @@ func (c *checker) reviewed(command string, r *report.Report) {
 				up, left, has = theirs, now, true
 			}
 			for k, m := range count(f) {
-				if m > old[k] && has && theirs[k] <= was[k] && up[k] < m && left[k] < m && !slices.Contains(note.Paths, p) {
-					c.errorf("%s drops %s, upstream's version lacks %s in %q, and no note says so:\n%s", command, n.sha, k, p, evidence(r))
+				if m > old[k] && has && theirs[k] <= was[k] && up[k] < m && left[k] < m && !slices.Contains(asked.Paths, p) {
+					c.errorf("%s drops %s, upstream's version lacks %s in %q, and nobody is asked:\n%s", command, n.sha, k, p, evidence(r))
 				}
 			}
 		}

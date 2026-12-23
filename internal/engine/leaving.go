@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
+	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -115,26 +120,42 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	return cs, nil
 }
 
-// mergedDiffers notes each carry that goes because upstream merged its pull
-// request, when upstream's version does not contain all of it. Reviews reword
-// changes, so it is a note with the lines and no flag. final is the tree the
-// sync gives, or the new upstream's while there is only a plan.
+// mergedDiffers asks about each carry that goes because upstream merged its
+// pull request, when the result does not contain all of it. A review can have
+// reworked the change, which only a person can tell from a loss, so the flag
+// names the lines and how to let them go or keep them. final is the tree the
+// sync gives. While there is only a plan it is the new upstream's, which a
+// later carry can still bring the lines to, so there it is a note.
 func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, error) {
-	ls, err := plan.FindLacking(g, r.Plan, r.Inputs.Policy, final)
+	decided := map[string]bool{}
+	for _, c := range r.Plan.Carries {
+		decided[c.SHA] = activeDrop(r, c.SHA) != nil
+	}
+	ls, err := plan.FindLacking(g, r.Plan, r.Inputs.Policy, final, decided)
 	if err != nil {
 		return nil, fmt.Errorf("comparing carries with what upstream merged: %w", err)
 	}
+	var touched [][]string
+	if len(ls) > 0 {
+		if touched, err = plan.Touched(g, r.Plan.Carries); err != nil {
+			return nil, err
+		}
+	}
 	var cs []report.Check
 	for _, l := range ls {
-		k := report.Check{Name: report.CheckForkChange, Result: report.Note, Kind: "merged-differs"}
-		add, del, whole := 0, 0, 0
+		k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: report.ForkChangePartlyMerged, Commit: l.Carry.SHA}
+		add, del, modes, whole := 0, 0, 0, 0
 		for _, f := range l.Files {
 			k.Paths = append(k.Paths, f.Path)
 			for _, s := range f.Added {
-				k.Lines = append(k.Lines, f.Path+": +"+clipTo(s, 160))
+				k.Lines = append(k.Lines, f.Path+": +"+exactly(s))
 			}
 			for _, s := range f.Removed {
-				k.Lines = append(k.Lines, f.Path+": -"+clipTo(s, 160))
+				k.Lines = append(k.Lines, f.Path+": -"+exactly(s))
+			}
+			if f.Mode != "" {
+				modes++
+				k.Lines = append(k.Lines, f.Path+": mode "+f.Mode)
 			}
 			if f.Whole {
 				whole++
@@ -149,14 +170,66 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 		if del > 0 {
 			what = append(what, "still has "+plural(del, "line", "lines")+" that it removes")
 		}
+		if modes > 0 {
+			what = append(what, "lacks the mode it gives "+plural(modes, "file", "files"))
+		}
 		if whole > 0 {
 			what = append(what, "has "+plural(whole, "file", "files")+" in another form")
 		}
-		k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream merged #%d in %s. Upstream's version %s. A review may have reworked them. Put what the fork still needs in a commit of its own",
-			short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR, short(l.Carry.AbsorbedBy), strings.Join(what, " and "))
+		k.ID = partlyMergedID(k)
+		k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream merged #%d in %s, but the result %s, in %s. ",
+			short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR, short(l.Carry.AbsorbedBy), strings.Join(what, " and "), place(k, asWritten))
+		switch {
+		case r.Command == "plan":
+			k.Result = report.Note
+			k.Evidence += "The sync asks about what no other carry brings"
+		case r.Command == "audit" || r.Comparison != nil:
+			k.Evidence += "Put what the fork still needs in a commit of its own"
+		default:
+			k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. "
+			if into := keepIn(r, k.Paths, touched); into != "" {
+				k.Evidence += "To keep it in a carry that stays, run rebasebot edit " + into + " --fold-in " + short(k.Commit) + ", take out what upstream has, run rebasebot continue and accept its findings on that edit. "
+			}
+			k.Evidence += "To keep the whole carry in every sync, commit " + carryEntry(l.Carry.Subject) + " as the first classify entry in " + policy.File + " on the destination branch and sync again"
+		}
 		cs = append(cs, k)
 	}
 	return cs, nil
+}
+
+// keepIn is the carry to put into what upstream did not merge at paths of
+// a dropped one: the first that stays and changes one of them, or else the
+// last that stays. touched has the files of each planned carry.
+func keepIn(r *report.Report, paths []string, touched [][]string) string {
+	into := ""
+	for _, res := range r.Results {
+		i := slices.IndexFunc(r.Plan.Carries, func(x report.Carry) bool { return x.SHA == res.Carry.SHA })
+		if i < 0 || res.Outcome == report.Pending || res.Outcome == report.Dropped {
+			continue
+		}
+		into = short(res.Carry.SHA)
+		if slices.ContainsFunc(touched[i], func(p string) bool { return slices.Contains(paths, p) }) {
+			break
+		}
+	}
+	return into
+}
+
+// carryEntry is the classify entry that makes the commit with this subject
+// a carry.
+func carryEntry(subject string) string {
+	return "- {subject: '^" + strings.ReplaceAll(regexp.QuoteMeta(subject), "'", "''") + "$', as: carry}"
+}
+
+// exactly is a line as a finding names it. A long one ends in a digest, so
+// that no other line passes for it.
+func exactly(l string) string {
+	const n = 160
+	if utf8.RuneCountInString(l) <= n {
+		return l
+	}
+	sum := sha256.Sum256([]byte(l))
+	return clipTo(l, n) + " " + hex.EncodeToString(sum[:4])
 }
 
 // restoredCheck asks about lines that the fork had given up and that come

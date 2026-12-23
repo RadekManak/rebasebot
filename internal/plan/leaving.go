@@ -95,7 +95,7 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 			out = append(out, former{Carry: c, as: c, replayed: true})
 		}
 	}
-	for _, c := range absorbed(p) {
+	for _, c := range absorbed(p, nil) {
 		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy})
 	}
 	s, err := lastSync(g, p)

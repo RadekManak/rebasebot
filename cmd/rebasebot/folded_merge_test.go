@@ -336,7 +336,8 @@ func TestAFoldNamesWhatLostToAnOmittedCommit(t *testing.T) {
 
 // Upstream merged the pull request of a commit that had won over an earlier
 // carry, but not all of it. Without that commit the earlier carry writes the
-// line again that the fork had given up.
+// line again that the fork had given up. That is a question besides the one
+// about what upstream left out.
 func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -371,8 +372,11 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 			if got, want := f.blob(rep.Head, file), numbered(9, map[int]string{3: "main", 7: "bot"}); got != want {
 				t.Errorf("%s\n%swant\n%s", file, got, want)
 			}
-			if (rep.Outcome == report.VerificationFailed) != c.flagged || (len(flags) == 1) != c.flagged {
-				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, flags)
+			if rep.Outcome != report.VerificationFailed || (len(flags) == 1) != c.flagged || rep.OpenChecks() != len(flags)+1 {
+				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, openChecks(rep.FinalChecks))
+			}
+			if ks := partlyMerged(rep); len(ks) != 1 || !ks[0].Open() || !slices.Equal(ks[0].Lines, []string{"a.txt: +bot"}) {
+				t.Errorf("what upstream left out: %+v", ks)
 			}
 			if c.flagged && (!flags[0].Open() || !slices.Equal(flags[0].Paths, []string{file}) || !slices.Equal(flags[0].Lines, []string{file + ": main"})) {
 				t.Errorf("%+v", flags[0])

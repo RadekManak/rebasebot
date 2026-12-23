@@ -273,7 +273,7 @@ func applied(g git.Repo, carries []report.Carry, rev string) ([]effect, error) {
 // in a large repository. So it reads what it can from the files, and merges
 // trees of only the files a carry changes. Those do not follow a file that
 // rev has under another name, and the carry conflicts there.
-func try(g git.Repo, of [][]change, rev string) (_ []effect, err error) {
+func try(g git.Repo, of [][]change, rev string) ([]effect, error) {
 	if len(of) == 0 {
 		return nil, nil
 	}
@@ -281,6 +281,11 @@ func try(g git.Repo, of [][]change, rev string) (_ []effect, err error) {
 	if err != nil {
 		return nil, err
 	}
+	return tryIn(g, of, at)
+}
+
+// tryIn is try for a tree whose files are known.
+func tryIn(g git.Repo, of [][]change, at map[string]string) (_ []effect, err error) {
 	out := make([]effect, len(of))
 	var small strings.Builder
 	var merge []int

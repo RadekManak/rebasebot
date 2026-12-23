@@ -149,7 +149,7 @@ func syncActions(r *report.Report) []report.Action {
 		as = append(as, report.Action{Command: "rebasebot next",
 			Description: fmt.Sprintf("open %s · %s in a repair worktree", short(r.Results[k].Carry.SHA), r.Results[k].Carry.Subject)})
 	} else {
-		as = append(as, publishActions(r)...)
+		as = append(partlyMergedActions(r), publishActions(r)...)
 		if len(as) == 0 && r.Outcome == report.Ready && r.Publication != nil && r.Publication.PR != "" && unpublished(r) == "" {
 			as = append(as, report.Action{Command: "rebasebot resume " + quote(r.Publication.PR),
 				Description: fmt.Sprintf("PR #%d is up to date and ready for review; resume it in another checkout", r.Publication.Number)})

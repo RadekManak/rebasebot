@@ -99,7 +99,8 @@ type Check struct {
 	Command string `json:"command,omitempty"`
 	// Commit is the landed commit after a past merge sync that brought
 	// this finding in, when the merge itself did not have it. On an
-	// inventory check it is the landed commit that holds the original.
+	// inventory check it is the landed commit that holds the original, and
+	// on a ForkChangePartlyMerged one the carry that the sync drops.
 	Commit string `json:"commit,omitempty"`
 	// ID names a flag or failure by its exact evidence, carry, parent
 	// tree and result tree, so any change gives it a new ID.
@@ -132,6 +133,11 @@ const CheckCarryOrigin = "carry-origin"
 // CheckForkChange names the finding on a change of the fork that the sync
 // takes out although no carry shows it.
 const CheckForkChange = "fork-change"
+
+// ForkChangePartlyMerged is the CheckForkChange kind of a carry that the
+// sync drops because upstream merged its pull request, when the result does
+// not contain all of it. Commit is that carry.
+const ForkChangePartlyMerged = "merged-differs"
 
 // CheckFolded names what is said about a KindFolded carry.
 const CheckFolded = "folded-merge"

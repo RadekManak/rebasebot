@@ -90,8 +90,15 @@ func openChecks(cs []report.Check) []report.Check {
 	return slices.DeleteFunc(slices.Clone(cs), func(c report.Check) bool { return !c.Open() })
 }
 
-// A dropped carry's lines need no acceptance, though the next carry added
-// its own right after them and so conflicts without them.
+// besides are the open checks other than the question about what upstream did
+// not merge of a dropped carry, which partly_merged_test.go tests.
+func besides(cs []report.Check) []report.Check {
+	return slices.DeleteFunc(openChecks(cs), func(c report.Check) bool { return c.Kind == report.ForkChangePartlyMerged })
+}
+
+// The next carry added its own line right after a dropped carry's lines, and
+// so conflicts without them. That resolution needs no acceptance. Only what
+// upstream did not merge of its version is a question.
 func TestDroppedLinesNextToAKeptCarryNeedNoDecision(t *testing.T) {
 	t.Parallel()
 	for name, message := range waysToDrop {
@@ -102,7 +109,11 @@ func TestDroppedLinesNextToAKeptCarryNeedNoDecision(t *testing.T) {
 			if res := resultFor(t, rep, f.dropped); res.Outcome != report.Dropped {
 				t.Fatalf("dropped carry %+v", res)
 			}
-			if rep.Outcome != report.Ready || rep.OpenChecks() != 0 {
+			asked, want := 0, report.Ready
+			if name == "retired by its upstream PR" {
+				asked, want = 1, report.VerificationFailed
+			}
+			if rep.Outcome != want || rep.OpenChecks() != asked || len(partlyMerged(rep)) != asked {
 				t.Fatalf("outcome %s (%s), open final checks %+v, guide %+v", rep.Outcome, rep.Reason, openChecks(rep.FinalChecks), openChecks(resultFor(t, rep, f.guide).Checks))
 			}
 			got := checksNamed(rep.FinalChecks, "drops-accounted")
@@ -141,7 +152,7 @@ func TestLossesNextToADroppedCarryAreFlagged(t *testing.T) {
 			t.Run(way+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				rep := newDropFork(t, message).sync(loss.menu)
-				got := openChecks(rep.FinalChecks)
+				got := besides(rep.FinalChecks)
 				if rep.Outcome != report.VerificationFailed || len(got) != 1 || got[0].Name != loss.check || got[0].Kind != loss.kind ||
 					got[0].Path != "menu" || !slices.Equal(got[0].Lines, []string{loss.line}) {
 					t.Fatalf("outcome %s, open final checks %+v, want one %s %s on menu for %q", rep.Outcome, got, loss.check, loss.kind, loss.line)
@@ -179,7 +190,7 @@ func TestLinesAKeptCarryRewroteNeedOneDecision(t *testing.T) {
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	rep := r.resolve(kept, map[string]string{"menu": lines("upstream filter", "open", "find", "view", "help", "close"), "own": lines("a"), "filter": ""})
 
-	got := openChecks(rep.FinalChecks)
+	got := besides(rep.FinalChecks)
 	if len(got) != 2 {
 		t.Fatalf("open final checks %+v, want the overlap and the lost line of own", got)
 	}
@@ -204,7 +215,7 @@ func TestLinesAKeptCarryRewroteNeedOneDecision(t *testing.T) {
 	}
 
 	rep, _ = r.json("accept", "--flag", c.ID, "--reason", "upstream's filter replaces both")
-	if left := openChecks(rep.FinalChecks); len(left) != 1 || left[0].Path != "own" {
+	if left := besides(rep.FinalChecks); len(left) != 1 || left[0].Path != "own" {
 		t.Fatalf("open after accepting the overlap: %+v", left)
 	}
 	edited := func(carry, path, content string) report.Report {
@@ -244,7 +255,7 @@ func TestLossBesideAnOverlapInTheSameFile(t *testing.T) {
 			r.json("sync", "--onto", "upstream", "--no-publish")
 
 			rep := r.resolve(kept, map[string]string{"menu": lines("open", "limit 30", "view", "zoom", "help", "about", "quit")})
-			got := openChecks(rep.FinalChecks)
+			got := besides(rep.FinalChecks)
 			if len(got) != 2 || got[0].Name != "intent-preserved" || got[0].Path != "menu" || !slices.Equal(got[0].Lines, []string{"guide"}) {
 				t.Fatalf("open final checks %+v, want menu's lost guide and the overlap", got)
 			}
@@ -255,7 +266,7 @@ func TestLossBesideAnOverlapInTheSameFile(t *testing.T) {
 			rep, _ = r.json("edit", kept)
 			r.write(filepath.Join(rep.Repair.Worktree, "menu"), lines("open", "limit 30", "view", "zoom", "help", "about", "guide", "quit"))
 			rep, _ = r.json("continue")
-			if got := openChecks(rep.FinalChecks); len(got) != 1 || got[0].Kind != "overlap" {
+			if got := besides(rep.FinalChecks); len(got) != 1 || got[0].Kind != "overlap" {
 				t.Errorf("with guide back, open final checks %+v, want the overlap", got)
 			}
 		})
@@ -278,7 +289,7 @@ func TestOverlapOnADriverSettledPathIsANote(t *testing.T) {
 	r.commit("feat: filter the menu (#25069)", map[string]string{"up": lines("upstream filter")})
 	r.git("checkout", "-q", "main")
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-	if res := resultFor(t, rep, guide); res.Outcome != report.Rule || rep.Outcome != report.Ready || rep.OpenChecks() != 0 {
+	if res := resultFor(t, rep, guide); res.Outcome != report.Rule || rep.OpenChecks() != 1 || len(besides(rep.FinalChecks)) != 0 {
 		t.Fatalf("guide %s, outcome %s (%s), open final checks %+v", res.Outcome, rep.Outcome, rep.Reason, openChecks(rep.FinalChecks))
 	}
 	got := checksNamed(rep.FinalChecks, "drops-accounted")

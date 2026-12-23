@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -20,13 +21,20 @@ type Lacking struct {
 }
 
 // LackingFile is one file of it. Added are the lines that the carry adds
-// and upstream's version lacks, and Removed those that the carry removes
-// and it still has. Whole says that no lines can tell: the file is binary, a
-// link or a submodule, or only its mode or its presence differs.
+// and the result lacks, and Removed those that the carry removes and the
+// result still has, each once for every copy. Mode is the mode that the carry
+// gives the file, when only the carry does. Whole says that no lines can
+// tell: the file is binary, a link or a submodule, or only the space in its
+// lines or its presence differs.
 type LackingFile struct {
 	Path           string
 	Added, Removed []string
+	Mode           string
 	Whole          bool
+}
+
+func (x LackingFile) empty() bool {
+	return !x.Whole && x.Mode == "" && len(x.Added)+len(x.Removed) == 0
 }
 
 // FindLacking compares the carries that p drops for a merged pull request
@@ -34,12 +42,13 @@ type LackingFile struct {
 // destination. A line counts when the destination has it as the carry left
 // it, final does not, and upstream's pull request did not make the same
 // change in any file. So neither what the fork has changed since, nor what
-// upstream took and has worked on later, counts. Files that regenerate
-// writes do not either.
+// upstream took and has worked on later, counts. Nor does a file whose whole
+// change Git finds in upstream's merge or in final, or one that regenerate
+// writes. A carry in decided was dropped by a person.
 //
-// A difference alone does not show a loss: a review can reword a change.
-func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]Lacking, error) {
-	cs := absorbed(p)
+// A review can reword a change, so what is lacking need not be a loss.
+func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string, decided map[string]bool) ([]Lacking, error) {
+	cs := absorbed(p, decided)
 	if len(cs) == 0 {
 		return nil, nil
 	}
@@ -55,6 +64,25 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	if err != nil {
 		return nil, err
 	}
+	// lacks leaves the files whose change the tree with these files has not,
+	// under the name that as gives them.
+	lacks := func(open []versions, has map[string]string, as func(versions) string) ([]versions, error) {
+		each := make([][]change, len(open))
+		for i, v := range open {
+			each[i] = []change{{as(v), v.from, v.to}}
+		}
+		does, err := tryIn(g, each, has)
+		if err != nil {
+			return nil, err
+		}
+		var out []versions
+		for i, v := range open {
+			if does[i] != holds {
+				out = append(out, v)
+			}
+		}
+		return out, nil
+	}
 	var out []Lacking
 	for i, c := range cs {
 		up, err := files(g, c.AbsorbedBy)
@@ -62,16 +90,30 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 			return nil, err
 		}
 		var open []versions
-		var need []string
 		for n, f := range of[i] {
 			// Upstream can have renamed the file before that merge or since.
 			as := at[i][n]
-			v := versions{f, in.dest[as.dest], up[first(up, f.path, as.up, as.old)], in.final[as.final]}
-			// Upstream or the sync has the file just as the carry left it.
-			if v.up != f.to && v.is != f.to && !pol.CoversGenerated(f.path) {
+			v := versions{f, in.dest[as.dest], "", in.final[as.final], names{up: first(up, f.path, as.up, as.old), final: as.final}}
+			v.up = up[v.as.up]
+			if !pol.CoversGenerated(f.path) {
 				open = append(open, v)
-				need = append(need, f.from, f.to, v.dest, v.up, v.is)
 			}
+		}
+		if open, err = lacks(open, up, func(v versions) string { return v.as.up }); err != nil {
+			return nil, err
+		}
+		if open, err = lacks(open, in.final, func(v versions) string { return v.as.final }); err != nil {
+			return nil, err
+		}
+		if len(open) == 0 {
+			continue
+		}
+		var need []string
+		for _, f := range of[i] {
+			need = append(need, f.from, f.to)
+		}
+		for _, v := range open {
+			need = append(need, v.dest, v.up, v.is)
 		}
 		lines, err := fileLines(g, need)
 		if err != nil {
@@ -79,12 +121,12 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 		}
 		l := Lacking{Carry: c}
 		for _, v := range open {
-			if x := v.lacking(lines); x.Whole || len(x.Added)+len(x.Removed) > 0 {
+			if x := v.lacking(lines); !x.empty() {
 				l.Files = append(l.Files, x)
 			}
 		}
-		if slices.ContainsFunc(l.Files, func(x LackingFile) bool { return !x.Whole }) {
-			if err := l.elsewhere(g); err != nil {
+		if slices.ContainsFunc(l.Files, func(x LackingFile) bool { return len(x.Added)+len(x.Removed) > 0 }) {
+			if err := l.elsewhere(g, of[i], lines); err != nil {
 				return nil, err
 			}
 		}
@@ -95,15 +137,30 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	return out, nil
 }
 
+// Touched lists the files that each of the carries changes.
+func Touched(g git.Repo, carries []report.Carry) ([][]string, error) {
+	of, err := changed(g, carries)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]string, len(of))
+	for i, cs := range of {
+		for _, c := range cs {
+			out[i] = append(out[i], c.path)
+		}
+	}
+	return out, nil
+}
+
 // always is for the carries that upstream is known to have.
 func always(int) bool { return true }
 
 // absorbed are the carries that p omits for a merged pull request, and in
-// place of a folded one its commits.
-func absorbed(p report.Plan) []report.Carry {
+// place of a folded one its commits. Those in decided are left out.
+func absorbed(p report.Plan, decided map[string]bool) []report.Carry {
 	var cs []report.Carry
 	for _, c := range p.Carries {
-		if !c.Omitted() {
+		if !c.Omitted() || decided[c.SHA] {
 			continue
 		}
 		for _, x := range append(c.FoldedCommits(), c) {
@@ -116,10 +173,11 @@ func absorbed(p report.Plan) []report.Carry {
 }
 
 // versions is one file of a carry, with what the destination, upstream and
-// the result have there.
+// the result have there, and what the last two call it.
 type versions struct {
 	change
 	dest, up, is string
+	as           names
 }
 
 // lacking compares them. lines has the lines of them all.
@@ -130,19 +188,22 @@ func (f versions) lacking(lines map[string]map[string]int) LackingFile {
 	for _, e := range []string{f.from, f.to, f.dest, f.up, f.is} {
 		text = text && lines[e] != nil
 	}
-	if !text || f.to == "" || f.from != "" && kind(f.from) != kind(f.to) || maps.Equal(from, to) {
+	if !text || f.to == "" || f.from != "" && kind(f.from) != kind(f.to) {
 		x.Whole = f.dest == f.to
 		return x
 	}
+	if m := mode(f.to); m != cmp.Or(mode(f.from), "100644") && mode(f.dest) == m && mode(f.up) != m && mode(f.is) != m {
+		x.Mode = m
+	}
+	if maps.Equal(from, to) {
+		x.Whole = x.Mode == "" && f.dest == f.to
+		return x
+	}
 	for l, n := range to {
-		if n > from[l] && has[l] >= n && theirs[l] < n && now[l] < n {
-			x.Added = append(x.Added, l)
-		}
+		x.Added = append(x.Added, slices.Repeat([]string{l}, max(0, min(n-from[l], n-theirs[l], has[l]-now[l])))...)
 	}
 	for l, n := range from {
-		if n > to[l] && has[l] < n && theirs[l] >= n && now[l] >= n {
-			x.Removed = append(x.Removed, l)
-		}
+		x.Removed = append(x.Removed, slices.Repeat([]string{l}, max(0, min(n-to[l], theirs[l]-to[l], now[l]-has[l])))...)
 	}
 	slices.Sort(x.Added)
 	slices.Sort(x.Removed)
@@ -219,7 +280,7 @@ func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string, de
 		for n, f := range of[i] {
 			as := at[i][n]
 			f.path = as.final
-			v := versions{f, in.dest[as.dest], in.up[as.up], in.final[as.final]}
+			v := versions{f, in.dest[as.dest], in.up[as.up], in.final[as.final], as}
 			if v.from == "" || v.is == "" || v.is == v.dest || v.is == v.up || pol.CoversGenerated(f.path) {
 				continue
 			}
@@ -273,24 +334,62 @@ func (x *LackingFile) byMerge(path string, settled []Settled) {
 }
 
 // elsewhere takes out the lines that upstream's merge adds or removes in
-// any file.
-func (l *Lacking) elsewhere(g git.Repo) error {
+// another file, or in another version of the same one. of are the files that
+// the carry changes, and lines has their lines. Upstream's merge accounts for
+// as many copies of a line as it adds or removes itself.
+func (l *Lacking) elsewhere(g git.Repo, of []change, lines map[string]map[string]int) error {
+	left := map[string]int{}
+	for _, f := range of {
+		from, to := words(lines[f.from]), words(lines[f.to])
+		for s, n := range to {
+			left["+"+s] += max(0, n-from[s])
+		}
+		for s, n := range from {
+			left["-"+s] += max(0, n-to[s])
+		}
+	}
 	out, err := g.Run(nil, []string{"diff-tree", "-p", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", l.Carry.AbsorbedBy + "^1", l.Carry.AbsorbedBy})
 	if err != nil {
 		return err
 	}
-	did := map[string]bool{}
+	// A line that moves within a file is no change to it.
+	did, hunk := map[string]int{}, false
+	file := func() {
+		for s, n := range did {
+			if n > 0 {
+				left["+"+s] -= n
+			} else {
+				left["-"+s] += n
+			}
+		}
+		clear(did)
+	}
 	for _, d := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(d, "+") || strings.HasPrefix(d, "-") {
-			did[d[:1]+squeeze(d[1:])] = true
+		switch {
+		case strings.HasPrefix(d, "diff "):
+			file()
+			hunk = false
+		case strings.HasPrefix(d, "@@"):
+			hunk = true
+		case hunk && strings.HasPrefix(d, "+"):
+			did[squeeze(d[1:])]++
+		case hunk && strings.HasPrefix(d, "-"):
+			did[squeeze(d[1:])]--
+		}
+	}
+	file()
+	still := func(sign string) func(string) bool {
+		return func(s string) bool {
+			left[sign+s]--
+			return left[sign+s] < 0
 		}
 	}
 	for i := range l.Files {
 		x := &l.Files[i]
-		x.Added = slices.DeleteFunc(x.Added, func(s string) bool { return did["+"+s] })
-		x.Removed = slices.DeleteFunc(x.Removed, func(s string) bool { return did["-"+s] })
+		x.Added = slices.DeleteFunc(x.Added, still("+"))
+		x.Removed = slices.DeleteFunc(x.Removed, still("-"))
 	}
-	l.Files = slices.DeleteFunc(l.Files, func(x LackingFile) bool { return !x.Whole && len(x.Added)+len(x.Removed) == 0 })
+	l.Files = slices.DeleteFunc(l.Files, LackingFile.empty)
 	return nil
 }
 
