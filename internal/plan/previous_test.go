@@ -325,3 +325,31 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 		})
 	}
 }
+
+// A sync replays what a merge of the fork changed as one commit, with the
+// author and date of the merge. That shows the sync also when a later commit
+// changed the same line again.
+func TestPreviousSyncReplayedAMerge(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	base := commitTree(t, g, run, tree{"a": text("1 2 3")})
+	topic := commitTree(t, g, run, tree{"a": text("1 fork 3")}, base)
+	up := commitTree(t, g, run, tree{"a": text("1 up 3")}, base)
+	for _, copied := range []bool{true, false} {
+		merge := dated(t, g, run, run("commit-tree", topic+"^{tree}", "-p", base, "-p", topic, "-m", "topic"), 60)
+		dest := run("commit-tree", up+"^{tree}", "-p", merge, "-p", up, "-m", "merge upstream/main into main")
+		at := 60
+		if !copied {
+			at = 120
+		}
+		dest = dated(t, g, run, commitTree(t, g, run, tree{"a": text("1 fork 3")}, dest), at)
+		dest = dated(t, g, run, commitTree(t, g, run, tree{"a": text("1 later 3")}, dest), 180)
+		p, err := Build(g, dest, up)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if is := p.PreviousSync != ""; is != copied {
+			t.Errorf("with a copy of the merge %v, the previous sync is %q", copied, p.PreviousSync)
+		}
+	}
+}

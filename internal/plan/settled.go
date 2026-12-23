@@ -231,21 +231,15 @@ func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, err
 	if gone == 0 || back > 0 {
 		return false, nil
 	}
-	// A replay can also end with empty copies of the carries.
-	was, _, err := authored(g, t.parents[i], "^"+t.parents[1-i])
-	if err != nil {
+	// A replay can also end with empty copies of the carries, or with copies
+	// that later commits changed again. What a merge changed itself, or folds,
+	// is copied as one commit with the merge's author and date.
+	was, copied := map[string]bool{}, false
+	if err := eachIdentity(g, "", []string{t.parents[i], "^" + t.parents[1-i]}, func(_ string, id identity) { was[id.dated()] = true }); err != nil {
 		return false, err
 	}
-	is, _, err := authored(g, tip, "^"+t.sha)
-	if err != nil {
-		return false, err
-	}
-	for id := range was {
-		if is[id] {
-			return false, nil
-		}
-	}
-	return true, nil
+	err = eachIdentity(g, "", []string{tip, "^" + t.sha}, func(_ string, id identity) { copied = copied || was[id.dated()] })
+	return !copied, err
 }
 
 // later has the files of tracks as they are in tip, also where the fork has
