@@ -133,6 +133,7 @@ type checker struct {
 //     and is ready with no flags;
 //   - a ready result holds every line, mode, link and submodule that either
 //     side changed, also after careless resolutions and planted losses;
+//   - a finding names each line that Git's union driver repeats;
 //   - text of the fork's own that looks like conflict markers fails no
 //     check, and a conflict left in does, also beside such text;
 //   - the plan starts from the upstream whose text the fork has, or a
@@ -327,6 +328,11 @@ func (c *checker) sound(command string, r *report.Report) {
 		}
 	}
 	c.shown(command, r)
+	if command == "sync" && clean(r) {
+		if again := c.repeats(r); len(again) > 0 {
+			c.errorf("no open finding of %s names what Git repeated:\n%s\n%s", command, strings.Join(again, "\n"), evidence(r))
+		}
+	}
 	if command == "sync" && clean(r) && r.Outcome != report.Ready && !c.excused(r) {
 		if len(c.differences(r, r.Plan.SourceOld, nil)) > 0 {
 			c.saw("Git's clean merge lost a line")
@@ -494,10 +500,10 @@ func (c *checker) unnamed(r *report.Report) []string {
 }
 
 // excused reports whether every open finding of a clean sync is one that
-// belongs there: the fork's attributes make Git keep both sides of a conflict, Git kept a file the fork removed, a
-// revert took out what upstream has, regenerate wrote upstream's version of
-// a file that the fork patched where it was before, or the history has a
-// shape that a finding on the plan is for.
+// belongs there: Git kept a file the fork removed or repeated a line, a revert
+// took out what upstream has, regenerate wrote upstream's version of a file
+// that the fork patched where it was before, or the history has a shape that a
+// finding on the plan is for.
 func (c *checker) excused(r *report.Report) bool {
 	c.t.Helper()
 	_, upstream := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
@@ -517,27 +523,36 @@ func (c *checker) excused(r *report.Report) bool {
 	// upstream put there, more than upstream left, or the file that upstream
 	// changed as a whole. The fork's text may still have copies elsewhere.
 	base, up, final := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.onto.tree, readTree(c.t, c.dir, r.Head)
+	n := func(t tree, p, l string) int {
+		f := t[p]
+		if f.binary() {
+			sum := sha256.Sum256([]byte(f.data))
+			return occurs([]string{"binary content " + hex.EncodeToString(sum[:8])}, l)
+		}
+		return occurs(strings.Split(f.data, "\n"), l)
+	}
+	all := func(k report.Check, ok func(l string) bool) bool {
+		return len(k.Lines) > 0 && !slices.ContainsFunc(k.Lines, func(l string) bool { return !ok(l) })
+	}
 	reverted := func(k report.Check) bool {
-		n := func(t tree, l string) int {
-			f := t[k.Path]
-			if f.binary() {
-				sum := sha256.Sum256([]byte(f.data))
-				return occurs([]string{"binary content " + hex.EncodeToString(sum[:8])}, l)
-			}
-			return occurs(strings.Split(f.data, "\n"), l)
-		}
-		all := func(ok func(l string) bool) bool {
-			return len(k.Lines) > 0 && !slices.ContainsFunc(k.Lines, func(l string) bool { return !ok(l) })
-		}
+		p := k.Path
 		switch {
 		case k.Name != "upstream-preserved":
 			return false
 		case k.Kind == "lost":
-			return all(func(l string) bool { return n(up, l) > max(n(base, l), n(final, l)) })
+			return all(k, func(l string) bool { return n(up, p, l) > max(n(base, p, l), n(final, p, l)) })
 		case k.Kind == "resurrected":
-			return all(func(l string) bool { return n(up, l) < min(n(base, l), n(final, l)) })
+			return all(k, func(l string) bool { return n(up, p, l) < min(n(base, p, l), n(final, p, l)) })
 		}
-		return k.Kind == "lost-kind" && up[k.Path].mode != base[k.Path].mode && final[k.Path].mode != up[k.Path].mode && dest[k.Path].mode == base[k.Path].mode
+		return k.Kind == "lost-kind" && up[p].mode != base[p].mode && final[p].mode != up[p].mode && dest[p].mode == base[p].mode
+	}
+	// repeated: Git's union driver wrote the line more often than both sides
+	// together have it.
+	repeated := func(k report.Check) bool {
+		return k.Kind == "repeated" && c.union(k.Path) && all(k, func(l string) bool {
+			_, hi := span(n(base, k.Path, l), n(dest, k.Path, l), n(up, k.Path, l))
+			return n(final, k.Path, l) > hi
+		})
 	}
 	// undid: carries made for something else can undo each other too.
 	undid := func(k report.Check) bool {
@@ -557,12 +572,7 @@ func (c *checker) excused(r *report.Report) bool {
 		if (c.h.shapes["reverted-carry"] > 0 || undid(k)) && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
-		paths := []string{k.Path}
-		if k.Name == "empty-replay" {
-			paths = k.Lines
-		}
-		return k.Open() && !stays(k) &&
-			slices.ContainsFunc(paths, func(p string) bool { return !c.union(p) })
+		return k.Open() && !stays(k) && !repeated(k)
 	}
 	for _, res := range r.Results {
 		if slices.ContainsFunc(res.Checks, flagged) {
@@ -570,6 +580,36 @@ func (c *checker) excused(r *report.Report) bool {
 		}
 	}
 	return !slices.ContainsFunc(r.FinalChecks, flagged)
+}
+
+// repeats lists the lines that Git's union driver put into a file more often
+// than both sides together have them and that no open finding names.
+func (c *checker) repeats(r *report.Report) []string {
+	c.t.Helper()
+	b, d, o, f := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree, c.h.onto.tree, readTree(c.t, c.dir, r.Head)
+	checks := slices.Clone(r.FinalChecks)
+	for _, res := range r.Results {
+		checks = append(checks, res.Checks...)
+	}
+	var out []string
+	for _, p := range f.paths(file.text) {
+		if !c.union(p) {
+			continue
+		}
+		n := func(t tree) map[string]int { return tokens(tree{p: t[p]}) }
+		nb, nd, no := n(b), n(d), n(o)
+		for k, nf := range n(f) {
+			_, hi := span(nb[k], nd[k], no[k])
+			if hi == 0 || nf <= hi || slices.ContainsFunc(checks, func(q report.Check) bool {
+				return q.Open() && q.Path == p && slices.ContainsFunc(q.Lines, func(l string) bool { return strings.Contains(l, k) })
+			}) {
+				continue
+			}
+			out = append(out, fmt.Sprintf("  %q has %s %d times: old upstream %d, destination %d, new upstream %d", p, k, nf, nb[k], nd[k], no[k]))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // union reports whether the fork's attributes merge path with Git's union
@@ -1001,6 +1041,12 @@ const otherSettings = `[merge]
 	ui = always
 [submodule]
 	recurse = true
+[merge "ours"]
+	driver = true
+[merge "nosuch"]
+	driver = false
+[merge "binary"]
+	driver = true
 `
 
 // shallow syncs a clone that holds only the newest commits. It plans the
