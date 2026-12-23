@@ -282,9 +282,23 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	if err != nil {
 		return nil, err
 	}
+	var open []string
 	for i, x := range split {
 		if in[i] == conflicts {
-			if x.Reworked, err = gone(g, x.later[0], onto); err != nil {
+			open = append(open, x.files[0].path, x.later[0].path)
+		}
+	}
+	between, err := versionsBetween(g, p.SourceOld, p.SourceNew, open)
+	if err != nil {
+		return nil, err
+	}
+	for i, x := range split {
+		if in[i] == conflicts {
+			then := between[x.files[0].path]
+			if name := x.later[0].path; name != x.files[0].path {
+				then = append(slices.Clone(then), between[name]...)
+			}
+			if x.Reworked, err = gone(g, x.later[0], onto[x.later[0].path], then); err != nil {
 				return nil, err
 			}
 		}
@@ -384,31 +398,67 @@ func renamed(g git.Repo, old, onto string, of [][]change, at map[string]string) 
 	return later, nil
 }
 
-// gone reports whether upstream, whose files are at, took c back, which
-// conflicts there. It has the file that c deletes, another kind of file, or
-// none of the lines that c adds and all that c deletes. Without the last,
-// upstream went on from the change, as from one version to the next.
-func gone(g git.Repo, c change, at map[string]string) (bool, error) {
-	is := at[c.path]
-	if is == "" || kind(is) != kind(c.to) {
+// gone reports whether upstream took c back, which conflicts with is, what
+// the new upstream has in its place. It has the file that c deletes, another
+// kind of file, or none of the lines that c adds and all that c deletes.
+// Without the last, upstream went on from the change, as from one version to
+// the next. It may also have worked on the file after it took c back. Then
+// one of between, the versions it had on its way, shows that.
+func gone(g git.Repo, c change, is string, between []string) (bool, error) {
+	if is == "" || kind(is) != kind(c.to) || slices.Contains(between, c.from) {
 		return true, nil
 	}
-	lines, err := fileLines(g, []string{c.from, c.to, is})
+	all := []string{is}
+	for _, v := range between {
+		if v != "" && kind(v) == kind(c.to) {
+			all = append(all, v)
+		}
+	}
+	lines, err := fileLines(g, append([]string{c.from, c.to}, all...))
 	if err != nil {
 		return false, err
 	}
-	was, made, has := words(lines[c.from]), words(lines[c.to]), words(lines[is])
-	for l, n := range made {
-		if n > was[l] && has[l] > was[l] {
-			return false, nil
+	was, made := words(lines[c.from]), words(lines[c.to])
+	if maps.Equal(was, made) {
+		return false, nil
+	}
+	return slices.ContainsFunc(all, func(v string) bool {
+		has := words(lines[v])
+		for l, n := range made {
+			if n > was[l] && has[l] > was[l] {
+				return false
+			}
+		}
+		for l, n := range was {
+			if n > made[l] && has[l] < n {
+				return false
+			}
+		}
+		return true
+	}), nil
+}
+
+// versionsBetween lists, by path, what the commits after old that lead to
+// onto made of each file. A commit that is not built on old says nothing
+// about what old had.
+func versionsBetween(g git.Repo, old, onto string, paths []string) (map[string][]string, error) {
+	m := map[string][]string{}
+	if len(paths) == 0 {
+		return m, nil
+	}
+	in := old + ".." + onto + "\n--\n" + strings.Join(paths, "\n") + "\n"
+	out, err := g.Run([]byte(in), []string{"--literal-pathspecs", "log", "--stdin", "--ancestry-path", "--full-history", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format="})
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(fields); i++ {
+		if f := strings.Fields(fields[i]); len(f) == 5 && strings.HasPrefix(f[0], ":") {
+			i++
+			m[fields[i]] = append(m[fields[i]], entry(f[1], f[3]))
 		}
 	}
-	for l, n := range was {
-		if n > made[l] && has[l] < n {
-			return false, nil
-		}
-	}
-	return !maps.Equal(was, made), nil
+	return m, nil
 }
 
 // back finds the new upstream's commits, newest first, that own has copies

@@ -315,6 +315,17 @@ func TestSyncTellsWhichPartOfTheForksChangeUpstreamTookBack(t *testing.T) {
 		"it took one back and edited the next line": {func(r *repo) {
 			r.commit("upstream: undo the fix", map[string]string{"up.txt": numbered(9, map[int]string{3: "near"})})
 		}, []string{"up.txt"}, true},
+		"it took one back and then rewrote the line": {func(r *repo) {
+			r.commit("upstream: undo the fix", map[string]string{"up.txt": numbered(9, nil)})
+			r.commit("upstream: something else", map[string]string{"up.txt": at("else", map[int]string{})})
+		}, []string{"up.txt"}, true},
+		"it went on from a branch without the fix": {func(r *repo) {
+			r.git("checkout", "-q", "-b", "side", "upstream~1")
+			r.commit("upstream: near", map[string]string{"up.txt": numbered(9, map[int]string{8: "near"})})
+			r.git("checkout", "-q", "upstream")
+			r.mergeNoFF("side", "upstream: merge near")
+			r.commit("upstream: rework the fix", map[string]string{"up.txt": at("better", map[int]string{8: "near"})})
+		}, nil, false},
 		"it took both back and renamed a file": {func(r *repo) {
 			r.commit("upstream: undo the fix", map[string]string{"up.txt": numbered(9, nil), "helper.txt": ""})
 			r.git("mv", "up.txt", "down.txt")
