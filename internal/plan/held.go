@@ -38,7 +38,8 @@ func (e *earlier) plan(g git.Repo, s Sync) (*replaced, error) {
 
 // held is plan with the carries that the kept side held already marked: its
 // tree does not change when the carry is applied to it, or it has a commit
-// of its own with the carry's author and date, or author and subject.
+// of its own with the author and date, or author and subject, of the carry
+// or of the merge that brought the carry to the destination.
 func (e *earlier) held(g git.Repo, s Sync) (*replaced, error) {
 	r, err := e.plan(g, s)
 	if err != nil || r.held != nil {
@@ -58,13 +59,43 @@ func (e *earlier) held(g git.Repo, s Sync) (*replaced, error) {
 		if err != nil {
 			return nil, err
 		}
+		merged, err := mergedAsOne(g, s, dates, subjects)
+		if err != nil {
+			return nil, err
+		}
 		for i, c := range r.carries {
 			id, ok := own[c.SHA]
-			held[c.SHA] = in[i] == holds || ok && (dates[id.dated()] || subjects[id.titled()])
+			held[c.SHA] = in[i] == holds || ok && (dates[id.dated()] || subjects[id.titled()]) || merged[c.SHA]
 		}
 	}
 	r.held = held
 	return r, nil
+}
+
+// mergedAsOne finds the commits that reached the destination s replaced
+// through a merge which the kept side has as one commit. A person who
+// replays a branch by hand picks a pull request's merge like that.
+func mergedAsOne(g git.Repo, s Sync, dates, subjects map[string]bool) (map[string]bool, error) {
+	var copied []string
+	err := eachIdentity(g, "", []string{"--first-parent", "--merges", s.Dest, "^" + s.Upstream}, func(sha string, id identity) {
+		if dates[id.dated()] || subjects[id.titled()] {
+			copied = append(copied, sha)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	in := map[string]bool{}
+	for _, m := range copied {
+		out, err := g.Out("rev-list", m, "^"+m+"^1", "^"+s.Upstream)
+		if err != nil {
+			return nil, err
+		}
+		for _, sha := range strings.Fields(out) {
+			in[sha] = true
+		}
+	}
+	return in, nil
 }
 
 // forkBranch reports whether the kept side of s, no ancestor of onto, is a
