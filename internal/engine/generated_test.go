@@ -1036,7 +1036,7 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 	}
 	for _, k := range slices.Sorted(maps.Keys(all)) {
 		lo, hi := span(nb[k], nd[k], no[k])
-		if lowered[k] && nf[k] < lo && beside(k, o, f, nb, nd) {
+		if lowered[k] && nf[k] < lo && (beside(k, o, f, nb, nd) || relinked(k, b, d, o, f)) {
 			lo = min(lo, nd[k])
 		}
 		if raised[k] && nf[k] > hi && (beside(k, f, o, nb, nd) || putBack(k, b, d, f)) {
@@ -1161,6 +1161,18 @@ func beside(k string, have, lack tree, nb, nd map[string]int) bool {
 			to = len(os) - 1
 		}
 		if slices.ContainsFunc(os[from:to+1], own) {
+			return true
+		}
+	}
+	return false
+}
+
+// relinked reports whether k is the target that upstream gave a symlink,
+// and the final tree has the fork's own in its place. That can be a target
+// without a token, such as another file's name.
+func relinked(k string, b, d, o, f tree) bool {
+	for p, x := range o {
+		if x.mode == modeLink && strings.Contains(x.data, k) && f[p].mode == modeLink && f[p] == d[p] && d[p] != b[p] {
 			return true
 		}
 	}

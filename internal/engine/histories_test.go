@@ -1028,14 +1028,21 @@ func (h *history) take(message string, base, onto, side *node, p string) *node {
 }
 
 // byHand has a person merge a newer upstream into fork, with one side of a
-// file that both changed.
+// file that both changed, or with upstream's side of everything. The merge can
+// then have the title of a sync, but no carry follows it.
 func (h *history) byHand(up, fork *node) (*node, *node) {
 	h.saw("upstream-by-hand")
 	next := h.change("u", up)
 	p, i := h.contested(up, fork, next)
 	next, fork = h.contest("u", next, p, i), h.contest("f", fork, p, i)
 	h.base, h.oldUp = next, next
-	tip := h.take("Merge branch 'upstream'\n", up, fork, next, p)
+	var tip *node
+	if h.seed/20%4 == 0 {
+		h.saw("merge-took-upstream-whole")
+		tip = h.commit([]string{"Merge branch 'upstream'\n", "merge upstream/main into main\n"}[h.seed/80%2], next.tree, fork, next)
+	} else {
+		tip = h.take("Merge branch 'upstream'\n", up, fork, next, p)
+	}
 	for range h.rng.IntN(3) {
 		tip = h.change("f", tip)
 	}
@@ -1206,18 +1213,24 @@ func (h *history) upstream(up, first, fork *node) *node {
 		}
 	}
 	if h.landing == "rebased-sync" {
-		took := !maps.Equal(h.mixed.parents[0].tree, h.mixed.tree)
+		copied := h.mixed
 		if was := h.base.parents[0].tree; up == h.base && !maps.Equal(was, up.tree) && h.seed/20%3 > 0 {
 			up = h.commit("Revert the change that the fork copied\n", was, up)
 			h.saw("copied-commit-reverted")
 		} else {
 			h.mixed = nil
 		}
-		if h.shapes["force-moved-upstream"] > 0 {
+		// In a conflict the fork kept its own text instead.
+		took := h.combine(copied.parents[0].tree, h.oldUp.tree, copied.tree)
+		switch {
+		case h.shapes["force-moved-upstream"] > 0:
 			// Nothing shows that the fork's copies were upstream's.
 			h.base = nil
-		} else if !took {
-			h.base, h.mixed = h.oldUp, nil // The fork kept its own text instead.
+		case maps.Equal(copied.parents[0].tree, copied.tree):
+			h.base, h.mixed = h.oldUp, nil
+		case !maps.Equal(took, h.base.tree):
+			h.base = h.commit("what the fork has of upstream\n", took, h.oldUp)
+			h.saw("copied-in-part")
 		}
 	}
 	for range 1 + h.rng.IntN(3) {
