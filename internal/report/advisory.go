@@ -120,13 +120,16 @@ func (c Check) Advisory() bool {
 	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, CheckForkChange, CheckCarryOrigin, CheckFolded, "upstream-preserved", "intent-preserved"}, c.Name)
 }
 
-// Shown are the lines that a summary shows below the note: the commits
-// that a carry folds, or what upstream's version of a carry does not contain.
-// It has the first of many.
+// OfMerge reports whether c is about what a merge of the fork decided.
+func (c Check) OfMerge() bool { return c.Name == CheckFolded || c.Name == CheckRecovered }
+
+// Shown are the lines that a summary shows below the finding: the commits
+// that a carry folds, what a merge gave up, or what upstream's version of a
+// carry does not contain. It has the first of many.
 func (c Check) Shown() []string {
 	const n = 10
 	switch {
-	case c.Name != CheckFolded && c.Name != CheckForkChange:
+	case !c.OfMerge() && c.Name != CheckForkChange:
 		return nil
 	case len(c.Lines) <= n+1:
 		return c.Lines

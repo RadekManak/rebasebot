@@ -1,0 +1,486 @@
+package plan
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/report"
+)
+
+// Settled is one thing that a merge does not have as its sides left it.
+type Settled struct {
+	Merge, Path string
+	// Parents are those of the merge whose side changed it: one, or both
+	// when nothing tells which copy of a line is gone. There is none when
+	// only the merge has the change.
+	Parents []string
+	// Line is a line that the side added and the merge lacks, or, with
+	// Back, one that it removed and the merge has. Without a parent the
+	// merge itself added the line, or with Back took it out.
+	Line string
+	Back bool
+	// What names a thing that is no line, such as the file's mode.
+	What string
+	// Clean says that no conflict asked for the choice: Git's own merge
+	// has what the side changed.
+	Clean bool
+}
+
+// FindSettled compares each merge whose choices are in carry c, which is a
+// folded one or a merge's own changes, with Git's own merge of its two
+// parents. In a conflict a person takes a side,
+// or neither, and with a whole file goes what the other side had changed
+// elsewhere in it. The carry holds that under the name of the commits that
+// it folds, so nothing else shows it. A line counts by how many copies there
+// are, since a side can add one that the file has already. What an earlier
+// merge gave up and c has again is left out. So are the files that regenerate
+// writes, which rebuilt counts.
+//
+// What no conflict asked for comes first.
+func FindSettled(g git.Repo, c report.Carry, pol policy.Policy) (found []Settled, rebuilt int, err error) {
+	merges := slices.DeleteFunc(slices.Clone(c.Folds), func(x report.Carry) bool { return x.Kind == report.KindCommit || x.SHA == c.SHA })
+	for _, x := range append(merges, c) {
+		t, err := readThreeWay(g, x.SHA)
+		if err != nil {
+			return nil, 0, err
+		}
+		in, n, err := t.settled(g, t.merge, pol)
+		if err != nil {
+			return nil, 0, err
+		}
+		if x.SHA != c.SHA && len(in) > 0 {
+			now, err := files(g, c.Tree)
+			if err != nil {
+				return nil, 0, err
+			}
+			still, _, err := t.settled(g, now, pol)
+			if err != nil {
+				return nil, 0, err
+			}
+			in = slices.DeleteFunc(in, func(s Settled) bool {
+				return !slices.ContainsFunc(still, func(o Settled) bool {
+					return s.Path == o.Path && s.Line == o.Line && s.Back == o.Back && s.What == o.What
+				})
+			})
+		}
+		found, rebuilt = append(found, in...), rebuilt+n
+	}
+	slices.SortStableFunc(found, func(a, b Settled) int {
+		rank := func(s Settled) int {
+			switch {
+			case len(s.Parents) == 0:
+				return 2
+			case s.Clean:
+				return 0
+			}
+			return 1
+		}
+		return cmp.Compare(rank(a), rank(b))
+	})
+	return found, rebuilt, nil
+}
+
+// threeWay is a merge as Git sees it: the files of its base, its parents,
+// itself, and Git's own merge of the parents.
+type threeWay struct {
+	sha     string
+	parents [2]string
+	base    map[string]string
+	side    [2]map[string]string
+	merge   map[string]string
+	auto    map[string]string
+	// conflicts are the paths that Git's merge leaves to a person.
+	conflicts map[string]bool
+	// moved has the files that a side renamed, by their name in base.
+	moved [2]map[string]string
+}
+
+func readThreeWay(g git.Repo, sha string) (*threeWay, error) {
+	l, err := g.Out("rev-list", "--no-walk", "--parents", "-n1", sha)
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Fields(l)
+	if len(f) != 3 {
+		return nil, fmt.Errorf("merge %s has %d parents", short(sha), len(f)-1)
+	}
+	t := &threeWay{sha: sha, parents: [2]string{f[1], f[2]}, conflicts: map[string]bool{}}
+	auto, conflicts, err := autoMerge(g, f[1], f[2])
+	if err != nil {
+		return nil, err
+	}
+	// A file that cannot keep its name beside a directory gets that of its
+	// side as well.
+	plain := func(p string) string {
+		for _, x := range t.parents {
+			p, _, _ = strings.Cut(p, "~"+x)
+		}
+		return p
+	}
+	for _, p := range conflicts {
+		t.conflicts[plain(p)] = true
+	}
+	// Histories that share nothing merge from an empty tree.
+	base := ""
+	bs, err := g.Lines("merge-base", "--all", f[1], f[2])
+	switch {
+	case err != nil && git.ExitCode(err) != 1:
+		return nil, err
+	case len(bs) > 1:
+		if base, _, err = autoMerge(g, bs[0], bs[1]); err != nil {
+			return nil, err
+		}
+	case len(bs) > 0:
+		base = bs[0]
+	default:
+		if base, err = g.EmptyTree(); err != nil {
+			return nil, err
+		}
+	}
+	for _, x := range []struct {
+		at  *map[string]string
+		rev string
+	}{{&t.base, base}, {&t.side[0], f[1]}, {&t.side[1], f[2]}, {&t.merge, sha}, {&t.auto, auto}} {
+		if *x.at, err = files(g, x.rev); err != nil {
+			return nil, err
+		}
+	}
+	for p, e := range t.auto {
+		if q := plain(p); q != p {
+			delete(t.auto, p)
+			t.auto[q] = e
+		}
+	}
+	apart := false
+	for _, p := range t.open() {
+		apart = apart || t.base[p] == "" || t.side[0][p] == "" || t.side[1][p] == ""
+	}
+	if apart {
+		for i := range t.moved {
+			if t.moved[i], err = renamed(g, base, t.parents[i]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return t, nil
+}
+
+// open are the paths where somebody decided: those in conflict, and those
+// where the merge is not what Git makes of it.
+func (t *threeWay) open() []string {
+	at := maps.Clone(t.conflicts)
+	for p, e := range t.merge {
+		if t.auto[p] != e {
+			at[p] = true
+		}
+	}
+	for p, e := range t.auto {
+		if t.merge[p] != e {
+			at[p] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(at))
+}
+
+// track is one file through a merge: its name in the merge, or where the
+// merge should have it, and what each tree has there.
+type track struct {
+	path       string
+	base, now  string
+	side       [2]string
+	renamed    [2]string // Its new name on a side that gave it one.
+	inConflict bool
+}
+
+// tracks follows each open file through the renames of both sides.
+func (t *threeWay) tracks(now map[string]string) []track {
+	was := [2]map[string]string{{}, {}}
+	for i, m := range t.moved {
+		for from, to := range m {
+			was[i][to] = from
+		}
+	}
+	var out []track
+	seen := map[string]bool{}
+	for _, p := range t.open() {
+		name := p
+		if t.base[p] == "" {
+			name = cmp.Or(was[0][p], was[1][p], p)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		k := track{path: p, base: t.base[name]}
+		names := []string{p, name}
+		for i := range k.side {
+			k.renamed[i] = t.moved[i][name]
+			k.side[i] = t.side[i][cmp.Or(k.renamed[i], name)]
+			names = append(names, k.renamed[i])
+		}
+		for _, n := range names {
+			k.inConflict = k.inConflict || t.conflicts[n]
+			if k.now == "" && n != "" && now[n] != "" {
+				k.path, k.now = n, now[n]
+			}
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// settled compares the merge as now has its files.
+func (t *threeWay) settled(g git.Repo, now map[string]string, pol policy.Policy) (out []Settled, rebuilt int, err error) {
+	ks := slices.DeleteFunc(t.tracks(now), func(k track) bool {
+		skip := pol.CoversGenerated(k.path)
+		if skip {
+			rebuilt++
+		}
+		return skip
+	})
+	var need []string
+	for _, k := range ks {
+		need = append(need, k.base, k.side[0], k.side[1], k.now)
+	}
+	lines, err := fileLines(g, need)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, k := range ks {
+		found, err := t.compare(g, k, lines)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, s := range found {
+			s.Merge, s.Path = t.sha, k.path
+			s.Clean = s.Clean && len(s.Parents) > 0
+			out = append(out, s)
+		}
+	}
+	return out, rebuilt, nil
+}
+
+// compare lists what of file k the merge has not as its sides left it.
+func (t *threeWay) compare(g git.Repo, k track, lines map[string]map[string]int) ([]Settled, error) {
+	var out []Settled
+	thing := func(what string, clean bool, sides ...int) {
+		s := Settled{What: what, Clean: clean}
+		for _, i := range sides {
+			s.Parents = append(s.Parents, t.parents[i])
+		}
+		out = append(out, s)
+	}
+	changed := [2]bool{k.side[0] != k.base, k.side[1] != k.base}
+	gone := [2]bool{k.base != "" && k.side[0] == "", k.base != "" && k.side[1] == ""}
+	for i, to := range k.renamed {
+		if to != "" && k.now != "" && k.path != to {
+			thing("the name "+to, !k.inConflict && k.renamed[1-i] == "", i)
+		}
+	}
+	switch {
+	case k.now == k.side[0] && k.now == k.side[1]:
+		return out, nil
+	case k.side[0] == "" && k.side[1] == "":
+		thing("the file, which no side has", true)
+		return out, nil
+	case k.now == "" && !gone[0] && !gone[1] && (k.base != "" || k.side[0] != "" && k.side[1] != ""):
+		thing("no such file, though both sides have it", true)
+	}
+	text := true
+	for _, e := range []string{k.base, k.side[0], k.side[1], k.now} {
+		text = text && lines[e] != nil
+	}
+	for i, e := range k.side {
+		switch {
+		case gone[i] && k.now != "":
+			thing("the removal of the file", !k.inConflict, i)
+		case !changed[i] || k.now == e:
+		case !text:
+			thing("its version of the file", !k.inConflict, i)
+		case k.now != "" && mode(e) != mode(k.base) && mode(e) != mode(k.now):
+			thing("the mode "+mode(e), !k.inConflict, i)
+		}
+	}
+	if !text {
+		if !changed[0] && !changed[1] && k.now != "" {
+			thing("a version of the file that no side has", true)
+		}
+		return out, nil
+	}
+	if m := mode(k.now); m != "" && m != mode(k.side[0]) && m != mode(k.side[1]) {
+		thing("the mode "+m+", which no side gives it", true)
+	}
+	w, err := k.expected(g, lines)
+	if err != nil {
+		return nil, err
+	}
+	found := t.lines(k, w, lines, words)
+	named := map[string]bool{}
+	for _, s := range found {
+		named[s.Line] = true
+	}
+	// Beside a lost line, its own spacing and the braces around it say
+	// nothing more. Another line can still have lost its spacing or ending.
+	other := slices.DeleteFunc(t.lines(k, w, lines, maps.Clone[map[string]int]), func(s Settled) bool {
+		return len(found) > 0 && (named[squeeze(s.Line)] || len(words(map[string]int{s.Line: 1})) == 0)
+	})
+	if len(other) > 0 {
+		s := Settled{What: "a change of only spacing or punctuation", Clean: true}
+		for _, x := range other {
+			s.Clean = s.Clean && x.Clean
+			for _, p := range x.Parents {
+				if !slices.Contains(s.Parents, p) {
+					s.Parents = append(s.Parents, p)
+				}
+			}
+		}
+		found = append(found, s)
+	}
+	return append(out, found...), nil
+}
+
+func mode(entry string) string {
+	m, _, _ := strings.Cut(entry, " ")
+	return m
+}
+
+// wanted counts the lines that a merge has when no side loses anything.
+type wanted struct {
+	// clean are those outside the conflicts, as Git merged them.
+	clean map[string]int
+	// at are the conflicts, each with the lines of the base and the sides.
+	at []conflict
+}
+
+type conflict struct {
+	base map[string]int
+	side [2]map[string]int
+}
+
+// expected merges file k as Git does, whatever its attributes say.
+func (k track) expected(g git.Repo, lines map[string]map[string]int) (wanted, error) {
+	switch {
+	// That a side has no such file says nothing about the lines.
+	case k.side[0] == "", k.side[0] == k.base && k.side[1] != "":
+		return wanted{clean: lines[k.side[1]]}, nil
+	case k.side[1] == "", k.side[1] == k.base, k.side[0] == k.side[1]:
+		return wanted{clean: lines[k.side[0]]}, nil
+	}
+	// No line of the three starts with as many of a marker's characters.
+	size := 7
+	for _, e := range []string{k.base, k.side[0], k.side[1]} {
+		for l := range lines[e] {
+			if l != "" && strings.ContainsRune("<|=>", rune(l[0])) {
+				size = max(size, len(l)-len(strings.TrimLeft(l, l[:1]))+1)
+			}
+		}
+	}
+	ids := make([]string, 3)
+	for i, e := range []string{k.side[0], k.base, k.side[1]} {
+		if _, ids[i], _ = strings.Cut(e, " "); ids[i] == "" {
+			id, err := g.Run([]byte{}, []string{"hash-object", "-w", "--stdin"})
+			if err != nil {
+				return wanted{}, err
+			}
+			ids[i] = strings.TrimSpace(string(id))
+		}
+	}
+	// The exit code is the number of conflicts, up to 127.
+	ok := make([]int, 127)
+	for i := range ok {
+		ok[i] = i + 1
+	}
+	merged, err := g.Run(nil, append([]string{"merge-file", "-p", "--object-id", "--diff3", "--diff-algorithm=histogram", fmt.Sprintf("--marker-size=%d", size)}, ids...), ok...)
+	if n := git.ExitCode(err); err != nil && (n < 1 || n > len(ok)) {
+		return wanted{}, err
+	}
+	w := wanted{clean: map[string]int{}}
+	into := w.clean
+	for _, l := range strings.Split(string(merged), "\n") {
+		c := byte(0)
+		if len(l) >= size && strings.Trim(l[:size], l[:1]) == "" {
+			c = l[0]
+		}
+		switch c {
+		case '<':
+			w.at = append(w.at, conflict{map[string]int{}, [2]map[string]int{{}, {}}})
+			into = w.at[len(w.at)-1].side[0]
+		case '|':
+			into = w.at[len(w.at)-1].base
+		case '=':
+			into = w.at[len(w.at)-1].side[1]
+		case '>':
+			into = w.clean
+		default:
+			into[l]++
+		}
+	}
+	return w, nil
+}
+
+// lines compares by line. In a conflict the merge needs what each side
+// added there, one copy of what both added, and nothing that a side removed.
+func (t *threeWay) lines(k track, w wanted, lines map[string]map[string]int, of func(map[string]int) map[string]int) []Settled {
+	least, most := of(w.clean), of(w.clean)
+	contested := map[string]bool{}
+	// The conflict can be about the whole file.
+	whole := k.inConflict && len(w.at) == 0
+	for _, c := range w.at {
+		base, a, b := of(c.base), of(c.side[0]), of(c.side[1])
+		all := maps.Clone(base)
+		maps.Copy(all, a)
+		maps.Copy(all, b)
+		for l := range all {
+			n, x, y := base[l], a[l]-base[l], b[l]-base[l]
+			contested[l] = true
+			switch {
+			case x > 0 && y > 0:
+				least[l] += n + max(x, y)
+				most[l] += n + x + y
+			case x < 0 && y < 0:
+				least[l] += max(0, n+x+y)
+				most[l] += n + min(x, y)
+			default:
+				least[l] += max(0, n+x+y)
+				most[l] += max(0, n+x+y)
+			}
+		}
+	}
+	base, now := of(lines[k.base]), of(lines[k.now])
+	side := [2]map[string]int{of(lines[k.side[0]]), of(lines[k.side[1]])}
+	// whose are the sides that changed how often the line is there, in the
+	// direction of sign. A side whose whole file the merge has lost nothing.
+	whose := func(l string, sign int) (ps []string) {
+		for i := range side {
+			if k.side[i] != "" && k.side[i] != k.now && sign*(side[i][l]-base[l]) > 0 {
+				ps = append(ps, t.parents[i])
+			}
+		}
+		return ps
+	}
+	var out []Settled
+	all := maps.Clone(least)
+	maps.Copy(all, now)
+	clean := of(w.clean)
+	for _, l := range slices.Sorted(maps.Keys(all)) {
+		switch n := now[l]; {
+		case n < least[l]:
+			s := Settled{Parents: whose(l, 1), Line: l, Clean: !whole && (!contested[l] || n < clean[l])}
+			s.Back = len(s.Parents) == 0
+			// Without the file its other lines are gone too.
+			if k.now != "" || !s.Back {
+				out = append(out, s)
+			}
+		case n > most[l]:
+			s := Settled{Parents: whose(l, -1), Line: l, Clean: !whole && !contested[l]}
+			s.Back = len(s.Parents) > 0
+			out = append(out, s)
+		}
+	}
+	return out
+}

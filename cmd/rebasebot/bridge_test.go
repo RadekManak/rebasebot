@@ -124,8 +124,12 @@ func TestBridgeNearMissesFold(t *testing.T) {
 				t.Fatalf("no result for bridge %s", f.bridge)
 			}
 			flags := slices.DeleteFunc(checksNamed(sync.Results[i].Checks, report.CheckFolded), func(k report.Check) bool { return !k.Open() })
-			if got := len(flags) == 1 && flags[0].Path == "extra.txt"; got != c.evil || !c.evil && sync.Outcome != report.Ready {
-				t.Errorf("%s (%s), flags %+v", sync.Outcome, sync.Reason, flags)
+			want := []string{"up.txt: lost from " + f.git("rev-parse", f.bridge+"^2")[:12] + ": +fork"}
+			if c.evil {
+				want = append(want, "extra.txt: only in merge "+f.bridge[:12]+": the file, which no side has")
+			}
+			if len(flags) != 1 || !slices.Equal(flags[0].Lines, want) {
+				t.Errorf("%s (%s), flags %+v, want lines %q", sync.Outcome, sync.Reason, flags, want)
 			}
 			if want := numbered(10, map[int]string{2: "fork u1"}); f.blob(sync.Head, "up.txt") != want {
 				t.Errorf("up.txt:\n%s", f.blob(sync.Head, "up.txt"))

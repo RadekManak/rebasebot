@@ -84,6 +84,24 @@ func (f *foldedFork) folded(rep report.Report) (report.Carry, report.Result) {
 	return rep.Plan.Carries[i], resultFor(f.t, rep, f.merge)
 }
 
+// acceptMerge accepts what a person has to look at in the carry of merge sha:
+// one finding on what the merge decided, with lines.
+func (r *repo) acceptMerge(rep report.Report, sha string, lines ...string) report.Report {
+	r.t.Helper()
+	open := openChecks(resultFor(r.t, rep, sha).Checks)
+	if len(open) != 1 || open[0].Kind != "merge" || !slices.Equal(open[0].Lines, lines) {
+		r.t.Fatalf("%s (%s) with findings %+v\nwant lines %q", rep.Outcome, rep.Reason, open, lines)
+	}
+	got, code := r.json("accept", "--flag", open[0].ID, "--reason", "as merged")
+	if code != 0 || got.Outcome != report.Ready {
+		r.t.Fatalf("accept: exit %d, %s (%s)", code, got.Outcome, got.Reason)
+	}
+	return got
+}
+
+// lost is the line of such a finding on a.txt for a change of commit sha.
+func lost(sha, line string) string { return "a.txt: lost from " + sha[:12] + ": " + line }
+
 func shasOf(cs []report.Carry) (shas []string) {
 	for _, c := range cs {
 		shas = append(shas, c.SHA)
@@ -183,8 +201,11 @@ func TestAFoldAfterAMoveToAnotherReleaseLine(t *testing.T) {
 
 	rep, code := f.json("replay", "--onto", "upstream")
 	c, res := f.folded(rep)
-	if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Clean {
+	if code != 3 || rep.Outcome != report.VerificationFailed || res.Outcome != report.Clean {
 		t.Fatalf("exit %d %s: %+v is %s", code, rep.Reason, c, res.Outcome)
+	}
+	if open := openChecks(res.Checks); len(open) != 1 || !slices.Equal(open[0].Lines, []string{lost(f.ours[0], "+one")}) {
+		t.Errorf("findings %+v", open)
 	}
 	if got := f.git("show", rep.FinalTree+":a.txt"); got != strings.TrimSpace(numbered(9, map[int]string{3: "two"})) {
 		t.Errorf("a.txt is\n%s", got)
@@ -226,8 +247,9 @@ func TestAFoldKeepsADirectoryThatBecameAFile(t *testing.T) {
 	}
 }
 
-// A folded carry goes only when the policy omits everything in it. When it
-// omits a part, the rest stays and a person is asked.
+// A folded carry goes only when the policy omits everything in it. One that
+// stays asks a person about its merge, and also about the part that the policy
+// omits.
 func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
 	t.Parallel()
 	const drop, carry = "UPSTREAM: <drop>: ", "UPSTREAM: <carry>: "
@@ -241,13 +263,13 @@ func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
 		flags    []string // By kind.
 		lines    map[int]string
 	}{
-		"keeps all":  {[2]string{carry + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.Ready, nil, bot},
+		"keeps all":  {[2]string{carry + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.VerificationFailed, []string{"merge"}, bot},
 		"omits all":  {[2]string{drop + "a", drop + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.Ready, nil, map[int]string{3: "main 3", 6: "main 6"}},
-		"omits some": {[2]string{drop + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.VerificationFailed, []string{"policy"}, bot},
+		"omits some": {[2]string{drop + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.VerificationFailed, []string{"policy", "merge"}, bot},
 		"omits all but the merge's change": {[2]string{drop + "a", drop + "b"}, map[int]string{3: "bot 3", 6: "both"}, "", "UPSTREAM: <carry>: folded into merge ",
 			report.VerificationFailed, []string{"policy", "merge"}, map[int]string{3: "bot 3", 6: "both"}},
 		"omits one of upstream's": {[2]string{"UPSTREAM: 12: a", carry + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
-			report.VerificationFailed, []string{"policy"}, bot},
+			report.VerificationFailed, []string{"policy", "merge"}, bot},
 		// Upstream's pull request 12 lacks the change that won over main's.
 		"omits all of upstream's": {[2]string{"UPSTREAM: 12: a", drop + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
 			report.VerificationFailed, nil, map[int]string{3: "main 3", 6: "main 6"}},
@@ -369,7 +391,7 @@ func TestAFoldOfOneCommitKeepsItsName(t *testing.T) {
 		tag                   string
 		outcome               report.Outcome
 	}{
-		"carry":              {"UPSTREAM: <carry>: bot", "bot", "bot", "carry", report.Ready},
+		"carry":              {"UPSTREAM: <carry>: bot", "bot", "bot", "carry", report.VerificationFailed},
 		"drop":               {"UPSTREAM: <drop>: bot", "bot", "main", "drop", report.Ready},
 		"drop, merge edited": {"UPSTREAM: <drop>: bot", "both", "both", "carry", report.VerificationFailed},
 	} {
@@ -398,8 +420,9 @@ func TestAFoldOfOneCommitKeepsItsName(t *testing.T) {
 	}
 }
 
-// The commit that a folded carry lands as pairs with it in an audit, and is
-// an ordinary carry in the next sync.
+// A person accepts once what the merge of a folded carry decided. The commit
+// that the carry lands as pairs with it in an audit, and is an ordinary carry
+// in the next sync, which does not ask again.
 func TestAFoldLandsAndPairs(t *testing.T) {
 	t.Parallel()
 	const carry = "UPSTREAM: <carry>: "
@@ -411,10 +434,12 @@ func TestAFoldLandsAndPairs(t *testing.T) {
 			t.Parallel()
 			f := newFoldedFork(t, []edit{{carry + "main", map[int]string{3: "main"}}, {carry + "main too", map[int]string{6: "main"}}}, theirs, map[int]string{3: "bot", 6: "main"})
 			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
-			_, res := f.folded(rep)
-			if rep.Outcome != report.Ready {
-				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, res.Checks)
+			gone := []string{lost(f.ours[1], "+main")}
+			if len(theirs) > 1 {
+				gone = slices.Insert(gone, 0, lost(f.theirs[1], "+again"))
 			}
+			rep = f.acceptMerge(rep, f.merge, gone...)
+			_, res := f.folded(rep)
 			f.git("branch", "sync1", rep.Head)
 			f.landTree("sync1", "Merge pull request #3 from bot/sync1")
 
@@ -440,7 +465,8 @@ func TestAFoldLandsAndPairs(t *testing.T) {
 }
 
 // A decision on a folded carry holds in a fresh clone, which lacks the tree
-// that the carry starts from, and the PR says what the carry stands for.
+// that the carry starts from, and when upstream moves on. The PR says what the
+// carry stands for and what its merge gave up.
 func TestAFoldResumesInAnotherClone(t *testing.T) {
 	t.Parallel()
 	f := newFoldedFork(t, []edit{{"UPSTREAM: <carry>: main", map[int]string{3: "main"}}, {"UPSTREAM: <carry>: main too", map[int]string{6: "main"}}},
@@ -468,6 +494,9 @@ func TestAFoldResumesInAnotherClone(t *testing.T) {
 		if k.Open() {
 			ids = append(ids, "--flag", k.ID)
 		}
+		if k.Kind == "merge" && (len(k.Lines) == 0 || !strings.Contains(body, k.Lines[0])) {
+			t.Errorf("the PR lacks the first of the lines %q:\n%s", k.Lines, body)
+		}
 	}
 	if _, code := f.json(append(append([]string{"accept"}, ids...), "--reason", "as merged")...); code != 0 {
 		t.Fatalf("accept %q: exit %d", ids, code)
@@ -484,6 +513,12 @@ func TestAFoldResumesInAnotherClone(t *testing.T) {
 	if got, code := c.json("verify"); code != 0 || got.Outcome != report.Ready {
 		t.Errorf("verify: exit %d, %s (%s)", code, got.Outcome, got.Reason)
 	}
+	f.upstreamHas("upstream: u2", map[string]string{"up.txt": lines("u2")})
+	f.git("push", "-q", "origin", "upstream")
+	c.git("fetch", "-q", "origin")
+	if got, code = c.json("resume", rep.Publish.PR.URL, "--onto", "origin/upstream"); code != 0 || got.Outcome != report.Ready || got.Inputs.Onto != f.git("rev-parse", "upstream") {
+		t.Fatalf("resume onto %s: exit %d, %s (%s)", got.Inputs.Onto, code, got.Outcome, got.Reason)
+	}
 	if got, code := c.json("drop", f.merge[:10], "--reason", "not needed"); code != 0 {
 		t.Errorf("drop: exit %d (%s)", code, got.Reason)
 	} else if s := c.blob(got.Head, "a.txt"); s != numbered(9, map[int]string{3: "main", 6: "main", 9: "bot"}) {
@@ -499,9 +534,7 @@ func TestAFoldCanBeSquashed(t *testing.T) {
 	f := newFoldedFork(t, []edit{{carry + "main", map[int]string{3: "main"}}}, []edit{{carry + "bot", map[int]string{3: marker}}}, map[int]string{3: marker})
 	rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	f.folded(rep)
-	if rep.Outcome != report.Ready {
-		t.Fatalf("%s (%s)", rep.Outcome, rep.Reason)
-	}
+	rep = f.acceptMerge(rep, f.merge, lost(f.ours[0], "+main"))
 	var todo []string
 	for i, c := range rep.Plan.Carries {
 		op := "pick "

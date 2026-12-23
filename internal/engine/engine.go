@@ -487,17 +487,12 @@ func gaveUp(g git.Repo, r *report.Report, pairs map[int]landedCommit) error {
 			out = append(out, c)
 			continue
 		}
-		cs, err := foldChecks(g, c, false, out)
+		cs, err := givenUpCheck(g, c, out)
 		if err != nil {
 			return err
 		}
-		for _, k := range cs {
-			if k.Kind != "given-up" {
-				continue
-			}
-			n := slices.IndexFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == c.SHA })
-			r.Results[n].Checks = append(r.Results[n].Checks, k)
-		}
+		n := slices.IndexFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == c.SHA })
+		r.Results[n].Checks = append(r.Results[n].Checks, cs...)
 	}
 	return nil
 }
@@ -1028,7 +1023,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == report.CheckFolded || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
+			if c.Name == report.CheckRecovered || c.Name == report.CheckFolded || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
 				c.Name == report.CheckAnalysis || c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
@@ -1115,7 +1110,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				name = "classify"
 			}
 			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
-			if cs, err := foldChecks(g, c, true, nil); err != nil {
+			if cs, err := foldChecks(g, c, r.Inputs.Policy, true, nil); err != nil {
 				return err
 			} else {
 				res.Checks = append(res.Checks, cs...)
@@ -1136,10 +1131,14 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			}
 		}
 		if c.Kind == report.KindRecovered {
-			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
+			found, _, err := plan.FindSettled(g, c, r.Inputs.Policy)
+			if err != nil {
+				return fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err)
+			}
+			res.Checks = append(res.Checks, report.Check{Name: report.CheckRecovered, Result: report.Flag, Lines: sideLines(found),
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
 		}
-		if cs, err := foldChecks(g, c, false, droppedBefore(r, c)); err != nil {
+		if cs, err := foldChecks(g, c, r.Inputs.Policy, false, droppedBefore(r, c)); err != nil {
 			return err
 		} else {
 			res.Checks = append(res.Checks, cs...)

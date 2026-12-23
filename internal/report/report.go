@@ -136,6 +136,9 @@ const CheckForkChange = "fork-change"
 // CheckFolded names what is said about a KindFolded carry.
 const CheckFolded = "folded-merge"
 
+// CheckRecovered names the question that a KindRecovered carry asks.
+const CheckRecovered = "recovered-merge"
+
 // CheckInventory accounts for a commit an audit could not pair: an
 // original carry with no landed commit of its own, or a landed commit
 // that replays no single original.

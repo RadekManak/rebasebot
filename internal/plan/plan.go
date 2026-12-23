@@ -258,7 +258,7 @@ func recovered(g git.Repo, c commit, fp, topo int) (*report.Carry, error) {
 		return nil, nil
 	}
 	how := "differs from"
-	if conflicts {
+	if len(conflicts) > 0 {
 		how = "resolves conflicts in"
 	}
 	return &report.Carry{SHA: c.sha, Subject: "changes made in merge " + short(c.sha) + ": " + c.subject, Author: c.author,
@@ -267,14 +267,14 @@ func recovered(g git.Repo, c commit, fp, topo int) (*report.Carry, error) {
 }
 
 // autoMerge is the tree of Git's own merge of a and b, with conflict
-// markers where it has conflicts.
-func autoMerge(g git.Repo, a, b string) (tree string, conflicts bool, err error) {
+// markers where it has conflicts, and the paths of those.
+func autoMerge(g git.Repo, a, b string) (tree string, conflicts []string, err error) {
 	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", a, b}, 1)
 	if err != nil && git.ExitCode(err) != 1 {
-		return "", false, err
+		return "", nil, err
 	}
-	tree, _, _ = strings.Cut(string(out), "\x00")
-	return tree, err != nil, nil
+	f := strings.Split(strings.TrimRight(string(out), "\x00"), "\x00")
+	return f[0], f[1:], nil
 }
 
 // syncSubject matches the subjects sync merges get: this tool's own

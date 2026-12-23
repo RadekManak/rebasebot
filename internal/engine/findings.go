@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -87,8 +88,16 @@ func findingItem(c report.Check) string {
 }
 
 // shownLines are the first lines of a finding, or the last of a command's
-// output, each cut short, and a count of the rest.
+// output, each cut short, and a count of the rest. Those that say
+// what a merge decided are what a person has to look at, so there are more.
 func shownLines(c report.Check) []string {
+	if c.OfMerge() {
+		out := slices.Clone(c.Shown())
+		for i := range out {
+			out[i] = clipTo(out[i], maxFindingLine)
+		}
+		return out
+	}
 	ls, n := c.Lines, len(c.Lines)-maxFindingLines
 	if n > 0 && c.Command != "" {
 		ls = ls[n:]

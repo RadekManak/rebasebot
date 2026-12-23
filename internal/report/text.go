@@ -715,12 +715,24 @@ func (p *printer) checks(cs []Check) {
 			}
 			continue
 		}
-		for _, l := range limit(c.Lines, 3) {
-			p.raw("    | " + strings.TrimSpace(l))
+		p.excerpt(c)
+	}
+}
+
+// excerpt writes the first lines of a finding. Those that say what a merge
+// decided are the finding, so there are more of them, and show has them all.
+func (p *printer) excerpt(c Check) {
+	ls, more := limit(c.Lines, 3), max(0, len(c.Lines)-3)
+	if c.OfMerge() {
+		if ls, more = c.Shown(), 0; p.r.Command == "show" {
+			ls = c.Lines
 		}
-		if len(c.Lines) > 3 {
-			p.raw(fmt.Sprintf("    | ... %d more", len(c.Lines)-3))
-		}
+	}
+	for _, l := range ls {
+		p.raw("    | " + strings.TrimSpace(l))
+	}
+	if more > 0 {
+		p.raw(fmt.Sprintf("    | ... %d more", more))
 	}
 }
 
@@ -770,12 +782,7 @@ func (p *printer) notes(cs []Check) {
 			}
 			p.line("%s", at)
 		}
-		for _, l := range limit(c.Lines, 3) {
-			p.raw("    | " + strings.TrimSpace(l))
-		}
-		if len(c.Lines) > 3 {
-			p.raw(fmt.Sprintf("    | ... %d more", len(c.Lines)-3))
-		}
+		p.excerpt(c)
 	}
 }
 

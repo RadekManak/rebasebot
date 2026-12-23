@@ -218,7 +218,7 @@ func TestParallelCarriesThatConflictBecomeOneCarry(t *testing.T) {
 	t.Parallel()
 	r, second := parallelCarries(t)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 0 || rep.Outcome != report.Ready {
+	if code != 3 || rep.Outcome != report.VerificationFailed {
 		t.Fatalf("exit %d outcome %s (%s)", code, rep.Outcome, rep.Reason)
 	}
 	if got, want := r.blob(rep.Head, "go.sum"), numbered(6, map[int]string{3: "second"}); got != want {
@@ -228,4 +228,5 @@ func TestParallelCarriesThatConflictBecomeOneCarry(t *testing.T) {
 	if folds := last.FoldedCommits(); last.Kind != report.KindFolded || len(folds) != 1 || folds[0].SHA != second {
 		t.Fatalf("the last carry is %+v, want one that folds %s", last, second)
 	}
+	r.acceptMerge(rep, last.SHA, "go.sum: lost from "+r.git("rev-parse", last.SHA+"^2")[:12]+": +first")
 }

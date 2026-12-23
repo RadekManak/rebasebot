@@ -192,7 +192,9 @@ func flagID(c report.Check, scope ...string) string {
 // its replayed parent and result. A final finding on a path depends on
 // that path in upstream, the destination and the final tree. Neither
 // changes ID, so an acceptance of it holds, while other paths change.
-// Findings with no path depend on the whole trees.
+// What a folded carry's merge decided depends on the merge alone, so its
+// acceptance holds when upstream moves. Findings with no path depend on the
+// whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
 	var ontoTree, destTree string
 	var err error
@@ -244,9 +246,17 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 			if !named(*c) {
 				continue
 			}
-			if c.Path != "" {
+			switch {
+			case c.Name == report.CheckFolded:
+				c.ID = flagID(*c, res.Carry.SHA)
+			case c.Name == report.CheckRecovered:
+				// The merge has the lines, and older sessions did not list them.
+				k := *c
+				k.Lines = nil
+				c.ID = flagID(k, res.Carry.SHA, res.ParentTree, res.FinalTree)
+			case c.Path != "":
 				c.ID = flagID(*c, res.Carry.SHA, entries[res.ParentTree][c.Path], entries[res.FinalTree][c.Path])
-			} else {
+			default:
 				c.ID = flagID(*c, res.Carry.SHA, res.ParentTree, res.FinalTree)
 			}
 			byID[c.ID] = c

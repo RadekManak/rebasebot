@@ -519,29 +519,34 @@ func some(paths []string) string {
 }
 
 // MergeOnly lists the paths of a folded carry whose result is the merge's
-// alone: the file is not as any folded commit left it, and a line that the
-// carry adds is in none of their versions, or a line it removes in all of
-// them. Otherwise the merge took a side, and that side's commit shows it.
+// alone: the file is not as any folded commit left it, and has more of a line
+// than the commits before it, the folded ones and their versions account for,
+// or fewer than any of those versions. Otherwise the merge took a side, and
+// the carry is that side's commit by name. What the other side lost by it is
+// for FindSettled to say.
 func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 	cs := c.FoldedCommits()
 	of, err := changed(g, append([]report.Carry{c}, cs...))
 	if err != nil {
 		return nil, err
 	}
-	sides := map[string][]string{}
+	sides := map[string][]change{}
 	for _, changes := range of[1:] {
 		for _, x := range changes {
-			sides[x.path] = append(sides[x.path], x.to)
+			sides[x.path] = append(sides[x.path], x)
 		}
 	}
 	var open []change
 	var need []string
 	for _, x := range of[0] {
-		if slices.Contains(sides[x.path], x.to) {
+		if slices.ContainsFunc(sides[x.path], func(s change) bool { return s.to == x.to }) {
 			continue
 		}
 		open = append(open, x)
-		need = append(append(need, x.from, x.to), sides[x.path]...)
+		need = append(need, x.from, x.to)
+		for _, s := range sides[x.path] {
+			need = append(need, s.from, s.to)
+		}
 	}
 	lines, err := fileLines(g, need)
 	if err != nil {
@@ -550,20 +555,24 @@ func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 	var own []string
 	for _, x := range open {
 		from, to := lines[x.from], lines[x.to]
-		in := func(l string, n int) bool { // l is in at least n of the sides
-			for _, s := range sides[x.path] {
-				if lines[s][l] > 0 {
-					n--
-				}
-			}
-			return n <= 0
-		}
 		mine := from == nil || to == nil || len(sides[x.path]) == 0
-		for l := range to {
-			mine = mine || from[l] == 0 && !in(l, 1)
+		// most and least are how many copies of l the sides explain.
+		explained := func(l string) (least, most int) {
+			least, most = from[l], from[l]
+			add := 0
+			for _, s := range sides[x.path] {
+				n := lines[s.to][l]
+				least, most, add = min(least, n), max(most, n), add+max(0, n-lines[s.from][l])
+			}
+			return least, max(most, from[l]+add)
+		}
+		for l, n := range to {
+			_, most := explained(l)
+			mine = mine || n > most
 		}
 		for l := range from {
-			mine = mine || to[l] == 0 && in(l, len(sides[x.path]))
+			least, _ := explained(l)
+			mine = mine || to[l] < least
 		}
 		if mine {
 			own = append(own, x.path)
@@ -610,13 +619,16 @@ func GivenUp(g git.Repo, c report.Carry, out []report.Carry) (paths []string, by
 	}
 	in := map[int]bool{}
 	for _, x := range open {
-		from, to, now := lines[x.from], lines[x.to], lines[has[x.path]]
-		lost := from == nil || to == nil || now == nil
-		for l := range to {
-			lost = lost || from[l] == 0 && now[l] == 0
+		lost := lines[x.from] == nil || lines[x.to] == nil || lines[has[x.path]] == nil
+		from, to, now := words(lines[x.from]), words(lines[x.to]), words(lines[has[x.path]])
+		if maps.Equal(from, to) {
+			from, to, now = lines[x.from], lines[x.to], lines[has[x.path]]
 		}
-		for l := range from {
-			lost = lost || to[l] == 0 && now[l] > 0
+		for l, n := range to {
+			lost = lost || n > from[l] && now[l] < n
+		}
+		for l, n := range from {
+			lost = lost || n > to[l] && now[l] >= n
 		}
 		if lost && !slices.Contains(paths, x.path) {
 			paths = append(paths, x.path)
