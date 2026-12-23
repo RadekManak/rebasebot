@@ -706,7 +706,12 @@ func (c *checker) partly(r *report.Report, i int, k report.Carry) {
 // a file and a directory of one name cannot both be there.
 func (c *checker) unnamed(r *report.Report, lost []string) []string {
 	c.t.Helper()
-	open := slices.DeleteFunc(allChecks(r), func(k report.Check) bool { return !k.Open() })
+	// A generated file that is new upstream gets a note: Git does not pair it
+	// with one that somebody wrote.
+	_, moved := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
+	open := slices.DeleteFunc(allChecks(r), func(k report.Check) bool {
+		return !k.Open() && !(k.Advisory() && c.h.policy == generatedPolicy && strings.HasPrefix(k.Path, "gen/") && moved[k.Path] == "")
+	})
 	trees := []tree{readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree, c.h.onto.tree, readTree(c.t, c.dir, r.Head)}
 	var edits []string
 	for _, k := range r.Plan.Carries {
@@ -822,6 +827,9 @@ func (c *checker) excused(r *report.Report) bool {
 		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
 			k.Name == report.CheckForkChange && k.Kind == "restored" || // See reviewed.
 			k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
+			// A squashed sync is a commit of the fork, and upstream can take
+			// back what it brought.
+			k.Name == report.CheckForkChange && r.Plan.Merge() && shaped("squashed-sync") ||
 			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
 			return false
 		}
@@ -912,9 +920,15 @@ func (c *checker) landedFixes(r *report.Report) tree {
 		if !omits(r, n) {
 			continue
 		}
-		was := n.parents[0].tree
-		for p := range union(was, n.tree) {
-			if f, ok := was[p]; was[p] == n.tree[p] || d[p] != n.tree[p] {
+		was, is := n.parents[0].tree, n.tree
+		// Without a merge that settled it, the other side's version is there.
+		for _, k := range r.Plan.Carries {
+			if k.Kind == report.KindFolded && slices.ContainsFunc(k.FoldedCommits(), func(x report.Carry) bool { return x.SHA == n.sha }) {
+				was, is = readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)
+			}
+		}
+		for p := range union(was, is) {
+			if f, ok := was[p]; was[p] == is[p] || d[p] != is[p] {
 				continue
 			} else if ok {
 				d[p] = f
