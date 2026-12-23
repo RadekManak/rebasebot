@@ -317,9 +317,9 @@ type Sync struct {
 //
 // When upstream moved to another release line, or was force-moved, the
 // second parent, which this tool and the Python rebasebot use, is no
-// ancestor of onto. A sync subject shows it then, unless the commits show a
-// branch of the fork (forkBranch): a person can land a replay of the
-// carries under such a subject. This tool's subject names both parents, so
+// ancestor of onto. A sync subject shows it then, unless what the merge took
+// out never came back, or the commits show a branch of the fork (forkBranch):
+// a person can land a replay of the carries under such a subject. This tool's subject names both parents, so
 // it counts as it is, also when the fork had no commit of its own and that
 // parent contains the other.
 //
@@ -349,7 +349,7 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 			continue
 		}
 		why := ""
-		if up && !c.named {
+		if (up || c.titled) && !c.named {
 			t, err := readThreeWay(g, c.sha)
 			if err != nil {
 				return "", Sync{}, "", err

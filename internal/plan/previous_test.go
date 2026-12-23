@@ -43,7 +43,9 @@ func TestPreviousSyncWithoutSubjects(t *testing.T) {
 	add("next")
 	run("checkout", "-q", "main")
 	want := run("commit-tree", "release^{tree}", "-p", "main", "-p", "release", "-m", "merge upstream/release")
-	if got, _, _, err := PreviousSync(g, want, run("rev-parse", "upstream")); err != nil || got != want {
+	run("checkout", "-q", "--detach", want)
+	run("cherry-pick", "--allow-empty-message", "main")
+	if got, _, _, err := PreviousSync(g, run("rev-parse", "HEAD"), run("rev-parse", "upstream")); err != nil || got != want {
 		t.Errorf("previous sync %q, want %s: %v", got, want, err)
 	}
 }
@@ -99,9 +101,11 @@ func TestPreviousSyncRenamedWhatACarryDeleted(t *testing.T) {
 	run("mv", "base", "moved")
 	run("commit", "-q", "-m", "fix")
 	want := syncOver(run)
+	run("rm", "-q", "moved")
+	run("commit", "-q", "--date", "@1700000100 +0000", "-m", "carry")
 	run("checkout", "-q", "upstream")
 	add("next")
-	if got, _, _, err := PreviousSync(g, want, run("rev-parse", "upstream")); err != nil || got != want {
+	if got, _, _, err := PreviousSync(g, run("rev-parse", "main"), run("rev-parse", "upstream")); err != nil || got != want {
 		t.Errorf("previous sync %q, want %s: %v", got, want, err)
 	}
 }
@@ -132,10 +136,13 @@ func TestPreviousSyncOverADestinationWithoutAPlan(t *testing.T) {
 			} else {
 				add("fix 1")
 			}
-			m := syncOver(run)
+			syncOver(run)
+			if !fork {
+				run("cherry-pick", "a")
+			}
 			run("checkout", "-q", "upstream")
 			add("next")
-			prev, _, _, err := PreviousSync(g, m, run("rev-parse", "upstream"))
+			prev, _, _, err := PreviousSync(g, run("rev-parse", "main"), run("rev-parse", "upstream"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -295,13 +302,25 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 				run("commit", "-q", "--allow-empty", "--date="+c.copied, "-m", "x")
 				dest = run("rev-parse", "HEAD")
 			}
-			onto := commitTree(t, g, run, tree{"a": upstream["a"], "b": text("x"), "new": text("n")}, up)
-			p, err := Build(g, dest, onto)
-			if err != nil {
-				t.Fatal(err)
+			next := tree{"a": upstream["a"], "b": text("x"), "new": text("n")}
+			check := func(what, onto string, sync bool, carries int) {
+				t.Helper()
+				p, err := Build(g, dest, onto)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if is := p.PreviousSync != ""; is != sync || len(p.Carries) != carries {
+					t.Errorf("%s: previous sync %q and %d carries, want %v and %d", what, p.PreviousSync, len(p.Carries), sync, carries)
+				}
 			}
-			if sync := p.PreviousSync != ""; sync != c.sync || len(p.Carries) != c.carries {
-				t.Errorf("previous sync %q and %d carries, want %v and %d", p.PreviousSync, len(p.Carries), c.sync, c.carries)
+			check("upstream moves on", commitTree(t, g, run, next, up), c.sync, c.carries)
+			// Upstream drops the commit that the merge took, so it is now the
+			// fork's as well, and only a subject can show a sync.
+			switch moved := commitTree(t, g, run, next, b); {
+			case c.sync && c.subject != "x":
+				check("upstream is force-moved", moved, true, c.carries)
+			case !c.sync:
+				check("upstream is force-moved", moved, false, c.carries+1)
 			}
 		})
 	}
