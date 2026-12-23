@@ -54,6 +54,8 @@ func TestFindSettledNamesWhatEachSideLost(t *testing.T) {
 			[]string{"b f +5 (clean)", "b f +b"}},
 		"one of two copies removed": {f("5 " + ten), f("5 1 2 3 a 5 6 7 8 9 10 11 12"), f("1 2 3 b 5 6 7 8 9 10 11 12"), f("5 1 2 3 a 5 6 7 8 9 10 11 12"),
 			[]string{"b f -5 (clean)", "b f +b"}},
+		"a removed line that the other side moved": {f(ten), f("1 2 a 5 6 7 8 9 10 11 12"), f("1 2 5 6 7 8 9 3 4 10 11 12"), f("1 2 5 6 7 8 9 3 4 10 11 12"),
+			[]string{"a f -3", "a f -4", "a f +a"}},
 		"both sides": {f(ten), f("a1 1 2 3 a 5 6 7 8 9 10 11 12"), f("1 2 3 b 5 6 7 8 9 10 b2 12"), f("1 2 3 m 5 6 7 8 9 10 11 12"),
 			[]string{"b f -11 (clean)", "a f +a1 (clean)", "b f +b2 (clean)", "a f +a", "b f +b", "m f +m"}},
 		"both added the line": {f(ten), f("1 2 3 a z 5 6 7 8 9 10 11 12"), f("1 2 3 b z 5 6 7 8 9 10 11 12"), f("1 2 3 a b 5 6 7 8 9 10 11 12"),

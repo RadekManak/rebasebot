@@ -430,7 +430,8 @@ func (k track) expected(g git.Repo, lines map[string]map[string]int) (wanted, er
 }
 
 // lines compares by line. In a conflict the merge needs what each side
-// added there, one copy of what both added, and nothing that a side removed.
+// added there, one copy of what both added, and nothing that a side removed,
+// also where the other side only moved it.
 func (t *threeWay) lines(k track, w wanted, lines map[string]map[string]int, of func(map[string]int) map[string]int) []Settled {
 	least, most := of(w.clean), of(w.clean)
 	contested := map[string]bool{}
@@ -486,6 +487,12 @@ func (t *threeWay) lines(k track, w wanted, lines map[string]map[string]int, of 
 			s := Settled{Parents: whose(l, -1), Line: l, Clean: !whole && !contested[l]}
 			s.Back = len(s.Parents) > 0
 			out = append(out, s)
+		// One side took the line out and the other moved it. That reads as a
+		// line that the other side added, and Git's own merge has it.
+		case n == 1 && base[l] == 1 && side[0][l]+side[1][l] == 1:
+			if ps := whose(l, -1); len(ps) > 0 {
+				out = append(out, Settled{Parents: ps, Line: l, Back: true})
+			}
 		}
 	}
 	return out
