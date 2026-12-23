@@ -284,7 +284,7 @@ func dropStaging(g git.Repo, r *report.Report) {
 // preparationChecks reports how each preparation command ran and checks
 // each commit it wrote against its parent: only declared outputs change,
 // and no conflict markers appear.
-func preparationChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
+func preparationChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode, fork verify.Change, steps func() ([]verify.Change, error)) ([]report.Check, error) {
 	var checks []report.Check
 	for _, pr := range r.Preparation {
 		c := report.Check{Name: "preparation", Command: pr.Command, Kind: pr.Status, Result: report.Fail, Evidence: pr.Name + " " + pr.Evidence, Lines: pr.Output}
@@ -313,7 +313,7 @@ func preparationChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode ch
 		if err != nil {
 			return nil, err
 		}
-		cs, err := v.Prepared(pr.Name, cmd.Outputs, parent, tree)
+		cs, err := v.Prepared(pr.Name, cmd.Outputs, fork, steps, parent, tree)
 		if err != nil {
 			return nil, err
 		}
@@ -361,7 +361,7 @@ func refreshOnly(g git.Repo, r *report.Report) error {
 		return nil
 	case !pr.Ran():
 		r.Head, r.FinalTree, r.Session = "", "", nil
-		r.FinalChecks, err = preparationChecks(g, nil, r, execute)
+		r.FinalChecks, err = preparationChecks(g, nil, r, execute, verify.Change{}, nil)
 		if err != nil {
 			return err
 		}

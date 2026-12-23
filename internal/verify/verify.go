@@ -240,7 +240,7 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 			out = append(out, c.Path)
 			continue
 		}
-		ok, err := v.fileMerged(b, have, want)
+		ok, err := v.mergesTo(b, have, want, have)
 		if err != nil {
 			return nil, err
 		}
@@ -251,25 +251,21 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 	return out, nil
 }
 
-// fileMerged reports whether merging base→theirs into ours with Git's file
-// merge is clean and leaves ours unchanged.
-func (v *Verifier) fileMerged(base, ours, theirs entry) (bool, error) {
+// mergesTo reports whether merging base→theirs into ours with Git's file
+// merge is clean and gives result.
+func (v *Verifier) mergesTo(base, ours, theirs, result entry) (bool, error) {
 	dir, err := os.MkdirTemp("", "rebasebot-verify-")
 	if err != nil {
 		return false, err
 	}
 	defer os.RemoveAll(dir)
 	var paths []string
-	var oursData []byte
 	for i, e := range []entry{ours, base, theirs} {
 		var data []byte
 		if e.oid != "" {
 			if data, err = v.obj.content(e); err != nil {
 				return false, err
 			}
-		}
-		if i == 0 {
-			oursData = data
 		}
 		p := filepath.Join(dir, strconv.Itoa(i))
 		if err := os.WriteFile(p, data, 0o600); err != nil {
@@ -284,7 +280,8 @@ func (v *Verifier) fileMerged(base, ours, theirs entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(out, oursData), nil
+	want, err := v.obj.content(result)
+	return bytes.Equal(out, want), err
 }
 
 // Carry checks one replayed carry: orig is the change as originally
@@ -303,7 +300,7 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 	}
 	s := v.scope(orig, parent, result, origCh, rep)
 	s.beforeRegen, s.ofCarry = true, true
-	checks, marked, err := s.markers(rep, false, "no conflict markers beyond those in the parent")
+	checks, marked, err := s.markers(rep, "the parent", "the parent's nor the original carry's", "no conflict markers beyond those in the parent")
 	if err != nil {
 		return nil, err
 	}
@@ -316,16 +313,20 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 	return append(checks, up...), err
 }
 
-// Markers checks a commit that folds several replayed carries together
-// for conflict markers beyond its parent. Carry checks each folded carry
-// on its own trees; this checks the commit that ships them.
-func (v *Verifier) Markers(parent, result string) ([]report.Check, error) {
+// Markers checks a commit that folds the replays of several carries, whose
+// original changes origs are, for conflict markers beyond its parent. Carry
+// checks each folded carry on its own trees; this checks the commit that
+// ships them.
+func (v *Verifier) Markers(origs []Change, parent, result string) ([]report.Check, error) {
 	rep, err := changes(v.g, parent, result)
 	if err != nil {
 		return nil, err
 	}
-	s := v.scope(Change{Base: parent, Tree: parent}, parent, result, nil, rep)
-	checks, _, err := s.markers(rep, false, "the commit has no conflict markers beyond those in its parent")
+	// Other carries may lie between the originals, so only what each of
+	// them did counts, not the change from the first to the last.
+	s := v.scope(Change{Base: origs[0].Base, Tree: origs[len(origs)-1].Tree}, parent, result, nil, rep)
+	s.steps, s.onlySteps = func() ([]Change, error) { return origs, nil }, true
+	checks, _, err := s.markers(rep, "the parent", "the parent's nor a folded carry's", "the commit has no conflict markers beyond those in its parent")
 	return checks, err
 }
 
@@ -423,7 +424,7 @@ func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, 
 	}
 	s := v.scope(fork, upstream, final, forkCh, out)
 	s.steps = steps
-	checks, marked, err := s.markers(out, true, "the final tree has no conflict markers beyond upstream's and the destination's")
+	checks, marked, err := s.markers(out, "upstream and the destination", "upstream's nor the fork's", "the final tree has no conflict markers beyond upstream's and the destination's")
 	if err != nil {
 		return nil, err
 	}
@@ -435,9 +436,10 @@ func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, 
 	return append(append(checks, up...), in...), err
 }
 
-// Upstream lists the lines upstream changed since base that final lost or
-// brought back on paths, with no fork change to excuse them.
-func (v *Verifier) Upstream(base, upstream, final string, paths []string) ([]report.Check, error) {
+// Upstream lists the lines upstream changed since the fork's base that
+// final lost or brought back on paths, with no fork change to excuse them.
+// See Final for steps.
+func (v *Verifier) Upstream(fork Change, steps func() ([]Change, error), upstream, final string, paths []string) ([]report.Check, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -446,12 +448,13 @@ func (v *Verifier) Upstream(base, upstream, final string, paths []string) ([]rep
 		return nil, err
 	}
 	out = slices.DeleteFunc(out, func(c change) bool { return !slices.Contains(paths, c.Path) })
-	s := v.scope(Change{Base: base, Tree: base}, upstream, final, nil, out)
-	_, marked, err := s.markers(out, true, "")
+	s := v.scope(fork, upstream, final, nil, out)
+	s.steps = steps
+	_, marked, err := s.markers(out, "", "", "")
 	if err != nil {
 		return nil, err
 	}
-	return s.upstream(out, marked, "")
+	return v.scope(Change{Base: fork.Base, Tree: fork.Base}, upstream, final, nil, out).upstream(out, marked, "")
 }
 
 // Advisory reports whether policy makes line findings on path notes,
@@ -465,10 +468,11 @@ func (v *Verifier) Advisory(path string) bool {
 // Prepared checks a preparation commit, name being regenerate or refresh,
 // against its parent. Every path it adds, deletes or changes, in content
 // or mode, must match one of outputs; each side of a rename is its own
-// path. It may add no conflict markers. Upstream and intent preservation
-// of its result are Final's job, so a semantic file listed in outputs is
-// still checked there.
-func (v *Verifier) Prepared(name string, outputs []string, parent, tree string) ([]report.Check, error) {
+// path. It may add no conflict markers but text of the fork's own, whose
+// change and steps are Final's, in a file that it rebuilds. Upstream and
+// intent preservation of its result are Final's job, so a semantic file
+// listed in outputs is still checked there.
+func (v *Verifier) Prepared(name string, outputs []string, fork Change, steps func() ([]Change, error), parent, tree string) ([]report.Check, error) {
 	cs, err := changes(v.g, parent, tree)
 	if err != nil {
 		return nil, err
@@ -482,8 +486,9 @@ func (v *Verifier) Prepared(name string, outputs []string, parent, tree string) 
 			Evidence: fmt.Sprintf("%s %s, which its declared outputs do not cover", name, what(c))})
 	}
 	checks := orPass(found, CheckOutputs, fmt.Sprintf("every path %s changed is one of its declared outputs", name))
-	s := v.scope(Change{Base: parent, Tree: parent}, parent, tree, nil, cs)
-	marks, _, err := s.markers(cs, false, name+" adds no conflict markers")
+	s := v.scope(fork, parent, tree, nil, cs)
+	s.steps = steps
+	marks, _, err := s.markers(cs, "the parent", "the parent's nor the fork's", name+" adds no conflict markers")
 	if err != nil {
 		return nil, err
 	}
@@ -534,9 +539,12 @@ type scope struct {
 	// steps returns the changes orig is made of, if any. Once read,
 	// stepped holds what each one changed by path, and byStep the renames
 	// they made one after another.
-	steps   func() ([]Change, error)
-	stepped []map[string]change
-	byStep  *renamed
+	steps func() ([]Change, error)
+	// onlySteps is set when orig as a whole is no change of the fork's,
+	// because the steps are only some of those between its two trees.
+	onlySteps bool
+	stepped   []map[string]change
+	byStep    *renamed
 	// names holds every path of each file that judge followed through a
 	// rename, by its path in the result.
 	names map[string][]string
@@ -750,36 +758,7 @@ func (s *scope) explain(names []string, q *quad) error {
 	base := counts(q.b)
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	for _, cs := range s.stepped {
-		// A step that takes the file from one name to another changes one
-		// file: it does not delete the lines that moved along.
-		var pairs [][2]entry
-		var gone, come []entry
-		for _, name := range names {
-			c, ok := cs[name]
-			if !ok {
-				continue
-			}
-			old, now := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)
-			switch {
-			case now.oid == "":
-				gone = append(gone, old)
-			case old.oid == "":
-				come = append(come, now)
-			default:
-				pairs = append(pairs, [2]entry{old, now})
-			}
-		}
-		for i := range max(len(gone), len(come)) {
-			var pair [2]entry
-			if i < len(gone) {
-				pair[0] = gone[i]
-			}
-			if i < len(come) {
-				pair[1] = come[i]
-			}
-			pairs = append(pairs, pair)
-		}
-		for _, pair := range pairs {
+		for _, pair := range stepPairs(cs, names) {
 			old, now := pair[0], pair[1]
 			sq, err := s.v.quad([4]entry{old, now})
 			if err != nil {
@@ -800,6 +779,41 @@ func (s *scope) explain(names []string, q *quad) error {
 		}
 	}
 	return nil
+}
+
+// stepPairs returns what a step that made the changes cs did to the file
+// with these names: the versions before and after it. A step that takes the
+// file from one name to another changes one file: it does not delete the
+// lines that moved along.
+func stepPairs(cs map[string]change, names []string) [][2]entry {
+	var pairs [][2]entry
+	var gone, come []entry
+	for _, name := range names {
+		c, ok := cs[name]
+		if !ok {
+			continue
+		}
+		old, now := entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)
+		switch {
+		case now.oid == "":
+			gone = append(gone, old)
+		case old.oid == "":
+			come = append(come, now)
+		default:
+			pairs = append(pairs, [2]entry{old, now})
+		}
+	}
+	for i := range max(len(gone), len(come)) {
+		var pair [2]entry
+		if i < len(gone) {
+			pair[0] = gone[i]
+		}
+		if i < len(come) {
+			pair[1] = come[i]
+		}
+		pairs = append(pairs, pair)
+	}
+	return pairs
 }
 
 // file is what the checks compare for path: the path itself, or the file
@@ -968,63 +982,6 @@ func (s *scope) prepare(cs []change) error {
 		paths[i] = c.Path
 	}
 	return s.list(paths)
-}
-
-// markers checks the changed paths for conflict markers the result has
-// beyond its parent, or for the final tree beyond upstream and the
-// destination, and returns the paths that have them. It reads every path,
-// including those the replay left as the original wrote them, because an
-// original can commit markers too. Line checks skip marked paths: their
-// content is a conflict, and the marker failure already blocks readiness.
-func (s *scope) markers(cs []change, final bool, passEvidence string) ([]report.Check, map[string]bool, error) {
-	if err := s.prepare(cs); err != nil {
-		return nil, nil, err
-	}
-	paths := make([]string, len(cs))
-	for i, c := range cs {
-		paths[i] = c.Path
-	}
-	if err := s.v.markerSizes(paths); err != nil {
-		return nil, nil, err
-	}
-	var found []report.Check
-	marked := map[string]bool{}
-	for _, c := range cs {
-		e := s.listed[c.Path].e
-		r, err := s.v.text(e[3])
-		if err != nil {
-			return nil, nil, err
-		}
-		size := s.v.sizes[c.Path]
-		n, first := markerLines(r, size)
-		if n == 0 {
-			continue
-		}
-		p, err := s.v.text(e[2])
-		if err != nil {
-			return nil, nil, err
-		}
-		o, err := s.v.text(e[1])
-		if err != nil {
-			return nil, nil, err
-		}
-		inParent, _ := markerLines(p, size)
-		inOrig, _ := markerLines(o, size)
-		allowed, than := inParent, "the parent"
-		if final {
-			allowed, than = max(inParent, inOrig), "upstream and the destination"
-		}
-		if n <= allowed {
-			continue
-		}
-		ev := fmt.Sprintf("%d conflict marker lines, %d more than %s", n, n-allowed, than)
-		if !final && inOrig >= n {
-			ev += "; the original carry commits them too"
-		}
-		found = append(found, report.Check{Name: CheckMarkers, Result: report.Fail, Path: c.Path, Line: first, Evidence: ev})
-		marked[c.Path] = true
-	}
-	return orPass(found, CheckMarkers, passEvidence), marked, nil
 }
 
 func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
@@ -1229,79 +1186,6 @@ func addedLines(b []string, hs []hunk) bag {
 		}
 	}
 	return m
-}
-
-// markerSizes looks up conflict-marker-size for every path not yet known,
-// in one git check-attr run. Attributes come from the pinned source
-// commit, never the working tree. An unset or invalid size is Git's 7.
-func (v *Verifier) markerSizes(paths []string) error {
-	var in bytes.Buffer
-	for _, p := range paths {
-		if _, ok := v.sizes[p]; !ok {
-			in.WriteString(p + "\x00")
-			v.sizes[p] = 7
-		}
-	}
-	if in.Len() == 0 {
-		return nil
-	}
-	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size"})
-	if err != nil {
-		return err
-	}
-	f := strings.Split(string(out), "\x00")
-	for i := 0; i+2 < len(f); i += 3 {
-		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 {
-			v.sizes[f[i]] = n
-		}
-	}
-	return nil
-}
-
-// markerLines counts conflict marker lines and returns the first one's
-// line number. A marker is a run of <, >, | or = exactly Git's default 7
-// or the path's configured size long, then a space or the end of the
-// line, and = takes the end only. Run lengths are read from the line, so
-// a large configured size allocates nothing. A separator line counts
-// only between an opening and a closing marker, so a Markdown heading
-// underline is not a marker.
-func markerLines(ls []string, size int) (int, int) {
-	n, first, open := 0, 0, false
-	for i, s := range ls {
-		if s == "" {
-			continue
-		}
-		c := s[0]
-		if c != '<' && c != '>' && c != '|' && c != '=' {
-			continue
-		}
-		k := 1
-		for k < len(s) && s[k] == c {
-			k++
-		}
-		if k != 7 && k != size {
-			continue
-		}
-		if k < len(s) && (c == '=' || s[k] != ' ') {
-			continue
-		}
-		hit := true
-		switch c {
-		case '<':
-			open = true
-		case '>':
-			open = false
-		case '=':
-			hit = open
-		}
-		if hit {
-			n++
-			if first == 0 {
-				first = i + 1
-			}
-		}
-	}
-	return n, first
 }
 
 // upstreamPreserved counts, within each region upstream changed between

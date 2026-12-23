@@ -805,7 +805,7 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		if err != nil {
 			return nil, err
 		}
-		cs, err := v.Prepared(lc.Kind, cmd.Outputs, parent, tree)
+		cs, err := v.Prepared(lc.Kind, cmd.Outputs, change, nil, parent, tree)
 		if err != nil {
 			return nil, err
 		}

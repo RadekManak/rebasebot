@@ -261,7 +261,7 @@ A line under the outcome says `Analysis deferred` or `Analysis unavailable` with
 | Edited files the carry never touched | List the extra edits and flag changes outside the original intent. If the fix belongs earlier, show the exact `rebasebot edit <carry>` command. |
 | Changed an earlier carry under later resolutions | Carry each later resolution forward with a 3-way merge and verify it on its new parent. A resolution the change overlaps goes stale with its tree kept, and the summary names each reopened carry and the overlapping paths. |
 | Created new files | Accepted if staged with `git add`. Untracked files are listed and left out. |
-| Left conflict markers | Verification fails with exit 3. |
+| Left conflict markers | Verification fails with exit 3. Text that looks like markers passes where the original carry adds it itself, such as a merge tool's test data. |
 | Changed nothing | Show the worktree path. To keep the current files deliberately, run `rebasebot continue --allow-unchanged`. This still checks markers, unresolved paths and intent. |
 | Committed in the worktree | Accepted if HEAD descends from where `next` left it. The commits fold into the carry, which keeps its message unless `--message` is given. |
 | Checked out another branch, reset to an unrelated commit, or left a rebase, merge or cherry-pick in progress | Refused, with `rebasebot next --reset <carry>`. |

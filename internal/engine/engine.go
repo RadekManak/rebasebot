@@ -1157,7 +1157,15 @@ func squashedChecks(g git.Repo, v *verify.Verifier, r *report.Report, ks []int, 
 	if slices.ContainsFunc(ks, func(k int) bool { return r.Results[k].Outcome == report.Pending }) {
 		return []report.Check{c}, nil
 	}
-	ms, err := v.Markers(parent, tree)
+	var origs []verify.Change
+	for _, k := range ks {
+		orig, err := original(v, r, r.Results[k].Carry.SHA)
+		if err != nil {
+			return nil, err
+		}
+		origs = append(origs, orig)
+	}
+	ms, err := v.Markers(origs, parent, tree)
 	if err != nil {
 		return nil, err
 	}
@@ -1195,17 +1203,18 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 		return nil, err
 	}
 	v.DriverSettled = allDriverSettledPaths(r.Results)
-	checks, err := v.Final(fork, carriedSteps(v, r), ontoTree, r.FinalTree)
+	steps := carriedSteps(v, r)
+	checks, err := v.Final(fork, steps, ontoTree, r.FinalTree)
 	if err != nil {
 		return nil, err
 	}
-	excused, err := v.Upstream(fork.Base, ontoTree, r.FinalTree, delta.overlapPaths())
+	excused, err := v.Upstream(fork, steps, ontoTree, r.FinalTree, delta.overlapPaths())
 	if err != nil {
 		return nil, err
 	}
 	checks = delta.account(checks, excused, v.Advisory)
 	v.DriverSettled = nil
-	prep, err := preparationChecks(g, v, r, mode)
+	prep, err := preparationChecks(g, v, r, mode, fork, steps)
 	if err != nil {
 		return nil, err
 	}

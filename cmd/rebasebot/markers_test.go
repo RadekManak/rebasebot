@@ -12,36 +12,21 @@ import (
 
 // markerFork has one carry writing x and an unrelated upstream change, so
 // the replay leaves x exactly as the carry wrote it.
-func markerFork(t *testing.T, x string) (*repo, string) {
+func markerFork(t *testing.T, x string) *repo {
 	r := newRepo(t)
 	r.commit("base", map[string]string{"x": lines("foo")})
 	r.git("branch", "upstream")
-	carry := r.commit("carry: write x", map[string]string{"x": x})
+	r.commit("carry: write x", map[string]string{"x": x})
 	r.git("checkout", "-q", "upstream")
 	r.commit("upstream: add other", map[string]string{"other": lines("release")})
 	r.git("checkout", "-q", "main")
-	return r, carry
-}
-
-// A carry that commits a conflict block is not ready, even though the
-// replay reproduces it exactly.
-func TestCarryCommittingConflictMarkersFails(t *testing.T) {
-	t.Parallel()
-	r, carry := markerFork(t, lines("<<<<<<< left", "foo", "=======", "right", ">>>>>>> right"))
-	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 3 || rep.Outcome != report.VerificationFailed {
-		t.Fatalf("exit %d outcome %s (%s), want verification-failed", code, rep.Outcome, rep.Reason)
-	}
-	cs := checksNamed(resultFor(t, rep, carry).Checks, "no-new-markers")
-	if len(cs) != 1 || cs[0].Result != report.Fail || cs[0].Path != "x" || cs[0].Line != 1 {
-		t.Fatalf("marker checks %+v, want one failure on x:1", cs)
-	}
+	return r
 }
 
 // A Markdown heading underline is prose, not a conflict marker.
 func TestHeadingUnderlineIsNotAMarker(t *testing.T) {
 	t.Parallel()
-	r, _ := markerFork(t, lines("Title", "=======", "", "text"))
+	r := markerFork(t, lines("Title", "=======", "", "text"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready {
 		t.Fatalf("exit %d outcome %s (%s), want ready", code, rep.Outcome, rep.Reason)
@@ -69,20 +54,17 @@ func sized(n int) string {
 	return lines(strings.Repeat("<", n)+" HEAD", "ours", strings.Repeat("=", n), "theirs", strings.Repeat(">", n)+" upstream")
 }
 
-// A path's conflict-marker-size sets what its markers look like. A clean
-// carry committing size 3 or 9 markers fails its carry check. A pending
+// A path's conflict-marker-size sets what its markers look like. A pending
 // conflict leaves Git's size 3 markers in the final tree, and the final
-// check finds them. A size 3 heading underline outside a block is prose.
+// check finds them. A size 3 heading underline outside a block is prose, and
+// size 3 or 9 markers that the carry itself writes are its own text.
 func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{3, 9} {
 		r := sizedMarkerFork(t, fmt.Sprintf("f conflict-marker-size=%d\n", n), sized(n))
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-		if code != 3 || rep.Outcome != report.VerificationFailed {
-			t.Fatalf("size %d: exit %d outcome %s (%s)", n, code, rep.Outcome, rep.Reason)
-		}
-		if cs := checksNamed(rep.Results[0].Checks, "no-new-markers"); len(cs) != 1 || cs[0].Result != report.Fail || cs[0].Line != 1 {
-			t.Fatalf("size %d: carry checks %+v", n, rep.Results[0].Checks)
+		if cs := checksNamed(rep.Results[0].Checks, "no-new-markers"); code != 0 || len(cs) != 1 || !strings.Contains(cs[0].Evidence, "; in f, lines that look like markers are text that the fork itself adds") {
+			t.Fatalf("size %d: exit %d outcome %s (%s), carry checks %+v", n, code, rep.Outcome, rep.Reason, cs)
 		}
 	}
 
@@ -117,9 +99,10 @@ func TestHugeMarkerSizeIsCheap(t *testing.T) {
 	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || rep.Outcome != report.Ready {
 		t.Fatalf("exit %d outcome %s (%s), want ready", code, rep.Outcome, rep.Reason)
 	}
-	r = sizedMarkerFork(t, attrs, sized(7))
-	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 3 || rep.Outcome != report.VerificationFailed {
-		t.Fatalf("size 7 markers: exit %d outcome %s (%s), want verification-failed", code, rep.Outcome, rep.Reason)
+	n, _ := r.json("edit", r.git("rev-parse", "main"))
+	r.write(filepath.Join(n.Repair.Worktree, "f"), sized(7))
+	if rep, _ := r.json("continue"); rep.Outcome != report.VerificationFailed || len(markerFailures(rep)) != 1 {
+		t.Fatalf("size 7 markers: outcome %s (%s), want verification-failed", rep.Outcome, rep.Reason)
 	}
 }
 

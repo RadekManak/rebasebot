@@ -640,13 +640,38 @@ func TestFileNameWithALineBreak(t *testing.T) {
 // A fork may keep files that hold conflict markers on purpose, such as a
 // merge tool's test data.
 func TestForkThatKeepsConflictMarkerTextSyncs(t *testing.T) {
-	t.Skip("needs a decision: no-new-markers fails such a sync every time, and a failure cannot be accepted. " +
-		"The replay could be allowed the markers the original carry commits in the same file")
 	t.Parallel()
 	base := tree{"a.txt": text("line", 20, nil)}
 	up := base.with(tree{"a.txt": text("line", 20, map[int]string{3: "upstream"})})
 	fork := base.with(tree{"testdata/conflict.txt": {modeFile, "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"}})
 	wantOutcome(t, syncUpstream(t, repository(t, base, []tree{up}, []tree{fork})), report.Ready)
+}
+
+// A replay's own labels tell a conflict that landed unresolved from text that
+// the fork keeps on purpose, whatever the sync was onto and whichever carry
+// had the conflict.
+func TestConflictWithAnyReplayLabelIsNotTheForksText(t *testing.T) {
+	t.Parallel()
+	sha := strings.Repeat("0123456789abcdef", 3)[:40]
+	base := tree{"a.txt": text("line", 20, nil)}
+	fork := base.with(nil)
+	for _, onto := range []string{"main", "refs/remotes/upstream/release-1.2", "refs/tags/v1 (final)", sha} {
+		for _, kind := range []string{"", report.KindMerge, report.KindRecovered} {
+			for i := range 2 {
+				r := &report.Report{Inputs: report.Inputs{OntoArg: onto, Onto: sha, DestTip: sha, DestBranch: "main"}, Plan: report.Plan{SourceOld: sha}}
+				l := engine.CarryLabels(r, report.Carry{SHA: sha, Subject: "a carry", Kind: kind}, i)
+				for _, line := range []string{"<<<<<<< " + l.Ours, "||||||| " + l.Base, "<<<<<<< " + l.Ours + ":dir/old.txt"} {
+					fork[fmt.Sprintf("%d.txt", len(fork))] = file{modeFile, line + "\n"}
+				}
+			}
+		}
+	}
+	r := syncUpstream(t, repository(t, base, []tree{base.with(tree{"a.txt": text("line", 20, map[int]string{3: "upstream"})})}, []tree{fork}))
+	for p, f := range fork {
+		if p != "a.txt" && !slices.ContainsFunc(r.Results[0].Checks, func(c report.Check) bool { return c.Name == "no-new-markers" && c.Result == report.Fail && c.Path == p }) {
+			t.Errorf("%q reads as the fork's text", strings.TrimSpace(f.data))
+		}
+	}
 }
 
 // What neither side touched must survive a resolution as well: a resolver

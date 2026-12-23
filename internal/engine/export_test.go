@@ -19,3 +19,7 @@ func NoFileLocks() { flock = func(*os.File) error { return errNoLocks } }
 
 // WaitForLock sets how long a command waits for another one.
 func WaitForLock(d time.Duration) { lockWait = d }
+
+// CarryLabels names the sides of a conflict, for a test of what verify makes
+// of them.
+var CarryLabels = carryLabels

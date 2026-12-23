@@ -364,20 +364,6 @@ func TestPlacementFollowsUpstreamShifts(t *testing.T) {
 	}
 }
 
-// Marker lengths are read from each line. A size near the integer limit
-// matches nothing new, costs nothing, and leaves the default markers found.
-func TestMarkerLinesWithHugeSize(t *testing.T) {
-	huge := int(^uint(0) >> 1)
-	ls := []string{"hi", "<<<", "===", "<<<<<<< ours", "x", "=======", "y", ">>>>>>> theirs", "<<<<<<<<"}
-	allocs := testing.AllocsPerRun(10, func() { markerLines(ls, huge) })
-	if n, first := markerLines(ls, huge); n != 3 || first != 4 || allocs != 0 {
-		t.Fatalf("got %d markers, first %d, %v allocations; want 3, 4, 0", n, first, allocs)
-	}
-	if n, _ := markerLines([]string{"<<< a", "===", ">>>"}, 3); n != 3 {
-		t.Fatalf("size 3 block: %d markers, want 3", n)
-	}
-}
-
 // Upstream's change lost on a path whose first matching rule is owned is
 // a note that keeps the lines; every other rule's path still flags. A
 // rule listed earlier wins, so a catch-all owned rule after prefer-fork
@@ -652,7 +638,7 @@ func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	checks, err := v.Prepared("regenerate", []string{"go.mod", "vendor/**"}, ts[0], ts[1])
+	checks, err := v.Prepared("regenerate", []string{"go.mod", "vendor/**"}, Change{Base: ts[0], Tree: ts[0]}, nil, ts[0], ts[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +659,7 @@ func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
 		t.Fatalf("markers not reported: %+v", checks)
 	}
 
-	clean, err := v.Prepared("refresh", []string{"**"}, ts[0], ts[0])
+	clean, err := v.Prepared("refresh", []string{"**"}, Change{Base: ts[0], Tree: ts[0]}, nil, ts[0], ts[0])
 	if err != nil {
 		t.Fatal(err)
 	}

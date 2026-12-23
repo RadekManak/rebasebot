@@ -179,6 +179,11 @@ var ops = []op{
 		n := []int{7, 7, 10, 32}[h.rng.IntN(4)]
 		run := func(c string) string { return strings.Repeat(c, n) }
 		return h.edit(t, func(ls []string, i int) []string {
+			// Half a block may stay behind when someone deletes a line of it.
+			if at := slices.IndexFunc(ls, func(l string) bool { return strings.HasPrefix(l, "<<<<<<<") || strings.HasPrefix(l, ">>>>>>>") }); at >= 0 && h.rng.IntN(2) == 0 {
+				h.saw("marker-text-cut")
+				return slices.Delete(ls, at, at+1)
+			}
 			if h.rng.IntN(3) == 0 {
 				return slices.Insert(ls, i, h.line(s), run("="))
 			}
@@ -648,10 +653,17 @@ func (h *history) repeats(tip *node) (*node, bool) {
 	return h.clash("f", tip, t), true
 }
 
-// clash commits t on parent with clash.txt as side writes it.
+// clash commits t on parent with clash.txt as side writes it. By turns the
+// fork, or both sides, keep a merge tool's test data there.
 func (h *history) clash(side string, parent *node, t tree) *node {
 	t = maps.Clone(t)
-	t.put("clash.txt", file{modeFile, h.body(side, 1)})
+	data := h.body(side, 1)
+	if n := h.seed / 4 % 4; n == 1 || n == 2 && side == "f" {
+		data += "<<<<<<< HEAD\n" + h.line(side) + "\n=======\n" + h.line(side) + "\n>>>>>>> topic\n"
+		h.saw("marker-text")
+		h.saw("marker-text-in-a-conflict")
+	}
+	t.put("clash.txt", file{modeFile, data})
 	return h.commit(fmt.Sprintf("%s: clash\n", side), t, parent)
 }
 

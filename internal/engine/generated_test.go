@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -118,6 +119,7 @@ type checker struct {
 	t      *testing.T
 	h      *history
 	rng    *rand.Rand
+	leaves *rand.Rand // decides when a repair leaves a conflict in
 	dir    string
 	events map[string]int
 }
@@ -131,6 +133,8 @@ type checker struct {
 //     and is ready with no flags;
 //   - a ready result holds every line, mode, link and submodule that either
 //     side changed, also after careless resolutions and planted losses;
+//   - text of the fork's own that looks like conflict markers fails no
+//     check, and a conflict left in does, also beside such text;
 //   - the plan starts from the upstream whose text the fork has, or a
 //     finding says what that costs, and a shallow clone either plans the
 //     same or refuses;
@@ -141,7 +145,7 @@ type checker struct {
 //     names what any other one lost.
 func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	h := generate(seed)
-	c := &checker{t: t, h: h, rng: rand.New(rand.NewPCG(seed, 2)), events: map[string]int{}}
+	c := &checker{t: t, h: h, rng: rand.New(rand.NewPCG(seed, 2)), leaves: rand.New(rand.NewPCG(seed, 11)), events: map[string]int{}}
 	defer tally.add(h, c.events)
 	root := t.TempDir()
 	if keep := os.Getenv("REBASEBOT_KEEP"); keep != "" {
@@ -460,8 +464,7 @@ func (c *checker) unnamed(r *report.Report) []string {
 }
 
 // excused reports whether every open finding of a clean sync is one that
-// belongs there: the fork itself commits marker lines, its attributes make
-// Git keep both sides of a conflict, Git kept a file the fork removed, a
+// belongs there: the fork's attributes make Git keep both sides of a conflict, Git kept a file the fork removed, a
 // revert took out what upstream has, regenerate wrote upstream's version of
 // a file that the fork patched where it was before, or the history has a
 // shape that a finding on the plan is for.
@@ -528,7 +531,7 @@ func (c *checker) excused(r *report.Report) bool {
 		if k.Name == "empty-replay" {
 			paths = k.Lines
 		}
-		return k.Open() && !(k.Name == "no-new-markers" && c.h.shapes["marker-text"] > 0) && !stays(k) &&
+		return k.Open() && !stays(k) &&
 			slices.ContainsFunc(paths, func(p string) bool { return !c.union(p) })
 	}
 	for _, res := range r.Results {
@@ -1130,8 +1133,8 @@ func (c *checker) dropped(r *report.Report) {
 }
 
 // edit settles every conflicted path in a repair worktree by picking a
-// side, and sometimes damages one more path. It returns what miscount
-// planted.
+// side, and sometimes leaves a conflict in or damages one more path. It
+// returns what unsettled or miscount planted.
 func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 	c.t.Helper()
 	wt := rep.Worktree
@@ -1164,8 +1167,8 @@ func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 		}
 		set(p, pick)
 	}
-	var planted *plant
-	if len(stages["clash.txt"][2].mode) > 0 || c.rng.IntN(2) == 0 {
+	planted := c.unsettled(rep, stages, set)
+	if planted == nil && (len(stages["clash.txt"][2].mode) > 0 || c.rng.IntN(2) == 0) {
 		planted = c.miscount(rep, plan, stages, set)
 	}
 	if planted == nil && (len(stages) == 0 || c.rng.IntN(4) == 0) {
@@ -1182,6 +1185,27 @@ func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 	tree := strings.TrimSpace(run(c.t, wt, nil, "write-tree"))
 	run(c.t, wt, nil, "read-tree", "--reset", "-u", tree)
 	return planted
+}
+
+// unsettled leaves Git's conflict in a file, under labels that read like
+// those of the marker text that a fork keeps.
+func (c *checker) unsettled(rep *report.Repair, conflicted map[string][4]file, set func(string, file)) *plant {
+	c.t.Helper()
+	for _, p := range slices.Sorted(maps.Keys(conflicted)) {
+		s := conflicted[p]
+		if s[1].mode == modeSub || !s[2].regular() || !s[3].regular() || c.leaves.IntN(6) > 0 {
+			continue
+		}
+		style := []string{"-q", "--diff3"}[c.leaves.IntN(2)]
+		blob, clean := c.merged(s, style, "-L", "HEAD", "-L", "base", "-L", "topic")
+		if clean || blob == "" {
+			continue
+		}
+		c.saw(fmt.Sprintf("planted: left a conflict in (marker text %t)", c.h.shapes["marker-text"] > 0))
+		set(p, file{s[2].mode, blob})
+		return &plant{what: "left a conflict in", carry: rep.Carry, path: p}
+	}
+	return nil
 }
 
 // plant is one line that a resolution got wrong. It is hard when the file
@@ -1269,7 +1293,8 @@ func occurs(ls []string, l string) int {
 }
 
 // named checks that an open finding names a planted line, or says that the
-// file differs from Git's clean merge or still has conflict markers.
+// file differs from Git's clean merge or still has conflict markers. Only
+// the last will do for a planted conflict.
 func (c *checker) named(p *plant, r *report.Report) {
 	c.t.Helper()
 	if p == nil {
@@ -1277,7 +1302,8 @@ func (c *checker) named(p *plant, r *report.Report) {
 	}
 	line := strings.TrimRight(p.line, "\r\n")
 	names := func(k report.Check) bool {
-		return k.Open() && k.Path == p.path && (k.Kind == "differs-from-git" || k.Name == "no-new-markers" || slices.ContainsFunc(k.Lines, func(l string) bool { return strings.TrimRight(l, "\r") == line }))
+		return k.Open() && k.Path == p.path && (k.Name == "no-new-markers" || p.line != "" && (k.Kind == "differs-from-git" ||
+			slices.ContainsFunc(k.Lines, func(l string) bool { return strings.TrimRight(l, "\r") == line })))
 	}
 	checks := slices.Clone(r.FinalChecks)
 	for _, res := range r.Results {
@@ -1293,8 +1319,19 @@ func (c *checker) named(p *plant, r *report.Report) {
 // bothSides keeps both sides of a conflicted file and writes it as a blob.
 func (c *checker) bothSides(s [4]file) string {
 	c.t.Helper()
+	if blob, _ := c.merged(s, "--union"); blob != "" {
+		return blob
+	}
+	return s[2].data
+}
+
+// merged merges the sides of a conflicted file as Git does with args. It
+// returns the blob it writes, or nothing if Git cannot merge such a file, and
+// whether the merge is clean.
+func (c *checker) merged(s [4]file, args ...string) (string, bool) {
+	c.t.Helper()
 	dir := c.t.TempDir()
-	var names []string
+	args = append([]string{"merge-file", "-p"}, args...)
 	for _, i := range []int{2, 1, 3} {
 		data := ""
 		if s[i].mode != "" {
@@ -1304,13 +1341,14 @@ func (c *checker) bothSides(s [4]file) string {
 		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
 			c.t.Fatal(err)
 		}
-		names = append(names, name)
+		args = append(args, name)
 	}
-	out, err := try(c.dir, nil, append([]string{"merge-file", "-p", "--union"}, names...)...)
-	if err != nil {
-		return s[2].data
+	out, err := try(c.dir, nil, args...)
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() > 127) {
+		return "", false
 	}
-	return strings.TrimSpace(run(c.t, c.dir, []byte(out), "hash-object", "-w", "--stdin"))
+	return strings.TrimSpace(run(c.t, c.dir, []byte(out), "hash-object", "-w", "--stdin")), err == nil
 }
 
 // damage plants a loss: it removes a path, drops one line, flips a mode or
