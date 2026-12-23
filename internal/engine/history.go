@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"regexp"
 	"slices"
 	"sort"
@@ -960,7 +961,8 @@ func compareMerge(g git.Repo, r *report.Report) error {
 // them when replays is negative. A replay sync has a check of its own for
 // each carry, so it costs more than a merge sync. A sync is a merge with
 // exactly one parent in the history of onto, one that records its upstream
-// range, or a replay sync of an upstream release branch.
+// range, or a replay sync of an upstream release branch. Merges that bring
+// in some other line are listed, and not checked.
 func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 	g := git.Repo{Dir: dir}
 	ref, err := ontoFor(g, onto, "rebasebot audit")
@@ -971,14 +973,21 @@ func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve --onto %s: %w", ref, err)
 	}
-	h := &report.History{Version: report.Version, Command: "audit", Onto: up, OntoArg: ref, Syncs: []report.PastSync{}, NextActions: []report.Action{}}
+	h := &report.History{Version: report.Version, Command: "audit", Onto: up, OntoArg: ref, Syncs: []report.PastSync{}, Others: []report.OtherMerge{}, NextActions: []report.Action{}}
 	if h.Head, err = g.Commit("HEAD"); err != nil {
 		return nil, fmt.Errorf("cannot resolve HEAD: %w", err)
 	}
 	h.Branch, _ = g.Out("symbolic-ref", "-q", "--short", "HEAD")
-	merges, err := syncMerges(g, h.Head, up)
+	merges, others, err := syncMerges(g, h.Head, up)
 	if err != nil {
 		return nil, err
+	}
+	for _, m := range others {
+		o, err := otherMerge(g, m)
+		if err != nil {
+			return nil, err
+		}
+		h.Others = append(h.Others, *o)
 	}
 	suffix := ""
 	if onto != "" {
@@ -1045,7 +1054,7 @@ func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 		h.Outcome = report.VerificationFailed
 	case len(h.Syncs) == 0:
 		why = append(why, "no sync merges in the history of "+short(h.Head)+" that is not in "+refName(ref))
-	case h.Unchecked == 0:
+	case h.Unchecked == 0 && h.UncheckedOthers() == 0:
 		why = append(why, "every sync passed all checks")
 	case h.Unchecked < len(h.Syncs):
 		why = append(why, "every sync checked passed")
@@ -1058,6 +1067,15 @@ func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 		}
 		why = append(why, plural(h.Unchecked, older+"replay sync was not checked", older+"replay syncs were not checked"))
 		h.NextActions = append(limit(h.NextActions, 4), report.Action{Command: "rebasebot audit" + suffix + " --replays all", Description: "check every replay sync"})
+	}
+	if n := h.UncheckedOthers(); n > 0 {
+		why = append(why, plural(n, "merge of another branch was not checked", "merges of other branches were not checked"))
+		for _, o := range h.Others {
+			if o.Command != "" && !o.Own {
+				h.NextActions = append(limit(h.NextActions, 5), report.Action{Command: o.Command, Description: "check " + short(o.SHA) + " as a merge of the upstream commit that --onto names"})
+				break
+			}
+		}
 	}
 	h.Reason = strings.Join(why, ", and ")
 	if len(why) > 2 {
@@ -1113,11 +1131,14 @@ type foundSync struct {
 }
 
 // syncMerges lists the merges of upstream in head's history and not in
-// up's, newest first.
-func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
+// up's, newest first. others are the merges that join two lines with no
+// commit of the fork in common, though up holds neither: a merge of
+// another upstream branch, or of any branch that left upstream's history
+// and not the fork's.
+func syncMerges(g git.Repo, head, up string) (ms []foundSync, others []lineMerge, err error) {
 	out, err := g.Run(nil, []string{"log", "-z", "--topo-order", "--format=%H%x1f%P%x1f%T%x1f%b", head, "^" + up})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type commit struct {
 		sha     string
@@ -1149,7 +1170,7 @@ func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
 		// release branch left upstream's.
 		out, err := g.Run(nil, []string{"merge-base", "--all", c.parents[0], c.parents[1]}, 1)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		met := strings.Fields(string(out))
 		if len(met) == 0 || slices.ContainsFunc(met, func(b string) bool { return ours[b] }) {
@@ -1165,9 +1186,25 @@ func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
 			}
 		}
 	}
-	var ms []foundSync
+	var fork []lineMerge
+	for _, c := range slices.Backward(cs) {
+		if ours[c.sha] {
+			fork = append(fork, lineMerge{c.sha, c.parents, slices.Index(c.parents, recordedOnto(c.body))})
+		}
+	}
+	brought, err := otherLines(g, head, fork)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, c := range cs {
-		if len(c.parents) != 2 || !ours[c.sha] {
+		if !ours[c.sha] || len(c.parents) < 2 {
+			continue
+		}
+		if from := brought[c.sha]; from != "" {
+			others = append(others, lineMerge{c.sha, c.parents, slices.Index(c.parents, from)})
+			continue
+		}
+		if len(c.parents) > 2 {
 			continue
 		}
 		a, b := c.parents[0], c.parents[1]
@@ -1189,10 +1226,10 @@ func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
 		// in no upstream. Only a replay sync merges upstream it already
 		// has, and its merge has upstream's tree.
 		if had, err := g.IsAncestor(onto, dest); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if had {
 			if same, err := treesEqual(g, c.sha, onto); err != nil {
-				return nil, err
+				return nil, nil, err
 			} else if !same {
 				continue
 			}
@@ -1200,7 +1237,137 @@ func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
 		// Its commit list says whether upstream's branch holds onto.
 		ms = append(ms, foundSync{c.sha, tree[onto] != ""})
 	}
-	return ms, nil
+	return ms, others, nil
+}
+
+// lineMerge is a commit with its parents. onto is the index of the one
+// that a merge brought in, or -1.
+type lineMerge struct {
+	sha     string
+	parents []string
+	onto    int
+}
+
+// otherLines finds the merges among cs that join two lines with no commit
+// of cs in common, and maps each to the parent it brought in. cs holds
+// parents before their children. What such a merge brought in is not the
+// fork's own from then on, so a later merge of the same branch counts too,
+// and a merge that the other branch had made itself does not.
+func otherLines(g git.Repo, head string, cs []lineMerge) (map[string]string, error) {
+	// roots has a bit for each line that c is on. A line starts where no
+	// parent is the fork's own, so two commits share one of the fork's own
+	// exactly when they share a line.
+	roots, lines := map[string]*big.Int{}, 0
+	parents, guest := map[string][]string{}, map[string]bool{}
+	own := func(sha string) bool { return roots[sha] != nil && !guest[sha] }
+	invite := func(sha string) {
+		for next := []string{sha}; len(next) > 0; {
+			sha := next[len(next)-1]
+			next = next[:len(next)-1]
+			if own(sha) {
+				guest[sha] = true
+				next = append(next, parents[sha]...)
+			}
+		}
+	}
+	brought := map[string]string{}
+	for _, c := range cs {
+		parents[c.sha] = c.parents
+		if c.onto >= 0 {
+			invite(c.parents[c.onto])
+		} else if len(c.parents) > 1 {
+			first := c.parents[0]
+			for _, p := range c.parents[1:] {
+				if own(p) && own(first) && new(big.Int).And(roots[p], roots[first]).Sign() != 0 {
+					continue
+				}
+				from := p
+				if roots[first] == nil {
+					from = first
+				}
+				if len(c.parents) == 2 {
+					// Upstream's own commit makes it a sync, or the branch
+					// brings in nothing.
+					if roots[p] == nil || roots[first] == nil {
+						continue
+					}
+					at, err := siteOn(g, c.sha, head)
+					if err != nil {
+						return nil, err
+					}
+					if at != nil && at.merge != "" {
+						dest, _, err := onBranch(g, c.parents, at)
+						if err != nil {
+							return nil, err
+						}
+						if dest == 1 {
+							from = first
+						}
+					}
+				}
+				brought[c.sha] = from
+				invite(from)
+			}
+		}
+		of := new(big.Int)
+		for _, p := range c.parents {
+			if own(p) {
+				of.Or(of, roots[p])
+			}
+		}
+		if of.Sign() == 0 {
+			of.SetBit(of, lines, 1)
+			lines++
+		}
+		roots[c.sha] = of
+	}
+	maps.DeleteFunc(brought, func(sha, _ string) bool { return guest[sha] })
+	return brought, nil
+}
+
+// otherMerge describes a merge that no check covers, with the command
+// that checks it as a merge of the commit it brought in.
+func otherMerge(g git.Repo, m lineMerge) (*report.OtherMerge, error) {
+	o := &report.OtherMerge{SHA: m.sha, Parents: m.parents}
+	var err error
+	if o.Subject, err = g.Out("log", "-1", "--format=%s", m.sha); err != nil {
+		return nil, err
+	}
+	if n := len(m.parents); n != 2 {
+		o.Evidence = fmt.Sprintf("it has %d parents", n)
+		return o, nil
+	}
+	onto, dest := m.parents[m.onto], m.parents[1-m.onto]
+	merged, err := g.Tree(m.sha)
+	if err != nil {
+		return nil, err
+	}
+	at := g
+	at.AttrSource = dest
+	own, clean, err := mergeCommits(at, m.parents[0], m.parents[1])
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case clean && own == merged:
+		o.Own, o.Evidence = true, "it is the merge that Git makes of its parents"
+		return o, nil
+	case clean:
+		o.Evidence = "it differs from the merge that Git makes of its parents"
+	default:
+		o.Evidence = "Git conflicts merging its parents, so it is someone's resolution"
+	}
+	for i, p := range m.parents {
+		if same, err := treesEqual(g, m.sha, p); err != nil {
+			return nil, err
+		} else if same {
+			o.Evidence = fmt.Sprintf("it has the tree of %s, so it took nothing of %s", short(p), short(m.parents[1-i]))
+		}
+	}
+	if _, err := g.MergeBase(dest, onto); err == nil {
+		o.Command = "rebasebot audit --sync " + short(m.sha) + " --onto " + short(onto)
+	}
+	return o, nil
 }
 
 // auditOnto words ontoFor's refusal for a command that replays nothing.

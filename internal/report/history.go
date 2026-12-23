@@ -26,8 +26,39 @@ type History struct {
 	Syncs   []PastSync `json:"syncs"`
 	// Unchecked counts the replay syncs beyond the limit, which have no
 	// outcome.
-	Unchecked   int      `json:"unchecked"`
-	NextActions []Action `json:"next_actions"`
+	Unchecked int `json:"unchecked"`
+	// Others are the merges that brought in another line, newest first.
+	// None of them is checked.
+	Others      []OtherMerge `json:"other_merges"`
+	NextActions []Action     `json:"next_actions"`
+}
+
+// UncheckedOthers counts the merges of other branches that somebody made
+// by hand.
+func (h *History) UncheckedOthers() int {
+	n := 0
+	for _, o := range h.Others {
+		if !o.Own {
+			n++
+		}
+	}
+	return n
+}
+
+// OtherMerge is a merge of two lines with no commit of the fork in common,
+// though upstream's branch holds neither of them: a merge of another
+// upstream branch, or of a branch that somebody started from upstream.
+// History does not say which side is upstream's, so it is not checked.
+type OtherMerge struct {
+	SHA     string   `json:"sha"`
+	Subject string   `json:"subject"`
+	Parents []string `json:"parents"`
+	// Own says that the merge is the one Git itself makes of its parents,
+	// so nobody chose what to leave out.
+	Own      bool   `json:"own"`
+	Evidence string `json:"evidence"`
+	// Command audits it as a sync. It is empty when no command can.
+	Command string `json:"command,omitempty"`
 }
 
 // PastSync is one sync merge in a History. Error is set, with no outcome,
@@ -70,8 +101,7 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 	if h.Branch != "" {
 		where = h.Branch + " (" + where + ")"
 	}
-	up := strings.TrimPrefix(strings.TrimPrefix(h.OntoArg, "refs/remotes/"), "refs/heads/")
-	p.line("Found %s of %s in the history of %s.", plural(len(h.Syncs), "sync merge", "sync merges"), up, where)
+	p.line("Found %s of %s in the history of %s.", plural(len(h.Syncs), "sync merge", "sync merges"), h.upstream(), where)
 	p.line("A sync landed by squash or rebase leaves no merge, so it is not listed.")
 	if len(h.Syncs) > 0 {
 		p.gap()
@@ -117,16 +147,56 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 		}
 		p.write("      " + p.paint(d, dim))
 	}
+	p.others(h)
 	p.gap()
 	p.r = &Report{Outcome: h.Outcome, Reason: h.Reason}
 	p.outcome()
 	p.actions("Next", h.NextActions)
 }
 
+// others lists the merges of other branches that somebody made by hand,
+// and counts the rest.
+func (p *printer) others(h *History) {
+	if len(h.Others) == 0 {
+		return
+	}
+	p.gap()
+	n := h.UncheckedOthers()
+	if n > 0 {
+		p.line("%s in, which %s does not hold. Name its upstream with --onto to check it:", plural(n, "merge brought another branch", "merges brought other branches"), h.upstream())
+		for _, o := range h.Others {
+			if o.Own {
+				continue
+			}
+			p.write("  " + p.paint("·", dim) + " " + p.paint(abbrev(o.SHA), dim) + " " + clip(o.Subject) + "  " + p.paint("[not checked]", dim))
+			p.write("      " + p.paint("of "+strings.Join(shortAll(o.Parents), " and ")+"; "+p.prose(o.Evidence), dim))
+		}
+	}
+	if own := len(h.Others) - n; own > 0 {
+		p.line("%s in with Git's own merge, so nobody chose what to leave out.", plural(own, "merge brought another branch", "merges brought other branches"))
+	}
+}
+
+func shortAll(xs []string) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = abbrev(x)
+	}
+	return out
+}
+
+// upstream is the audited upstream branch as people write it.
+func (h *History) upstream() string {
+	return strings.TrimPrefix(strings.TrimPrefix(h.OntoArg, "refs/remotes/"), "refs/heads/")
+}
+
 func syncCommits(h *History) []string {
 	var xs []string
 	for _, s := range h.Syncs {
 		xs = append(xs, s.SyncMerge, s.DestTip, s.Onto)
+	}
+	for _, o := range h.Others {
+		xs = append(append(xs, o.SHA), o.Parents...)
 	}
 	return xs
 }
