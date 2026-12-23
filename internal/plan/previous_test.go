@@ -21,6 +21,30 @@ func line(run func(...string) string) func(subject string) {
 	}
 }
 
+// Commits without a message share their subject and nothing else.
+func TestPreviousSyncWithoutSubjects(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	add := line(run)
+	unnamed := func(name string) {
+		add(name)
+		run("commit", "-q", "--amend", "--allow-empty-message", "-m", "")
+	}
+	add("base")
+	run("branch", "upstream")
+	run("branch", "release")
+	unnamed("carry")
+	run("checkout", "-q", "release")
+	unnamed("fix")
+	run("checkout", "-q", "upstream")
+	add("next")
+	run("checkout", "-q", "main")
+	want := run("commit-tree", "release^{tree}", "-p", "main", "-p", "release", "-m", "merge upstream/release")
+	if got, _, _, err := PreviousSync(g, want, run("rev-parse", "upstream")); err != nil || got != want {
+		t.Errorf("previous sync %q, want %s: %v", got, want, err)
+	}
+}
+
 // A merge of three branches in the destination that a sync replaced leaves
 // no plan to compare with. The commits' authors then tell a branch of the
 // fork from an upstream line that moved away.

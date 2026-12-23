@@ -382,8 +382,15 @@ func files(g git.Repo, rev string) (map[string]string, error) {
 // identity is what a commit keeps when someone replays it.
 type identity struct{ author, date, subject string }
 
-func (i identity) dated() string  { return i.author + "\x1f" + i.date }
-func (i identity) titled() string { return i.author + "\x1f" + i.subject }
+func (i identity) dated() string { return i.author + "\x1f" + i.date }
+
+// titled is the author and the subject. An empty subject names no commit.
+func (i identity) titled() string {
+	if i.subject == "" {
+		return i.dated()
+	}
+	return i.author + "\x1f" + i.subject
+}
 
 const identityFormat = "%H%x1f%an <%ae>%x1f%at%x1f%s"
 
