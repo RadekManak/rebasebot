@@ -149,5 +149,5 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		fmt.Sprintf("The replay branch starts at %s, the only merge base of dest and onto, and holds no merges.", short(base)),
 		fmt.Sprintf("%d carries: %d from the replay branch, then %d merged since. The %s commits only in the old destination are not replayed; the branch replaced its tree.", len(p.Carries), len(phase1), len(phase2), dropped),
 		"Order: the replay branch in order, then first-parent order of dest, then topological order within each merge.")
-	return p, nil
+	return p, Whole(g, p)
 }

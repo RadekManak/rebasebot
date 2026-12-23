@@ -49,7 +49,7 @@ func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	} else {
 		mb, err := g.Out("merge-base", dest, onto)
 		if git.ExitCode(err) == 1 {
-			return p, Unplannable{fmt.Errorf("dest %s and onto %s share no history: %w", short(dest), short(onto), err)}
+			return p, apart(g, dest, onto)
 		} else if err != nil {
 			return p, err
 		}
@@ -120,7 +120,7 @@ func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 		p.Explain = append(p.Explain, fmt.Sprintf("%d carries: %d from the previous sync PR first, then %d merged since.", len(p.Carries), len(phase1), len(phase2)))
 	}
 	p.Explain = append(p.Explain, "Order: first-parent order of dest, then topological order within each merge.")
-	return p, nil
+	return p, Whole(g, p)
 }
 
 // NewerUpstream is usual with a later old upstream, for a destination that
@@ -146,7 +146,7 @@ func NewerUpstream(g git.Repo, usual report.Plan) (report.Plan, error) {
 	p := usual
 	p.SourceOld = base
 	p.Explain = append(slices.Clone(usual.Explain), fmt.Sprintf("The destination has taken newer upstream since: the carries replay from %s, its merge base with onto.", short(base)))
-	return p, nil
+	return p, Whole(g, p)
 }
 
 // firstParent lists dest's first-parent chain within dest and neg, oldest

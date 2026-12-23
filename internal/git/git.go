@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"slices"
@@ -363,6 +364,20 @@ func (r Repo) Entries(tree string, paths []string) (map[string]string, error) {
 func (r Repo) EmptyTree() (string, error) {
 	b, err := r.Run([]byte{}, []string{"hash-object", "-t", "tree", "--stdin"})
 	return strings.TrimSpace(string(b)), err
+}
+
+// Shallow lists the commits whose parents this clone does not have because
+// it is shallow.
+func (r Repo) Shallow() ([]string, error) {
+	path, err := r.Out("rev-parse", "--path-format=absolute", "--git-path", "shallow")
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return strings.Fields(string(b)), err
 }
 
 // GitDir returns the absolute common git directory, shared by worktrees.

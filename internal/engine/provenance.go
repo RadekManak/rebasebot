@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,14 +188,12 @@ func (t *tracer) load() error {
 	if k.downstream, err = set(r.Inputs.DestTip, "^"+r.Inputs.Onto); err != nil {
 		return err
 	}
-	path, err := t.g.Out("rev-parse", "--path-format=absolute", "--git-path", "shallow")
+	cut, err := t.g.Shallow()
 	if err != nil {
 		return err
 	}
-	if b, err := os.ReadFile(path); err == nil {
-		for _, l := range strings.Fields(string(b)) {
-			k.shallow[l] = true
-		}
+	for _, c := range cut {
+		k.shallow[c] = true
 	}
 	t.known = k
 	return nil
