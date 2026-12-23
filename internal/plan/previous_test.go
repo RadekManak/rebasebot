@@ -186,37 +186,57 @@ func TestBuildRefusesAShallowCloneOverWhatItCannotRead(t *testing.T) {
 // A person who merges upstream and takes its side in every conflict gets
 // upstream's tree when the fork had changed nothing else. That is no sync:
 // the carries are gone only because somebody settled the conflicts so, and
-// a plan that starts after the merge would not show it. A merge that also
-// leaves out what Git merges by itself does replace the fork's content.
-func TestPreviousSyncIsNoMergeThatSettledConflicts(t *testing.T) {
+// a plan that starts after the merge would not show it. Nor is a merge that
+// left out what Git merges by itself, when nothing of that came back. After a
+// sync the carries do, as they were or squashed into one commit.
+func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 	t.Parallel()
 	base := tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x")}
 	upstream := tree{"a": text("1 2 3 up 5 6 7 8"), "b": text("x")}
+	one := tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}
+	both := tree{"a": one["a"], "b": text("x y")}
+	const title = "merge upstream/main into main"
 	for name, c := range map[string]struct {
 		fork    tree
 		subject string
-		carries int // Those that Build has when the merge is no sync.
+		after   tree // What the fork has in the end, if a commit follows.
+		sync    bool
+		carries int
 	}{
-		"upstream's side of the only file":   {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "x", 2},
-		"a file that the fork had renamed":   {tree{"c": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "x", 2},
-		"a file that the fork had deleted":   {tree{"b": text("x")}, "x", 1}, // Git's own merge keeps the file.
-		"another file of the fork's goes":    {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("y")}, "x", 0},
-		"no conflict":                        {tree{"a": base["a"], "b": text("y")}, "x", 0},
-		"a conflict, under a sync's subject": {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "merge upstream/main into main", 0},
+		"upstream's side of the only file":  {one, "x", nil, false, 2},
+		"a file that the fork had renamed":  {tree{"c": one["a"], "b": text("x")}, "x", nil, false, 2},
+		"a file that the fork had deleted":  {tree{"b": text("x")}, "x", nil, false, 1}, // Git's own merge keeps the file.
+		"another file of the fork's goes":   {both, "x", nil, false, 2},
+		"no conflict":                       {tree{"a": base["a"], "b": text("x y")}, "x", nil, false, 2},
+		"one line of many comes back":       {tree{"a": one["a"], "b": text("x p q r s")}, "x", tree{"a": upstream["a"], "b": text("x q")}, false, 3},
+		"and under a sync's subject":        {tree{"a": one["a"], "b": text("x p q r s")}, title, tree{"a": upstream["a"], "b": text("x q")}, true, 1},
+		"only something else follows":       {both, "x", tree{"a": upstream["a"], "b": text("x z")}, false, 3},
+		"a file comes back":                 {both, "x", tree{"a": upstream["a"], "b": both["b"]}, true, 1},
+		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1},
+		"a sync's subject":                  {both, title, nil, false, 2},
+		"a sync's subject, and a file back": {both, title, tree{"a": upstream["a"], "b": both["b"]}, true, 1},
+		"a sync's subject, nothing to lose": {base, title, nil, true, 0},
+		"the subject of this tool":          {both, "", nil, true, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g, run := scratch(t)
 			b := commitTree(t, g, run, base)
 			fork, up := commitTree(t, g, run, c.fork, b), commitTree(t, g, run, upstream, b)
-			merge := run("commit-tree", up+"^{tree}", "-p", fork, "-p", up, "-m", c.subject)
+			if c.subject == "" {
+				c.subject = "Merge upstream " + up + " into " + fork
+			}
+			dest := run("commit-tree", up+"^{tree}", "-p", fork, "-p", up, "-m", c.subject)
+			if c.after != nil {
+				dest = commitTree(t, g, run, c.after, dest)
+			}
 			onto := commitTree(t, g, run, tree{"a": upstream["a"], "b": text("x"), "new": text("n")}, up)
-			p, err := Build(g, merge, onto)
+			p, err := Build(g, dest, onto)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sync := p.PreviousSync != ""; sync != (c.carries == 0) || len(p.Carries) != c.carries {
-				t.Errorf("previous sync %q and %d carries, want %d", p.PreviousSync, len(p.Carries), c.carries)
+			if sync := p.PreviousSync != ""; sync != c.sync || len(p.Carries) != c.carries {
+				t.Errorf("previous sync %q and %d carries, want %v and %d", p.PreviousSync, len(p.Carries), c.sync, c.carries)
 			}
 		})
 	}

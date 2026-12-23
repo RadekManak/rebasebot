@@ -309,6 +309,9 @@ type Sync struct {
 // subject. An ordinary merge gets upstream's tree as well, when upstream has
 // the branch's changes too, or when a person took upstream's side in every
 // conflict. It replaces nothing, and the plan has to show what they gave up.
+// The same goes for a merge that took upstream's side everywhere when what
+// that took out is not back in dest, unless its subject is this tool's: after
+// a sync come the carries.
 //
 // When upstream moved to another release line, or was force-moved, the
 // second parent, which this tool and the Python rebasebot use, is no
@@ -344,6 +347,20 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 			continue
 		}
 		why := ""
+		if up && !c.named {
+			t, err := readThreeWay(g, c.sha)
+			if err != nil {
+				return "", Sync{}, "", err
+			}
+			if !c.titled && t.settles() {
+				continue
+			}
+			if buried, err := t.buries(g, slices.Index(t.parents[:], c.sync.Dest), dest, c.titled); err != nil {
+				return "", Sync{}, "", err
+			} else if buried {
+				continue
+			}
+		}
 		switch {
 		case c.named && !up:
 			why = "its subject names both parents, as this tool writes it"
@@ -359,13 +376,6 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 			}
 			why = "its subject is a sync subject, and its second parent does not hold the fork's own changes"
 		case up:
-			t, err := readThreeWay(g, c.sha)
-			if err != nil {
-				return "", Sync{}, "", err
-			}
-			if t.settles() {
-				continue
-			}
 			why = "its " + c.sync.kept + " parent is an ancestor of onto"
 		default:
 			continue

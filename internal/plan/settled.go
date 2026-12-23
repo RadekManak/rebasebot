@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -29,6 +30,17 @@ type Settled struct {
 	// Clean says that no conflict asked for the choice: Git's own merge
 	// has what the side changed.
 	Clean bool
+}
+
+// id is what s says about its file, whatever tree the merge is judged by.
+func (s Settled) id() [4]string { return [4]string{s.Path, s.What, s.Line, fmt.Sprint(s.Back)} }
+
+func among(all []Settled) map[[4]string]bool {
+	m := map[[4]string]bool{}
+	for _, s := range all {
+		m[s.id()] = true
+	}
+	return m
 }
 
 // FindSettled compares each merge whose choices are in carry c, which is a
@@ -62,11 +74,8 @@ func FindSettled(g git.Repo, c report.Carry, pol policy.Policy) (found []Settled
 			if err != nil {
 				return nil, 0, err
 			}
-			in = slices.DeleteFunc(in, func(s Settled) bool {
-				return !slices.ContainsFunc(still, func(o Settled) bool {
-					return s.Path == o.Path && s.Line == o.Line && s.Back == o.Back && s.What == o.What
-				})
-			})
+			left := among(still)
+			in = slices.DeleteFunc(in, func(s Settled) bool { return !left[s.id()] })
 		}
 		found, rebuilt = append(found, in...), rebuilt+n
 	}
@@ -191,6 +200,76 @@ func (t *threeWay) open() []string {
 // files where that has a conflict.
 func (t *threeWay) settles() bool {
 	return !slices.ContainsFunc(t.tracks(t.merge), func(k track) bool { return !k.inConflict })
+}
+
+// buries reports whether what the merge took out of side i's changes is gone
+// for good. After a sync the carries are back in tip. Without a sync's subject
+// that takes a quarter of what is gone: any later commit can have one of its
+// lines by chance. With one, a single line or file is enough, since people drop
+// carries in a sync too.
+func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, error) {
+	now, err := files(g, tip)
+	if err != nil {
+		return false, err
+	}
+	later := t.tracks(now)
+	if titled && slices.ContainsFunc(later, func(k track) bool {
+		return k.now == k.side[i] && k.now != k.side[1-i] && k.now != k.base
+	}) {
+		return false, nil
+	}
+	gone, back, err := t.returned(g, i, later)
+	if titled {
+		return gone > 0 && back == 0, err
+	}
+	return 4*back < gone, err
+}
+
+// returned counts the lines that side i had changed and the merge has not so,
+// and how many of them are again as that side had them, or nearer to it, in
+// the later state of the files. What is no text counts as one line, and a
+// line without a letter or a digit does not count.
+func (t *threeWay) returned(g git.Repo, i int, later []track) (gone, back int, err error) {
+	count := func(took, again bool) {
+		if took {
+			gone++
+			if again {
+				back++
+			}
+		}
+	}
+	merged := t.tracks(t.merge)
+	// A sync can take out a whole vendor directory.
+	for len(merged) > 0 {
+		n := min(len(merged), 500)
+		var need []string
+		for j, k := range merged[:n] {
+			need = append(need, k.base, k.side[i], k.now, later[j].now)
+		}
+		lines, err := fileLines(g, need)
+		if err != nil {
+			return 0, 0, err
+		}
+		for j, k := range merged[:n] {
+			base, side, merge, now := lines[k.base], lines[k.side[i]], lines[k.now], lines[later[j].now]
+			if base == nil || side == nil || merge == nil || now == nil {
+				count(k.side[i] != k.base && k.now != k.side[i], later[j].now == k.side[i])
+				continue
+			}
+			for l, n := range side {
+				count(n > base[l] && merge[l] < n && hasWord(l), now[l] > merge[l])
+			}
+			for l, n := range base {
+				count(n > side[l] && merge[l] > side[l] && hasWord(l), now[l] < merge[l])
+			}
+		}
+		merged, later = merged[n:], later[n:]
+	}
+	return gone, back, nil
+}
+
+func hasWord(l string) bool {
+	return strings.ContainsFunc(l, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // track is one file through a merge: its name in the merge, or where the
