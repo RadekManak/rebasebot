@@ -208,11 +208,10 @@ func (t *threeWay) settles() bool {
 // lines by chance. With one, a single line, file or commit is enough, since
 // people drop carries in a sync too.
 func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, error) {
-	now, err := files(g, tip)
+	later, err := t.later(g, tip)
 	if err != nil {
 		return false, err
 	}
-	later := t.tracks(now)
 	if titled && slices.ContainsFunc(later, func(k track) bool {
 		return k.now == k.side[i] && k.now != k.side[1-i] && k.now != k.base
 	}) {
@@ -242,18 +241,48 @@ func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, err
 	return true, nil
 }
 
+// later has the files of tracks as they are in tip, also where the fork has
+// renamed them since the merge.
+func (t *threeWay) later(g git.Repo, tip string) ([]track, error) {
+	now, err := files(g, tip)
+	if err != nil {
+		return nil, err
+	}
+	later := t.tracks(now)
+	var to map[string]string
+	for i, k := range t.tracks(t.merge) {
+		if k.now == "" || later[i].now != "" {
+			continue
+		}
+		if to == nil {
+			if to, err = renamed(g, t.sha, tip); err != nil {
+				return nil, err
+			}
+		}
+		if n := to[k.path]; n != "" {
+			later[i].path, later[i].now = n, now[n]
+		}
+	}
+	return later, nil
+}
+
 // returned counts the lines that side i had changed and the merge has not so,
 // and how many of them are again as that side had them, or nearer to it, in
 // the later state of the files. What is no text counts as one line, and a
-// line without a letter or a digit does not count.
+// line without a letter or a digit does not count. A file that the fork has
+// deleted since shows neither. A line that goes again does not count as back
+// when none of what the side had added there is, nor when the side had no such
+// file and tip has: a later commit can change the same line.
 func (t *threeWay) returned(g git.Repo, i int, later []track) (gone, back int, err error) {
-	count := func(took, again bool) {
+	count := func(took, again bool) (g, b int) {
 		if took {
-			gone++
+			g = 1
 			if again {
-				back++
+				b = 1
 			}
 		}
+		gone, back = gone+g, back+b
+		return g, b
 	}
 	merged := t.tracks(t.merge)
 	// A sync can take out a whole vendor directory.
@@ -268,16 +297,22 @@ func (t *threeWay) returned(g git.Repo, i int, later []track) (gone, back int, e
 			return 0, 0, err
 		}
 		for j, k := range merged[:n] {
+			if k.now != "" && k.side[i] != "" && later[j].now == "" {
+				continue
+			}
 			base, side, merge, now := lines[k.base], lines[k.side[i]], lines[k.now], lines[later[j].now]
 			if base == nil || side == nil || merge == nil || now == nil {
 				count(k.side[i] != k.base && k.now != k.side[i], later[j].now == k.side[i])
 				continue
 			}
+			added, again := 0, 0
 			for l, n := range side {
-				count(n > base[l] && merge[l] < n && hasWord(l), now[l] > merge[l])
+				g, b := count(n > base[l] && merge[l] < n && hasWord(l), now[l] > merge[l])
+				added, again = added+g, again+b
 			}
+			shows := (added == 0 || again > 0) && (k.side[i] != "" || later[j].now == "")
 			for l, n := range base {
-				count(n > side[l] && merge[l] > side[l] && hasWord(l), now[l] < merge[l])
+				count(n > side[l] && merge[l] > side[l] && hasWord(l), now[l] < merge[l] && shows)
 			}
 		}
 		merged, later = merged[n:], later[n:]

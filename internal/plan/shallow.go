@@ -48,6 +48,20 @@ func Whole(g git.Repo, p report.Plan) error {
 	return whole(g, cut, old, p.SourceNew)
 }
 
+// parted returns a Shallow error when the clone ends before the two sides of
+// a merge meet. What the merge took out of one of them does not show then.
+func parted(g git.Repo, s Sync) error {
+	cut, err := g.Shallow()
+	if err != nil || len(cut) == 0 {
+		return err
+	}
+	own, err := g.Lines("rev-list", s.Dest, "^"+s.Upstream)
+	if err != nil {
+		return err
+	}
+	return whole(g, cut, own, s.Upstream)
+}
+
 // whole checks commits that upstream, the history of revs, seems to lack.
 func whole(g git.Repo, cut, commits []string, revs ...string) error {
 	if len(commits) == 0 {

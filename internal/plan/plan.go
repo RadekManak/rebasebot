@@ -311,7 +311,8 @@ type Sync struct {
 // conflict. It replaces nothing, and the plan has to show what they gave up.
 // The same goes for a merge that took upstream's side everywhere when what
 // that took out is not back in dest, unless its subject is this tool's: after
-// a sync come the carries.
+// a sync come the carries. A shallow clone can hide what a merge took out,
+// and then only a subject can show a sync.
 //
 // When upstream moved to another release line, or was force-moved, the
 // second parent, which this tool and the Python rebasebot use, is no
@@ -359,6 +360,11 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 				return "", Sync{}, "", err
 			} else if buried {
 				continue
+			}
+			if !c.titled {
+				if err := parted(g, c.sync); err != nil {
+					return "", Sync{}, "", err
+				}
 			}
 		}
 		switch {

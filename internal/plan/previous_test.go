@@ -3,6 +3,9 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,6 +186,50 @@ func TestBuildRefusesAShallowCloneOverWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// dated is the commit sha as it would be some seconds later.
+func dated(t *testing.T, g git.Repo, run func(...string) string, sha string, later int) string {
+	t.Helper()
+	file := filepath.Join(g.Dir, ".git", "commit")
+	text := strings.ReplaceAll(run("cat-file", "commit", sha), "1700000000", strconv.Itoa(1700000000+later))
+	if err := os.WriteFile(file, []byte(text+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return run("hash-object", "-w", "-t", "commit", file)
+}
+
+// A person took upstream's side everywhere, and the fork then renamed a file
+// again as one of its commits had. A clone that ends before the two sides of
+// the merge meet shows every line of that file as one that came back.
+func TestPreviousSyncInAShallowCloneIsNoMergeItCannotRead(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	n := 0
+	add := func(files tree, parents ...string) string {
+		n++
+		return dated(t, g, run, commitTree(t, g, run, files, parents...), n)
+	}
+	up := add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x")})
+	fork := up
+	for i := range 4 {
+		up = add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x " + strconv.Itoa(i))}, up)
+	}
+	for i := range 4 {
+		fork = add(tree{"c": text("1 2 3 4 5 6 7 8"), "b": text("x fork " + strconv.Itoa(i))}, fork)
+	}
+	dest := add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x 3")}, fork, up)
+	dest = add(tree{"c": text("1 2 3 4 5 6 7 8"), "b": text("x 3")}, dest)
+	run("branch", "-f", "main", dest)
+	run("branch", "upstream", up)
+	for depth, refused := range map[string]bool{"4": true, "50": false} {
+		dir := t.TempDir()
+		run("clone", "-q", "--depth="+depth, "--no-single-branch", "file://"+run("rev-parse", "--show-toplevel"), dir)
+		p, err := Build(git.Repo{Dir: dir}, dest, up)
+		if refused && !errors.As(err, new(*Shallow)) || !refused && (err != nil || len(p.Carries) == 0) {
+			t.Errorf("with %s commits of each branch: %d carries, %v", depth, len(p.Carries), err)
+		}
+	}
+}
+
 // A person who merges upstream and takes its side in every conflict gets
 // upstream's tree when the fork had changed nothing else. That is no sync:
 // the carries are gone only because somebody settled the conflicts so, and
@@ -216,6 +263,11 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1, ""},
 		"a sync's subject":                  {both, title, nil, false, 2, ""},
 		"a sync's subject, and a file back": {both, title, tree{"a": upstream["a"], "b": both["b"]}, true, 1, ""},
+		"and the fork deletes the file":     {tree{"a": text("1 2 3 4 5 6 7"), "b": text("x y")}, title, tree{"b": text("x")}, false, 3, ""},
+		"and changes the same line again":   {tree{"a": one["a"], "b": text("w")}, title, tree{"a": text("1 2 3 up 5 6 7 8"), "b": text("z")}, false, 3, ""},
+		"and renames one it had deleted":    {tree{"a": one["a"]}, title, tree{"a": upstream["a"], "c": text("x")}, false, 3, ""},
+		"and one with a change":             {tree{"b": text("x")}, title, tree{"c": text("1 2 3 up 5 6 7 new"), "b": text("x")}, false, 2, ""},
+		"and a line back in a renamed file": {both, title, tree{"c": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1, ""},
 		"a sync's subject, nothing to lose": {base, title, nil, true, 0, ""},
 		"the subject of this tool":          {both, "", nil, true, 0, ""},
 		"and an empty copy of the carry":    {both, title, nil, true, 1, "1700000000 +0000"},
@@ -232,7 +284,7 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 			}
 			dest := run("commit-tree", up+"^{tree}", "-p", fork, "-p", up, "-m", c.subject)
 			if c.after != nil {
-				dest = commitTree(t, g, run, c.after, dest)
+				dest = dated(t, g, run, commitTree(t, g, run, c.after, dest), 60)
 			}
 			if c.copied != "" {
 				run("update-ref", "HEAD", dest)
