@@ -319,7 +319,7 @@ Each publication reads the kept refs of its branch and asks of every commit on t
 - Git finds nothing to add when it applies the change to the published tree, or to the tree of the base branch;
 - a decision that applies folds it into a carry, or did when that carry landed, and the carry still holds some of the change. The session's decisions say so while the PR is open, and the review notes on the landed commits afterwards. A later edit of a carry inherits the list of what was folded into it, so the list alone does not show that a person took the change out again.
 
-The output, the JSON report (`publish.kept`) and the PR name the commits that are in none of them, with their number and their ref. A commit that is folded in is no longer named, and it is named again when the fold is undone. When rebasebot cannot tell, it names the commit. `publish.kept` belongs to a run that published or that found its publication unchanged, so read it together with `publish.action`.
+The output, the JSON report (`publish.kept`) and the PR name the commits that are in none of them, with their number and their ref. A commit that is folded in is no longer named, and it is named again when the fold is undone. When rebasebot cannot tell, it names the commit. Only a run that published, or that found its publication unchanged, looks for them. Its `publish.kept` is a list, empty if there are none. Any other run leaves the field out.
 
 rebasebot never deletes a kept ref. `git ls-remote <remote> 'refs/rebasebot/kept/*'` lists them all, also those whose commits are back in a PR.
 

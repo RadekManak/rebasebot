@@ -144,9 +144,10 @@ type PublishResult struct {
 	PR       *PRState    `json:"pr,omitempty"`
 	Check    *CheckState `json:"check,omitempty"`
 	// Kept are the commits that people pushed to this branch and that neither
-	// the published head nor its base branch has. It is set when Action is
-	// pushed or unchanged.
-	Kept []KeptCommits `json:"kept,omitempty"`
+	// the published head nor its base branch has. It is set, and empty if
+	// there are none, when Action is pushed or unchanged. Otherwise it is nil
+	// and not written, because the run did not look for them.
+	Kept []KeptCommits `json:"kept,omitzero"`
 }
 
 // KeptCommits are commits that people pushed to a branch and that the

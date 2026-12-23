@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -515,6 +516,50 @@ func TestAFoldLandsWithASquashOfAHeadThatIsGone(t *testing.T) {
 // the PR of a later sync, and when a run stopped before it opened the PR. A
 // fresh clone gets it with the printed command and folds it into its carry,
 // which ends the mention and leaves the ref.
+// A job may decide by publish.kept whether a PR can merge without a person.
+// So a run that looked for kept commits says so when it found none, and one
+// that did not look says nothing.
+func TestTheReportSaysWhetherItLookedForKeptCommits(t *testing.T) {
+	t.Parallel()
+	f := prFork(t, true)
+	job := func(action string) string {
+		t.Helper()
+		res := f.clone().cli("sync", "--onto", "origin/upstream", "--to", "origin/rebase-main", "--json")
+		var rep struct{ Publish map[string]json.RawMessage }
+		if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil || res.code != 0 || string(rep.Publish["action"]) != `"`+action+`"` {
+			t.Fatalf("exit %d, %v, action %s; want %s", res.code, err, rep.Publish["action"], action)
+		}
+		return string(rep.Publish["kept"])
+	}
+	for _, action := range []string{"pushed", "unchanged"} {
+		if kept := job(action); kept != "[]" {
+			t.Errorf("%s: kept is %q, not an empty list", action, kept)
+		}
+	}
+	f.label(1, "hold")
+	if kept := job("paused"); kept != "" {
+		t.Errorf("paused: kept is %s", kept)
+	}
+	f.end(1, "closed")
+	if kept := job("up-to-date"); kept != "" {
+		t.Errorf("up-to-date: kept is %s", kept)
+	}
+	work := f.pushWork("Fix the notes", "fix")
+	f.advanceUpstream()
+	for _, action := range []string{"pushed", "unchanged"} {
+		if kept := job(action); !strings.Contains(kept, work) {
+			t.Errorf("%s: kept is %q without %s", action, kept, work)
+		}
+	}
+	p := f.clone()
+	p.json("resume", local.URL(f.remote, 2))
+	decide(f, p)
+	f.publish(p)
+	if kept := job("left-alone"); kept != "" {
+		t.Errorf("left-alone: kept is %s", kept)
+	}
+}
+
 func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 	t.Parallel()
 	f := readyFork(t)

@@ -136,6 +136,18 @@ A sync writes its report and runs configured notifications even on exit 1. Notif
 
 Slack is a separate sender, `rebasebot-notify-slack`, shipped in the same image. It reads the report on stdin, full as `--notify` sends it or compact as `--json` prints it, and takes a webhook file and an outcome filter as flags. The core then has no chat-service code, and Slack's format can change without a rebasebot release. Text from the report [cannot mention anyone or add a link](design.md#text-the-tool-did-not-write). A sender can be tested by hand on a saved report.
 
+### Merging the PR from a job
+
+Rebasebot never merges a PR and never turns on auto-merge. A job that does can decide by these fields of the `--json` report. Treat a field that is missing as a no.
+
+| Field | What it says |
+| --- | --- |
+| `outcome` | `ready` when every carry replayed and every check passed |
+| `publish.action` | `pushed` or `unchanged` when the PR shows this run's result. With any other value it shows something else, such as a person's repair |
+| `publish.kept` | [Commits that people pushed](design.md#kept-commits) to the branch and that neither the PR nor its base branch has. An empty list means that there are none |
+| `publish.pr` | The PR after the run, with its `number` and whether it is a `draft` |
+| `publish.head` | The commit that was published. Name it in the merge, for example with `gh pr merge --match-head-commit`, so that nothing pushed since is merged |
+
 ### A human going through one carry at a time
 
 A PR that needs attention says which changes need review and prints the exact command to start. This example follows a maintainer from the PR through a failed check to publication.

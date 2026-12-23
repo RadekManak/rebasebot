@@ -643,7 +643,7 @@ func writeKept(g git.Repo, r *report.Report, pub *report.Publication, entry repo
 }
 
 // read lists the kept refs of pub's branch that hold commits which the
-// publication lacks, with those commits.
+// publication lacks, with those commits. It returns nil only with an error.
 func (k *keeper) read() ([]report.KeptCommits, error) {
 	var refs, absent []string
 	for _, ref := range report.SortedKeys(k.refs) {
@@ -654,8 +654,9 @@ func (k *keeper) read() ([]report.KeptCommits, error) {
 			}
 		}
 	}
+	out := []report.KeptCommits{}
 	if len(refs) == 0 {
-		return nil, nil
+		return out, nil
 	}
 	if len(absent) > 0 {
 		if err := k.fetch(absent...); err != nil {
@@ -696,7 +697,6 @@ func (k *keeper) read() ([]report.KeptCommits, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []report.KeptCommits
 	for i, entry := range entries {
 		listed[i] = slices.DeleteFunc(listed[i], func(sha string) bool { return folded[sha] })
 		if !open[heads[i]] {
