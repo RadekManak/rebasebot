@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,7 +132,7 @@ type folder struct {
 	tried map[[3]string]replay.Pick
 	whole map[string]bool
 	// touches are the paths that each step changes.
-	touches map[string]map[string]bool
+	touches map[string]pathSet
 }
 
 // load reads the plan's range of the destination.
@@ -377,7 +378,7 @@ func (f *folder) add(d *folding, s step) error {
 // last is the last step of d that changes one of paths and is not forced yet.
 func (f *folder) last(d *folding, paths []string) (string, error) {
 	if f.touches == nil {
-		f.touches = map[string]map[string]bool{}
+		f.touches = map[string]pathSet{}
 		var cs []report.Carry
 		for _, s := range f.steps {
 			if s.carry != nil {
@@ -389,15 +390,11 @@ func (f *folder) last(d *folding, paths []string) (string, error) {
 			return "", err
 		}
 		for i, c := range cs {
-			at := map[string]bool{}
-			for _, x := range of[i] {
-				at[x.path] = true
-			}
-			f.touches[c.SHA] = at
+			f.touches[c.SHA] = pathsOf(of[i])
 		}
 	}
 	for _, s := range slices.Backward(d.order) {
-		if !d.forced[s.sha] && slices.ContainsFunc(paths, func(p string) bool { return f.touches[s.sha][p] }) {
+		if !d.forced[s.sha] && slices.ContainsFunc(paths, f.touches[s.sha].has) {
 			return s.sha, nil
 		}
 	}
@@ -473,19 +470,43 @@ func unexplained(g git.Repo, c report.Carry, by []report.Carry) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]bool{}
-	for _, cs := range of[1:] {
-		for _, x := range cs {
-			known[x.path] = true
-		}
-	}
+	known := pathsOf(slices.Concat(of[1:]...))
 	var out []string
 	for _, x := range of[0] {
-		if !known[x.path] {
+		if !known.has(x.path) {
 			out = append(out, x.path)
 		}
 	}
 	return out, nil
+}
+
+// pathSet holds the paths that some changes touch, as true, and the
+// directories above them, as false.
+type pathSet map[string]bool
+
+func pathsOf(cs []change) pathSet {
+	s := pathSet{}
+	for _, x := range cs {
+		s[x.path] = true
+		for d := path.Dir(x.path); d != "."; d = path.Dir(d) {
+			s[d] = s[d]
+		}
+	}
+	return s
+}
+
+// has reports whether s has p, or a path that no tree can hold together
+// with p: a file where p has a directory, or the other way around.
+func (s pathSet) has(p string) bool {
+	if _, ok := s[p]; ok {
+		return true
+	}
+	for d := path.Dir(p); d != "."; d = path.Dir(d) {
+		if s[d] {
+			return true
+		}
+	}
+	return false
 }
 
 // some names a few of paths and counts the rest.

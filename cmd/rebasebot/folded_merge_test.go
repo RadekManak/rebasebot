@@ -191,6 +191,41 @@ func TestAFoldAfterAMoveToAnotherReleaseLine(t *testing.T) {
 	}
 }
 
+// Upstream made a file of a directory in which the fork has a file of its
+// own, and a person kept the directory. The fork's commit adds a path below
+// the one that the merge took out, and no tree holds both. A person is asked
+// about the file that only the merge took out.
+func TestAFoldKeepsADirectoryThatBecameAFile(t *testing.T) {
+	t.Parallel()
+	f := &foldedFork{repo: newRepo(t)}
+	f.commit("base", map[string]string{"dir/old.txt": lines("old"), "up.txt": lines("up")})
+	f.git("branch", "upstream")
+	add := f.commit("UPSTREAM: <carry>: add ours", map[string]string{"dir/ours.txt": lines("ours")})
+	f.git("checkout", "-q", "upstream")
+	f.git("rm", "-q", "-r", "dir")
+	f.commit("upstream: a file will do", map[string]string{"dir": lines("file")})
+	f.git("checkout", "-q", "main")
+	f.git("rm", "-q", "dir/old.txt")
+	f.tick++
+	f.merge = f.git("commit-tree", f.git("write-tree"), "-p", "main", "-p", "upstream", "-m", "Merge branch 'upstream'")
+	f.git("reset", "-q", "--hard", f.merge)
+	f.git("checkout", "-q", "upstream")
+	f.commit("upstream: u1", map[string]string{"up.txt": lines("u1")})
+	f.git("checkout", "-q", "main")
+
+	rep, code := f.json("replay", "--onto", "upstream")
+	c, res := f.folded(rep)
+	if code != 3 || res.Outcome != report.Clean || !slices.Equal(shasOf(c.FoldedCommits()), []string{add}) {
+		t.Fatalf("exit %d %s: %+v is %s", code, rep.Reason, c, res.Outcome)
+	}
+	if open := openChecks(res.Checks); len(open) != 1 || open[0].Kind != "merge" || open[0].Path != "dir" {
+		t.Errorf("findings %+v", open)
+	}
+	if got := f.git("ls-tree", "-r", "--name-only", rep.FinalTree); got != "dir/ours.txt\nup.txt" {
+		t.Errorf("the final tree has %q", got)
+	}
+}
+
 // A folded carry goes only when the policy omits everything in it. When it
 // omits a part, the rest stays and a person is asked.
 func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
