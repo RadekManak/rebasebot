@@ -25,17 +25,21 @@ import (
 const publishingSeeds = 10
 
 // TestPublishing lets two people and a scheduled job work on one branch in
-// a random order, while the PR is closed and merged, the branch is deleted,
-// upstream moves, and pushes and the forge fail. After every command it
-// checks that
+// a random order, while the PR is closed, reopened and merged, people push to
+// its branch before and after that, the branch is deleted, upstream moves, and
+// pushes and the forge fail. After every command it checks that
 //
 //   - no decision that applied on the remote is gone, unless the PR ended,
 //     or the person whose command removed it had it in their session and was
 //     told;
-//   - no commit a person pushed by hand is gone, unless it was folded in, and
-//     none they removed is back, unless the person who published it was told;
+//   - every commit a person pushed by hand is on some ref of the remote. It is
+//     on the branch or folded in, or its PR was over, and the output and the
+//     next PR name it;
+//   - no commit they removed is back while that PR is open, unless the person
+//     who published it was told;
 //   - no decision anybody made is lost from their checkout;
-//   - the job replaces its own untouched output and changes nothing else.
+//   - the job replaces its own untouched output and the branch of a PR that is
+//     over, and changes nothing else.
 //
 // At the end, each person gets their work published by following the
 // commands that refusals print. The ordinary run covers seeds 1 to
@@ -166,7 +170,10 @@ type story struct {
 	// removed those they took off it. held are the added ones whose change a
 	// carry had already.
 	hand, removed, held []string
-	// closed is the session record the branch had when its PR was closed.
+	// pushed are the commits in hand and the empty ones.
+	pushed []string
+	// closed is the session record the branch had when its PR was closed or
+	// merged.
 	closed string
 }
 
@@ -181,6 +188,8 @@ type remoteState struct {
 	decisions    []report.Decision
 	pr           *forge.PR
 	pulls        string
+	// onRef are the commits in story.pushed that a ref reaches.
+	onRef map[string]bool
 }
 
 func identity(d report.Decision) string {
@@ -216,11 +225,19 @@ func (s *story) state() remoteState {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if len(prs) > 0 {
-		st.pr = &prs[len(prs)-1]
+	for i := range prs {
+		// Two commands at the same time can each open one. While one is open,
+		// people wait for the branch.
+		if st.pr == nil || st.pr.State != forge.Open || prs[i].State == forge.Open {
+			st.pr = &prs[i]
+		}
 	}
 	b, _ := json.Marshal(prs)
 	st.pulls = string(b)
+	st.onRef = map[string]bool{}
+	for _, sha := range s.pushed {
+		st.onRef[sha] = s.git("for-each-ref", "--count=1", "--contains", sha) != ""
+	}
 	return st
 }
 
@@ -228,14 +245,22 @@ func (st remoteState) applied() []report.Decision {
 	return slices.DeleteFunc(slices.Clone(st.decisions), func(d report.Decision) bool { return d.Status != report.DecisionActive })
 }
 
-// ended reports whether nobody waits for the branch: it is gone or landed,
-// or its PR was closed as the branch is now.
+// ended reports whether nobody waits for what was last published on the
+// branch: it is gone or landed, or its PR was closed or merged while it
+// showed that.
 func (s *story) ended(st remoteState) bool {
-	if st.head == "" || s.git("merge-base", st.head, "refs/heads/main") == st.head {
+	if st.head == "" || s.landed(st.head) {
 		return true
 	}
-	return st.pr != nil && st.pr.State != forge.Open && st.pr.HeadSHA == st.head && (st.pr.State == forge.Merged || st.record == s.closed)
+	return st.prOver() && (s.landed(st.published) || st.record == s.closed)
 }
+
+func (s *story) landed(sha string) bool {
+	return s.git("merge-base", sha, "refs/heads/main") == sha
+}
+
+// prOver reports whether the branch had a PR and none is open.
+func (st remoteState) prOver() bool { return st.pr != nil && st.pr.State != forge.Open }
 
 // untouched reports whether the branch is as rebasebot built it.
 func untouched(st remoteState) bool {
@@ -312,7 +337,10 @@ func (s *story) step() {
 	case k < 26:
 		s.world()
 		return
-	case k < 34:
+	case k < 42:
+		s.endPR()
+		return
+	case k < 50:
 		s.pushByHand(p)
 		return
 	}
@@ -366,36 +394,15 @@ func (s *story) decide(p *person) {
 
 // world is what happens outside rebasebot.
 func (s *story) world() {
-	st := s.state()
 	switch s.rnd.IntN(6) {
 	case 0, 1:
-		c := s.git("commit-tree", "upstream^{tree}", "-p", "upstream", "-m", fmt.Sprint("upstream ", s.next()))
-		s.git("update-ref", "refs/heads/upstream", c)
-		s.say("upstream moves")
+		s.moveUpstream()
 	case 2:
-		if st.pr != nil && st.pr.State == forge.Open {
-			// A person closes what the PR shows. A revision it does not
-			// describe yet is work that nobody decided to end.
-			if rec, err := forge.ParseRecord(st.pr.Body); err == nil && rec != nil && rec.Revision == st.revision {
-				s.closed = st.record
-			}
-			if err := s.forge.SetState(st.pr.Number, forge.Closed); err != nil {
-				s.t.Fatal(err)
-			}
-			s.say("PR #%d is closed", st.pr.Number)
-			s.seen.add("PR closed")
-		}
+		s.closePR()
 	case 3, 5:
-		if st.pr != nil && st.pr.State == forge.Open && st.outcome == report.Ready && st.head == st.published {
-			s.git("update-ref", "refs/heads/main", st.head)
-			if err := s.forge.SetState(st.pr.Number, forge.Merged); err != nil {
-				s.t.Fatal(err)
-			}
-			s.say("PR #%d is merged", st.pr.Number)
-			s.seen.add("PR merged")
-		}
+		s.mergePR()
 	case 4:
-		if st.head != "" && s.chance(40) {
+		if st := s.state(); st.head != "" && s.chance(40) {
 			s.git("update-ref", "-d", "refs/heads/sync")
 			if st.pr != nil && st.pr.State == forge.Open {
 				if err := s.forge.SetState(st.pr.Number, forge.Closed); err != nil {
@@ -406,6 +413,91 @@ func (s *story) world() {
 			s.seen.add("branch deleted")
 		}
 	}
+}
+
+// endPR closes or merges the PR while people still push to its branch. It
+// may be reopened. Then upstream moves, so that the next sync wants the
+// branch.
+func (s *story) endPR() {
+	push := func(percent int) {
+		if s.chance(percent) {
+			s.pushByHand(s.people[s.rnd.IntN(len(s.people))])
+		}
+	}
+	push(30)
+	if s.chance(40) {
+		s.mergePR()
+	}
+	s.closePR()
+	push(60)
+	if s.chance(25) {
+		s.reopenPR()
+		push(40)
+		if s.chance(50) {
+			s.closePR()
+		}
+	}
+	push(20)
+	if s.chance(80) {
+		s.moveUpstream()
+	}
+	if s.chance(60) {
+		s.job()
+	}
+}
+
+func (s *story) moveUpstream() {
+	c := s.git("commit-tree", "upstream^{tree}", "-p", "upstream", "-m", fmt.Sprint("upstream ", s.next()))
+	s.git("update-ref", "refs/heads/upstream", c)
+	s.say("upstream moves")
+}
+
+func (s *story) closePR() {
+	st := s.state()
+	if st.pr == nil || st.pr.State != forge.Open {
+		return
+	}
+	s.setOver(st, forge.Closed)
+	s.say("PR #%d is closed", st.pr.Number)
+	s.seen.add("PR closed")
+}
+
+// setOver closes or merges the PR of st. A person ends what the PR shows. A
+// revision it does not describe yet is work that nobody decided to end.
+func (s *story) setOver(st remoteState, how forge.State) {
+	if rec, err := forge.ParseRecord(st.pr.Body); err == nil && rec != nil && rec.Revision == st.revision {
+		s.closed = st.record
+	}
+	if err := s.forge.SetState(st.pr.Number, how); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// mergePR merges a PR as rebasebot published it, or with what people pushed.
+// A person can merge one whose findings are open.
+func (s *story) mergePR() {
+	st := s.state()
+	if st.pr == nil || st.pr.State != forge.Open || st.outcome == report.NeedsResolver {
+		return
+	}
+	s.git("update-ref", "refs/heads/main", st.head)
+	s.setOver(st, forge.Merged)
+	s.say("PR #%d is merged", st.pr.Number)
+	s.seen.add("PR merged")
+}
+
+// reopenPR reopens the PR, which no forge does once its branch was replaced.
+func (s *story) reopenPR() {
+	st := s.state()
+	if !st.prOver() || st.pr.State != forge.Closed || st.head == "" || s.git("merge-base", st.pr.HeadSHA, st.head) != st.pr.HeadSHA {
+		return
+	}
+	if err := s.forge.SetState(st.pr.Number, forge.Open); err != nil {
+		s.t.Fatal(err)
+	}
+	s.closed = ""
+	s.say("PR #%d is reopened", st.pr.Number)
+	s.seen.add("PR reopened")
 }
 
 func (s *story) next() int { s.n++; return s.n }
@@ -537,7 +629,13 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	mend()
 	after := s.state()
 	s.told("the job", r, err)
-	s.keepsPublished(before, after, nil, r)
+	said := r
+	if err != nil {
+		// What it says does not reach anybody. The next command says it again.
+		said = nil
+	}
+	s.keepsPublished(before, after, nil, said)
+	s.keepsPushed(before, after, "the job", said)
 	if err != nil {
 		if !failing {
 			s.errorf("the job failed: %v", err)
@@ -549,7 +647,7 @@ func (s *story) jobOnce(mend func(), failing bool) {
 		return
 	}
 	s.seen.add("job " + r.Publish.Action)
-	switch free := before.head == "" || s.ended(before) || untouched(before); {
+	switch free := before.head == "" || s.ended(before) || untouched(before) || before.prOver() && len(before.applied()) == 0; {
 	case !free:
 		if r.Publish.Action != "left-alone" && r.Publish.Action != "up-to-date" || after.head != before.head || after.record != before.record || after.pulls != before.pulls {
 			s.errorf("the job did not leave work alone: %s", r.Publish.Action)
@@ -590,25 +688,74 @@ func (s *story) command(p *person, name string, before remoteState, r *report.Re
 	if r != nil {
 		p.read = append(p.read, r.Summary...)
 	}
-	s.keepsPublished(before, s.state(), p, r)
+	after := s.state()
+	if err != nil {
+		// What it says does not reach anybody. The next command says it again.
+		r = nil
+	}
+	s.keepsPublished(before, after, p, r)
+	s.keepsPushed(before, after, p.name, r)
 	s.keepsLocal(p)
+}
+
+// keepsPushed checks that a command by who left every commit that people
+// pushed on a ref, and that the PR it wrote names those that no PR has.
+func (s *story) keepsPushed(before, after remoteState, who string, r *report.Report) {
+	s.t.Helper()
+	for sha, was := range before.onRef {
+		if was && !after.onRef[sha] {
+			s.errorf("%s took %s, pushed by hand, off its last ref", who, sha)
+		}
+	}
+	if r == nil || r.Publish == nil || r.Publish.Action != "pushed" && r.Publish.Action != "unchanged" {
+		return
+	}
+	for _, sha := range strings.Fields(s.git("for-each-ref", "--format=%(*objectname)", "refs/rebasebot/kept/sync")) {
+		if s.landed(sha) {
+			continue
+		}
+		if !strings.Contains(strings.Join(r.Summary, "\n"), "refs/rebasebot/kept/sync/"+sha) {
+			s.errorf("%s does not name the kept %s", who, sha)
+		}
+		if r.Publish.PR != nil && !strings.Contains(after.pr.Body, "refs/rebasebot/kept/sync/"+sha) {
+			s.errorf("the PR that %s wrote does not name the kept %s", who, sha)
+		}
+		s.seen.add("named a kept commit")
+	}
 }
 
 // keepsPublished checks that what applied on the remote before a command of
 // p, or of the job without one, still does, or that p was told.
 func (s *story) keepsPublished(before, after remoteState, p *person, r *report.Report) {
 	s.t.Helper()
+	for _, sha := range s.hand {
+		if before.head == "" || after.head == before.head || s.git("merge-base", sha, before.head) != sha || s.landed(sha) ||
+			after.head != "" && s.git("merge-base", sha, after.head) == sha || slices.Contains(s.held, sha[:12]) {
+			continue
+		}
+		if slices.ContainsFunc(after.decisions, func(d report.Decision) bool { return slices.Contains(d.FoldedIn, sha) }) {
+			continue
+		}
+		if !before.prOver() {
+			s.errorf("commit %s, pushed by hand, is gone from the branch", sha)
+		}
+		if r != nil && r.Publish != nil && !strings.Contains(strings.Join(r.Summary, "\n"), sha[:12]) {
+			s.errorf("commit %s, pushed by hand to a PR that was over, is gone from the branch without a word", sha)
+		}
+		s.seen.add("kept a commit pushed to a PR that was over")
+	}
+	if after.head != before.head && (s.ended(before) || before.prOver()) {
+		// What people took off the branch of one PR says nothing about the
+		// next, which may be built from the same inputs again.
+		s.removed = nil
+	}
 	if s.ended(before) {
 		return
 	}
 	status := map[string]string{}
-	folded := map[string]bool{}
 	for _, d := range after.decisions {
 		if id := identity(d); status[id] != report.DecisionActive {
 			status[id] = d.Status
-		}
-		for _, sha := range d.FoldedIn {
-			folded[sha] = true
 		}
 	}
 	for _, d := range before.applied() {
@@ -642,14 +789,8 @@ func (s *story) keepsPublished(before, after remoteState, p *person, r *report.R
 		}
 		s.errorf("%s removed %s %s of %s (now %q) without a word", p.name, d.ID, d.Kind, carry, now)
 	}
-	for _, sha := range s.hand {
-		if before.head == "" || s.git("merge-base", sha, before.head) != sha {
-			continue
-		}
-		if after.head != "" && s.git("merge-base", sha, after.head) == sha || folded[sha] || slices.Contains(s.held, sha[:12]) {
-			continue
-		}
-		s.errorf("commit %s, pushed by hand, is gone from the branch", sha)
+	if before.prOver() {
+		return
 	}
 	s.removed = slices.DeleteFunc(s.removed, func(sha string) bool {
 		if before.head == "" || after.head == "" || after.head == before.head || s.git("merge-base", sha, before.head) == sha {
@@ -888,8 +1029,11 @@ func (s *story) publish(p *person) {
 // commit, or removes the last commit.
 func (s *story) pushByHand(p *person) {
 	st := s.state()
-	if st.head == "" || st.pr == nil || st.pr.State != forge.Open {
+	if st.head == "" || st.pr == nil {
 		return
+	}
+	if st.prOver() {
+		defer s.seen.add("(pushed to a PR that is " + string(st.pr.State) + ")")
 	}
 	run(s.t, p.dir, nil, "fetch", "-q", "origin")
 	git := func(stdin string, args ...string) string {
@@ -897,7 +1041,9 @@ func (s *story) pushByHand(p *person) {
 	}
 	switch k := s.rnd.IntN(100); {
 	case k < 20:
-		git("", "push", "-q", "origin", git("", "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "Run CI again")+":refs/heads/sync")
+		c := git("", "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "Run CI again")
+		git("", "push", "-q", "origin", c+":refs/heads/sync")
+		s.pushed = append(s.pushed, c)
 		s.say("%s pushes an empty commit", p.name)
 		s.seen.add("pushed an empty commit")
 	case k < 50 && strings.Count(git("", "rev-list", "-n1", "--parents", st.head), " ") == 1:
@@ -910,7 +1056,7 @@ func (s *story) pushByHand(p *person) {
 		ls := regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(run(s.t, p.dir, nil, "ls-tree", st.head), "100644 blob "+blob+"\tb.txt")
 		c := git("", "commit-tree", git(ls, "mktree"), "-p", st.head, "-m", p.name+" fixes it by hand")
 		git("", "push", "-q", "origin", c+":refs/heads/sync")
-		s.hand = append(s.hand, c)
+		s.hand, s.pushed = append(s.hand, c), append(s.pushed, c)
 		s.say("%s pushes %.12s by hand", p.name, c)
 		s.seen.add("pushed by hand")
 	}
@@ -966,6 +1112,8 @@ var (
 	folds   = regexp.MustCompile(`^rebasebot edit (\S+) --fold-in (\S+)$`)
 	shows   = regexp.MustCompile(`^git show (\S+)$`)
 	undoes  = regexp.MustCompile(`^rebasebot drop --undo (\S+)$`)
+	// markers are conflict markers, with the base between the sides.
+	markers = regexp.MustCompile(`(?ms)^\|{7}.*?^={7}\n|^[<=>]{7}[^\n]*\n`)
 )
 
 // follow runs the first command of as. It returns false where a person has
@@ -1006,6 +1154,18 @@ func (s *story) follow(p *person, as []report.Action) bool {
 			s.held = append(s.held, m[2])
 			s.seen.add("folded what the carry had")
 			return true
+		}
+		for _, path := range r.Repair.Conflicted {
+			// Two people changed the same line. This one keeps both.
+			path = filepath.Join(r.Repair.Worktree, path)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			if err := os.WriteFile(path, markers.ReplaceAll(b, nil), 0o644); err != nil {
+				s.t.Fatal(err)
+			}
+			s.seen.add("folded in a conflict")
 		}
 		p.resolved[r.Repair.Carry] = true
 		r, err = engine.Continue(p.dir, "", true)

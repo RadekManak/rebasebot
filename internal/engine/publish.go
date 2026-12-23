@@ -180,7 +180,8 @@ func lsRemote(g git.Repo, env []string, remote string, patterns ...string) (map[
 	refs := map[string]string{}
 	for _, l := range strings.Split(string(out), "\n") {
 		sha, ref, ok := strings.Cut(l, "\t")
-		if ok {
+		// A tag object is listed once more, as <ref>^{}, with its commit.
+		if ok && !strings.HasSuffix(ref, "^{}") {
 			refs[ref] = sha
 		}
 	}
@@ -632,7 +633,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
 	}
 	id := r.Session.ID
-	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*")
+	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*", keptPrefix(pub.Branch)+"*")
 	if err != nil {
 		return err
 	}
@@ -685,7 +686,11 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			return nil
 		}
 	}
-	at, err := readBranch(g, ep, r, pub, refs, look, rec)
+	prs := &look
+	if o.PushOnly {
+		prs = nil
+	}
+	at, err := readBranch(g, ep, r, pub, refs, prs, rec)
 	if err != nil {
 		return err
 	}
@@ -726,6 +731,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if err != nil {
 		return err
 	}
+	if res.Kept, err = readKept(g, ep, r, pub, refs); err != nil {
+		return err
+	}
 	prev := 0
 	unchanged := false
 	var gone []report.Decision
@@ -745,8 +753,8 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if err := at.replaceable(r, pub, resume); err != nil {
 			return err
 		}
-		if at.head == "" || at.ended {
-			// Commits pushed to the branch went the way of the branch.
+		if at.head == "" || at.over {
+			// Commits pushed to the branch are gone with it, or kept.
 			if pub.Unmapped = nil; r.Publication != nil {
 				r.Publication.Unmapped = nil
 			}
@@ -755,6 +763,13 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		}
 		if us := openUnmapped(r); len(us) > 0 {
 			return unmappedError(us)
+		}
+		pin, lacks, err := at.keep(g, ep, r, pub)
+		if errors.Is(err, errMoved) {
+			return lostLease(g, ep, r, pub, at, observedNotes, resume, stage1)
+		}
+		if err != nil {
+			return err
 		}
 		rev := prev + 1
 		var mc string
@@ -773,6 +788,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		pinned := map[string]string{syncPrefix(id) + fmt.Sprintf("rev-%d", rev): mc}
 		for ref, sha := range m.Inputs {
 			pinned[ref] = sha
+		}
+		if pin != nil && lacks == nil {
+			pinned[pin.Ref] = pin.New
 		}
 		var immutable []string
 		for _, ref := range report.SortedKeys(pinned) {
@@ -794,6 +812,16 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			{Ref: branchRef(pub.Branch), Old: at.head, New: head},
 			{Ref: recordRef(pub.Branch), Old: at.record, New: mc},
 			{Ref: notesRef(pub.Base), Old: observedNotes, New: notes},
+		}
+		if lacks != nil {
+			// With the branch, so that neither happens without the other.
+			if refs[pin.Ref] == "" {
+				leased = append(leased, *pin)
+			}
+			res.Kept = append(slices.DeleteFunc(res.Kept, func(k report.KeptCommits) bool { return k.Ref == lacks.Ref }), *lacks)
+			// The next run reads them in this order. Another one would
+			// change the PR.
+			slices.SortFunc(res.Kept, func(a, b report.KeptCommits) int { return strings.Compare(a.Ref, b.Ref) })
 		}
 		for _, u := range leased {
 			if u.Old != u.New {
@@ -857,6 +885,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			r.Summary = append(r.Summary, fmt.Sprintf("Revision %d applied what this one does not: %s. That revision stays at %srev-%d.", prev, listDecisions(gone), syncPrefix(at.session.SyncID), prev))
 		}
 		r.Summary = append(r.Summary, pruned...)
+		keptSummary(r, pub, res)
 	}
 	if o.PushOnly {
 		summary()
@@ -1211,6 +1240,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		fmt.Fprintf(&b, "Merges upstream %s into %s (%s) since merge base %s: %s.\n\n", codeSpan(ontoName(r.Inputs)), codeSpan(destName(r.Inputs)), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
 	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
+	}
+	if r.Publish != nil {
+		b.WriteString(prKept(r.Publish.Kept))
 	}
 	b.WriteString(prLeaving(r))
 	b.WriteString(prAdvice(r))

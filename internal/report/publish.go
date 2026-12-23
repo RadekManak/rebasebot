@@ -143,6 +143,30 @@ type PublishResult struct {
 	Pushed   []RefUpdate `json:"pushed,omitempty"`
 	PR       *PRState    `json:"pr,omitempty"`
 	Check    *CheckState `json:"check,omitempty"`
+	// Kept are the commits people pushed to this branch that no PR has.
+	Kept []KeptCommits `json:"kept,omitempty"`
+}
+
+// KeptCommits are commits that people pushed to a branch whose PR was over.
+// A publication replaced the branch and left them on Ref at the remote, until
+// a person deletes that.
+type KeptCommits struct {
+	Ref string `json:"ref"`
+	// PR is the PR that was over, with its number and state.
+	PR     string `json:"pr,omitempty"`
+	Number int    `json:"number,omitempty"`
+	State  string `json:"state,omitempty"`
+	// Commits are the first ones, oldest first, and Total counts all.
+	Commits []KeptCommit `json:"commits"`
+	Total   int          `json:"total"`
+	// New is set by the command that replaced the branch.
+	New bool `json:"new,omitempty"`
+}
+
+// KeptCommit is one of them.
+type KeptCommit struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
 }
 
 // publish renders publish, push and resume. It says what happened, then

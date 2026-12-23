@@ -295,12 +295,22 @@ Write the immutable inputs and manifest before updating the branch. Advance the 
 
 Replacing what a branch holds must lose nobody's work. This rule covers every command that writes a published branch, and it goes by the branch and its session record on the remote. The PR body can be behind both, since it is written last.
 
-- *Nobody waits for the branch.* It is gone, its head landed, or its last PR was merged or closed as the branch is now. Anyone may replace it.
-- *It is rebasebot's own output.* Its head is the published one and its session holds no active decision of a person or agent. Anyone may replace it. This is how scheduled runs keep a PR current without help.
+- *Nobody waits for the branch.* It is gone, or what rebasebot last published there is over: it landed, or a PR that showed it was merged or closed. Anyone may replace it.
+- *It is rebasebot's own output.* Its head is the published one and its session holds no active decision of a person or agent. Anyone may replace it. This is how scheduled runs keep a PR current without help. Once the branch had a PR and none is open, commits that people pushed do not change this, because they [stay on a ref](#kept-commits).
 - *It holds someone's work.* A command that runs unattended leaves it as it is, exits 0 and prints the command that continues that work. That is `sync --to`, and `publish` from a session that never read the branch and has no decisions of its own. No flag changes this.
 - *A session with decisions of its own* may also replace exactly the head and the record it last read, because it then holds their decisions. A session that never read the branch may do so only if it holds every decision published there and nobody pushed since. Otherwise `publish` pushes nothing and prints the `resume` command that brings the missing work in.
 
 A branch that rebasebot never published is refused, whoever asks.
+
+<a id="kept-commits"></a>
+**A publication never takes the last ref from a commit that somebody pushed.** If it left the branch of a closed PR alone, every later sync would stop there, and the job would stay green. If it replaced the branch as it is, a commit pushed there would be gone. So before it replaces a head that rebasebot did not publish, it gives that head a ref.
+
+- When each commit is folded into a carry, merged with its PR or without a change of its own, the head joins the pinned heads under `refs/rebasebot/sync/<sync-id>/heads/`.
+- Otherwise no PR has the commits. The head goes to `refs/rebasebot/kept/<branch>/<commit>`, in the same atomic push that replaces the branch, so if it cannot be saved, nothing is replaced. The ref is a tag object whose message names the PR and the commits.
+
+The output, the JSON report (`publish.kept`) and the new PR name the ref and its commits. So does every later PR from that branch, because each publication reads the refs again, until a person deletes the ref or its commits land. rebasebot never deletes one. `git ls-remote <remote> 'refs/rebasebot/kept/*'` lists them.
+
+This needs no permission beyond those for the session refs and the branch. A kept ref is not under `refs/heads/` or `refs/tags/`. So it cannot be the head of a PR, and it starts no GitHub workflow, whose `push` and `create` events are for branches and tags.
 
 Two checkouts number their decisions independently, so rebasebot compares what was decided and never the ID. When `resume` finds local decisions that the branch lacks, it applies both. One that either side undid stays undone. Where both resolved the same carry, it says which resolution applies and where the other one is kept. A publication that no longer applies a published decision names it, together with the revision that still holds it.
 
@@ -359,7 +369,7 @@ Build the suite before the engine. Exercise small histories with the pinned Git 
 - *Every open finding is shown.* Drop a carry whose lines a kept one changed too. The check must annotate every path that an open finding is about, and its text must name each finding.
 - *An audit says what it did not check.* Land a sync with a merge that somebody resolved and drop one of its lines there. The audit of the sync must name the line. Merge an upstream release by hand into the fork. An audit against upstream's main branch must list that merge as not checked, with the command that checks it.
 - *Publication converges.* Run twice, merge the PR and poll twice more. No duplicate PR or push occurs. A history-only exclusion still updates an open PR. A stale lease leaves both the remote head and local repair intact.
-- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge or never open and any push or request fails. No active published decision disappears unless the person whose command removed it was told. The job replaces its own untouched output and nothing else (`TestPublishing`).
+- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge, reopen or never open, people push to their branches, and any push or request fails. No active published decision disappears unless the person whose command removed it was told. Every pushed commit stays on a ref. The job replaces its own untouched output and the branch of a PR that is over, and nothing else (`TestPublishing`).
 
 What landed is not proof of what is correct, so metamorphic tests check how two runs relate. Swapping two carries that touch no common path leaves the final tree unchanged. An upstream commit that touches no carried path changes no carry's checks.
 

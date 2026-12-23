@@ -23,14 +23,21 @@ type branchState struct {
 	// before it updated the PR leaves it behind session, so it only counts
 	// when the remote has no session record.
 	pr *forge.Record
-	// ended is set when nobody waits for the branch any more: its head
-	// landed, or its last PR was merged or closed as it is now.
-	ended bool
+	// over is set when nobody waits any more for what was last published on
+	// the branch: it landed, or a PR that showed it was merged or closed.
+	over bool
+	// prEnded is set when the branch had a PR and none is open, whatever
+	// that PR showed.
+	prEnded bool
+	// mergedAsIs is set when a PR was merged with the branch as it is now.
+	mergedAsIs bool
+	// last is the PR that over or prEnded goes by.
+	last *forge.PR
 }
 
 // readBranch reads the state of pub's branch from refs, the remote's refs,
-// and look, its PRs.
-func readBranch(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publication, refs map[string]string, look forge.Lookup, rec *forge.Record) (branchState, error) {
+// and look, its PRs, which is nil for a command that does not read them.
+func readBranch(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publication, refs map[string]string, look *forge.Lookup, rec *forge.Record) (branchState, error) {
 	s := branchState{head: refs[branchRef(pub.Branch)], record: refs[recordRef(pub.Branch)], pr: rec}
 	if s.record != "" {
 		var err error
@@ -41,19 +48,32 @@ func readBranch(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publicat
 	if s.head == "" {
 		return s, nil
 	}
-	if tip, err := g.Commit(s.head); err == nil {
-		if s.ended, err = g.IsAncestor(tip, r.Inputs.DestTip); err != nil || s.ended {
-			return s, err
+	landed := func(sha string) (bool, error) {
+		if tip, err := g.Commit(sha); err == nil {
+			return g.IsAncestor(tip, r.Inputs.DestTip)
 		}
+		return false, nil
 	}
-	if last := look.Last; look.Open == nil && last != nil && last.HeadSHA == s.head {
+	var err error
+	if s.over, err = landed(s.head); err != nil || s.over || look == nil || look.Open != nil {
+		return s, err
+	}
+	s.last, s.prEnded = look.Last, look.Last != nil
+	for i := len(look.All) - 1; i >= 0 && !s.over; i-- {
+		pr := &look.All[i]
+		s.mergedAsIs = pr.State == forge.Merged && pr.HeadSHA == s.head
 		// What was published after the PR was closed is not what a person
 		// closed.
-		old, err := forge.ParseRecord(last.Body)
-		s.ended = last.State == forge.Merged ||
-			err == nil && old != nil && s.session != nil && old.SyncID == s.session.SyncID && old.Revision == s.session.Revision
+		old, err := forge.ParseRecord(pr.Body)
+		if s.mergedAsIs || pr.State == forge.Merged && pr.HeadSHA == s.publishedHead() ||
+			err == nil && old != nil && s.session != nil && old.SyncID == s.session.SyncID && old.Revision == s.session.Revision {
+			s.over, s.last = true, pr
+		}
 	}
-	return s, nil
+	if !s.over {
+		s.over, err = landed(s.publishedHead())
+	}
+	return s, err
 }
 
 // foreign reports a branch that rebasebot did not publish.
@@ -84,9 +104,10 @@ func (s branchState) inputs() (dest, onto string) {
 
 // The rule for every command that writes a published branch: replacing what
 // is there must lose nobody's work. That holds when the branch is gone or
-// ended, and when it is still rebasebot's own output, with no commit and no
-// decision that a person or agent added. A command that runs unattended goes
-// by touched alone. A session may replace more, by replaceable: exactly the
+// what was published on it is over, and when it is still rebasebot's own
+// output, with no commit and no decision that a person or agent added. While
+// no PR shows them, commits that people pushed are no work in progress, and
+// keep saves them. A command that runs unattended goes by touched alone. A session may replace more, by replaceable: exactly the
 // state it read, whose decisions it therefore holds. If it never read the
 // branch, it has to hold every decision of the last publication, and
 // nothing may have been pushed since.
@@ -95,11 +116,11 @@ func (s branchState) inputs() (dest, onto string) {
 // built it, or "" when a new build can replace it.
 func (s branchState) touched() string {
 	switch {
-	case s.head == "" || s.ended:
+	case s.head == "" || s.over:
 		return ""
 	case s.session != nil && resolverWork(s.session.Session), s.session == nil && s.pr != nil && s.pr.HasResolverWork:
 		return "it holds resolver work"
-	case s.head != s.publishedHead():
+	case s.head != s.publishedHead() && !s.prEnded:
 		return "someone pushed to its branch since the last publication"
 	}
 	return ""
@@ -109,14 +130,14 @@ func (s branchState) touched() string {
 // resume is the command that brings the session up to date with it.
 func (s branchState) replaceable(r *report.Report, pub *report.Publication, resume string) error {
 	switch {
-	case s.head == "" || s.ended:
+	case s.head == "" || s.over:
 		return nil
 	case pub.ExpectedHead != "":
 		if s.head != pub.ExpectedHead || s.record != "" && s.record != pub.Manifest {
 			return s.changedError(pub, resume)
 		}
 		return nil
-	case s.head != s.publishedHead():
+	case s.head != s.publishedHead() && !s.prEnded:
 		return s.changedError(pub, resume)
 	case s.session == nil:
 		if s.pr.HasResolverWork {

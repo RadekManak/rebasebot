@@ -217,6 +217,8 @@ type Lookup struct {
 	Open *PR
 	// Last is the newest PR for the branch, open or not.
 	Last *PR
+	// All are the PRs for the branch, oldest first.
+	All []PR
 }
 
 // Find looks up the PRs for a head branch.
@@ -225,7 +227,7 @@ func Find(f Forge, repo, branch string) (Lookup, error) {
 	if err != nil {
 		return Lookup{}, err
 	}
-	var l Lookup
+	l := Lookup{All: prs}
 	for i := range prs {
 		pr := prs[i]
 		l.Last = &pr
