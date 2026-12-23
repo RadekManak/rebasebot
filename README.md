@@ -51,7 +51,7 @@ Run `rebasebot status` for the next step, `rebasebot report` for the saved resul
 
 For automation, add `--json --exit-code` to `sync`. `--json` prints a compact report with the outcome, carry counts, open checks, session and next actions; add `--full` for the plan, every result, check and decision. `--notify` commands always get the full report. Exit 0 means ready or already up to date. Exit 1 means the command could not run, 2 means a resolver is needed, and 3 means a check needs attention. Without `--exit-code`, a completed sync returns 0 even when it needs attention.
 
-If someone pushes to the branch of a PR that is merged or closed, the next sync with `--to` replaces the branch, saves their commits on the remote under `refs/rebasebot/kept/<branch>/` and opens a new PR. The output and every PR from that branch name the ref until you delete it.
+If someone pushes to the branch of a PR that is merged or closed, the next sync with `--to` replaces the branch, saves their commits on the remote under `refs/rebasebot/kept/<branch>/` and opens a new PR. The output, `publish.kept` in the JSON report and every PR from that branch name the commits that the PR lacks. To bring one back, fold it into its carry with `rebasebot edit <carry> --fold-in <commit>` or open a PR of its own. If nobody needs them, delete the ref.
 
 ## Repair a sync
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -429,6 +430,7 @@ func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from str
 		fmt.Fprintf(&s, "from %s\n", from)
 	}
 	n := 0
+	var old map[string]string
 	for _, res := range r.Results {
 		obj := pushedSHA(pushed, res.ReplayedSHA)
 		if res.Outcome == report.Dropped || obj == "" {
@@ -437,6 +439,25 @@ func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from str
 		note := noteText(r, res)
 		if res.ReplayedSHA != "" {
 			note += foldedText(r, res)
+		}
+		if obj == res.Carry.SHA {
+			// This replaces the note from when that commit landed, which may
+			// be all that says what it folded in.
+			if old == nil {
+				var err error
+				if old, err = notePaths(g, from); err != nil {
+					return "", err
+				}
+			}
+			if path := old[obj]; path != "" {
+				was, err := g.Run(nil, []string{"cat-file", "blob", from + ":" + path})
+				if err != nil {
+					return "", err
+				}
+				if holds := noteFolds(obj, string(was)); len(holds) > 0 {
+					note += alreadyFolds + strings.Join(holds, ", ") + "\n"
+				}
+			}
 		}
 		fmt.Fprintf(&s, "N inline %s\ndata %d\n%s\n", obj, len(note), note)
 		n++
@@ -458,6 +479,48 @@ func writeNotes(g git.Repo, r *report.Report, pushed map[string]string, from str
 		return "", err
 	}
 	return g.Commit(tmp)
+}
+
+// notePaths returns the path of each note in the tree of notes, by the commit
+// it is on.
+func notePaths(g git.Repo, notes string) (map[string]string, error) {
+	paths := map[string]string{}
+	if notes == "" {
+		return paths, nil
+	}
+	out, err := g.Run(nil, []string{"ls-tree", "-r", "-z", "--name-only", "--full-tree", notes})
+	for _, path := range strings.Split(string(out), "\x00") {
+		paths[strings.ReplaceAll(path, "/", "")] = path
+	}
+	return paths, err
+}
+
+// alreadyFolds starts the line that says what a commit folded in when it
+// landed, in a note about it as a carry of a later session.
+const alreadyFolds = "landed with "
+
+var foldLine = regexp.MustCompile(`(?m)^(?: *decision \S+: resolve, active by .*; folds in |` + alreadyFolds + `)((?:[0-9a-f]{40,64}(?:, )?)+)$`)
+
+// noteFolds returns the commits that sha folds in, by note, its review note.
+// A note about sha as a carry tells of decisions that replace sha, and not of
+// what sha holds.
+func noteFolds(sha, note string) []string {
+	first, _, _ := strings.Cut(note, "\n")
+	carry := strings.Contains(first, " "+short(sha)+" ")
+	var out []string
+	for _, m := range foldLine.FindAllStringSubmatch(note, -1) {
+		if carry == strings.HasPrefix(m[0], alreadyFolds) {
+			out = append(out, strings.Split(m[1], ", ")...)
+		}
+	}
+	return out
+}
+
+// noteSession returns the session that wrote note.
+func noteSession(note string) string {
+	_, rest, _ := strings.Cut(note, "\nsession ")
+	id, _, _ := strings.Cut(rest, " ")
+	return id
 }
 
 // noteText is the review note for one carry: its outcome, conflicts,
@@ -485,17 +548,7 @@ func noteText(r *report.Report, res report.Result) string {
 		if d.Carry != res.Carry.SHA {
 			continue
 		}
-		line := fmt.Sprintf("decision %s: %s, %s by %s <%s> (%s)", d.ID, d.Kind, d.Status, d.Actor.Name, d.Actor.Email, d.Actor.Kind)
-		if d.Flag != nil {
-			line += " for " + d.Flag.Name + " " + d.Flag.ID
-		}
-		if d.Reason != "" {
-			line += ": " + d.Reason
-		}
-		if len(d.FoldedIn) > 0 {
-			line += "; folds in " + strings.Join(d.FoldedIn, ", ")
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(decisionLine(d) + "\n")
 	}
 	for _, c := range res.Checks {
 		switch {
@@ -506,6 +559,21 @@ func noteText(r *report.Report, res report.Result) string {
 		}
 	}
 	return b.String()
+}
+
+// decisionLine is d in a review note. foldLine reads it.
+func decisionLine(d report.Decision) string {
+	line := fmt.Sprintf("decision %s: %s, %s by %s <%s> (%s)", d.ID, d.Kind, d.Status, d.Actor.Name, d.Actor.Email, d.Actor.Kind)
+	if d.Flag != nil {
+		line += " for " + d.Flag.Name + " " + d.Flag.ID
+	}
+	if d.Reason != "" {
+		line += ": " + d.Reason
+	}
+	if len(d.FoldedIn) > 0 {
+		line = strings.ReplaceAll(line, "\n", " ") + "; folds in " + strings.Join(d.FoldedIn, ", ")
+	}
+	return line
 }
 
 // foldedText lists the carries an arrangement folds into res's commit,
@@ -525,6 +593,11 @@ func foldedText(r *report.Report, res report.Result) string {
 			role = "head"
 		}
 		fmt.Fprintf(&b, "folds in %s %s · %s (%s)\n", o.Outcome, short(o.Carry.SHA), o.Carry.Subject, role)
+		for _, d := range r.Decisions {
+			if d.Carry == o.Carry.SHA && len(d.FoldedIn) > 0 {
+				b.WriteString("  " + decisionLine(d) + "\n")
+			}
+		}
 		for _, c := range o.Checks {
 			switch {
 			case c.Accepted != nil:
@@ -639,7 +712,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
 	}
 	id := r.Session.ID
-	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*", keptPrefix(pub.Branch)+"*")
+	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*", keptPrefix(pub.Branch)+"*", branchRef(pub.Base))
 	if err != nil {
 		return err
 	}
@@ -737,7 +810,12 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if err != nil {
 		return err
 	}
-	if res.Kept, err = readKept(g, ep, r, pub, refs); err != nil {
+	people, err := newKeeper(g, ep, r, pub, refs, look.All, head)
+	if err != nil {
+		return err
+	}
+	defer people.close()
+	if res.Kept, err = people.read(); err != nil {
 		return err
 	}
 	prev := 0
@@ -770,7 +848,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if us := openUnmapped(r); len(us) > 0 {
 			return unmappedError(us)
 		}
-		pin, lacks, err := at.keep(g, ep, r, pub)
+		pin, lacks, err := people.keep(at)
 		if errors.Is(err, errMoved) {
 			return lostLease(g, ep, r, pub, at, observedNotes, resume, stage1)
 		}
@@ -795,7 +873,8 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		for ref, sha := range m.Inputs {
 			pinned[ref] = sha
 		}
-		if pin != nil && lacks == nil {
+		kept := pin != nil && people.lists(pin.Ref)
+		if pin != nil && !kept {
 			pinned[pin.Ref] = pin.New
 		}
 		var immutable []string
@@ -819,11 +898,11 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			{Ref: recordRef(pub.Branch), Old: at.record, New: mc},
 			{Ref: notesRef(pub.Base), Old: observedNotes, New: notes},
 		}
-		if lacks != nil {
+		if kept {
 			// With the branch, so that neither happens without the other.
-			if refs[pin.Ref] == "" {
-				leased = append(leased, *pin)
-			}
+			leased = append(leased, *pin)
+		}
+		if lacks != nil {
 			res.Kept = append(slices.DeleteFunc(res.Kept, func(k report.KeptCommits) bool { return k.Ref == lacks.Ref }), *lacks)
 			// The next run reads them in this order. Another one would
 			// change the PR.

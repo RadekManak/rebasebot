@@ -29,8 +29,6 @@ type branchState struct {
 	// prEnded is set when the branch had a PR and none is open, whatever
 	// that PR showed.
 	prEnded bool
-	// mergedAsIs is set when a PR was merged with the branch as it is now.
-	mergedAsIs bool
 	// last is the PR that over or prEnded goes by.
 	last *forge.PR
 }
@@ -61,11 +59,10 @@ func readBranch(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publicat
 	s.last, s.prEnded = look.Last, look.Last != nil
 	for i := len(look.All) - 1; i >= 0 && !s.over; i-- {
 		pr := &look.All[i]
-		s.mergedAsIs = pr.State == forge.Merged && pr.HeadSHA == s.head
 		// What was published after the PR was closed is not what a person
 		// closed.
 		old, err := forge.ParseRecord(pr.Body)
-		if s.mergedAsIs || pr.State == forge.Merged && pr.HeadSHA == s.publishedHead() ||
+		if pr.State == forge.Merged && (pr.HeadSHA == s.head || pr.HeadSHA == s.publishedHead()) ||
 			err == nil && old != nil && s.session != nil && old.SyncID == s.session.SyncID && old.Revision == s.session.Revision {
 			s.over, s.last = true, pr
 		}

@@ -143,20 +143,22 @@ type PublishResult struct {
 	Pushed   []RefUpdate `json:"pushed,omitempty"`
 	PR       *PRState    `json:"pr,omitempty"`
 	Check    *CheckState `json:"check,omitempty"`
-	// Kept are the commits people pushed to this branch that no PR has.
+	// Kept are the commits that people pushed to this branch and that neither
+	// the published head nor its base branch has. It is set when Action is
+	// pushed or unchanged.
 	Kept []KeptCommits `json:"kept,omitempty"`
 }
 
-// KeptCommits are commits that people pushed to a branch whose PR was over.
-// A publication replaced the branch and left them on Ref at the remote, until
-// a person deletes that.
+// KeptCommits are commits that people pushed to a branch and that the
+// publication lacks. rebasebot left them on Ref at the remote when it replaced
+// the branch.
 type KeptCommits struct {
 	Ref string `json:"ref"`
-	// PR is the PR that was over, with its number and state.
+	// PR is the PR that the branch had then, with its number and state.
 	PR     string `json:"pr,omitempty"`
 	Number int    `json:"number,omitempty"`
 	State  string `json:"state,omitempty"`
-	// Commits are the first ones, oldest first, and Total counts all.
+	// Commits are the first 20, oldest first, and Total counts all.
 	Commits []KeptCommit `json:"commits"`
 	Total   int          `json:"total"`
 	// New is set by the command that replaced the branch.

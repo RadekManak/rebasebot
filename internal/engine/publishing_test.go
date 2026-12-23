@@ -32,9 +32,12 @@ const publishingSeeds = 10
 //   - no decision that applied on the remote is gone, unless the PR ended,
 //     or the person whose command removed it had it in their session and was
 //     told;
-//   - every commit a person pushed by hand is on some ref of the remote. It is
-//     on the branch or folded in, or its PR was over, and the output and the
-//     next PR name it;
+//   - every commit a person pushed by hand, or merged into the branch, is on
+//     some ref of the remote. It is on the branch or folded in, or its PR was
+//     over;
+//   - the report, the output and the PR of every publication name exactly the
+//     commits of those whose change neither the PR nor main ever had. A fold
+//     ends that, and it is back when a person takes the fold back;
 //   - no commit they removed is back while that PR is open, unless the person
 //     who published it was told;
 //   - no decision anybody made is lost from their checkout;
@@ -166,12 +169,16 @@ type story struct {
 	ci     string
 	log    []string
 	n      int
-	// hand are the commits people pushed to the branch themselves, and
-	// removed those they took off it. held are the added ones whose change a
-	// carry had already.
+	// hand are the commits with a change that people pushed to the branch
+	// themselves, and removed those they took off it. held are the added ones
+	// whose change a carry had already.
 	hand, removed, held []string
-	// pushed are the commits in hand and the empty ones.
+	// file is what each commit in hand adds, which nothing else does.
+	file map[string]string
+	// pushed are the commits in hand, the empty ones and the merges.
 	pushed []string
+	// mains are the commits that main was at.
+	mains []string
 	// closed is the session record the branch had when its PR was closed or
 	// merged.
 	closed string
@@ -282,7 +289,7 @@ func (s *story) chance(percent int) bool { return s.rnd.IntN(100) < percent }
 
 // tell runs the story of one seed.
 func tell(t *testing.T, seed uint64, seen *counts) {
-	s := &story{t: t, rnd: rand.New(rand.NewPCG(seed, 1)), seen: seen}
+	s := &story{t: t, rnd: rand.New(rand.NewPCG(seed, 1)), seen: seen, file: map[string]string{}}
 	dir := crashFork(t)
 	if s.chance(50) {
 		// The rule settles the conflict and leaves a finding, so the job's
@@ -307,6 +314,7 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 		s.people = append(s.people, &person{name: name, dir: checkout(t, dir, name), resolved: map[string]bool{}, made: map[string]string{}, undone: map[string]bool{}})
 	}
 	s.ci = checkout(t, dir, "ci")
+	s.mains = []string{s.git("rev-parse", "refs/heads/main")}
 	for i := range s.favor {
 		s.favor[i] = 1 + s.rnd.IntN(3)
 	}
@@ -319,6 +327,17 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 			}
 		}
 	}
+	if s.chance(40) {
+		// Most stories end before one has a kept commit and an open PR.
+		s.pushByHand(s.people[0])
+		if s.chance(30) {
+			s.mergePR()
+		}
+		s.closePR()
+		s.pushByHand(s.people[1])
+		s.moveUpstream()
+		s.job()
+	}
 	for range 7 {
 		s.step()
 	}
@@ -330,6 +349,9 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 // others can act in between, so people often work from an old view.
 func (s *story) step() {
 	p := s.people[s.rnd.IntN(len(s.people))]
+	if s.chance(50) && s.bringBack(p) {
+		return
+	}
 	switch k := s.rnd.IntN(100); {
 	case k < 15:
 		s.job()
@@ -356,6 +378,12 @@ func (s *story) step() {
 	}
 	if s.chance(80) {
 		s.decide(p)
+	}
+	if s.chance(35) {
+		s.foldKept(p)
+	}
+	if s.chance(35) {
+		s.takeBack(p)
 	}
 	if s.chance(15) {
 		s.publish(s.people[s.rnd.IntN(len(s.people))])
@@ -481,6 +509,7 @@ func (s *story) mergePR() {
 		return
 	}
 	s.git("update-ref", "refs/heads/main", st.head)
+	s.mains = append(s.mains, st.head)
 	s.setOver(st, forge.Merged)
 	s.say("PR #%d is merged", st.pr.Number)
 	s.seen.add("PR merged")
@@ -699,7 +728,7 @@ func (s *story) command(p *person, name string, before remoteState, r *report.Re
 }
 
 // keepsPushed checks that a command by who left every commit that people
-// pushed on a ref, and that the PR it wrote names those that no PR has.
+// pushed on a ref, and that a publication names exactly those that are missing.
 func (s *story) keepsPushed(before, after remoteState, who string, r *report.Report) {
 	s.t.Helper()
 	for sha, was := range before.onRef {
@@ -710,17 +739,58 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 	if r == nil || r.Publish == nil || r.Publish.Action != "pushed" && r.Publish.Action != "unchanged" {
 		return
 	}
-	for _, sha := range strings.Fields(s.git("for-each-ref", "--format=%(*objectname)", "refs/rebasebot/kept/sync")) {
-		if s.landed(sha) {
-			continue
+	// What main or the PR ever had is not missing, whoever removed it later.
+	had := map[string]bool{}
+	for _, f := range strings.Fields(s.git(append([]string{"log", "--full-history", "--format=", "--name-only", "--diff-filter=A", r.Head}, s.mains...)...)) {
+		had[f] = true
+	}
+	var want, got []string
+	for _, sha := range s.hand {
+		if after.onRef[sha] && !had[s.file[sha]] {
+			want = append(want, sha)
 		}
-		if !strings.Contains(strings.Join(r.Summary, "\n"), "refs/rebasebot/kept/sync/"+sha) {
-			s.errorf("%s does not name the kept %s", who, sha)
+	}
+	said, body := strings.Join(r.Summary, "\n"), ""
+	if r.Publish.PR != nil {
+		body = after.pr.Body
+	}
+	for _, k := range r.Publish.Kept {
+		if k.Total != len(k.Commits) {
+			s.errorf("%s counts %d commits at %s and names %d", who, k.Total, k.Ref, len(k.Commits))
 		}
-		if r.Publish.PR != nil && !strings.Contains(after.pr.Body, "refs/rebasebot/kept/sync/"+sha) {
-			s.errorf("the PR that %s wrote does not name the kept %s", who, sha)
+		if !strings.Contains(said, k.Ref) || body != "" && !strings.Contains(body, k.Ref) {
+			s.errorf("%s does not say in its output and its PR that %s keeps commits", who, k.Ref)
 		}
-		s.seen.add("named a kept commit")
+		for _, c := range k.Commits {
+			got = append(got, c.SHA)
+			if s.git("merge-base", c.SHA, k.Ref) != c.SHA {
+				s.errorf("%s says that %s keeps %s", who, k.Ref, c.SHA)
+			}
+			if body != "" && !strings.Contains(body, "- "+c.SHA[:12]) {
+				s.errorf("the PR that %s wrote does not name %s", who, c.SHA)
+			}
+		}
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(want, got) {
+		s.errorf("%s names %q as missing, not %q", who, got, want)
+	}
+	if len(got) == 0 && strings.Contains(body, "Not in this PR") {
+		s.errorf("the PR that %s wrote misses commits that its report does not name", who)
+	}
+	for _, sha := range s.hand {
+		switch {
+		case slices.Contains(got, sha):
+			s.seen.add("named a missing commit")
+			if slices.ContainsFunc(r.Decisions, func(d report.Decision) bool {
+				return d.Status == report.DecisionActive && slices.Contains(d.FoldedIn, sha)
+			}) {
+				s.seen.add("named a commit whose fold a person took back")
+			}
+		case s.git("for-each-ref", "--count=1", "--contains", sha, "refs/rebasebot/kept/sync") != "":
+			s.seen.add("found a kept commit in the PR or in main")
+		}
 	}
 }
 
@@ -738,9 +808,6 @@ func (s *story) keepsPublished(before, after remoteState, p *person, r *report.R
 		}
 		if !before.prOver() {
 			s.errorf("commit %s, pushed by hand, is gone from the branch", sha)
-		}
-		if r != nil && r.Publish != nil && !strings.Contains(strings.Join(r.Summary, "\n"), sha[:12]) {
-			s.errorf("commit %s, pushed by hand to a PR that was over, is gone from the branch without a word", sha)
 		}
 		s.seen.add("kept a commit pushed to a PR that was over")
 	}
@@ -921,6 +988,102 @@ func (s *story) resolve(p *person) {
 	s.command(p, "continues", before, r, err)
 }
 
+// bringBack lets p fold a commit that rebasebot kept into the open PR and
+// publish it. They may take it out again, or the PR ends with it. It returns
+// false without such a commit.
+func (s *story) bringBack(p *person) bool {
+	if st := s.state(); st.pr == nil || st.pr.State != forge.Open || len(s.kept()) == 0 {
+		return false
+	}
+	s.resume(p)
+	if st, err := engine.Status(p.dir, ""); err == nil && st.Outcome == report.NeedsResolver {
+		// A fold needs every carry replayed.
+		s.resolve(p)
+	}
+	s.foldKept(p)
+	s.publish(p)
+	if s.chance(70) {
+		s.takeBack(p)
+		s.publish(p)
+	}
+	if s.chance(40) {
+		s.mergePR()
+	}
+	if s.chance(50) {
+		s.moveUpstream()
+		s.job()
+	}
+	return true
+}
+
+// kept lists the commits that people pushed and that are on a kept ref, each
+// after its ref.
+func (s *story) kept() []string {
+	var out []string
+	for _, sha := range s.hand {
+		if ref := s.git("for-each-ref", "--count=1", "--format=%(refname)", "--contains", sha, "refs/rebasebot/kept/sync"); ref != "" {
+			out = append(out, ref+" "+sha)
+		}
+	}
+	return out
+}
+
+// foldKept folds a commit that rebasebot kept into a carry.
+func (s *story) foldKept(p *person) {
+	st, err := engine.Status(p.dir, "")
+	if err != nil || st.Repair != nil {
+		return
+	}
+	kept := slices.DeleteFunc(s.kept(), func(k string) bool {
+		_, sha, _ := strings.Cut(k, " ")
+		return slices.ContainsFunc(st.Results, func(res report.Result) bool {
+			_, err := try(p.dir, nil, "cat-file", "-e", res.FinalTree+":"+s.file[sha])
+			return err == nil
+		})
+	})
+	if len(kept) == 0 {
+		return
+	}
+	ref, sha, _ := strings.Cut(kept[s.rnd.IntN(len(kept))], " ")
+	run(s.t, p.dir, nil, "fetch", "-q", "origin", ref)
+	if s.follow(p, []report.Action{{Command: "git show " + sha}}) {
+		s.seen.add("folded in a kept commit")
+	}
+}
+
+// takeBack edits a carry that a commit was folded into, and takes the whole
+// change of that commit out again.
+func (s *story) takeBack(p *person) {
+	before := s.state()
+	st, err := engine.Status(p.dir, "")
+	if err != nil || st.Repair != nil {
+		return
+	}
+	for _, d := range st.Decisions {
+		// Where a commit changed a line too, part of it would stay.
+		whole := slices.DeleteFunc(slices.Clone(d.FoldedIn), func(sha string) bool {
+			return s.git("diff", "--name-only", sha+"^", sha) != s.file[sha]
+		})
+		if d.Status != report.DecisionActive || len(whole) == 0 {
+			continue
+		}
+		r, err := engine.Next(p.dir, "", d.Carry, false, "edit")
+		s.command(p, "edits "+d.Carry, before, r, err)
+		if err != nil || r.Repair == nil {
+			return
+		}
+		sha := whole[s.rnd.IntN(len(whole))]
+		if err := os.Remove(filepath.Join(r.Repair.Worktree, s.file[sha])); err == nil {
+			s.say("%s takes %.12s out again", p.name, sha)
+			s.seen.add("took a fold back")
+		}
+		p.resolved[r.Repair.Carry] = true
+		r, err = engine.Continue(p.dir, "", true)
+		s.command(p, "continues", before, r, err)
+		return
+	}
+}
+
 func (s *story) accept(p *person) bool {
 	before := s.state()
 	st, err := engine.Status(p.dir, "")
@@ -1026,7 +1189,7 @@ func (s *story) publish(p *person) {
 }
 
 // pushByHand changes the branch with plain Git: it adds a fix or an empty
-// commit, or removes the last commit.
+// commit, merges a side branch, main or upstream, or removes the last commit.
 func (s *story) pushByHand(p *person) {
 	st := s.state()
 	if st.head == "" || st.pr == nil {
@@ -1039,24 +1202,64 @@ func (s *story) pushByHand(p *person) {
 	git := func(stdin string, args ...string) string {
 		return strings.TrimSpace(run(s.t, p.dir, []byte(stdin), args...))
 	}
-	switch k := s.rnd.IntN(100); {
-	case k < 20:
-		c := git("", "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "Run CI again")
+	push := func(c string) {
 		git("", "push", "-q", "origin", c+":refs/heads/sync")
 		s.pushed = append(s.pushed, c)
+	}
+	// fix adds a file on top of on, and may change a line that others do too.
+	fix := func(on string, line bool) string {
+		n := s.next()
+		name, ls := fmt.Sprint("hand-", n), run(s.t, p.dir, nil, "ls-tree", on)
+		blob := func(content string) string { return git(content, "hash-object", "-w", "--stdin") }
+		if line {
+			ls = regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(ls, "100644 blob "+blob(text("b", 20, map[int]string{15: fmt.Sprint(p.name, " by hand ", n)}).data)+"\tb.txt")
+		}
+		ls += "100644 blob " + blob(fmt.Sprintln(p.name, "by hand", n)) + "\t" + name + "\n"
+		c := git("", "commit-tree", git(ls, "mktree"), "-p", on, "-m", p.name+" fixes it by hand")
+		s.hand, s.file[c] = append(s.hand, c), name
+		s.pushed = append(s.pushed, c)
+		return c
+	}
+	merge := func(with string) string {
+		tree, err := try(p.dir, nil, "merge-tree", "--write-tree", st.head, with)
+		if err != nil {
+			tree = st.head + "^{tree}"
+		}
+		return git("", "commit-tree", strings.TrimSpace(tree), "-p", st.head, "-p", with, "-m", "Merge it")
+	}
+	switch k := s.rnd.IntN(100); {
+	case k < 15:
+		push(git("", "commit-tree", st.head+"^{tree}", "-p", st.head, "-m", "Run CI again"))
 		s.say("%s pushes an empty commit", p.name)
 		s.seen.add("pushed an empty commit")
-	case k < 50 && strings.Count(git("", "rev-list", "-n1", "--parents", st.head), " ") == 1:
+	case k < 35 && strings.Count(git("", "rev-list", "-n1", "--parents", st.head), " ") == 1:
 		git("", "push", "-q", "-f", "origin", st.head+"^:refs/heads/sync")
 		s.removed = append(s.removed, st.head)
 		s.say("%s removes %.12s from the branch", p.name, st.head)
 		s.seen.add("removed the last commit by hand")
+	case k < 60:
+		side := []string{"origin/main", st.head, st.head + "^"}[s.rnd.IntN(3)]
+		var cs []string
+		for range 1 + s.rnd.IntN(2) {
+			side = fix(side, false)
+			cs = append(cs, side[:12])
+		}
+		push(merge(side))
+		s.say("%s merges a side branch with %q", p.name, cs)
+		s.seen.add("merged a side branch by hand")
+	case k < 75:
+		with := []string{"origin/main", "origin/upstream"}[s.rnd.IntN(2)]
+		if git("", "merge-base", with, st.head) == git("", "rev-parse", with) {
+			with = "origin/upstream"
+			s.moveUpstream()
+			run(s.t, p.dir, nil, "fetch", "-q", "origin")
+		}
+		push(merge(with))
+		s.say("%s merges %s", p.name, with)
+		s.seen.add("merged main or upstream by hand")
 	default:
-		blob := git(text("b", 20, map[int]string{15: fmt.Sprint(p.name, " by hand ", s.next())}).data, "hash-object", "-w", "--stdin")
-		ls := regexp.MustCompile(`(?m)^100644 blob [0-9a-f]+\tb\.txt$`).ReplaceAllString(run(s.t, p.dir, nil, "ls-tree", st.head), "100644 blob "+blob+"\tb.txt")
-		c := git("", "commit-tree", git(ls, "mktree"), "-p", st.head, "-m", p.name+" fixes it by hand")
-		git("", "push", "-q", "origin", c+":refs/heads/sync")
-		s.hand, s.pushed = append(s.hand, c), append(s.pushed, c)
+		c := fix(st.head, s.chance(30))
+		push(c)
 		s.say("%s pushes %.12s by hand", p.name, c)
 		s.seen.add("pushed by hand")
 	}
@@ -1144,6 +1347,12 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		}
 		r, err := engine.FoldIn(p.dir, "", m[1], m[2], false, false)
 		s.command(p, "follows "+cmd, before, r, err)
+		if err != nil && strings.Contains(err.Error(), "is not an open repair") {
+			// The session was here before, and its worktree still is.
+			r, err = engine.FoldIn(p.dir, "", m[1], m[2], true, false)
+			s.command(p, "follows "+cmd+" with --reset", before, r, err)
+			s.seen.add("folded in after a reset")
+		}
 		if ae := (*engine.AmbiguousError)(nil); errors.As(err, &ae) && undoes.MatchString(ae.Choices[0].Command) {
 			return s.follow(p, ae.Choices)
 		}

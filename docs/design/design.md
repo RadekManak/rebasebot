@@ -305,10 +305,20 @@ A branch that rebasebot never published is refused, whoever asks.
 <a id="kept-commits"></a>
 **A publication never takes the last ref from a commit that somebody pushed.** If it left the branch of a closed PR alone, every later sync would stop there, and the job would stay green. If it replaced the branch as it is, a commit pushed there would be gone. So before it replaces a head that rebasebot did not publish, it gives that head a ref.
 
-- When each commit is folded into a carry, merged with its PR or without a change of its own, the head joins the pinned heads under `refs/rebasebot/sync/<sync-id>/heads/`.
-- Otherwise no PR has the commits. The head goes to `refs/rebasebot/kept/<branch>/<commit>`, in the same atomic push that replaces the branch, so if it cannot be saved, nothing is replaced. The ref is a tag object whose message names the PR and the commits.
+- When all that people pushed there has landed, the head joins the pinned heads under `refs/rebasebot/sync/<sync-id>/heads/`.
+- Otherwise the head goes to `refs/rebasebot/kept/<branch>/<commit>`, in the same atomic push that replaces the branch, so if it cannot be saved, nothing is replaced. The ref is a tag object whose message names the PR and lists the commits. This holds for commits that were folded into a carry too, because a person can take a fold back or close the PR that has it.
 
-The output, the JSON report (`publish.kept`) and the new PR name the ref and its commits. So does every later PR from that branch, because each publication reads the refs again, until a person deletes the ref or its commits land. rebasebot never deletes one. `git ls-remote <remote> 'refs/rebasebot/kept/*'` lists them.
+The list has every commit that the head reaches and that somebody else made, also one that arrived through a merge of another branch. It leaves out what rebasebot published in any revision, what is in upstream, in the destination or in a merged PR of the branch, and commits that change nothing. A merge changes nothing when it is what Git makes of its parents, or takes one of them as it is.
+
+Each publication reads the kept refs of its branch and asks of every commit on them whether the change is in the PR or in its base branch. It is there in one of three cases:
+
+- the commit landed, as it is or as a copy;
+- Git finds nothing to add when it applies the change to the published tree, or to the tree of the base branch;
+- a decision that applies folds it into a carry, or did when that carry landed, and the carry still holds some of the change. The session's decisions say so while the PR is open, and the review notes on the landed commits afterwards. A later edit of a carry inherits the list of what was folded into it, so the list alone does not show that a person took the change out again.
+
+The output, the JSON report (`publish.kept`) and the PR name the commits that are in none of them, with their number and their ref. A commit that is folded in is no longer named, and it is named again when the fold is undone. When rebasebot cannot tell, it names the commit. `publish.kept` belongs to a run that published or that found its publication unchanged, so read it together with `publish.action`.
+
+rebasebot never deletes a kept ref. `git ls-remote <remote> 'refs/rebasebot/kept/*'` lists them all, also those whose commits are back in a PR.
 
 This needs no permission beyond those for the session refs and the branch. A kept ref is not under `refs/heads/` or `refs/tags/`. So it cannot be the head of a PR, and it starts no GitHub workflow, whose `push` and `create` events are for branches and tags.
 
@@ -369,7 +379,7 @@ Build the suite before the engine. Exercise small histories with the pinned Git 
 - *Every open finding is shown.* Drop a carry whose lines a kept one changed too. The check must annotate every path that an open finding is about, and its text must name each finding.
 - *An audit says what it did not check.* Land a sync with a merge that somebody resolved and drop one of its lines there. The audit of the sync must name the line. Merge an upstream release by hand into the fork. An audit against upstream's main branch must list that merge as not checked, with the command that checks it.
 - *Publication converges.* Run twice, merge the PR and poll twice more. No duplicate PR or push occurs. A history-only exclusion still updates an open PR. A stale lease leaves both the remote head and local repair intact.
-- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge, reopen or never open, people push to their branches, and any push or request fails. No active published decision disappears unless the person whose command removed it was told. Every pushed commit stays on a ref. The job replaces its own untouched output and the branch of a PR that is over, and nothing else (`TestPublishing`).
+- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge, reopen or never open, people push to their branches, merge other branches into them, fold commits in and take them out again, and any push or request fails. No active published decision disappears unless the person whose command removed it was told. Every pushed commit stays on a ref, and a publication names exactly those whose change neither its PR nor the base branch has. The job replaces its own untouched output and the branch of a PR that is over, and nothing else (`TestPublishing`).
 
 What landed is not proof of what is correct, so metamorphic tests check how two runs relate. Swapping two carries that touch no common path leaves the final tree unchanged. An upstream commit that touches no carried path changes no carry's checks.
 

@@ -152,9 +152,341 @@ func TestSyncKeepsWhatPeoplePushedToAPRThatIsOver(t *testing.T) {
 	}
 }
 
-// A kept commit stays named until a person deletes its ref: in the PR of a
-// later sync, and when a run stopped before it opened the PR. A fresh clone
-// gets it with the printed command and folds it into its carry.
+// The output and the new PR name each commit that people brought to a branch
+// whose PR is over, also through a merge, and nothing else. A second run
+// changes nothing.
+func TestSyncNamesExactlyTheCommitsThatNoPRHas(t *testing.T) {
+	t.Parallel()
+	// side merges a branch with one commit into the PR branch in p.
+	side := func(p *repo, args ...string) string {
+		p.git("checkout", "-q", "-b", "side", "origin/rebase-main")
+		sha := p.commit("Fix on a side branch", map[string]string{"side": lines("by hand")})
+		p.git("checkout", "-q", "rebase-main")
+		p.git(append([]string{"merge", "-q", "--no-ff", "-m", "Merge side", "side"}, args...)...)
+		return sha
+	}
+	for _, c := range []struct {
+		name string
+		// do changes the PR branch, which p has checked out, and returns the
+		// commits to name. Without them, it is followed by a push.
+		do func(f *publishFork, p *repo) []string
+		// first ends the PR before that, instead of after it.
+		first string
+	}{
+		{name: "a merged branch", do: func(f *publishFork, p *repo) []string { return []string{side(p)} }},
+		{name: "a merged branch, after the PR was merged", first: "merged", do: func(f *publishFork, p *repo) []string { return []string{side(p)} }},
+		{name: "a merged branch and a commit on top", do: func(f *publishFork, p *repo) []string {
+			return []string{side(p), p.commit("Fix the notes", map[string]string{"fix": lines("by hand")})}
+		}},
+		{name: "a commit, a merged branch and an empty commit", do: func(f *publishFork, p *repo) []string {
+			first := p.commit("Fix the notes", map[string]string{"fix": lines("by hand")})
+			sha := side(p)
+			p.git("commit", "-q", "--allow-empty", "-m", "Run CI again")
+			return []string{first, sha}
+		}},
+		{name: "a merge with a change of its own", do: func(f *publishFork, p *repo) []string {
+			sha := side(p, "--no-commit")
+			return []string{sha, p.commit("Merge side", map[string]string{"extra": lines("in the merge")})}
+		}},
+		{name: "a merge of main", do: func(f *publishFork, p *repo) []string {
+			p.git("merge", "-q", "--no-ff", "-m", "Merge main", "origin/main")
+			return nil
+		}},
+		{name: "a merge of a newer main", do: func(f *publishFork, p *repo) []string {
+			for i := range 3 {
+				f.advanceMain(fmt.Sprint("Add tool ", i), map[string]string{fmt.Sprint("tool", i): lines("tool")})
+			}
+			p.git("fetch", "-q", "origin")
+			p.git("merge", "-q", "--no-ff", "-m", "Merge main", "origin/main")
+			return nil
+		}},
+		{name: "a merge of a newer upstream", do: func(f *publishFork, p *repo) []string {
+			f.advanceUpstream()
+			p.git("fetch", "-q", "origin")
+			p.git("merge", "-q", "--no-ff", "-m", "Merge upstream", "origin/upstream")
+			return nil
+		}},
+		{name: "a reworded commit", do: func(f *publishFork, p *repo) []string {
+			p.git("commit", "-q", "--amend", "-m", "Say it better")
+			return nil
+		}},
+		{name: "an amended commit", do: func(f *publishFork, p *repo) []string {
+			p.write("extra", lines("amended"))
+			p.git("add", "extra")
+			p.git("commit", "-q", "--amend", "-m", "Do more")
+			return []string{p.git("rev-parse", "HEAD")}
+		}},
+		{name: "an older revision", do: func(f *publishFork, p *repo) []string {
+			old := p.git("rev-parse", "HEAD")
+			f.advanceMain("Add a tool", map[string]string{"tool": lines("tool")})
+			if rep, code := f.job(); code != 0 || rep.Publish.Action != "pushed" || rep.Head == old {
+				f.t.Fatalf("a newer revision: exit %d %+v", code, rep.Publish)
+			}
+			p.git("fetch", "-q", "origin")
+			return nil
+		}},
+		{name: "a commit that somebody took to main", do: func(f *publishFork, p *repo) []string {
+			sha := p.commit("Fix the notes", map[string]string{"fix": lines("by hand")})
+			p.git("checkout", "-q", "main")
+			p.git("commit", "-q", "--allow-empty", "-m", "Something else")
+			p.git("cherry-pick", sha)
+			// Later work on the same lines does not make it missing again.
+			p.commit("Fix the notes again", map[string]string{"fix": lines("by hand", "and better")})
+			p.git("push", "-q", "origin", "main")
+			p.git("checkout", "-q", "rebase-main")
+			return nil
+		}},
+		{name: "many commits", do: func(f *publishFork, p *repo) []string {
+			var shas []string
+			for i := range 23 {
+				shas = append(shas, p.commit(fmt.Sprint("Fix ", i), map[string]string{fmt.Sprint("fix", i): lines("by hand")}))
+			}
+			return shas
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := readyFork(t)
+			if c.first != "" {
+				f.end(1, c.first)
+			}
+			p := f.clone()
+			p.git("checkout", "-q", "rebase-main")
+			want := c.do(f, p)
+			p.git("push", "-q", "-f", "origin", "rebase-main")
+			head := p.git("rev-parse", "HEAD")
+			if c.first == "" {
+				f.end(1, "closed")
+			}
+			for run := range 2 {
+				up := f.clone()
+				up.git("checkout", "-q", "-b", "up", "origin/upstream")
+				up.commit("Move upstream", map[string]string{"README": lines("move", fmt.Sprint(run))})
+				up.git("push", "-q", "origin", "up:upstream")
+				rep, code := f.job()
+				if code != 0 || rep.Publish.Action != "pushed" || f.bare("for-each-ref", "--contains", head) == "" {
+					t.Fatalf("the next sync: exit %d %s %+v", code, rep.Reason, rep.Publish)
+				}
+				named(t, f, rep, want...)
+				state := f.remoteState()
+				if rep, _ := f.job(); f.remoteState() != state {
+					t.Errorf("one more run changes something: %q", rep.Summary)
+				} else {
+					named(t, f, rep, want...)
+				}
+			}
+		})
+	}
+}
+
+// A person can merge a newer upstream than the sync replays onto. Its commits
+// are upstream's, whatever revision the sync names.
+func TestSyncDoesNotNameTheCommitsOfANewerUpstream(t *testing.T) {
+	t.Parallel()
+	f := readyFork(t)
+	up := filepath.Join(t.TempDir(), "upstream.git")
+	f.git("init", "-q", "--bare", "-b", "main", up)
+	f.bare("push", "-q", up, "upstream:main")
+	next := f.clone()
+	next.git("remote", "add", "upstream", up)
+	next.git("fetch", "-q", "upstream")
+	next.git("checkout", "-q", "-b", "up", "upstream/main")
+	onto := next.commit("Release it", map[string]string{"README": lines("release")})
+	for i := range 3 {
+		next.commit(fmt.Sprint("Go on ", i), map[string]string{"next": lines("on", fmt.Sprint(i))})
+	}
+	next.git("push", "-q", "upstream", "up:main")
+
+	next.git("checkout", "-q", "rebase-main")
+	next.git("merge", "-q", "--no-ff", "-m", "Merge upstream", "up")
+	work := next.commit("Fix the notes", map[string]string{"fix": lines("by hand")})
+	next.git("push", "-q", "origin", "rebase-main")
+	f.end(1, "closed")
+	c := f.clone()
+	c.git("remote", "add", "upstream", up)
+	c.git("fetch", "-q", "upstream")
+	rep, code := c.json("sync", "--onto", onto, "--to", "origin/rebase-main")
+	if code != 0 || rep.Publish.Action != "pushed" {
+		t.Fatalf("the next sync: exit %d %s", code, rep.Reason)
+	}
+	named(t, f, rep, work)
+}
+
+// named checks that rep and the PR it wrote name the commits in want, and no
+// other, as those that no PR has.
+func named(t *testing.T, f *publishFork, rep report.Report, want ...string) {
+	t.Helper()
+	var got []string
+	total := 0
+	for _, k := range rep.Publish.Kept {
+		total += k.Total
+		for _, c := range k.Commits {
+			got = append(got, c.SHA)
+		}
+	}
+	first := want[:min(len(want), 20)]
+	if total != len(want) || !slices.Equal(got, first) {
+		t.Errorf("the report names %d %q, want %d %q", total, got, len(want), want)
+	}
+	body := f.pr(rep.Publish.PR.Number).Body
+	if strings.Contains(body, "Not in this PR") != (len(want) > 0) || summaryHas(rep, "no PR has") != (len(want) > 0) {
+		t.Errorf("with %d commits to name, the output and the PR say:\n%q\n%s", len(want), rep.Summary, body)
+	}
+	for _, sha := range first {
+		if !strings.Contains(body, "- "+sha[:12]+" ") {
+			t.Errorf("the PR does not name %s:\n%s", sha[:12], body)
+		}
+	}
+}
+
+// foldKept resumes PR n in a new clone and folds sha, which is on a kept ref
+// or on the branch, into the PR's first carry. edit changes the files before
+// they are saved.
+func (f *publishFork) foldKept(n int, sha string, edit func(p *repo, dir string)) *repo {
+	f.t.Helper()
+	p := f.clone()
+	rep, code := p.json("resume", local.URL(f.remote, n))
+	if code == 1 {
+		f.t.Fatalf("resume: %s", rep.Reason)
+	}
+	p.git("fetch", "-q", "origin", "refs/rebasebot/kept/*:refs/kept/*")
+	f.edit(p, rep.Results[0].Carry.SHA, edit, "--fold-in", sha)
+	return p
+}
+
+// edit saves a carry of the session in p with what do makes of it.
+func (f *publishFork) edit(p *repo, carry string, do func(p *repo, dir string), args ...string) {
+	f.t.Helper()
+	rep, code := p.json(append([]string{"edit", carry}, args...)...)
+	if code == 1 {
+		f.t.Fatalf("edit %q: %s", args, rep.Reason)
+	}
+	if do != nil {
+		do(p, rep.Repair.Worktree)
+	}
+	if rep, code := settle(p, "it belongs to that commit"); code != 0 {
+		f.t.Fatalf("continue: exit %d %s", code, rep.Reason)
+	}
+}
+
+func (f *publishFork) publish(p *repo) report.Report {
+	f.t.Helper()
+	rep, code := p.json("publish")
+	if code != 0 || rep.Publish.Action != "pushed" {
+		f.t.Fatalf("publish: exit %d %s %+v", code, rep.Reason, rep.Publish)
+	}
+	return rep
+}
+
+// A PR that has a kept commit does not call it missing. Taking the fold back
+// brings the mention back, and so does closing that PR. When it landed, by a
+// merge or a squash, no later PR mentions the commit, whatever becomes of the
+// carry that it was folded into.
+func TestAFoldEndsTheMentionOfAKeptCommit(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"closed", "merged", "squashed"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			f := readyFork(t)
+			f.end(1, "closed")
+			work := f.pushWork("Fix the notes", "fix")
+			other := f.pushWork("Fix more", "more")
+			move := func(n int) report.Report {
+				t.Helper()
+				c := f.clone()
+				c.git("checkout", "-q", "-b", "up", "origin/upstream")
+				c.commit("Move upstream", map[string]string{"README": lines("move", fmt.Sprint(n))})
+				c.git("push", "-q", "origin", "up:upstream")
+				rep, code := f.job()
+				if code != 0 || rep.Publish.Action != "pushed" || rep.Publish.PR.Number != n {
+					t.Fatalf("the sync for PR %d: exit %d %s %+v", n, code, rep.Reason, rep.Publish)
+				}
+				return rep
+			}
+			named(t, f, move(2), work, other)
+
+			// The carry takes the change in other words.
+			adapt := func(p *repo, dir string) {
+				p.write(filepath.Join(dir, "fix"), lines("by hand", "as the carry says it"))
+			}
+			p := f.foldKept(2, work, adapt)
+			rep := f.publish(p)
+			named(t, f, rep, other)
+			carry := rep.Results[0].Carry.SHA
+			f.edit(p, carry, func(p *repo, dir string) {
+				if err := os.Remove(filepath.Join(dir, "fix")); err != nil {
+					t.Fatal(err)
+				}
+			})
+			named(t, f, f.publish(p), work, other)
+			f.edit(p, carry, adapt, "--fold-in", work)
+			f.edit(p, carry, nil, "--fold-in", other)
+			rep = f.publish(p)
+			named(t, f, rep)
+			if again, _ := p.json("publish"); again.Publish.Action != "unchanged" || len(again.Publish.Kept) > 0 {
+				t.Errorf("publishing again: %+v", again.Publish)
+			}
+
+			f.end(2, how)
+			if how == "closed" {
+				named(t, f, move(3), work, other)
+				return
+			}
+			f.advanceMain("Reword the fix", map[string]string{"fix": lines("in the fork's words"), "more": lines("something else")})
+			rep = move(3)
+			named(t, f, rep)
+			// Its carry goes, and the review note says so now.
+			p = f.clone()
+			p.json("resume", local.URL(f.remote, 3))
+			i := slices.IndexFunc(rep.Results, func(res report.Result) bool { return strings.Contains(res.Carry.Subject, "Reword the fix") })
+			for _, res := range slices.Backward(rep.Results[:i+1]) {
+				if got, code := p.json("drop", res.Carry.SHA, "--reason", "upstream has it"); code == 1 {
+					t.Fatalf("drop: %s", got.Reason)
+				}
+			}
+			named(t, f, f.publish(p))
+			f.end(3, "closed")
+			named(t, f, move(4))
+		})
+	}
+}
+
+// A commit folded into an open PR is in no PR any more when that PR is closed.
+// One whose fold was taken back is in none either.
+func TestSyncNamesACommitWhoseFoldIsGone(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"the PR is closed", "the fold is taken back"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			f := readyFork(t)
+			work := f.pushWork("Fix the notes", "fix")
+			p := f.foldKept(1, work, nil)
+			rep := f.publish(p)
+			named(t, f, rep)
+			if how == "the fold is taken back" {
+				f.edit(p, rep.Results[0].Carry.SHA, func(p *repo, dir string) {
+					if err := os.Remove(filepath.Join(dir, "fix")); err != nil {
+						t.Fatal(err)
+					}
+				})
+				named(t, f, f.publish(p), work)
+				return
+			}
+			f.end(1, "closed")
+			f.advanceUpstream()
+			rep, _ = f.job()
+			named(t, f, rep, work)
+			if k := rep.Publish.Kept[0]; k.New || k.Number != 1 || k.State != "closed" {
+				t.Errorf("the report says %+v", k)
+			}
+		})
+	}
+}
+
+// A kept commit that no PR has stays named until a person deletes its ref: in
+// the PR of a later sync, and when a run stopped before it opened the PR. A
+// fresh clone gets it with the printed command and folds it into its carry,
+// which ends the mention and leaves the ref.
 func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 	t.Parallel()
 	f := readyFork(t)
@@ -198,6 +530,16 @@ func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 		t.Fatalf("the PR of a later sync: exit %d %q\n%s", code, rep.Summary, f.pr(2).Body)
 	}
 
+	tag := f.bare("rev-parse", kept)
+	f.bare("update-ref", "-d", kept)
+	if rep, code = f.job(); code != 0 || len(rep.Publish.Kept) > 0 || strings.Contains(f.pr(2).Body, "Not in this PR") {
+		t.Errorf("without the ref: exit %d %q\n%s", code, rep.Summary, f.pr(2).Body)
+	}
+	f.bare("update-ref", kept, tag)
+	if rep, code = f.job(); code != 0 || len(rep.Publish.Kept) != 1 || !strings.Contains(f.pr(2).Body, kept) {
+		t.Errorf("with the ref again: exit %d %q\n%s", code, rep.Summary, f.pr(2).Body)
+	}
+
 	person := f.clone()
 	person.json("resume", local.URL(f.remote, 2))
 	i := slices.IndexFunc(rep.NextActions, func(a report.Action) bool { return strings.HasPrefix(a.Command, "git fetch ") })
@@ -212,10 +554,8 @@ func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 	if rep, code = person.json("publish"); code != 0 || f.bare("show", "rebase-main:fix") == "" {
 		t.Fatalf("publish with the kept commit: exit %d %s", code, rep.Reason)
 	}
-
-	f.bare("update-ref", "-d", kept)
-	if rep, code = person.json("publish"); code != 0 || len(rep.Publish.Kept) > 0 || strings.Contains(f.pr(2).Body, "Not in this PR") {
-		t.Errorf("without the ref: exit %d %q\n%s", code, rep.Summary, f.pr(2).Body)
+	if len(rep.Publish.Kept) > 0 || strings.Contains(f.pr(2).Body, "Not in this PR") || f.bare("rev-parse", kept) != tag {
+		t.Errorf("the PR has the commit: %q\n%s", rep.Summary, f.pr(2).Body)
 	}
 }
 
