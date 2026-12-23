@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	// childLocks set to "file" gives a child no file locks.
+	// childLocks set to "file" gives a child no file locks, and "nolinks"
+	// no hard links either.
 	childLocks = "REBASEBOT_TEST_LOCKS"
 	// childWait is how long a child waits for another command.
 	childWait = "REBASEBOT_TEST_LOCK_WAIT"
@@ -22,7 +23,11 @@ const (
 )
 
 func lockAsAsked() {
-	if os.Getenv(childLocks) == "file" {
+	switch os.Getenv(childLocks) {
+	case "nolinks":
+		engine.NoHardLinks()
+		fallthrough
+	case "file":
 		engine.NoFileLocks()
 	}
 	if d, err := time.ParseDuration(os.Getenv(childWait)); err == nil {
