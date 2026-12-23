@@ -452,10 +452,11 @@ func TestAFoldEndsTheMentionOfAKeptCommit(t *testing.T) {
 }
 
 // A commit folded into an open PR is in no PR any more when that PR is closed.
-// One whose fold was taken back is in none either.
+// One whose fold was taken back is in none either, also when the PR landed
+// after a push that left its text as it was.
 func TestSyncNamesACommitWhoseFoldIsGone(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"the PR is closed", "the fold is taken back"} {
+	for _, how := range []string{"closed", "taken back", "taken back and merged", "taken back and squashed"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			f := readyFork(t)
@@ -463,24 +464,51 @@ func TestSyncNamesACommitWhoseFoldIsGone(t *testing.T) {
 			p := f.foldKept(1, work, nil)
 			rep := f.publish(p)
 			named(t, f, rep)
-			if how == "the fold is taken back" {
+			if how != "closed" {
 				f.edit(p, rep.Results[0].Carry.SHA, func(p *repo, dir string) {
 					if err := os.Remove(filepath.Join(dir, "fix")); err != nil {
 						t.Fatal(err)
 					}
 				})
+			}
+			switch how {
+			case "closed":
+				f.end(1, "closed")
+			case "taken back":
 				named(t, f, f.publish(p), work)
 				return
+			default:
+				if rep, code := p.json("push"); code != 0 || rep.Publish.Action != "pushed" || len(rep.Publish.Kept) != 1 {
+					t.Fatalf("push: exit %d %s %+v", code, rep.Reason, rep.Publish)
+				}
+				f.end(1, strings.TrimPrefix(how, "taken back and "))
 			}
-			f.end(1, "closed")
 			f.advanceUpstream()
 			rep, _ = f.job()
 			named(t, f, rep, work)
-			if k := rep.Publish.Kept[0]; k.New || k.Number != 1 || k.State != "closed" {
+			if k := rep.Publish.Kept; len(k) != 1 || k[0].New || k[0].Number != 1 || how == "closed" && k[0].State != "closed" {
 				t.Errorf("the report says %+v", k)
 			}
 		})
 	}
+}
+
+// A squash takes a fold to main, also when somebody pushed to the PR after it
+// and that head is gone with the branch.
+func TestAFoldLandsWithASquashOfAHeadThatIsGone(t *testing.T) {
+	t.Parallel()
+	f := readyFork(t)
+	work := f.pushWork("Fix the notes", "fix")
+	f.publish(f.foldKept(1, work, func(p *repo, dir string) {
+		p.write(filepath.Join(dir, "fix"), lines("by hand", "as the carry says it"))
+	}))
+	f.pushWork("Fix more", "more")
+	f.end(1, "squashed")
+	f.clone().git("push", "-q", "origin", "--delete", "rebase-main")
+	f.advanceMain("Reword the fix", map[string]string{"fix": lines("in the fork's words")})
+	f.advanceUpstream()
+	rep, _ := f.job()
+	named(t, f, rep)
 }
 
 // A kept commit that no PR has stays named until a person deletes its ref: in

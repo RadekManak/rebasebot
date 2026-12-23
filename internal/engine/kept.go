@@ -464,7 +464,8 @@ func (k *keeper) landedCarries(session map[string]string) ([]string, error) {
 	if err := check(report.SortedKeys(session)); err != nil {
 		return nil, err
 	}
-	// A squash leaves the commits of its PR on the head that rebasebot pinned.
+	// A squash leaves the commits of its PR on the PR's last head. rebasebot
+	// pinned it, unless a person pushed it.
 	for _, pr := range k.mergedPRs() {
 		rec, err := forge.ParseRecord(pr.Body)
 		if err != nil || rec == nil {
@@ -479,11 +480,20 @@ func (k *keeper) landedCarries(session map[string]string) ([]string, error) {
 		if len(shas) == 0 {
 			continue
 		}
-		if !k.has(rec.PublishedHead) {
-			k.fetch(syncPrefix(rec.SyncID) + "heads/" + rec.PublishedHead)
+		pinned := syncPrefix(rec.SyncID)
+		head := pr.HeadSHA
+		if !k.has(head) {
+			k.fetch(pinned + "heads/" + head)
 		}
-		if k.has(rec.PublishedHead) {
-			if err := check(shas, "^"+rec.PublishedHead); err != nil {
+		if !k.has(head) && k.refs[pinned+fmt.Sprintf("rev-%d", rec.Revision+1)] == "" {
+			// The person's head is gone with the branch. It was on top of the
+			// revision that the PR names, because no push came after that one.
+			if head = rec.PublishedHead; !k.has(head) {
+				k.fetch(pinned + "heads/" + head)
+			}
+		}
+		if k.has(head) {
+			if err := check(shas, "^"+head); err != nil {
 				return nil, err
 			}
 		}
