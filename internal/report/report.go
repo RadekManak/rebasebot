@@ -333,6 +333,9 @@ type Carry struct {
 	// merged, and AbsorbedBy the commit in onto that merged it.
 	AbsorbedPR int    `json:"absorbed_pr,omitempty"`
 	AbsorbedBy string `json:"absorbed_by,omitempty"`
+	// Reverted says which of an upstream-pr carry's PRs onto merged and
+	// then reverted, so that the carry stays.
+	Reverted string `json:"reverted,omitempty"`
 }
 
 // Absorbed reports whether upstream merged a PR this upstream-pr carry

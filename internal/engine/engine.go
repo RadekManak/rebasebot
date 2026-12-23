@@ -1025,8 +1025,12 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			continue
 		}
 		if c.Tag == policy.TagUpstreamPR {
+			why := "none of its PRs is merged in " + short(r.Inputs.Onto)
+			if c.Reverted != "" {
+				why = c.Reverted
+			}
 			res.Checks = append(res.Checks, report.Check{Name: "classify", Result: report.Note,
-				Evidence: fmt.Sprintf("tagged %s by %s; none of its PRs is merged in %s, so it stays in the replay", c.Label(), c.Classified, short(r.Inputs.Onto))})
+				Evidence: fmt.Sprintf("tagged %s by %s; %s, so it stays in the replay", c.Label(), c.Classified, why)})
 		}
 		for _, pr := range res.Rules {
 			if pr.Rule == policy.RuleGenerated && !pr.Applied && !r.Inputs.Policy.CoversGenerated(pr.Path) {

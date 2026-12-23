@@ -53,15 +53,104 @@ func TestAbsorbedPRsBatchesAndReadsOnlyOnto(t *testing.T) {
 		prs = append(prs, n)
 	}
 	prs = append(prs, 7, 99)
-	found, err := absorbedPRs(g, onto, prs)
+	found, _, err := absorbedPRs(g, onto, prs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) != 2 || found[7] != early || found[1250] != late {
 		t.Fatalf("found %v, want 7 -> %s and 1250 -> %s", found, early, late)
 	}
-	if found, err := absorbedPRs(git.Repo{Dir: "/nonexistent"}, onto, nil); err != nil || len(found) != 0 {
+	if found, _, err := absorbedPRs(git.Repo{Dir: "/nonexistent"}, onto, nil); err != nil || len(found) != 0 {
 		t.Fatalf("no PRs ran git: %v %v", found, err)
+	}
+}
+
+// A pull request that upstream merged and then reverted is not absorbed,
+// unless the revert was taken back or the change landed again.
+func TestAbsorbedPRsFollowReverts(t *testing.T) {
+	t.Parallel()
+	type repo struct {
+		commit func(msg string) string
+		merge  func(subject string, msgs ...string) string
+	}
+	for name, c := range map[string]struct {
+		live bool
+		do   func(r repo)
+	}{
+		"by commit":       {true, func(r repo) { r.commit("Undo the fix\n\nThis reverts commit " + r.commit("Fix (#7)") + ".") }},
+		"by short commit": {true, func(r repo) { r.commit("Undo\n\nThis reverts commit " + r.commit("Fix (#7)")[:9]) }},
+		"by subject":      {true, func(r repo) { r.commit("Fix (#7)"); r.commit(`Revert "Fix (#7)" (#9)`) }},
+		"by number":       {true, func(r repo) { r.commit("Fix (#7)"); r.commit("Take it back (#9)\n\nReverts org/repo#7") }},
+		"another PR":      {false, func(r repo) { r.commit("Fix (#7)"); r.commit("Other (#77)"); r.commit(`Revert "Other (#77)" (#9)`) }},
+		"mentioned":       {false, func(r repo) { r.commit("Fix (#7)"); r.commit("Tidy up (#9)\n\nNobody should revert #7.") }},
+		"reapplied": {false, func(r repo) {
+			r.commit("Fix (#7)")
+			r.commit(`Revert "Fix (#7)" (#9)`)
+			r.commit(`Reapply "Fix (#7)" (#12)`)
+		}},
+		"revert reverted": {false, func(r repo) {
+			r.commit("Fix (#7)")
+			r.commit(`Revert "Fix (#7)" (#9)`)
+			r.commit(`Revert "Revert "Fix (#7)" (#9)" (#12)`)
+		}},
+		"revert reverted by number": {false, func(r repo) {
+			r.commit("Fix (#7)")
+			r.commit(`Revert "Fix (#7)" (#9)`)
+			r.commit("Try again (#12)\n\nReverts org/repo#9")
+		}},
+		"reverted three times": {true, func(r repo) {
+			r.commit("Fix (#7)")
+			one := r.commit(`Revert "Fix (#7)" (#9)`)
+			two := r.commit("Again\n\nThis reverts commit " + one + ".")
+			r.commit("And back\n\nThis reverts commit " + two + ".")
+		}},
+		"landed again": {false, func(r repo) { r.commit("Fix (#7)"); r.commit(`Revert "Fix (#7)" (#9)`); r.commit("Fix (#7)") }},
+		"merge": {true, func(r repo) {
+			m := r.merge("Merge pull request #7 from me/fix", "Fix")
+			r.commit(`Revert "Merge pull request #7 from me/fix"` + "\n\nThis reverts commit " + m + ", reversing\nchanges made to " + m + ".")
+		}},
+		"a commit of the merge": {true, func(r repo) {
+			r.merge("Merge pull request #7 from me/fix", "Fix")
+			r.merge("Merge pull request #9 from me/undo", "Revert \"Fix\"\n\nThis reverts commit "+r.commit("HEAD^2")+".")
+		}},
+		"the revert's merge reverted": {false, func(r repo) {
+			r.merge("Merge pull request #7 from me/fix", "Fix")
+			m := r.merge("Merge pull request #9 from me/undo", "Undo\n\nThis reverts commit "+r.commit("HEAD^2")+".")
+			r.commit("Again\n\nThis reverts commit " + m + ", reversing\nchanges made to " + m + ".")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, run := scratch(t)
+			run("commit", "-q", "--allow-empty", "-m", "base")
+			var r repo
+			// A message that is a revision asks for that commit instead.
+			r.commit = func(msg string) string {
+				if msg != "HEAD^2" {
+					run("commit", "-q", "--allow-empty", "-m", msg)
+					msg = "HEAD"
+				}
+				return run("rev-parse", msg)
+			}
+			r.merge = func(subject string, msgs ...string) string {
+				run("checkout", "-q", "-b", "topic")
+				for _, m := range msgs {
+					r.commit(m)
+				}
+				run("checkout", "-q", "main")
+				run("merge", "-q", "--no-ff", "-m", subject, "topic")
+				run("branch", "-q", "-D", "topic")
+				return run("rev-parse", "HEAD")
+			}
+			c.do(r)
+			found, reverted, err := absorbedPRs(g, run("rev-parse", "HEAD"), []int{7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live := found[7] == ""; live != c.live || live != (reverted[7] != "") {
+				t.Errorf("absorbed in %q, reverted %q\n%s", found[7], reverted[7], run("log", "--graph", "--format=%h %s"))
+			}
+		})
 	}
 }
 

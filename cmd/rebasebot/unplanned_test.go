@@ -193,3 +193,26 @@ func TestMergeThatReplacesNothingIsNotASync(t *testing.T) {
 		})
 	}
 }
+
+// Upstream merged the pull request a carry names and then reverted it. The
+// new upstream lacks the change, so the carry is still live.
+func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	fixed := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+	r.git("branch", "upstream")
+	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
+		"classify:",
+		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
+	)})
+	r.commit("UPSTREAM: 7: fix a crash", fixed)
+	r.git("checkout", "-q", "upstream")
+	r.commit("Fix a crash (#7)", fixed)
+	r.commit("Revert \"Fix a crash (#7)\" (#9)", map[string]string{"up.txt": numbered(9, nil)})
+
+	rep, quiet := r.quietSync()
+	if got := r.blob(rep.Head, "up.txt"); quiet && got != fixed["up.txt"] {
+		t.Errorf("%s (%s) with the fix gone: %+v", rep.Outcome, rep.Reason, rep.Plan.Carries)
+	}
+}
