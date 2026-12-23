@@ -305,9 +305,10 @@ type Sync struct {
 // than landing a branch built on dest. That parent must also be upstream.
 //
 // An ancestor of onto is upstream. The merge must then also differ from
-// Git's own merge of its parents, or have a sync subject: an ordinary merge
-// of a branch whose changes upstream has too gets upstream's tree as well,
-// and replaces nothing.
+// Git's own merge of its parents where that has no conflict, or have a sync
+// subject. An ordinary merge gets upstream's tree as well, when upstream has
+// the branch's changes too, or when a person took upstream's side in every
+// conflict. It replaces nothing, and the plan has to show what they gave up.
 //
 // When upstream moved to another release line, or was force-moved, the
 // second parent, which this tool and the Python rebasebot use, is no
@@ -358,11 +359,11 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 			}
 			why = "its subject is a sync subject, and its second parent does not hold the fork's own changes"
 		case up:
-			auto, _, err := autoMerge(g, c.sync.Dest, c.sync.Upstream)
+			t, err := readThreeWay(g, c.sha)
 			if err != nil {
 				return "", Sync{}, "", err
 			}
-			if auto == c.tree {
+			if t.settles() {
 				continue
 			}
 			why = "its " + c.sync.kept + " parent is an ancestor of onto"

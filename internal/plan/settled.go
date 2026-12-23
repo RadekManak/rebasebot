@@ -187,6 +187,12 @@ func (t *threeWay) open() []string {
 	return slices.Sorted(maps.Keys(at))
 }
 
+// settles reports whether the merge is Git's own but for what it has in the
+// files where that has a conflict.
+func (t *threeWay) settles() bool {
+	return !slices.ContainsFunc(t.tracks(t.merge), func(k track) bool { return !k.inConflict })
+}
+
 // track is one file through a merge: its name in the merge, or where the
 // merge should have it, and what each tree has there.
 type track struct {

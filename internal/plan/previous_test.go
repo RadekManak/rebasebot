@@ -127,3 +127,42 @@ func TestBuildRefusesAShallowCloneOverWhatItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// A person who merges upstream and takes its side in every conflict gets
+// upstream's tree when the fork had changed nothing else. That is no sync:
+// the carries are gone only because somebody settled the conflicts so, and
+// a plan that starts after the merge would not show it. A merge that also
+// leaves out what Git merges by itself does replace the fork's content.
+func TestPreviousSyncIsNoMergeThatSettledConflicts(t *testing.T) {
+	t.Parallel()
+	base := tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x")}
+	upstream := tree{"a": text("1 2 3 up 5 6 7 8"), "b": text("x")}
+	for name, c := range map[string]struct {
+		fork    tree
+		subject string
+		carries int // Those that Build has when the merge is no sync.
+	}{
+		"upstream's side of the only file":   {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "x", 2},
+		"a file that the fork had renamed":   {tree{"c": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "x", 2},
+		"a file that the fork had deleted":   {tree{"b": text("x")}, "x", 1}, // Git's own merge keeps the file.
+		"another file of the fork's goes":    {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("y")}, "x", 0},
+		"no conflict":                        {tree{"a": base["a"], "b": text("y")}, "x", 0},
+		"a conflict, under a sync's subject": {tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}, "merge upstream/main into main", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, run := scratch(t)
+			b := commitTree(t, g, run, base)
+			fork, up := commitTree(t, g, run, c.fork, b), commitTree(t, g, run, upstream, b)
+			merge := run("commit-tree", up+"^{tree}", "-p", fork, "-p", up, "-m", c.subject)
+			onto := commitTree(t, g, run, tree{"a": upstream["a"], "b": text("x"), "new": text("n")}, up)
+			p, err := Build(g, merge, onto)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sync := p.PreviousSync != ""; sync != (c.carries == 0) || len(p.Carries) != c.carries {
+				t.Errorf("previous sync %q and %d carries, want %d", p.PreviousSync, len(p.Carries), c.carries)
+			}
+		})
+	}
+}

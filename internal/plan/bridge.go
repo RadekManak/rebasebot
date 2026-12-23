@@ -19,10 +19,11 @@ import (
 // parent is an ancestor of L's first parent instead, and L's tree also
 // holds their changes. A person can also land a replay branch with no
 // bridge: L's second parent is the branch, and L has its tree. The branch
-// must hold no merges since its merge base with onto, that base must be
-// the only one and the only merge base of dest and onto, and the old
-// destination must not contain it. Exactly one landing may qualify.
-// Nothing here reads a subject.
+// must hold commits and no merges since its merge base with onto, that base
+// must be the only one and the only merge base of dest and onto, and the old
+// destination must not contain it. A branch without a commit of its own is
+// upstream, which a person merged. Exactly one landing may qualify. Nothing
+// here reads a subject.
 //
 // The carries are the replay branch since the base, then dest's
 // first-parent commits since the old destination, except L. The old
@@ -74,7 +75,7 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 			continue
 		}
 		bb, err := g.MergeBase(f.tip, onto)
-		if err != nil || bb != base {
+		if err != nil || bb != base || f.tip == base {
 			continue
 		}
 		if old, err := g.IsAncestor(base, f.old); err != nil {

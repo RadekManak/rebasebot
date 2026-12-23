@@ -88,6 +88,21 @@ func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 			r.landBy("upstream", up)
 			return lost
 		}, []string{"+" + tls, "-line 11", "+fork 4"}, numbered(14, map[int]string{4: "upstream 4"})},
+		// Such a merge has upstream's tree, as one that starts the fork again has.
+		"a merge of upstream took upstream's side of the only conflict": {func(r *repo) string {
+			up := map[string]string{"a.txt": numbered(14, map[int]string{4: "upstream 4"})}
+			r.upstreamHas("upstream: fix", up)
+			lost := r.git("rev-parse", "main")
+			r.landBy("upstream", up)
+			return lost
+		}, []string{"+fork 4"}, numbered(14, map[int]string{4: "upstream 4"})},
+		"a merge of upstream took back a file that the fork had deleted": {func(r *repo) string {
+			up := map[string]string{"a.txt": numbered(14, map[int]string{9: "upstream 9"})}
+			r.upstreamHas("upstream: fix", up)
+			lost := r.commit("UPSTREAM: <carry>: no a.txt", map[string]string{"a.txt": ""})
+			r.landBy("upstream", up)
+			return lost
+		}, []string{"the removal of the file"}, numbered(14, map[int]string{9: "upstream 9"})},
 		"a merge of two branches took one of two versions": {func(r *repo) string {
 			r.git("branch", "feature", "upstream")
 			r.git("checkout", "-q", "feature")
@@ -114,10 +129,11 @@ func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 			}
 			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
 			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-			fold := rep.Plan.Carries[slices.IndexFunc(rep.Plan.Carries, func(c report.Carry) bool { return c.Kind == report.KindFolded })].SHA
-			if rep.Outcome != report.VerificationFailed {
-				t.Fatalf("%s (%s)", rep.Outcome, rep.Reason)
+			i := slices.IndexFunc(rep.Plan.Carries, func(c report.Carry) bool { return c.Kind == report.KindFolded })
+			if i < 0 || rep.Outcome != report.VerificationFailed {
+				t.Fatalf("%s (%s) with carries %+v", rep.Outcome, rep.Reason, rep.Plan.Carries)
 			}
+			fold := rep.Plan.Carries[i].SHA
 			out := r.cli("report").stdout
 			for _, l := range want {
 				if !strings.Contains(out, l) {
