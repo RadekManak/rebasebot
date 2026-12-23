@@ -124,24 +124,17 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 // pinned merge options. It returns the tree, whether Git merged cleanly,
 // and the conflicted paths.
 func mergeTrees(g git.Repo, base, ours, theirs string) (string, bool, []string, error) {
-	var args []string
-	for _, o := range replay.MergeOptions {
-		args = append(args, "-c", o)
-	}
-	args = append(args, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+base, ours, theirs)
-	out, err := g.Run(nil, args, 1)
-	if err != nil && git.ExitCode(err) != 1 {
+	p, err := replay.NewPicker(g)
+	if err != nil {
 		return "", false, nil, err
 	}
-	fields := strings.Split(string(out), "\x00")
+	defer p.Close()
+	pick, err := p.Try(base, ours, theirs)
 	var paths []string
-	for _, f := range fields[1:] {
-		if f == "" {
-			break
-		}
-		paths = appendNew(paths, f)
+	for _, c := range pick.Conflicts {
+		paths = append(paths, c.Path)
 	}
-	return fields[0], err == nil, paths, nil
+	return pick.Tree, pick.Clean, paths, err
 }
 
 // markResolutions sets each resolution's status after a replay: active

@@ -100,16 +100,13 @@ func landingMerge(g git.Repo, w step, r *report.Report) (*report.LandingMerge, e
 // mergeCommits is Git's own merge of two commits, whatever their merge
 // bases: its tree, with markers unless the merge is clean.
 func mergeCommits(g git.Repo, ours, theirs string) (tree string, clean bool, err error) {
-	args := []string{}
-	for _, o := range replay.MergeOptions {
-		args = append(args, "-c", o)
-	}
-	out, err := g.Run(nil, append(args, "merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", ours, theirs), 1)
-	if err != nil && git.ExitCode(err) != 1 {
+	p, err := replay.NewPicker(g)
+	if err != nil {
 		return "", false, err
 	}
-	tree, _, _ = strings.Cut(string(out), "\x00")
-	return tree, err == nil, nil
+	defer p.Close()
+	pick, err := p.Commits(ours, theirs)
+	return pick.Tree, pick.Clean, err
 }
 
 // mergedBase is the tree that a merge of a and b starts from, and the

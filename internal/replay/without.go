@@ -31,7 +31,7 @@ type Overlap struct {
 // reported as an overlap. So does a whole path whose conflict is not about
 // lines. Everything else is free of the left-out changes.
 func Without(g git.Repo, start string, carries []report.Carry, out func(report.Carry) bool) (string, []Overlap, error) {
-	m, err := startMerger(g)
+	m, err := NewPicker(g)
 	if err != nil {
 		return "", nil, err
 	}
@@ -41,7 +41,7 @@ func Without(g git.Repo, start string, carries []report.Carry, out func(report.C
 		if out(c) {
 			continue
 		}
-		res, err := m.merge(c.BaseTree, cur, c.Tree)
+		res, err := m.Try(c.BaseTree, cur, c.Tree)
 		if err == nil && !res.Clean {
 			var o Overlap
 			if res.Tree, o, err = separate(g, c, res); len(o.Paths) > 0 {
@@ -49,12 +49,12 @@ func Without(g git.Repo, start string, carries []report.Carry, out func(report.C
 			}
 		}
 		if err != nil {
-			m.close()
+			m.Close()
 			return "", nil, fmt.Errorf("replaying %s without the dropped carries: %w", c.SHA, err)
 		}
 		cur = res.Tree
 	}
-	return cur, overlaps, m.close()
+	return cur, overlaps, m.Close()
 }
 
 // separate settles the conflicts of c's replay in pick, and returns the

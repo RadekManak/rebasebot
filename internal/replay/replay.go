@@ -43,7 +43,7 @@ type Fixer func(i int, parent string) Fix
 // drv runs driver rules, and is nil where no merge driver may run.
 // label, when not nil, names the sides of carry i's conflict markers.
 func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels) ([]report.Result, error) {
-	m, err := startMerger(g)
+	m, err := NewPicker(g)
 	if err != nil {
 		return nil, err
 	}
@@ -60,17 +60,17 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 			continue
 		}
-		res, err := m.merge(c.BaseTree, cur, c.Tree)
+		res, err := m.Try(c.BaseTree, cur, c.Tree)
 		if err == nil && !res.Clean && label != nil {
 			res.Tree, err = relabel(g, res.Tree, c.BaseTree, cur, c.Tree, label(i), res.Conflicts)
 		}
 		if err != nil {
-			m.close()
+			m.Close()
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 		}
 		touched, err := touchedPaths(g, c.BaseTree, c.Tree)
 		if err != nil {
-			m.close()
+			m.Close()
 			return nil, err
 		}
 		var blockers []string
@@ -99,7 +99,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
 			tree, recs, unsettled, err := settle(g, pol, drv, cur, res.Tree, res.Conflicts)
 			if err != nil {
-				m.close()
+				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			r.Rules = recs
@@ -150,7 +150,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			}
 			tree, paths, err := keepFork(g, res.Tree, r.Conflicts)
 			if err != nil {
-				m.close()
+				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			if tree != res.Tree {
@@ -179,7 +179,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		results = append(results, r)
 		cur = res.Tree
 	}
-	return results, m.close()
+	return results, m.Close()
 }
 
 // keepFork puts the carry's blob back at each binary conflict. Git keeps
@@ -190,7 +190,7 @@ func keepFork(g git.Repo, tree string, conflicts []report.Conflict) (string, []s
 	var info bytes.Buffer
 	var paths []string
 	for _, c := range conflicts {
-		if !slices.Contains(c.Types, "CONFLICT (binary)") {
+		if !slices.Contains(c.Types, binaryType) {
 			continue
 		}
 		for _, st := range c.Stages {

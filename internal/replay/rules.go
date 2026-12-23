@@ -20,7 +20,7 @@ const maxDelta = 16 << 10
 // directory or submodule conflict, stays for a resolver.
 var (
 	textTypes  = []string{"CONFLICT (contents)", "CONFLICT (add/add)"}
-	ownedTypes = append(slices.Clone(textTypes), "CONFLICT (modify/delete)", "CONFLICT (binary)")
+	ownedTypes = append(slices.Clone(textTypes), "CONFLICT (modify/delete)", binaryType)
 	// renameTypes are what Git reports when it pairs a removed file, or a
 	// directory, with an added one.
 	renameTypes = []string{"CONFLICT (rename/delete)", "CONFLICT (rename/rename)", "CONFLICT (directory rename suggested)", "CONFLICT(directory rename unclear split)"}

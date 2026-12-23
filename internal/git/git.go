@@ -4,6 +4,7 @@ package git
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,8 +33,18 @@ func init() {
 
 // plainDriver stands in for every merge driver the caller configured. It
 // is Git's own text merge, so a path marked merge=<name> merges as if the
-// driver did not exist.
-const plainDriver = "git merge-file --diff3 --marker-size=%L -L ours -L base -L theirs %A %O %B"
+// driver did not exist. Git gives up on the whole merge when a driver exits
+// with more than 128, as merge-file does for binary files, where Git itself
+// reports a conflict.
+const plainDriver = "git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B || exit 1"
+
+// builtinDrivers stand in for a configured driver that has the name of one
+// of Git's own, which it would replace. Where only punctuation stands between
+// two conflicts, merge-file joins them and Git's union driver does not.
+var builtinDrivers = map[string]string{
+	"merge.union.driver":  "git -c merge.conflictStyle=merge merge-file --union %A %O %B || exit 1",
+	"merge.binary.driver": "exit 1",
+}
 
 var (
 	plainMu    sync.Mutex
@@ -89,7 +100,7 @@ func pin(args []string) []string {
 
 // plain returns the -c options that keep the caller's environment out of
 // every command: the pinned settings hold, configured merge drivers become
-// Git's text merge, and hooks do not run.
+// Git's own merge, and hooks do not run.
 func (r Repo) plain() ([]string, error) {
 	plainMu.Lock()
 	defer plainMu.Unlock()
@@ -118,7 +129,7 @@ func (r Repo) plain() ([]string, error) {
 		key, _, _ := strings.Cut(rec, "\n")
 		if key != "" && !seen[key] {
 			seen[key] = true
-			opts = append(opts, "-c", key+"="+plainDriver)
+			opts = append(opts, "-c", key+"="+cmp.Or(builtinDrivers[key], plainDriver))
 		}
 	}
 	plainCache[r.Dir] = opts
