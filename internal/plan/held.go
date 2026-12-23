@@ -3,6 +3,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -39,7 +40,8 @@ func (e *earlier) plan(g git.Repo, s Sync) (*replaced, error) {
 // held is plan with the carries that the kept side held already marked: its
 // tree does not change when the carry is applied to it, or it has a commit
 // of its own with the author and date, or author and subject, of the carry
-// or of the merge that brought the carry to the destination.
+// or of the merge that brought the carry to the destination. A file that the
+// carry deleted and that side renamed is not held: nobody deleted it there.
 func (e *earlier) held(g git.Repo, s Sync) (*replaced, error) {
 	r, err := e.plan(g, s)
 	if err != nil || r.held != nil {
@@ -47,8 +49,15 @@ func (e *earlier) held(g git.Repo, s Sync) (*replaced, error) {
 	}
 	held := map[string]bool{}
 	if len(r.carries) > 0 {
-		in, err := applied(g, r.carries, s.Upstream)
+		of, err := changed(g, r.carries)
 		if err != nil {
+			return nil, err
+		}
+		in, err := try(g, of, s.Upstream)
+		if err != nil {
+			return nil, err
+		}
+		if err := notRenamed(g, s, of, in); err != nil {
 			return nil, err
 		}
 		own, err := identities(g, r.carries)
@@ -70,6 +79,35 @@ func (e *earlier) held(g git.Repo, s Sync) (*replaced, error) {
 	}
 	r.held = held
 	return r, nil
+}
+
+// notRenamed takes back that the kept side of s holds a carry which deleted a
+// file, where that side has the file under a name that the carry did not
+// give it.
+func notRenamed(g git.Repo, s Sync, of [][]change, in []effect) error {
+	var to map[string]string
+	for i, cs := range of {
+		if in[i] != holds || !slices.ContainsFunc(cs, func(c change) bool { return c.to == "" }) {
+			continue
+		}
+		if to == nil {
+			base, err := g.Out("merge-base", s.Dest, s.Upstream)
+			if git.ExitCode(err) == 1 {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if to, err = renamed(g, base, s.Upstream); err != nil {
+				return err
+			}
+		}
+		for _, c := range cs {
+			if n := to[c.path]; c.to == "" && n != "" && !slices.ContainsFunc(cs, func(o change) bool { return o.path == n }) {
+				in[i] = changes
+			}
+		}
+	}
+	return nil
 }
 
 // mergedAsOne finds the commits that reached the destination s replaced
@@ -103,7 +141,8 @@ func mergedAsOne(g git.Repo, s Sync, dates, subjects map[string]bool) (map[strin
 // It takes the replaced destination's carries that onto lacks, and asks
 // which of them the kept side gained since it left onto's history. The
 // fork's branch holds most of them, or consists mostly of commits with
-// their authors and subjects. Another upstream line can hold a few, where
+// their authors and subjects. A copy of a carry that onto has too can be on
+// either, so it does not count. Another upstream line can hold a few, where
 // that line and the fork took the same change; those are a small part of
 // both.
 func forkBranch(g git.Repo, s Sync, onto string, e *earlier) (bool, error) {
@@ -137,10 +176,13 @@ func forkBranch(g git.Repo, s Sync, onto string, e *earlier) (bool, error) {
 		return false, err
 	}
 	lacking, gained := 0, 0
-	named := map[string]bool{}
+	named, either := map[string]bool{}, map[string]bool{}
 	for i, c := range r.carries {
 		id, commit := own[c.SHA]
 		if in[i] == holds || in[i] == conflicts && commit && dates[id.dated()] {
+			if commit {
+				either[id.dated()], either[id.titled()] = true, true
+			}
 			continue
 		}
 		lacking++
@@ -156,9 +198,12 @@ func forkBranch(g git.Repo, s Sync, onto string, e *earlier) (bool, error) {
 	}
 	side, same := 0, 0
 	err = eachIdentity(g, "", []string{"--no-merges", s.Upstream, "^" + s.Dest, "^" + onto}, func(_ string, id identity) {
-		side++
-		if named[id.dated()] || named[id.titled()] {
+		switch {
+		case named[id.dated()] || named[id.titled()]:
+			side++
 			same++
+		case !either[id.dated()] && !either[id.titled()]:
+			side++
 		}
 	})
 	return 2*gained > lacking || 2*same > side, err

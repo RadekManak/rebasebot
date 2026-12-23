@@ -45,6 +45,64 @@ func TestPreviousSyncWithoutSubjects(t *testing.T) {
 	}
 }
 
+// syncOver merges branch release into main under a sync's subject, with the
+// tree of release, and returns the merge.
+func syncOver(run func(...string) string) string {
+	run("checkout", "-q", "main")
+	run("merge", "-q", "--no-ff", "-s", "ours", "-m", "merge upstream/release", "release")
+	run("read-tree", "-u", "--reset", "release")
+	run("commit", "-q", "--amend", "--no-edit")
+	return run("rev-parse", "main")
+}
+
+// The fork's own branch, landed under a sync's subject, holds copies of
+// carries that upstream took since. Those can be on an upstream line too, so
+// they do not count against the branch.
+func TestPreviousSyncIsNoBranchWhoseCarriesUpstreamTook(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	add := line(run)
+	add("base")
+	run("checkout", "-q", "-b", "upstream")
+	add("work")
+	run("checkout", "-q", "main")
+	for _, n := range []string{"a", "b", "c"} {
+		add("carry " + n)
+	}
+	run("revert", "--no-edit", "main~2")
+	run("checkout", "-q", "-b", "release", "upstream")
+	run("cherry-pick", "upstream..main")
+	m := syncOver(run)
+	run("checkout", "-q", "upstream")
+	run("cherry-pick", m+"^1~1", m+"^1~3")
+	add("next")
+	if got, _, _, err := PreviousSync(g, m, run("rev-parse", "upstream")); err != nil || got != "" {
+		t.Errorf("previous sync %q, want none: %v", got, err)
+	}
+}
+
+// Upstream renamed the file that the fork's carry deleted. That is no copy
+// of the carry.
+func TestPreviousSyncRenamedWhatACarryDeleted(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	add := line(run)
+	add("base")
+	run("branch", "upstream")
+	run("branch", "release")
+	run("rm", "-q", "base")
+	run("commit", "-q", "--date", "@1700000100 +0000", "-m", "carry")
+	run("checkout", "-q", "release")
+	run("mv", "base", "moved")
+	run("commit", "-q", "-m", "fix")
+	want := syncOver(run)
+	run("checkout", "-q", "upstream")
+	add("next")
+	if got, _, _, err := PreviousSync(g, want, run("rev-parse", "upstream")); err != nil || got != want {
+		t.Errorf("previous sync %q, want %s: %v", got, want, err)
+	}
+}
+
 // A merge of three branches in the destination that a sync replaced leaves
 // no plan to compare with. The commits' authors then tell a branch of the
 // fork from an upstream line that moved away.
@@ -71,13 +129,10 @@ func TestPreviousSyncOverADestinationWithoutAPlan(t *testing.T) {
 			} else {
 				add("fix 1")
 			}
-			run("checkout", "-q", "main")
-			run("merge", "-q", "--no-ff", "-s", "ours", "-m", "merge upstream/release", "release")
-			run("read-tree", "-u", "--reset", "release")
-			run("commit", "-q", "--amend", "--no-edit")
+			m := syncOver(run)
 			run("checkout", "-q", "upstream")
 			add("next")
-			prev, _, _, err := PreviousSync(g, run("rev-parse", "main"), run("rev-parse", "upstream"))
+			prev, _, _, err := PreviousSync(g, m, run("rev-parse", "upstream"))
 			if err != nil {
 				t.Fatal(err)
 			}
