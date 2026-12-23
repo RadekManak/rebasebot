@@ -123,8 +123,9 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 	if err != nil {
 		return nil, err
 	}
-	// A pending merge opens with its conflicts unmerged, as next wrote them.
-	asOpened := !slices.ContainsFunc(st.unmerged, func(p string) bool { return res.Outcome != report.Pending || !slices.Contains(rep.Conflicted, p) })
+	// next leaves conflicts unmerged in the index, and nobody has to stage
+	// what they make of them: the files are what continue saves.
+	asOpened := !slices.ContainsFunc(st.unmerged, func(p string) bool { return !slices.Contains(rep.Conflicted, p) })
 	if st.tree != res.FinalTree || len(st.untracked) > 0 || len(st.staged) > 0 || !asOpened {
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has edits that are not the carry as saved; fold-in starts from the saved carry; nothing folded", rep.Worktree),
 			Choices: []report.Action{

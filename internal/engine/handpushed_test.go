@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -134,5 +136,43 @@ func TestDropWhatWasRemovedFromTheBranch(t *testing.T) {
 	run(t, p, nil, "fetch", "-q", "origin", "+sync:refs/new")
 	if run(t, p, nil, "rev-parse", "refs/new^{tree}") != run(t, p, nil, "rev-parse", "origin/sync^{tree}") {
 		t.Error("the published tree is not the one the person left")
+	}
+}
+
+// A person resolves a conflict without staging it, and a finding keeps the
+// repair worktree open. The resolution is saved, so a commit pushed
+// meanwhile folds into it.
+func TestFoldInAfterAResolutionThatIsNotStaged(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	withRemote(t, dir)
+	must(t, dir, "sync")
+	write(t, must(t, dir, "next"), map[int]string{5: "fork five"})
+	if r := must(t, dir, "continue"); r.Repair == nil {
+		t.Fatalf("the lost upstream line leaves no finding: %q", r.Summary)
+	}
+	must(t, dir, "publish")
+	p := checkout(t, dir, "person")
+	run(t, p, nil, "checkout", "-q", "sync")
+	if err := os.WriteFile(filepath.Join(p, "b.txt"), []byte("by hand\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, p, nil, "commit", "-qam", "Fix it by hand")
+	run(t, p, nil, "push", "-q", "origin", "sync")
+
+	r := must(t, dir, "resume")
+	f, err := engine.FoldIn(dir, "", r.Results[0].Carry.SHA, r.Publication.Unmapped[0].SHA, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{"a.txt": "fork five\n", "b.txt": "by hand\n"} {
+		if b, err := os.ReadFile(filepath.Join(f.Repair.Worktree, file)); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s lacks %q: %v\n%s", file, want, err, b)
+		}
+	}
+	// An edit that is not saved still stops the fold.
+	write(t, f, map[int]string{5: "fork five", 12: "not saved"})
+	if _, err := engine.FoldIn(dir, "", r.Results[0].Carry.SHA, r.Publication.Unmapped[0].SHA, false, false); err == nil {
+		t.Error("the fold went over an edit that was not saved")
 	}
 }
