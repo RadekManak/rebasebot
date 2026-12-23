@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -190,6 +191,100 @@ func TestMergeThatReplacesNothingIsNotASync(t *testing.T) {
 			if rep, quiet := r.quietSync(carry[:7]); quiet {
 				t.Errorf("%s (%s) with carries %q; previous sync %s, the merge is %s", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), rep.Plan.PreviousSync, merge)
 			}
+		})
+	}
+}
+
+// The last sync took a commit that the new upstream does not hold: a
+// release branch's backport, or a commit upstream has force-pushed away.
+// Its change leaves the fork with this sync, so the report names it.
+func TestSyncNamesWhatOnlyTheOldUpstreamHolds(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": lines("up")})
+	r.git("branch", "upstream")
+	carry := map[string]string{"fork.txt": lines("fork")}
+	r.commit("carry: fork file", carry)
+	r.git("checkout", "-q", "-b", "release-1", "upstream")
+	fix := r.commit("release-1: fix a CVE", map[string]string{"cve.txt": lines("fixed")})
+	r.commit("release-1: bump the version", map[string]string{"VERSION": lines("1.1")})
+	r.git("checkout", "-q", "main")
+	r.git("reset", "-q", "--hard", r.botSync("main", "release-1"))
+	r.commit("carry: fork file", carry)
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
+
+	rep, quiet := r.quietSync(fix[:7], "cve.txt", "fix a CVE")
+	if got := r.tree(rep.Head); quiet && !slices.Contains(got, "cve.txt") {
+		t.Errorf("%s (%s) and nothing names the fix; the candidate has %v", rep.Outcome, rep.Reason, got)
+	}
+	c := rep.OldUpstream()
+	if rep.Outcome != report.Ready || c == nil || c.Result != report.Note || len(c.Lines) != 2 || c.Lines[1] != fix[:12]+" release-1: fix a CVE" {
+		t.Fatalf("%s (%s) with the note %+v", rep.Outcome, rep.Reason, c)
+	}
+	line := "sync takes out 2 commits that the previous upstream "
+	if out := r.cli("report").stdout; !strings.Contains(strings.Join(strings.Fields(out), " "), line) || !strings.Contains(out, "fix a CVE") {
+		t.Errorf("no %q in\n%s", line, out)
+	}
+	if got, _ := r.compactJSON("report"); !strings.Contains(got.Leaving, line) {
+		t.Errorf("the compact report has %q, want %q", got.Leaving, line)
+	}
+}
+
+// finalCheck is the open findings of the final tree with this name.
+func finalCheck(r report.Report, name string) []report.Check {
+	var cs []report.Check
+	for _, c := range r.FinalChecks {
+		if c.Name == name {
+			cs = append(cs, c)
+		}
+	}
+	return cs
+}
+
+// Upstream takes the fork's fix, so the sync leaves the carry out. Upstream
+// then reverts it, at once or some syncs later. Only the sync that takes the
+// revert says that the fix leaves the fork.
+func TestSyncFlagsTheForksChangeThatUpstreamTookBack(t *testing.T) {
+	t.Parallel()
+	fixed := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
+	for _, between := range []int{0, 2} {
+		t.Run(strconv.Itoa(between), func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+			r.git("branch", "upstream")
+			fix := r.commit("carry: fix", fixed)
+			other := map[string]string{"fork.txt": lines("fork")}
+			r.commit("carry: fork file", other)
+			sync := func(want int) {
+				t.Helper()
+				r.git("checkout", "-q", "main")
+				rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+				cs := finalCheck(rep, report.CheckForkChange)
+				if len(cs) != want {
+					t.Fatalf("%s (%s), %d flags: %+v", rep.Outcome, rep.Reason, len(cs), cs)
+				}
+				for _, c := range cs {
+					if c.Result != report.Flag || !strings.Contains(c.Evidence, fix[:12]) || !slices.Equal(c.Paths, []string{"up.txt"}) {
+						t.Errorf("flag %+v", c)
+					}
+				}
+				r.git("reset", "-q", "--hard", r.botSync("main", "upstream"))
+				r.commit("carry: fork file", other)
+				r.git("checkout", "-q", "upstream")
+			}
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: the same fix", fixed)
+			sync(0)
+			for i := range between {
+				r.commit("upstream: more", map[string]string{"more.txt": lines(strconv.Itoa(i))})
+				sync(0)
+			}
+			r.commit("Revert \"upstream: the same fix\"", map[string]string{"up.txt": numbered(9, nil)})
+			sync(1)
+			r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
+			sync(0)
 		})
 	}
 }

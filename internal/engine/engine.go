@@ -423,6 +423,11 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, historical); err != nil {
 		return nil, err
 	}
+	gone, err := leaving(g, r)
+	if err != nil {
+		return nil, err
+	}
+	r.FinalChecks = append(r.FinalChecks, gone...)
 	if err := groupFinal(g, v, r); err != nil {
 		return nil, err
 	}
@@ -1079,6 +1084,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
 		return err
 	}
+	gone, err := leaving(g, r)
+	if err != nil {
+		return err
+	}
+	r.FinalChecks = append(r.FinalChecks, gone...)
 	if err := unnamed(r); err != nil {
 		return err
 	}

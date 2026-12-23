@@ -771,6 +771,11 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		return nil, err
 	}
 	r.FinalChecks = withoutRepeats(r.FinalChecks, r.Results[0].Checks)
+	gone, err := leaving(g, r)
+	if err != nil {
+		return nil, err
+	}
+	r.FinalChecks = append(r.FinalChecks, gone...)
 	// Every step above compares findings path by path, so group last.
 	if err := groupFinal(g, v, r); err != nil {
 		return nil, err

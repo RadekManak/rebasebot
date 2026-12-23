@@ -94,6 +94,24 @@ type Check struct {
 	Cites []Cite `json:"cites,omitempty"`
 }
 
+// CheckOldUpstream names the note on the commits that only the old upstream
+// had. The sync takes them out of the fork.
+const CheckOldUpstream = "old-upstream"
+
+// OldUpstream is the CheckOldUpstream note, or nil.
+func (r *Report) OldUpstream() *Check {
+	for i, c := range r.FinalChecks {
+		if c.Name == CheckOldUpstream {
+			return &r.FinalChecks[i]
+		}
+	}
+	return nil
+}
+
+// CheckForkChange names the flag on a change of the fork that the sync
+// takes out although no carry shows it.
+const CheckForkChange = "fork-change"
+
 // CheckInventory accounts for a commit an audit could not pair: an
 // original carry with no landed commit of its own, or a landed commit
 // that replays no single original.

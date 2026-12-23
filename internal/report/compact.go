@@ -29,6 +29,9 @@ type CompactReport struct {
 	Counts map[CarryOutcome]int `json:"counts,omitempty"`
 	// OpenChecks counts the failed checks and unaccepted flags.
 	OpenChecks int `json:"open_checks,omitempty"`
+	// Leaving names the first commits that leave the fork because only the
+	// previous upstream had them, which needs no action.
+	Leaving string `json:"leaving,omitempty"`
 	// ReviewNotes counts the advisory notes, which need no action.
 	ReviewNotes   int            `json:"review_notes,omitempty"`
 	Analysis      *Analysis      `json:"analysis,omitempty"`
@@ -67,6 +70,7 @@ func Compact(r *Report) CompactReport {
 			ExcludeCommits: slices.Clone(r.Inputs.ExcludeCommits),
 		},
 		OpenChecks:    r.OpenChecks(),
+		Leaving:       r.leaves(),
 		ReviewNotes:   r.ReviewNotes(),
 		Analysis:      r.Analysis,
 		SyncMerge:     r.SyncMerge,

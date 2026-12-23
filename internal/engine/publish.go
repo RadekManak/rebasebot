@@ -1215,6 +1215,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	default:
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
+	b.WriteString(prLeaving(r))
 	b.WriteString(prAdvice(r))
 	if url != "" {
 		fmt.Fprintf(&b, "To work on it in any checkout, run\n\n    rebasebot resume %s\n\n", url)

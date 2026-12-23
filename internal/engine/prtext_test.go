@@ -167,6 +167,40 @@ func TestPRTextNeutralizesComments(t *testing.T) {
 	fitsWithRecord(t, text)
 }
 
+// Commits that leave with the old upstream are in the PR: how many, the
+// first few, and where to read the others. Their subjects are not ours.
+func TestPRTextNamesWhatLeavesWithTheOldUpstream(t *testing.T) {
+	r, rv := reviewedReport("+x\n")
+	c := report.Check{Name: report.CheckOldUpstream, Result: report.Note, Evidence: "the sync takes out 9 commits that the previous upstream had"}
+	for i := range 9 {
+		c.Lines = append(c.Lines, fmt.Sprintf("%012x fix %d", i, i))
+	}
+	c.Lines[1] = "000000000001 `x` <!-- @dev [here](http://example.com)"
+	r.FinalChecks = append(r.FinalChecks, c)
+	text := prText(r, "https://github.com/acme/fork/pull/7", rv)
+	first, more := report.First(c.Lines)
+	if more == 0 {
+		t.Fatal("nine commits are not cut")
+	}
+	for _, w := range []string{
+		"The sync takes out 9 commits that the previous upstream had",
+		"- `000000000000 fix 0`\n- ``000000000001 `x` ",
+		fmt.Sprintf("- and %d more, which `rebasebot report --json --full` lists\n", more),
+	} {
+		if !strings.Contains(text, w) {
+			t.Errorf("PR text lacks %q:\n%s", w, text)
+		}
+	}
+	if next := c.Lines[len(first)]; strings.Contains(text, next) || strings.Contains(text, "<!-- @dev") {
+		t.Errorf("PR text has %q or opens a comment:\n%s", next, text)
+	}
+	fitsWithRecord(t, text)
+	r.FinalChecks = nil
+	if text := prText(r, "", rv); strings.Contains(text, "takes out") {
+		t.Errorf("PR text speaks of commits that leave:\n%s", text)
+	}
+}
+
 // The synthetic merge names the upstream range, links GitHub's compare
 // view, and lists active drops and carry acceptances with their actors
 // and reasons. A final-tree acceptance names the merge, so it stays out.

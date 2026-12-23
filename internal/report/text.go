@@ -270,6 +270,9 @@ func (p *printer) advisory() {
 	if r.Command == "audit" || r.Comparison != nil {
 		return
 	}
+	if s := r.leaves(); s != "" {
+		p.line("%s.", capitalize(s))
+	}
 	if n := r.ReviewNotes(); n > 0 {
 		p.line("%s.", plural(n, "optional review note", "optional review notes"))
 	}
@@ -286,6 +289,29 @@ func (p *printer) advisory() {
 			p.raw("  | " + l)
 		}
 	}
+}
+
+// First is the few of lines that a summary shows, and how many it leaves out.
+func First(lines []string) ([]string, int) {
+	first := lines[:min(3, len(lines))]
+	return first, len(lines) - len(first)
+}
+
+// leaves is the old-upstream note as one sentence, or nothing.
+func (r *Report) leaves() string {
+	c := r.OldUpstream()
+	if c == nil {
+		return ""
+	}
+	first, more := First(c.Lines)
+	s := c.Evidence
+	for i, l := range first {
+		s += map[bool]string{true: ": ", false: "; "}[i == 0] + clip(l)
+	}
+	if more > 0 {
+		s += fmt.Sprintf("; and %d more", more)
+	}
+	return s
 }
 
 // reviewNotes lists the advisory notes by carry, after the next action,
