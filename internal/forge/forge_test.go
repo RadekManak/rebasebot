@@ -41,7 +41,7 @@ func (m *memory) Create(pr PR) (*PR, error) {
 	return &pr, nil
 }
 
-func (m *memory) Update(pr PR) (*PR, error) {
+func (m *memory) Update(_, pr PR) (*PR, error) {
 	m.writes++
 	if m.prs[pr.Number-1].State != Open {
 		return nil, fmt.Errorf("closed")

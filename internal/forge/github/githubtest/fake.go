@@ -96,6 +96,9 @@ type Server struct {
 	// and status endpoints refuse an unknown commit with 422, as GitHub
 	// does for a commit that was never pushed.
 	KnownCommit func(repo, sha string) bool
+	// Meanwhile runs before each request is answered. It can change the PRs
+	// as people do while a command runs.
+	Meanwhile func(r Request, prs []*PR)
 
 	mu       sync.Mutex
 	prs      []*PR
@@ -212,6 +215,7 @@ var (
 	rePulls    = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/pulls$`)
 	rePull     = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/pulls/(\d+)$`)
 	reLabels   = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/issues/(\d+)/labels$`)
+	reLabel    = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/issues/(\d+)/labels/(.+)$`)
 	reRuns     = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/([^/]+)/check-runs$`)
 	rePostRun  = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/check-runs$`)
 	reCombined = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/([^/]+)/status$`)
@@ -225,6 +229,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.RequestURI(), Auth: r.Header.Get("Authorization"), Body: string(body)})
+	if s.Meanwhile != nil {
+		s.Meanwhile(s.requests[len(s.requests)-1], s.prs)
+	}
 	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	p := r.URL.Path
 	if reInst.MatchString(p) || reMint.MatchString(p) {
@@ -309,29 +316,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			pr.Body = str(v)
 		}
 		reply(w, 200, s.json(pr))
-	case m("POST", reLabels) != nil, m("PUT", reLabels) != nil:
-		mm := m("POST", reLabels)
-		if mm == nil {
-			mm = m("PUT", reLabels)
-		}
-		pr := s.find(mm)
+	case m("POST", reLabels) != nil:
+		pr := s.find(m("POST", reLabels))
 		if pr == nil {
 			fail(w, 404, "Not Found")
 			return
 		}
-		var ls []string
 		raw, _ := in["labels"].([]any)
 		for _, l := range raw {
-			ls = append(ls, str(l))
-		}
-		if r.Method == "PUT" {
-			pr.Labels = []string{}
-		}
-		for _, l := range ls {
-			if !slices.Contains(pr.Labels, l) {
-				pr.Labels = append(pr.Labels, l)
+			if !slices.Contains(pr.Labels, str(l)) {
+				pr.Labels = append(pr.Labels, str(l))
 			}
 		}
+		reply(w, 200, labels(pr.Labels))
+	case m("DELETE", reLabel) != nil:
+		mm := m("DELETE", reLabel)
+		pr := s.find(mm)
+		if pr == nil || !slices.Contains(pr.Labels, mm[3]) {
+			fail(w, 404, "Label does not exist")
+			return
+		}
+		pr.Labels = slices.DeleteFunc(pr.Labels, func(l string) bool { return l == mm[3] })
 		reply(w, 200, labels(pr.Labels))
 	case m("GET", reRuns) != nil:
 		if s.ChecksReadForbidden {

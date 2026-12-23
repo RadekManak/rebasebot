@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestForgeFiles(t *testing.T) {
 	if err := f.SetState(1, forge.Closed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Update(*got); err == nil || !strings.Contains(err.Error(), "never reopens") {
+	if _, err := f.Update(*got, *got); err == nil || !strings.Contains(err.Error(), "never reopens") {
 		t.Fatalf("update of a closed PR: %v", err)
 	}
 	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: "abc", Conclusion: forge.Pass, Summary: "ok"}
@@ -83,6 +84,30 @@ func TestForgeFiles(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if got, err := f.Check("def", forge.CheckName); err != nil || got != nil {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// Update changes only what it was asked to change, so what people did to the
+// PR since it was read stays.
+func TestUpdateLeavesWhatPeopleChanged(t *testing.T) {
+	f, err := Open(bare(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := f.Create(forge.PR{HeadRepo: f.Repo, HeadBranch: "rebase", BaseBranch: "main", Title: "Sync", Body: "old", Labels: []string{"manual", "care", "kind"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := *was
+	now.Title, now.Draft, now.Labels = "Sync, by hand", true, []string{"care", "hold"}
+	if _, err := f.Update(*was, now); err != nil {
+		t.Fatal(err)
+	}
+	want := *was
+	want.Body, want.Labels = "new", []string{"kind", "agent"}
+	got, err := f.Update(*was, want)
+	if err != nil || got.Title != "Sync, by hand" || got.Body != "new" || !got.Draft || !slices.Equal(slices.Sorted(slices.Values(got.Labels)), []string{"agent", "hold"}) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }

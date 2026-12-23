@@ -232,20 +232,30 @@ func (f *Forge) Create(pr forge.PR) (*forge.PR, error) {
 	return f.read(pr.Number)
 }
 
-// Update changes an open PR's title, body, draft flag and labels.
-func (f *Forge) Update(pr forge.PR) (*forge.PR, error) {
-	cur, err := f.read(pr.Number)
+// Update changes an open PR from was to want.
+func (f *Forge) Update(was, want forge.PR) (*forge.PR, error) {
+	cur, err := f.read(want.Number)
 	if err != nil {
 		return nil, err
 	}
 	if cur.State != forge.Open {
-		return nil, fmt.Errorf("PR #%d is %s; rebasebot never reopens it", pr.Number, cur.State)
+		return nil, fmt.Errorf("PR #%d is %s; rebasebot never reopens it", want.Number, cur.State)
 	}
-	cur.Title, cur.Body, cur.Draft, cur.Labels = pr.Title, pr.Body, pr.Draft, pr.Labels
+	if want.Title != was.Title {
+		cur.Title = want.Title
+	}
+	if want.Body != was.Body {
+		cur.Body = want.Body
+	}
+	if want.Draft != was.Draft {
+		cur.Draft = want.Draft
+	}
+	cur.Labels = forge.Added(forge.Added(want.Labels, was.Labels), cur.Labels)
+	cur.Labels = append(cur.Labels, forge.Added(cur.Labels, forge.Added(was.Labels, want.Labels))...)
 	if err := f.write(*cur); err != nil {
 		return nil, err
 	}
-	return f.read(pr.Number)
+	return f.read(want.Number)
 }
 
 // SetState closes or merges a PR, as a person would on a real forge. A

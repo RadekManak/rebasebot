@@ -123,9 +123,11 @@ type Forge interface {
 	Get(url string) (*PR, error)
 	// Create opens a pull request and returns it with its URL and number.
 	Create(pr PR) (*PR, error)
-	// Update changes an open pull request's title, body, draft flag and
-	// labels. It refuses a closed one.
-	Update(pr PR) (*PR, error)
+	// Update changes an open pull request from was to want: its title, body,
+	// draft flag and labels. What was and want have in common stays as it is
+	// by now, also when someone changed it since was was read. It refuses a
+	// closed one.
+	Update(was, want PR) (*PR, error)
 	// Check returns the named check on a head, or nil.
 	Check(head, name string) (*CheckRun, error)
 	// PostCheck stores a check on its head, replacing an older one.
@@ -221,6 +223,11 @@ type Lookup struct {
 	All []PR
 }
 
+// Added are the labels that are in b and not in a.
+func Added(a, b []string) []string {
+	return slices.DeleteFunc(slices.Clone(b), func(l string) bool { return slices.Contains(a, l) })
+}
+
 // Find looks up the PRs for a head branch.
 func Find(f Forge, repo, branch string) (Lookup, error) {
 	prs, err := f.PRs(repo, branch)
@@ -294,8 +301,9 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		if replaces != nil {
 			text += replacesText(replaces)
 		}
-		made.Body = Body(made.Body, text, rec)
-		if made, err = f.Update(*made); err != nil {
+		named := *made
+		named.Body = Body(made.Body, text, rec)
+		if made, err = f.Update(*made, named); err != nil {
 			return ch, err
 		}
 		ch.PR = made
@@ -372,7 +380,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 	if dryRun {
 		return ch, nil
 	}
-	got, err := f.Update(want)
+	got, err := f.Update(cur, want)
 	if err != nil {
 		return ch, err
 	}

@@ -163,8 +163,41 @@ func TestApplyReconcilesAPullRequest(t *testing.T) {
 	if err != nil || got.State != forge.Merged {
 		t.Fatalf("merged: %+v %v", got, err)
 	}
-	if _, err := f.Update(*got); err == nil || !strings.Contains(err.Error(), "never reopens") {
+	if _, err := f.Update(*got, *got); err == nil || !strings.Contains(err.Error(), "never reopens") {
 		t.Fatalf("update of a merged PR: %v", err)
+	}
+}
+
+// Update sends only what it was asked to change, so what people do to the PR
+// while it runs stays. Someone may also have taken off a label before it does.
+func TestUpdateLeavesWhatPeopleChanged(t *testing.T) {
+	s := fake(t)
+	f := open(t, "acme/fork")
+	was, err := f.Create(forge.PR{HeadRepo: "acme/fork", HeadBranch: "rebase-main", BaseBranch: "main", Title: "Sync", Body: "old", Labels: []string{"rebase/manual", "needs care", "kind"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Set(func(s *githubtest.Server) {
+		s.Meanwhile = func(r githubtest.Request, prs []*githubtest.PR) {
+			if r.Method == "DELETE" && len(prs[0].Labels) == 3 {
+				prs[0].Labels, prs[0].Title, prs[0].Draft = []string{"needs care", "do-not-merge/hold"}, "Sync, by hand", true
+			}
+		}
+	})
+	want := *was
+	want.Body, want.Labels = "new", []string{"kind", "rebase/agent"}
+	got, err := f.Update(*was, want)
+	if err != nil || got.Title != "Sync, by hand" || got.Body != "new" || !got.Draft || !slices.Equal(got.Labels, []string{"do-not-merge/hold", "rebase/agent"}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	var sent []string
+	for _, r := range s.Requests() {
+		if r.Method != "GET" {
+			sent = append(sent, r.Method+" "+r.Path+" "+r.Body)
+		}
+	}
+	if sent = sent[len(sent)-4:]; !strings.HasPrefix(sent[0], "DELETE ") || !strings.HasPrefix(sent[1], "DELETE ") || !strings.HasPrefix(sent[2], "PATCH ") || strings.Contains(sent[2], "title") || !strings.HasPrefix(sent[3], "POST ") {
+		t.Errorf("it sent %q", sent)
 	}
 }
 

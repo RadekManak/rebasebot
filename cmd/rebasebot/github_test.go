@@ -355,9 +355,10 @@ func (f *publishFork) label(n int, add string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pr := f.pr(n)
-	pr.Labels = append(pr.Labels, add)
-	if _, err := lf.Update(pr); err != nil {
+	was := f.pr(n)
+	pr := was
+	pr.Labels = append(slices.Clone(pr.Labels), add)
+	if _, err := lf.Update(was, pr); err != nil {
 		f.t.Fatal(err)
 	}
 }

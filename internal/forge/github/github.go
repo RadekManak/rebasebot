@@ -225,59 +225,66 @@ func (f *Forge) Create(pr forge.PR) (*forge.PR, error) {
 	return &out, nil
 }
 
-// Update changes an open PR's title, body, labels and draft flag, each
-// only when it differs. It refuses a closed or merged PR.
-func (f *Forge) Update(pr forge.PR) (*forge.PR, error) {
-	p, err := f.get(pr.Number)
+// Update changes an open PR from was to want, and sends only what differs. It
+// refuses a closed or merged PR.
+func (f *Forge) Update(was, want forge.PR) (*forge.PR, error) {
+	p, err := f.get(want.Number)
 	if err != nil {
 		return nil, err
 	}
 	cur := p.pr()
 	if cur.State != forge.Open {
-		return nil, fmt.Errorf("PR #%d is %s; rebasebot never reopens it", pr.Number, cur.State)
+		return nil, fmt.Errorf("PR #%d is %s; rebasebot never reopens it", want.Number, cur.State)
 	}
-	n := strconv.Itoa(pr.Number)
-	if pr.Title != cur.Title || pr.Body != cur.Body {
-		if err := f.c.do("PATCH", f.path("/pulls/"+n), map[string]any{"title": pr.Title, "body": pr.Body}, nil); err != nil {
-			return nil, err
-		}
-	}
-	if !sameSet(pr.Labels, cur.Labels) {
-		labels := pr.Labels
-		if labels == nil {
-			labels = []string{}
-		}
-		if err := f.c.do("PUT", f.path("/issues/"+n+"/labels"), map[string]any{"labels": labels}, nil); err != nil {
-			return nil, err
-		}
-	}
-	if pr.Draft != cur.Draft {
-		m := "markPullRequestReadyForReview"
-		if pr.Draft {
-			m = "convertPullRequestToDraft"
-		}
+	n := strconv.Itoa(want.Number)
+	draft := func(m string) error {
 		q := "mutation($id: ID!) { " + m + "(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
 		if err := f.c.query(q, map[string]any{"id": p.NodeID}, nil); err != nil {
-			return nil, fmt.Errorf("PR #%d: %w", pr.Number, err)
+			return fmt.Errorf("PR #%d: %w", want.Number, err)
+		}
+		return nil
+	}
+	// The record in the body says which marks are rebasebot's. They go before
+	// it and come after it, so when this stops halfway, none is left that looks
+	// like a person's. Labels go one by one, because a list would take off
+	// those that someone set in the meantime.
+	if was.Draft && !want.Draft && cur.Draft {
+		if err := draft("markPullRequestReadyForReview"); err != nil {
+			return nil, err
 		}
 	}
-	if p, err = f.get(pr.Number); err != nil {
+	for _, l := range forge.Added(want.Labels, was.Labels) {
+		if err := f.c.do("DELETE", f.path("/issues/"+n+"/labels/"+url.PathEscape(l)), nil, nil); err != nil && status(err) != 404 {
+			return nil, err
+		}
+	}
+	text := map[string]any{}
+	if want.Title != was.Title {
+		text["title"] = want.Title
+	}
+	if want.Body != was.Body {
+		text["body"] = want.Body
+	}
+	if len(text) > 0 {
+		if err := f.c.do("PATCH", f.path("/pulls/"+n), text, nil); err != nil {
+			return nil, err
+		}
+	}
+	if add := forge.Added(was.Labels, want.Labels); len(add) > 0 {
+		if err := f.c.do("POST", f.path("/issues/"+n+"/labels"), map[string]any{"labels": add}, nil); err != nil {
+			return nil, err
+		}
+	}
+	if !was.Draft && want.Draft && !cur.Draft {
+		if err := draft("convertPullRequestToDraft"); err != nil {
+			return nil, err
+		}
+	}
+	if p, err = f.get(want.Number); err != nil {
 		return nil, err
 	}
 	out := p.pr()
 	return &out, nil
-}
-
-func sameSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for _, x := range a {
-		if !slices.Contains(b, x) {
-			return false
-		}
-	}
-	return true
 }
 
 type ghCheckRun struct {

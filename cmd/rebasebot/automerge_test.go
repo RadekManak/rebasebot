@@ -33,9 +33,11 @@ func (f *publishFork) setPR(n int, change func(pr *forge.PR)) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pr := f.pr(n)
+	was := f.pr(n)
+	pr := was
+	pr.Labels = slices.Clone(pr.Labels)
 	change(&pr)
-	if _, err := lf.Update(pr); err != nil {
+	if _, err := lf.Update(was, pr); err != nil {
 		f.t.Fatal(err)
 	}
 }
