@@ -59,7 +59,31 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		}
 		cs = append(cs, c)
 	}
+	taken, err := plan.FindTaken(g, r.Plan)
+	if err != nil {
+		return nil, fmt.Errorf("looking for merges that took upstream: %w", err)
+	}
+	for _, t := range taken {
+		cs = append(cs, takenCheck(r, t))
+	}
 	return cs, nil
+}
+
+// takenCheck asks whose the commits are that a merge took from upstream and
+// that the new upstream lacks.
+func takenCheck(r *report.Report, t plan.Taken) report.Check {
+	n := len(t.Commits)
+	how := "the plan replays " + map[bool]string{true: "it", false: "them"}[n == 1] + " as the fork's"
+	if r.Plan.Merge() {
+		how = "the merge keeps " + map[bool]string{true: "it", false: "them"}[n == 1]
+	}
+	c := report.Check{Name: report.CheckCarryOrigin, Result: report.Flag, Kind: "upstream-merge",
+		Evidence: fmt.Sprintf("by its subject, merge %s (%s) took upstream at %s into the fork. The new upstream lacks %s from there, and %s. Drop what upstream has taken back, or accept that the fork keeps it",
+			short(t.Merge), t.Subject, short(t.Upstream), plural(n, "commit", "commits"), how)}
+	for _, x := range t.Commits {
+		c.Lines = append(c.Lines, short(x.SHA)+" "+x.Subject)
+	}
+	return c
 }
 
 // origins asks, by carry, about the fork's commits that hold upstream's
