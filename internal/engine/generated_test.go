@@ -536,9 +536,13 @@ func (c *checker) reviewed(command string, r *report.Report) {
 			}
 		}
 		for p, f := range n.tree {
-			old, up, now := count(n.parents[0].tree[p]), count(c.h.merged.tree[p]), count(final[p])
+			old, up, left, has := count(n.parents[0].tree[p]), count(c.h.merged.tree[p]), count(final[p]), c.h.dest.tree[p] == f
+			if !has && slices.Contains(slices.Collect(maps.Values(c.h.dest.tree)), f) {
+				// The fork has renamed it since, so look at every file.
+				up, left, has = theirs, now, true
+			}
 			for k, m := range count(f) {
-				if m > old[k] && c.h.dest.tree[p] == f && theirs[k] <= was[k] && up[k] < m && now[k] < m && !slices.Contains(note.Paths, p) {
+				if m > old[k] && has && theirs[k] <= was[k] && up[k] < m && left[k] < m && !slices.Contains(note.Paths, p) {
 					c.errorf("%s drops %s, upstream's version lacks %s in %q, and no note says so:\n%s", command, n.sha, k, p, evidence(r))
 				}
 			}
@@ -603,10 +607,10 @@ func (c *checker) unnamed(r *report.Report, lost []string) []string {
 }
 
 // excused reports whether every open finding of a clean sync is one that
-// belongs there: Git kept a file the fork removed or repeated a line, a revert
-// took out what upstream has, regenerate wrote upstream's version of a file
-// that the fork patched where it was before, or the history has a shape that a
-// finding on the plan is for.
+// belongs there: Git kept a file the fork removed, kept what both sides made
+// of a line or repeated one, a revert took out what upstream has, regenerate
+// wrote upstream's version of a file that the fork patched where it was
+// before, or the history has a shape that a finding on the plan is for.
 func (c *checker) excused(r *report.Report) bool {
 	c.t.Helper()
 	_, upstream := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
@@ -649,6 +653,15 @@ func (c *checker) excused(r *report.Report) bool {
 		}
 		return k.Kind == "lost-kind" && up[p].mode != base[p].mode && final[p].mode != up[p].mode && dest[p].mode == base[p].mode
 	}
+	// both: Git's union driver kept what each side made of the same lines. So
+	// the line that the fork replaced stays as upstream has it, and marker
+	// text of one side can land within the other's.
+	both := func(k report.Check) bool {
+		if k.Name == "no-new-markers" {
+			return c.h.shapes["marker-text-in-a-conflict"] > 0 && c.union(k.Path)
+		}
+		return k.Kind == "lost-deletion" && c.union(k.Path) && all(k, func(l string) bool { return n(up, k.Path, l) >= n(final, k.Path, l) })
+	}
 	// repeated: Git's union driver wrote the line more often than both sides
 	// together have it.
 	repeated := func(k report.Check) bool {
@@ -677,7 +690,7 @@ func (c *checker) excused(r *report.Report) bool {
 		if (c.h.shapes["reverted-carry"] > 0 || undid(k)) && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
-		return k.Open() && !stays(k) && !repeated(k)
+		return k.Open() && !stays(k) && !both(k) && !repeated(k)
 	}
 	for _, res := range r.Results {
 		if slices.ContainsFunc(res.Checks, flagged) {
