@@ -50,6 +50,13 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		case f.Replayed:
 			why = "the previous upstream had the change too and the new one does not, and what the replay put there is not in the final tree"
 			keep = "Add it to the files that the final tree is made from to keep it"
+		case f.Now != "":
+			why = fmt.Sprintf("the sync drops it because upstream merged #%d in %s, and upstream has taken the change back since", f.PR, short(f.Now))
+			keep = "Classify it as a carry in the policy to keep it"
+		case f.Merged:
+			// Under its own subject the next sync would drop it again.
+			why = fmt.Sprintf("an earlier sync left it out because upstream had merged #%d, and upstream has taken the change back since", f.PR)
+			keep = "Commit it on the destination after this sync, under a subject that does not name the pull request, to keep it"
 		case f.PR != 0:
 			why = fmt.Sprintf("an earlier sync left it out because upstream had merged #%d, and the new upstream does not have it", f.PR)
 		}

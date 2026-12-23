@@ -39,17 +39,7 @@ type LackingFile struct {
 //
 // A difference alone does not show a loss: a review can reword a change.
 func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]Lacking, error) {
-	var cs []report.Carry
-	for _, c := range p.Carries {
-		if !c.Omitted() {
-			continue
-		}
-		for _, x := range append(c.FoldedCommits(), c) {
-			if x.Absorbed() && (x.Kind != report.KindFolded || len(c.FoldedCommits()) == 0) {
-				cs = append(cs, x)
-			}
-		}
-	}
+	cs := absorbed(p)
 	if len(cs) == 0 {
 		return nil, nil
 	}
@@ -107,6 +97,23 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 
 // always is for the carries that upstream is known to have.
 func always(int) bool { return true }
+
+// absorbed are the carries that p omits for a merged pull request, and in
+// place of a folded one its commits.
+func absorbed(p report.Plan) []report.Carry {
+	var cs []report.Carry
+	for _, c := range p.Carries {
+		if !c.Omitted() {
+			continue
+		}
+		for _, x := range append(c.FoldedCommits(), c) {
+			if x.Absorbed() && (x.Kind != report.KindFolded || len(c.FoldedCommits()) == 0) {
+				cs = append(cs, x)
+			}
+		}
+	}
+	return cs
+}
 
 // versions is one file of a carry, with what the destination, upstream and
 // the result have there.

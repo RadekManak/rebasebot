@@ -25,9 +25,9 @@ func sidesOf(g git.Repo, p report.Plan, final string) (t sides, err error) {
 	return t, nil
 }
 
-// names are what those trees call a file that a carry changes. The fork can
-// have renamed it before that or since, and upstream at any time.
-type names struct{ old, dest, up, final string }
+// names are what the carry that changes a file and those trees call it. The
+// fork can have renamed it before that or since, and upstream at any time.
+type names struct{ carry, old, dest, up, final string }
 
 // named finds the names of the files that each carry changes. A name that
 // nothing shows is the carry's own, and so are those of a file it deletes.
@@ -75,7 +75,7 @@ func named(g git.Repo, p report.Plan, carries []report.Carry, of [][]change, t s
 	for i, cs := range of {
 		moved := since[[2]string{carries[i].Tree, destTree}]
 		for _, c := range cs {
-			n := names{c.path, c.path, c.path, c.path}
+			n := names{c.path, c.path, c.path, c.path, c.path}
 			if c.to != "" {
 				if c.from != "" || upstreams(i) {
 					n.dest = first(t.dest, c.path, moved[c.path])

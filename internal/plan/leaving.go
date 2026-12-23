@@ -17,8 +17,12 @@ import (
 type Left struct {
 	Carry report.Carry
 	// PR is the pull request that retired the carry, or 0 when upstream
-	// had its change.
-	PR int
+	// had its change. Merged says that by its commits the new upstream still
+	// has that one, and only its files show that the change is gone. Now is
+	// upstream's merge of it when p itself omits the carry.
+	PR     int
+	Merged bool
+	Now    string
 	// Paths are the files whose change goes. Partly says that the new
 	// upstream has worked since on something else the carry changed, and
 	// Reworked that it has worked on what goes.
@@ -63,6 +67,8 @@ type Leaving struct {
 //
 // It asks about p's own carries too. The old upstream can have the change of
 // one, and then a replay that did not last shows in no comparison with it.
+// And p can omit one for a pull request that upstream merged and took back
+// under a subject that does not say so.
 //
 // A sync that merges replays no carry, and Git's merge takes a change out
 // when the old upstream had it and the new one does not. There every commit
@@ -88,6 +94,9 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 		if !c.Omitted() {
 			out = append(out, former{Carry: c, as: c, replayed: true})
 		}
+	}
+	for _, c := range absorbed(p) {
+		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy})
 	}
 	s, err := lastSync(g, p)
 	if err != nil {
@@ -187,12 +196,15 @@ type former struct {
 	// commit of upstream's own.
 	as   report.Carry
 	held bool
-	// replayed says that the plan has a carry for it.
+	// replayed says that the plan replays a carry for it. now is upstream's
+	// merge of its pull request when the plan omits the carry for that.
 	replayed bool
+	now      string
 }
 
 // left returns those of out whose change the old upstream and the
-// destination had, and the new upstream and final lack.
+// destination had, and the new upstream and final lack. Instead of the old
+// upstream, the merge that p omits a carry for can have had it.
 func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final string) ([]Left, error) {
 	tagged := report.Plan{}
 	var as []report.Carry
@@ -233,22 +245,26 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		return nil, err
 	}
 	at, err := named(g, p, as, of, in, func(i int) bool {
-		return out[i].held || merged(was, tagged.Carries[i]) != 0
+		return out[i].held || merged(was, tagged.Carries[i]) != 0 || merged(is, tagged.Carries[i]) != 0
 	})
 	if err != nil {
 		return nil, err
 	}
 	var live []part
 	for i, c := range tagged.Carries {
-		if c.Tag == policy.TagDrop || merged(is, c) != 0 {
+		if c.Tag == policy.TagDrop {
 			continue
 		}
 		// Without a difference there it does the same to both upstreams.
-		if !slices.ContainsFunc(at[i], func(n names) bool { return in.old[n.old] != in.up[n.up] }) {
+		if out[i].now == "" && !slices.ContainsFunc(at[i], func(n names) bool { return in.old[n.old] != in.up[n.up] }) {
 			continue
 		}
-		pr := merged(was, c)
-		live = append(live, part{Left{Carry: c, PR: pr, Replayed: out[i].replayed}, of[i], at[i], out[i].held || pr != 0})
+		x := Left{Carry: c, PR: merged(was, c), Replayed: out[i].replayed, Now: out[i].now}
+		if pr := merged(is, c); pr != 0 {
+			x.PR, x.Merged = pr, true
+		}
+		undone := x.PR != 0 && !x.Merged
+		live = append(live, part{x, of[i], at[i], out[i].held || undone, undone})
 	}
 	keep := func(rev string, as func(names) string, ok func(x part, e effect) bool) error {
 		does, err := effects(g, live, rev, as)
@@ -268,12 +284,13 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	ups := func(n names) string { return n.up }
 	var split []part
 	if err := keep(p.SourceNew, ups, func(x part, e effect) bool {
-		if e == conflicts && x.PR == 0 {
+		// Upstream goes on working on a pull request that it has merged.
+		if e == conflicts && !x.undone && !x.Merged {
 			for n, f := range x.files {
-				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false})
+				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false, false})
 			}
 		}
-		return e == changes || e == conflicts && x.PR != 0
+		return e == changes || e == conflicts && x.undone
 	}); err != nil {
 		return nil, err
 	}
@@ -306,10 +323,30 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		}
 	}
 	if err := keep(p.SourceOld, func(n names) string { return n.old }, func(x part, e effect) bool {
-		return e == holds || x.known && (e == conflicts || x.PR != 0)
+		return x.Now != "" || e == holds || x.known && (e == conflicts || x.undone)
 	}); err != nil {
 		return nil, err
 	}
+	// What upstream's merge itself lacks is for FindLacking.
+	n := 0
+	for _, x := range live {
+		if x.Now != "" {
+			had, err := files(g, x.Now)
+			if err != nil {
+				return nil, err
+			}
+			then, err := effects(g, []part{x}, x.Now, func(n names) string { return first(had, n.carry, n.up, n.old) })
+			if err != nil {
+				return nil, err
+			}
+			if then[0] == changes {
+				continue
+			}
+		}
+		live[n] = x
+		n++
+	}
+	live = live[:n]
 	// The fork may have taken it out itself.
 	if err := keep(p.DestTip, func(n names) string { return n.dest }, func(_ part, e effect) bool { return e != changes }); err != nil {
 		return nil, err
@@ -349,12 +386,13 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 
 // part is a carry's change to some files: to all of them, or to one when
 // the whole conflicts with the new upstream. known says that the old
-// upstream took the change, though it may have worked on it since.
+// upstream took the change, though it may have worked on it since, and
+// undone that by its commits the new one has taken back the pull request.
 type part struct {
 	Left
-	files []change
-	at    []names
-	known bool
+	files         []change
+	at            []names
+	known, undone bool
 }
 
 // effects is what each part does to rev, which calls the files what as says.

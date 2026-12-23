@@ -753,7 +753,7 @@ func TestSyncFlagsWhatUpstreamTookBackInARenamedFile(t *testing.T) {
 			}
 			rename("upstream", "upstream, with the revert")
 			if !s.stays {
-				on("upstream", "Revert \""+subject+"\"", plain)
+				on("upstream", "Revert the fix", plain)
 			}
 			r.git("checkout", "-q", "upstream")
 			r.commit("upstream: more", map[string]string{"more.txt": lines("more", "and more")})
@@ -779,7 +779,11 @@ func TestSyncFlagsWhatUpstreamTookBackInARenamedFile(t *testing.T) {
 			}
 			r.git("reset", "-q", "--hard", rep.Head)
 			file["main"] = name
-			on("main", "UPSTREAM: 7: fix a crash", fixed)
+			if strings.Contains(cs[0].Evidence, "under a subject that does not name the pull request") {
+				on("main", "UPSTREAM: <carry>: fix a crash", fixed)
+			} else {
+				on("main", "UPSTREAM: 7: fix a crash", fixed)
+			}
 			r.git("checkout", "-q", "upstream")
 			r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
 			rep = sync()
@@ -787,6 +791,73 @@ func TestSyncFlagsWhatUpstreamTookBackInARenamedFile(t *testing.T) {
 				t.Errorf("the next sync is %s (%s) with %+v and\n%s", rep.Outcome, rep.Reason, rep.FinalChecks, got)
 			}
 		})
+	}
+}
+
+// Upstream merged the fork's pull request and took it back in the same sync,
+// under a subject that does not say so. The carry goes for the merge, so a
+// flag names it. An entry in the policy keeps it. Where upstream has worked on
+// the change, its version stands.
+func TestSyncFlagsAMergedPullRequestThatUpstreamTookBack(t *testing.T) {
+	t.Parallel()
+	plain, fixed := numbered(9, nil), numbered(9, map[int]string{2: "fix"})
+	for name, c := range map[string]struct {
+		then map[string]string
+		flag bool
+	}{
+		"it took it back":        {map[string]string{"up.txt": plain}, true},
+		"it took back one file":  {map[string]string{"more.txt": lines("more")}, true},
+		"it went on from it":     {map[string]string{"up.txt": numbered(9, map[int]string{2: "better"})}, false},
+		"it changed other lines": {map[string]string{"up.txt": numbered(9, map[int]string{2: "fix", 8: "other"})}, false},
+	} {
+		for _, merged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, in a folded merge: %t", name, merged), func(t *testing.T) {
+				t.Parallel()
+				r := newRepo(t)
+				r.commit("base", map[string]string{"up.txt": plain, "more.txt": lines("more")})
+				r.git("branch", "upstream")
+				policy := func(first string) map[string]string {
+					return map[string]string{".rebasebot.yaml": "classify:\n" + first + lines(`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`)}
+				}
+				r.commit("policy", policy(""))
+				change := map[string]string{"up.txt": fixed, "more.txt": lines("more", "fix")}
+				var fix string
+				if merged {
+					// Both branches change the line, so the merge is one carry.
+					r.git("checkout", "-q", "-b", "topic")
+					fix = r.commit("UPSTREAM: 7: fix a crash", change)
+					r.git("checkout", "-q", "main")
+					r.commit("UPSTREAM: 7: try to fix it", map[string]string{"up.txt": numbered(9, map[int]string{2: "try"})})
+					r.tick++
+					r.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "Merge pull request #3 from dev/topic", "topic")
+				} else {
+					fix = r.commit("UPSTREAM: 7: fix a crash", change)
+				}
+				r.git("checkout", "-q", "upstream")
+				r.commit("Fix a crash (#7)", change)
+				r.commit("Tidy up", c.then)
+
+				sync := func() (report.Report, []report.Check) {
+					r.git("checkout", "-q", "main")
+					rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+					cs := finalCheck(rep, report.CheckForkChange)
+					return rep, slices.DeleteFunc(cs, func(c report.Check) bool { return c.Result != report.Flag })
+				}
+				rep, cs := sync()
+				if len(cs) > 0 != c.flag || c.flag && !slices.ContainsFunc(cs, func(k report.Check) bool { return strings.Contains(k.Evidence, fix[:12]) }) || !c.flag && rep.Outcome != report.Ready {
+					t.Fatalf("%s (%s): %+v, want a flag: %t", rep.Outcome, rep.Reason, cs, c.flag)
+				}
+				if !c.flag {
+					return
+				}
+				r.commit("policy: keep the fix", policy(lines(`  - {subject: '^UPSTREAM: 7: ', as: carry}`)))
+				rep, cs = sync()
+				// The folded merge can conflict, and then a person settles it.
+				if got := r.blob(rep.Head, "up.txt") + r.blob(rep.Head, "more.txt"); len(cs) != 0 || got != fixed+change["more.txt"] && !(merged && rep.Outcome == report.NeedsResolver) {
+					t.Errorf("with the entry: %s (%s) with %+v and\n%s", rep.Outcome, rep.Reason, cs, got)
+				}
+			})
+		}
 	}
 }
 
