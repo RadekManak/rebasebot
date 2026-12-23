@@ -823,6 +823,19 @@ func (c *checker) excused(r *report.Report) bool {
 	shaped := func(names ...string) bool {
 		return slices.ContainsFunc(names, func(s string) bool { return c.h.shapes[s] > 0 })
 	}
+	// takenBack: the fork and the last upstream it merged have the change of
+	// the commit that k names first, and upstream has worked on a file of it
+	// since. Git's merge then takes upstream's version.
+	takenBack := func(k report.Check) bool {
+		if k.Name != report.CheckForkChange || !r.Plan.Merge() {
+			return false
+		}
+		sha, _, _ := strings.Cut(k.Evidence, " ")
+		files := run(c.t, c.dir, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", sha)
+		return slices.ContainsFunc(strings.Split(files, "\x00"), func(p string) bool {
+			return p != "" && dest[p] == base[p] && up[p] != base[p] && final[p] == up[p]
+		})
+	}
 	flagged := func(k report.Check) bool {
 		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
 			k.Name == report.CheckForkChange && k.Kind == "restored" || // See reviewed.
@@ -836,7 +849,7 @@ func (c *checker) excused(r *report.Report) bool {
 		if (c.h.shapes["reverted-carry"] > 0 || undid(k)) && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
-		return k.Open() && !stays(k) && !both(k) && !repeated(k)
+		return k.Open() && !stays(k) && !both(k) && !repeated(k) && !takenBack(k)
 	}
 	for _, res := range r.Results {
 		if slices.ContainsFunc(res.Checks, flagged) {
