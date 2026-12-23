@@ -267,6 +267,13 @@ func TestAFoldNamesWhatLostToAnOmittedCommit(t *testing.T) {
 	if got, want := f.blob(rep.Head, "a.txt"), numbered(9, map[int]string{7: "bot"}); got != want {
 		t.Errorf("a.txt\n%s", got)
 	}
+	f.git("branch", "sync1", rep.Head)
+	f.landTree("sync1", "Merge pull request #3 from bot/sync1")
+	past, _ := f.json("audit", "--sync", rep.SyncMerge)
+	_, was := f.folded(past)
+	if past.Outcome != report.VerificationFailed || !slices.ContainsFunc(was.Checks, func(c report.Check) bool { return c.Kind == "given-up" && c.Open() }) {
+		t.Errorf("audit: %s (%s) %+v", past.Outcome, past.Reason, was.Checks)
+	}
 }
 
 // One commit that the merge settled keeps its name, so the policy of its

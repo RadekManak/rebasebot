@@ -301,7 +301,7 @@ It audits every merge sync and the newest 3 replay syncs, since a replay sync ta
 
 ### Past replay syncs
 
-`audit --sync <merge>` on a replay sync pairs each landed commit with the carry it replays and runs a live sync's checks on the pair. Author email and author date pair them, since a replay, an amended commit and a new subject all keep both. A squash keeps its first commit's. Commits written again for the sync have a new date, so the ones left over pair by subject and author email, in order.
+`audit --sync <merge>` on a replay sync pairs each landed commit with the carry it replays and runs a live sync's checks on the pair. Author email and author date pair them, since a replay, an amended commit and a new subject all keep both. A squash keeps its first commit's. Commits written again for the sync have a new date, so the ones left over pair by subject and author email, in order. The flags that ask a person to review what a merge of the fork changed itself are left out, because they are for the time before the sync lands and say nothing of a loss.
 
 A commit with no partner gets an `inventory` check whose `kind` says why. The audit gives a reason only when Git proves it, and a wrong pair would hide a loss, so what it cannot prove stays a flag.
 

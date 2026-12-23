@@ -427,6 +427,9 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		}
 		r.Results = append(r.Results, res)
 	}
+	if err := gaveUp(g, r, pairs); err != nil {
+		return nil, err
+	}
 	r.Head = tip
 	if r.FinalTree, err = g.Tree(tip); err != nil {
 		return nil, err
@@ -449,6 +452,32 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	r.Decide()
 	r.NextActions = auditActions(r)
 	return r, nil
+}
+
+// gaveUp flags the folded carries whose merge gave something up for a commit
+// that the policy then left out. The other flags on what a merge made itself
+// ask for a review before a sync lands, and no landed commit loses anything
+// by them.
+func gaveUp(g git.Repo, r *report.Report, pairs map[int]landedCommit) error {
+	var out []report.Carry
+	for i, c := range r.Plan.Carries {
+		if _, ok := pairs[i]; !ok && c.Omitted() {
+			out = append(out, c)
+			continue
+		}
+		cs, err := foldChecks(g, c, false, out)
+		if err != nil {
+			return err
+		}
+		for _, k := range cs {
+			if k.Kind != "given-up" {
+				continue
+			}
+			n := slices.IndexFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == c.SHA })
+			r.Results[n].Checks = append(r.Results[n].Checks, k)
+		}
+	}
+	return nil
 }
 
 // forkRange names the commits that are the fork's own in a past sync.
