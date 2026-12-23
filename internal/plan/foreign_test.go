@@ -1,11 +1,44 @@
 package plan
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 )
+
+// tree is what a commit has, by path. A path that ends in * is executable.
+type tree map[string]string
+
+// commitTree commits t and returns the commit.
+func commitTree(t *testing.T, g git.Repo, run func(...string) string, files tree, parents ...string) string {
+	t.Helper()
+	run("read-tree", "--empty")
+	for name, text := range files {
+		file := filepath.Join(g.Dir, ".git", "blob")
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mode := "100644"
+		if n, ok := strings.CutSuffix(name, "*"); ok {
+			name, mode = n, "100755"
+		}
+		run("update-index", "--add", "--cacheinfo", mode+","+run("hash-object", "-w", "--no-filters", file)+","+name)
+	}
+	args := []string{"commit-tree", run("write-tree"), "-m", "x"}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	return run(args...)
+}
+
+// text has one line for each word.
+func text(words string) string {
+	return strings.Join(strings.Fields(words), "\n") + "\n"
+}
 
 // A revert takes upstream's changes out only when it undoes a merge that
 // brought them. The commit it names shows that, or that it changes the same
@@ -178,5 +211,24 @@ func TestSquashSubject(t *testing.T) {
 		if got := squashSubject.MatchString(s); got != want {
 			t.Errorf("%q: %v", s, got)
 		}
+	}
+}
+
+// A merge that takes upstream's version of a file changes back what a commit
+// before it did. That commit is a carry whose change the merge gave up, and
+// reverts nothing.
+func TestFindForeignLeavesACarryThatTheMergeHas(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	commit := func(words, other string, parents ...string) string {
+		return commitTree(t, g, run, tree{"f": text(words), "g": other + "\n"}, parents...)
+	}
+	first := commit("1 2 3 4 5 6 7 8 9", "g")
+	theirs := commit("1 u 3 4 5 6 7 8 9", "g", first)
+	one := commit("1 f 3 4 5 6 7 8 9", "fork", first)
+	two := commit("1 f 3 4 5 6 7 f 9", "fork", one)
+	merge := commit("1 u 3 4 5 6 7 8 9", "fork", two, theirs)
+	if got := foreign(t, g, merge, commit("1 u 3 4 5 6 7 8 9 10", "g", theirs)); len(got) > 0 {
+		t.Errorf("found %q", got)
 	}
 }

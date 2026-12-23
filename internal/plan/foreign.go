@@ -228,10 +228,27 @@ func undoneMerges(g git.Repo, p report.Plan, carries []report.Carry, since []str
 			return nil, err
 		} else if m != "" {
 			again[m] = true
-		} else if m, err = undoes(i, brought); err != nil {
-			return nil, err
-		} else if m != "" {
-			found[carries[i].SHA] = m
+			continue
+		}
+		// A commit that the merge has already did not come to revert it. Its
+		// change can still be the way back, where the merge gave it up.
+		for rest := brought; len(rest) > 0; {
+			m, err := undoes(i, rest)
+			if err != nil {
+				return nil, err
+			}
+			if m == "" {
+				break
+			}
+			before, err := g.IsAncestor(carries[i].SHA, m)
+			if err != nil {
+				return nil, err
+			}
+			if !before {
+				found[carries[i].SHA] = m
+				break
+			}
+			rest = slices.DeleteFunc(slices.Clone(rest), func(b report.Carry) bool { return b.SHA == m })
 		}
 	}
 	return found, nil
