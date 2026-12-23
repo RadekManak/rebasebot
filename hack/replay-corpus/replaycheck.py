@@ -347,21 +347,16 @@ def text_lines(data):
     return [l for l in (data or b"").split(b"\n") if l.strip()]
 
 
-def vanished_lines(g, parent_tree, result_tree, original, paths):
-    """Lines the parent had at each path that the result lacks entirely, unless the original carry removed a copy.
+def line_counts(g, parent_tree, result_tree, original, paths):
+    """How often each line stands in the four versions of each path that the parent has.
 
-    Returns two maps from path to lines. Upstream additions are lines the parent holds more often than the
-    original's parent did: upstream added them since, so removing them loses upstream work, and a verifier
-    following the design must flag them as lost. Preexisting lines were already as frequent in the
-    original's parent. Removing them goes beyond what the original did, so the path needs a finding, but
-    any finding will do, an intent flag included. Owned and generated exemptions need config, and these
-    runs have none. A file that upstream or the original renamed is one file: its lines are listed under the
-    name the result has it at, and under the parent's name when the result lacks it.
+    Yields the path with the counts in the original's parent, the original, the parent and the result. A file
+    that upstream or the original renamed is one file: it goes by the name the result has it at, and by the
+    parent's name when the result lacks it.
     """
     # Finding renames compares all that a side changed, so ask only when a side lacks the name.
     renamed = functools.cache(lambda: g.renames(f"{original}^", original))
     upstream = functools.cache(lambda: {new: old for old, new in g.renames(f"{original}^", parent_tree).items()})
-    added, preexisting = {}, {}
     for p in sorted(paths):
         before = text_lines(g.blob(parent_tree, p))
         if not before:
@@ -373,9 +368,22 @@ def vanished_lines(g, parent_tree, result_tree, original, paths):
         orig = collections.Counter(text_lines(g.blob(original, name)))
         if result is None and g.blob(result_tree, name) is not None:
             p, result = name, g.blob(result_tree, name)
-        after = set(text_lines(result))
-        parent = collections.Counter(before)
-        gone = {l for l in parent if l not in after and base[l] <= orig[l]}
+        yield p, base, orig, collections.Counter(before), collections.Counter(text_lines(result))
+
+
+def vanished_lines(counted):
+    """Lines the parent had at each path that the result lacks entirely, unless the original carry removed a copy.
+
+    Takes what line_counts yields and returns two maps from path to lines. Upstream additions are lines the
+    parent holds more often than the original's parent did: upstream added them since, so removing them loses
+    upstream work, and a verifier following the design must flag them as lost. Preexisting lines were already
+    as frequent in the original's parent. Removing them goes beyond what the original did, so the path needs a
+    finding, but any finding will do, an intent flag included. Owned and generated exemptions need config, and
+    these runs have none.
+    """
+    added, preexisting = {}, {}
+    for p, base, orig, parent, after in counted:
+        gone = {l for l in parent if not after[l] and base[l] <= orig[l]}
         for into, lines in ((added, {l for l in gone if parent[l] > base[l]}),
                             (preexisting, {l for l in gone if parent[l] <= base[l]})):
             if lines:
@@ -383,9 +391,25 @@ def vanished_lines(g, parent_tree, result_tree, original, paths):
     return added, preexisting
 
 
+def miscounted_lines(counted):
+    """Lines of which the result holds some copies, and not the number that the two sides leave.
+
+    One kind has a copy less than the parent though the original carry removed none. In the other a copy that
+    the original removed is there again, and upstream has as many as before. Where upstream has another number
+    it may have removed that copy itself and added one elsewhere, which counts cannot tell.
+    """
+    wrong = {}
+    for p, base, orig, parent, after in counted:
+        lines = {l for l in parent if 0 < after[l] < parent[l] and base[l] <= orig[l]}
+        lines |= {l for l in parent if orig[l] < base[l] == parent[l] and after[l] > orig[l]}
+        if lines:
+            wrong[p] = sorted(lines)
+    return wrong
+
+
 def lost_upstream(g, parent_tree, result_tree, original, paths):
     """Both kinds of vanished lines in one map, as before the split."""
-    added, preexisting = vanished_lines(g, parent_tree, result_tree, original, paths)
+    added, preexisting = vanished_lines(line_counts(g, parent_tree, result_tree, original, paths))
     return {p: sorted(set(added.get(p, [])) | set(preexisting.get(p, []))) for p in sorted({*added, *preexisting})}
 
 
@@ -502,12 +526,24 @@ def check_grouped(v, g, where, checks, trees):
     return confirmed
 
 
-def check_losses(v, where, lost, checks, preexisting=None, grouped=()):
+def check_losses(v, where, counted, checks, grouped=()):
     """Every path that lost upstream additions needs loss evidence. Other findings there are counted apart.
     Every path that lost preexisting lines beyond the original's own deletions needs some finding. Paths a
-    group names count for both once check_grouped confirmed them."""
+    group names count for both once check_grouped confirmed them. A miscounted line needs a finding on its path
+    that quotes it, since another finding there says nothing about a copy."""
     loss, review = flagged_paths(checks) | set(grouped), flagged_paths(checks, False) | set(grouped)
-    preexisting = preexisting or {}
+    counted = list(counted)
+    lost, preexisting = vanished_lines(counted)
+    miscounted = miscounted_lines(counted)
+    v.counts["miscounted_paths"] += len(miscounted)
+    v.counts["miscounted_lines"] += sum(map(len, miscounted.values()))
+    quoted = {(c.get("path"), l) for c in checks or [] if isinstance(c, dict) and c.get("result") in ("flag", "fail")
+              for l in c.get("lines") or []}
+    unseen = {p: left for p, lines in miscounted.items() if p not in grouped
+              and (left := [l for l in lines if (p, l.decode(errors="replace")) not in quoted])}
+    if unseen:
+        v.fail("miscounted_copies", f"{where}: a repeated line has too few or too many copies, and no finding quotes "
+                                    f"it: {loss_sample(unseen, sorted(unseen))}")
     v.counts["preexisting_deleted_paths"] += len(preexisting)
     unreviewed = sorted(set(preexisting) - review)
     if unreviewed:
@@ -743,8 +779,7 @@ def check_replay(v, g, f, rep):
                     blob = g.blob(final, p)
                     if blob and MARKER.search(blob):
                         v.fail("markers", f"{where}: {p} is resolved but has conflict markers")
-                added, preexisting = vanished_lines(g, prev_tree, final, c, resolved)
-                check_losses(v, where, added, r.get("checks"), preexisting)
+                check_losses(v, where, line_counts(g, prev_tree, final, c, resolved), r.get("checks"))
             if oc == "Pending":
                 pending[c] = rep_conflicts
         touched = g.changed(f"{c}^", c)
@@ -927,9 +962,9 @@ def check_audit(v, g, f, rep, judged):
         else:
             v.counts["landed_unpaired"] += 1
             continue
-        added, preexisting = vanished_lines(g, f"{L}^", L, orig, g.changed(f"{L}^", L))
+        counted = line_counts(g, f"{L}^", L, orig, g.changed(f"{L}^", L))
         grouped = check_grouped(v, g, f"landed {L[:12]}", r.get("checks"), [L, orig, f"{orig}^", f"{L}^"])
-        check_losses(v, f"landed {L[:12]}", added, r.get("checks"), preexisting, grouped)
+        check_losses(v, f"landed {L[:12]}", counted, r.get("checks"), grouped)
         v.counts["landed_checked"] += 1
     if head:
         old = plan.get("source_old") or f["onto"]
@@ -1437,7 +1472,8 @@ def attribution_controls():
     """Line counts are (original's parent, original, landed parent, landed). A preexisting line that only the
     landed commit removed, (1,1,1,0), needs a finding of any kind. An upstream addition removed, (0,0,1,0),
     needs a lost-line flag, so an intent flag alone must fail. A file that upstream or the original renamed
-    is one file under both names."""
+    is one file under both names. A copy of a repeated line that goes, or that the original removed and comes
+    back, needs a finding that quotes the line. A copy that moves needs none."""
     import tempfile
     tmp = tempfile.mkdtemp(prefix="replaycheck-attribution-")
     gd = os.path.join(tmp, "repo.git")
@@ -1469,6 +1505,12 @@ def attribution_controls():
     kept = commit("a\npre\nup\nmine\nz\n", parent, name="g.go")
     lost_up = commit("a\npre\nmine\nz\n", parent, name="g.go")
     at_new_name = [dict(lost[0], path="g.go")]
+    twice = commit("a\nend\nb\nend\nz\n")
+    edit = commit("a\nend\nb\nmine\nend\nz\n", twice)
+    once = commit("a\nend\nb\nz\n", twice)  # the original removed a copy
+    onto_twice = commit("a\nend\nup\nb\nend\nz\n", twice)
+    copy_gone = commit("a\nup\nb\nmine\nend\nz\n", onto_twice)
+    copy_moved = commit("a\nup\nend\nb\nmine\nend\nz\n", onto_twice)
     bad = 0
     for name, orig, onto, landed, checks, want in (
             ("preexisting-intent-flag", original, parent, drop_pre, intent, set()),
@@ -1479,10 +1521,16 @@ def attribution_controls():
             ("deletion-of-renamed-change", original, moved_up, gone, [], {"unflagged_loss", "unreviewed_deletion"}),
             ("rename-keeps-upstream", renamed, parent, kept, [], set()),
             ("rename-loses-upstream", renamed, parent, lost_up, [], {"unflagged_loss"}),
-            ("rename-loss-at-new-name", renamed, parent, lost_up, at_new_name, set())):
+            ("rename-loss-at-new-name", renamed, parent, lost_up, at_new_name, set()),
+            ("copy-gone-no-finding", edit, onto_twice, copy_gone, [], {"miscounted_copies"}),
+            ("copy-gone-other-finding", edit, onto_twice, copy_gone, intent, {"miscounted_copies"}),
+            ("copy-gone-quoted", edit, onto_twice, copy_gone, [dict(intent[0], lines=["end"])], set()),
+            ("copy-moved", edit, onto_twice, copy_moved, [], set()),
+            ("copy-back-no-finding", once, onto_twice, commit("a\nend\nup\nb\nmore\nend\nz\n", onto_twice), [],
+             {"miscounted_copies"}),
+            ("copy-removed", once, onto_twice, commit("a\nend\nup\nb\nz\n", onto_twice), [], set())):
         v = Verdict({"id": name})
-        added, preexisting = vanished_lines(g, onto, landed, orig, g.changed(onto, landed))
-        check_losses(v, name, added, checks, preexisting)
+        check_losses(v, name, line_counts(g, onto, landed, orig, g.changed(onto, landed)), checks)
         codes = {c for c, _ in v.failures}
         good = codes == want
         bad += not good

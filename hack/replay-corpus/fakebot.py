@@ -4,6 +4,7 @@
 Implements `sync --onto`, `replay --sync` and `audit --sync` well enough to emit a correct report, then
 applies the corruption named by FAKEBOT_MUTATION so the checker can prove it rejects each wrong result.
 """
+import collections
 import json
 import os
 import subprocess
@@ -75,7 +76,8 @@ def pick(c, parent, strategy=()):
 BATCH = None
 
 
-def textset(spec):
+def copies(spec):
+    """How often each line stands in one file."""
     global BATCH
     if BATCH is None:
         BATCH = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -83,10 +85,14 @@ def textset(spec):
     BATCH.stdin.flush()
     head = BATCH.stdout.readline().split()
     if len(head) != 3:
-        return set()
+        return collections.Counter()
     data = BATCH.stdout.read(int(head[2]))
     BATCH.stdout.read(1)
-    return {l for l in data.split(b"\n") if l.strip()} if head[1] == b"blob" else set()
+    return collections.Counter(l for l in data.split(b"\n") if l.strip() and head[1] == b"blob")
+
+
+def textset(spec):
+    return set(copies(spec))
 
 
 def replay(dest, onto):
@@ -183,6 +189,13 @@ def audit(sync):
                 # The lost helper is counted among vendored files whose module moved.
                 if MUTATION == "audit-tls-grouped" and tls:
                     checks[-1] = {"name": "vendored-modules", "result": "flag", "paths": [p], "evidence": "1 finding in 1 file"}
+            before, after = copies(f"{L}^:{p}"), copies(f"{L}:{p}")
+            base, own = (copies(f"{orig}^:{p}"), copies(f"{orig}:{p}")) if orig else (before, before)
+            fewer = [l for l in sorted(before) if 0 < after[l] < before[l] and base[l] <= own[l]]
+            if fewer:
+                checks.append({"name": "intent-preserved", "result": "flag", "kind": "outside-original", "path": p,
+                               "lines": [l.decode(errors="replace") for l in fewer],
+                               "evidence": f"{len(fewer)} repeated lines have fewer copies"})
             if MUTATION == "audit-miss-tls-other-flag" and tls:
                 checks.append({"name": "no-new-markers", "result": "fail", "path": p, "evidence": "unrelated finding"})
         r = {"carry": {"sha": L, "subject": out("show", "-s", "--format=%s", L)}, "outcome": "Clean",
