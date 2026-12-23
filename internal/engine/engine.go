@@ -408,7 +408,9 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		if k, ok := u.landed[l.sha]; ok {
 			res.Checks = append(res.Checks, k)
 		}
-		res.Checks = append(res.Checks, foreign[c.SHA]...)
+		if parent != l.tree {
+			res.Checks = append(res.Checks, foreign[c.SHA]...)
+		}
 		if l.subject != c.Subject {
 			res.RewordedSubject = l.subject
 		}
@@ -1241,7 +1243,9 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 
 // carriedSteps returns the original changes of the carries r keeps, for
 // the final checks to explain a carry that rewrote what upstream took
-// from an earlier one. A merge sync has one change and no steps.
+// from an earlier one. An audit reports a carry as dropped too when it finds
+// that nothing of it is missing, and that one still counts. A merge sync has
+// one change and no steps.
 func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change, error) {
 	if r.Plan.Merge() {
 		return nil
@@ -1249,7 +1253,11 @@ func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change,
 	return func() ([]verify.Change, error) {
 		var steps []verify.Change
 		for _, c := range r.Plan.Carries {
-			if slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped }) {
+			if slices.ContainsFunc(r.Results, func(res report.Result) bool {
+				return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped && !slices.ContainsFunc(res.Checks, func(k report.Check) bool {
+					return k.Name == report.CheckInventory && k.Result == report.Note && k.Kind != report.InventoryDrop
+				})
+			}) {
 				continue
 			}
 			orig, err := originalOf(v, c)

@@ -38,7 +38,7 @@ func explainUnpaired(g git.Repo, v *verify.Verifier, r *report.Report, pairs map
 		if _, ok := pairs[i]; ok {
 			continue
 		}
-		k, err := e.original(c)
+		k, err := e.original(c, before(pairs, i))
 		if err != nil {
 			return nil, err
 		}
@@ -82,6 +82,17 @@ func explainUnpaired(g git.Repo, v *verify.Verifier, r *report.Report, pairs map
 	return u, nil
 }
 
+// before is the landed commit that carry i would follow: the one paired with
+// the nearest carry before it in the plan. It is nil at the start.
+func before(pairs map[int]landedCommit, i int) *landedCommit {
+	for i--; i >= 0; i-- {
+		if l, ok := pairs[i]; ok {
+			return &l
+		}
+	}
+	return nil
+}
+
 // explainer holds the trees and dates explainUnpaired asks about.
 type explainer struct {
 	g                 git.Repo
@@ -107,8 +118,9 @@ func newExplainer(g git.Repo, v *verify.Verifier, r *report.Report, landed []lan
 	return e, err
 }
 
-// original explains why carry c has no landed commit of its own.
-func (e *explainer) original(c report.Carry) (report.Check, error) {
+// original explains why carry c has no landed commit of its own. prev is
+// the landed commit it would follow, or nil.
+func (e *explainer) original(c report.Carry, prev *landedCommit) (report.Check, error) {
 	k := report.Check{Name: report.CheckInventory, Result: report.Note}
 	orig, err := originalOf(e.v, c)
 	if err != nil {
@@ -149,6 +161,16 @@ func (e *explainer) original(c report.Carry) (report.Check, error) {
 		}
 		k.Commit, k.Evidence = l.sha, fmt.Sprintf("landed commit %s holds this whole change: Git replays it to no change there, and not on its parent", short(l.sha))
 		return k, nil
+	}
+	if prev != nil {
+		// A later carry may change it again, so the end does not show it.
+		if held, _, err = e.v.Held(orig, prev.tree); err != nil {
+			return k, err
+		}
+		if held {
+			k.Kind, k.Evidence = report.InventoryFolded, fmt.Sprintf("landed commit %s, which it would follow, already holds this whole change: Git replays it to no change there", short(prev.sha))
+			return k, nil
+		}
 	}
 	undone, _, err := e.v.Held(verify.Change{Base: orig.Tree, Tree: orig.Base}, e.dest)
 	if err != nil {

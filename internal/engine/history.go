@@ -775,7 +775,9 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 	if err != nil {
 		return nil, err
 	}
-	r.Results[0].Checks = append(r.Results[0].Checks, foreign[c.SHA]...)
+	if merged != ontoTree {
+		r.Results[0].Checks = append(r.Results[0].Checks, foreign[c.SHA]...)
+	}
 	gone, err := leaving(g, r)
 	if err != nil {
 		return nil, err
