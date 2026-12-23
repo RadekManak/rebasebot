@@ -515,7 +515,14 @@ func (c *checker) settled(command string, r *report.Report) {
 				_, what, _ = strings.Cut(what, ": ")
 				whole := what != "" && !strings.ContainsAny(what[:1], "+-")
 				return strings.Contains(what, strings.TrimSuffix(k, " with CRLF")) ||
-					whole && slices.ContainsFunc([]tree{was, a, b, is}, func(t tree) bool { return tokens(tree{p: t[p]})[k] > 0 })
+					whole && slices.ContainsFunc([]tree{was, a, b, is}, func(t tree) bool {
+						for q, f := range t { // The shapes rename directories, and a side can have the old name.
+							if path.Base(q) == path.Base(p) && tokens(tree{q: f})[k] > 0 {
+								return true
+							}
+						}
+						return false
+					})
 			}
 		}
 		nw, na, nb, ni, nd := tokens(was), tokens(a), tokens(b), tokens(is), tokens(dest)

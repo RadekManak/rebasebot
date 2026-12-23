@@ -1149,6 +1149,9 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 		if h.seed/20%2 == 0 {
 			h.saw("squashed-sync-alone")
 			h.oldUp, h.mixed = up, tip
+			if maps.Equal(tip.tree, fork.tree) { // It took nothing of upstream.
+				h.base, h.mixed = up, nil
+			}
 			break
 		}
 		tip = h.commit("Merge branch 'upstream'\n", tip.tree, tip, next)
