@@ -353,6 +353,10 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		return nil, err
 	}
 	defer merger.Close()
+	foreign, err := origins(g, r)
+	if err != nil {
+		return nil, err
+	}
 	for _, l := range landed {
 		parent, err := g.Tree(l.sha + "^")
 		if err != nil {
@@ -399,6 +403,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		if k, ok := u.landed[l.sha]; ok {
 			res.Checks = append(res.Checks, k)
 		}
+		res.Checks = append(res.Checks, foreign[c.SHA]...)
 		if l.subject != c.Subject {
 			res.RewordedSubject = l.subject
 		}
@@ -964,7 +969,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" ||
+			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
 				c.Name == report.CheckAnalysis || c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
@@ -982,6 +987,10 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				folded[i] = ks
 			}
 		}
+	}
+	foreign, err := origins(g, r)
+	if err != nil {
+		return err
 	}
 	for i := range r.Results {
 		res := &r.Results[i]
@@ -1065,6 +1074,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		if c.Kind == report.KindRecovered {
 			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
+		}
+		if res.Outcome != report.Empty {
+			res.Checks = append(res.Checks, foreign[c.SHA]...)
 		}
 		if len(res.BlockedBy) > 0 {
 			res.Checks = append(res.Checks, report.Check{Name: "dependencies-resolved", Result: report.Flag,

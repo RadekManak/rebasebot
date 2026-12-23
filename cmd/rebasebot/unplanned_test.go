@@ -289,6 +289,72 @@ func TestSyncFlagsTheForksChangeThatUpstreamTookBack(t *testing.T) {
 	}
 }
 
+// The fork reverts a landed sync. The next sync must not carry that revert
+// on without a word, since it takes upstream's own changes out again.
+func TestRevertedSyncDoesNotRevertUpstream(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": lines("up")})
+	r.git("branch", "upstream")
+	carry := map[string]string{"fork.txt": lines("fork")}
+	r.commit("carry: fork file", carry)
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
+	r.git("checkout", "-q", "-b", "bot", r.botSync("main", "upstream"))
+	r.commit("carry: fork file", carry)
+	r.git("checkout", "-q", "main")
+	r.mergeNoFF("bot", "Merge pull request #1 from bot")
+	r.tick++
+	r.git("revert", "--no-edit", "-m", "1", "HEAD")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: u2", map[string]string{"u2.txt": lines("u2")})
+
+	rep, quiet := r.quietSync()
+	if got := r.tree(rep.Head); quiet && !slices.Contains(got, "u1.txt") {
+		t.Errorf("%s (%s) with carries %q; the candidate has only %v", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
+	}
+}
+
+// A sync pull request lands by squash, or by rebase. Upstream's changes are
+// then commits of the fork's branch with no merge behind them. When upstream
+// removes a file it added, the next sync must not bring it back as the
+// fork's without a word.
+func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"squash", "rebase", "squash, then upstream merged by hand"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"up.txt": lines("up")})
+			r.git("branch", "upstream")
+			carry := map[string]string{"fork.txt": lines("fork")}
+			r.commit("carry: fork file", carry)
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
+			r.git("checkout", "-q", "-b", "bot", r.botSync("main", "upstream"))
+			r.commit("carry: fork file", carry)
+			r.git("checkout", "-q", "main")
+			r.tick++
+			if how == "rebase" {
+				r.git("cherry-pick", "upstream")
+			} else {
+				r.git("merge", "-q", "--squash", "bot")
+				r.git("commit", "-q", "-m", "Merge upstream/main into main (#1)")
+			}
+			if strings.HasSuffix(how, "by hand") {
+				r.mergeNoFF("upstream", "Merge branch 'upstream'")
+			}
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
+
+			rep, quiet := r.quietSync()
+			if got := r.tree(rep.Head); quiet && slices.Contains(got, "gone.txt") {
+				t.Errorf("%s (%s) with carries %q; the candidate has %v", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
+			}
+		})
+	}
+}
+
 // A shallow clone ends the history early, so upstream commits the fork
 // merged by hand can look like the fork's own. A plan made there must not
 // bring back what upstream has removed.
@@ -400,6 +466,96 @@ func TestCloneThatReachesTheLastSyncPlansLikeAFullOne(t *testing.T) {
 			}
 			if got.Outcome != report.Ready || got.FinalTree != want.FinalTree || !slices.Equal(subjects(got.Plan.Carries), subjects(want.Plan.Carries)) {
 				t.Errorf("%s (%s) with carries %q", got.Outcome, got.Reason, subjects(got.Plan.Carries))
+			}
+		})
+	}
+}
+
+// A sync that merges replays no carry, and Git's merge has the same blind
+// spots: it takes out what the last upstream had and the new one lacks, and
+// keeps what the fork's own history did to upstream's text. Each is one
+// finding that names the commit, in the sync that does it and in no other.
+func TestMergeSyncTellsWhatItTakesOutOrBringsBack(t *testing.T) {
+	t.Parallel()
+	fixed := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
+	for name, c := range map[string]struct {
+		check, kind string
+		// do changes both branches and returns the commit to name.
+		do func(r *repo) string
+	}{
+		"upstream took the fork's change back": {report.CheckForkChange, "", func(r *repo) string {
+			fix := r.commit("fork: fix", fixed)
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: the same fix", fixed)
+			r.git("checkout", "-q", "main")
+			r.mergeNoFF("upstream", "Merge upstream/main into main (#1)")
+			r.git("checkout", "-q", "upstream")
+			r.commit("Revert \"upstream: the same fix\"", map[string]string{"up.txt": numbered(9, nil)})
+			return fix
+		}},
+		"the fork reverted the last sync": {report.CheckCarryOrigin, "undoes-merge", func(r *repo) string {
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
+			r.git("checkout", "-q", "main")
+			r.mergeNoFF("upstream", "Merge upstream/main into main (#1)")
+			r.tick++
+			r.git("revert", "--no-edit", "-m", "1", "HEAD")
+			return r.git("rev-parse", "HEAD")
+		}},
+		"the last sync landed as one commit": {report.CheckCarryOrigin, "squashed-sync", func(r *repo) string {
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
+			r.git("checkout", "-q", "main")
+			r.git("merge", "-q", "--squash", "upstream")
+			r.tick++
+			r.git("commit", "-q", "-m", "Merge upstream/main into main (#1)")
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
+			return r.git("rev-parse", "main")
+		}},
+		"the fork picked a commit that upstream took back": {report.CheckCarryOrigin, "upstream-commit", func(r *repo) string {
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
+			r.git("checkout", "-q", "main")
+			r.tick++
+			r.git("cherry-pick", "upstream")
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
+			return r.git("rev-parse", "main")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+			r.git("branch", "upstream")
+			r.commit("fork: policy", map[string]string{".rebasebot.yaml": lines("strategy: merge")})
+			named := c.do(r)
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
+			for _, want := range []int{1, 0} {
+				r.git("checkout", "-q", "main")
+				rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+				if len(rep.Results) != 1 {
+					t.Fatalf("%s (%s)", rep.Outcome, rep.Reason)
+				}
+				var cs []report.Check
+				for _, k := range slices.Concat(rep.FinalChecks, rep.Results[0].Checks) {
+					if k.Name == report.CheckForkChange || k.Name == report.CheckCarryOrigin {
+						cs = append(cs, k)
+					}
+				}
+				if len(cs) != want || (rep.Outcome == report.Ready) != (want == 0) {
+					t.Fatalf("%s (%s) with %d findings, want %d: %+v", rep.Outcome, rep.Reason, len(cs), want, cs)
+				}
+				for _, k := range cs {
+					if k.Name != c.check || k.Kind != c.kind || k.Result != report.Flag || !strings.Contains(k.Evidence, named[:12]) {
+						t.Errorf("want %s %s naming %s: %+v", c.check, c.kind, named[:12], k)
+					}
+				}
+				r.git("reset", "-q", "--hard", rep.Head)
+				r.git("checkout", "-q", "upstream")
+				r.commit("upstream: even later", map[string]string{"even.txt": lines("later")})
 			}
 		})
 	}

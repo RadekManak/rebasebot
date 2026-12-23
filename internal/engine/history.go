@@ -771,6 +771,11 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		return nil, err
 	}
 	r.FinalChecks = withoutRepeats(r.FinalChecks, r.Results[0].Checks)
+	foreign, err := origins(g, r)
+	if err != nil {
+		return nil, err
+	}
+	r.Results[0].Checks = append(r.Results[0].Checks, foreign[c.SHA]...)
 	gone, err := leaving(g, r)
 	if err != nil {
 		return nil, err

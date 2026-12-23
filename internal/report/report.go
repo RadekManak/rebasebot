@@ -108,6 +108,10 @@ func (r *Report) OldUpstream() *Check {
 	return nil
 }
 
+// CheckCarryOrigin names the flag on a carry that holds upstream's changes
+// and not only the fork's.
+const CheckCarryOrigin = "carry-origin"
+
 // CheckForkChange names the flag on a change of the fork that the sync
 // takes out although no carry shows it.
 const CheckForkChange = "fork-change"

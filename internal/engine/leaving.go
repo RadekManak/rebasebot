@@ -56,6 +56,51 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	return cs, nil
 }
 
+// origins asks, by carry, about the fork's commits that hold upstream's
+// changes. A sync that merges takes them all along in its one carry.
+func origins(g git.Repo, r *report.Report) (map[string][]report.Check, error) {
+	if len(r.Plan.Carries) == 0 || r.Plan.Reproduction.Result == report.Fail {
+		return nil, nil
+	}
+	found, err := plan.FindForeign(g, r.Plan)
+	if err != nil {
+		return nil, fmt.Errorf("looking for carries that hold upstream's changes: %w", err)
+	}
+	cs := map[string][]report.Check{}
+	for _, f := range found {
+		at := f.Carry.SHA
+		if r.Plan.Merge() {
+			at = r.Plan.Carries[0].SHA
+		}
+		cs[at] = append(cs[at], originCheck(f, r.Plan.Merge()))
+	}
+	return cs, nil
+}
+
+// originCheck asks about one of them. merge says that the sync merges, so
+// that no carry can be dropped.
+func originCheck(f plan.Foreign, merge bool) report.Check {
+	c := report.Check{Name: report.CheckCarryOrigin, Result: report.Flag, Kind: string(f.Kind)}
+	who, replay, undo := "this carry", "its replay", "Drop it"
+	if merge {
+		who, replay, undo = short(f.Carry.SHA)+" "+f.Carry.Subject, "the merge", "Revert it on the destination"
+	}
+	switch f.Kind {
+	case plan.UndoesMerge:
+		c.Evidence = who + " reverts merge " + short(f.Commit) + ", which brought upstream's commits into the fork, so " + replay + " leaves upstream's changes out. " + undo + " to take them with this sync, or accept that the fork stays without them"
+	case plan.SquashedSync:
+		c.Evidence = who + " is by its subject a sync that landed as one commit, so it holds upstream's changes of that day, and " + replay + " brings back what upstream has removed since. "
+		if merge {
+			c.Evidence += "Take that out on the destination, or accept it"
+		} else {
+			c.Evidence += "Drop it once each change of the fork's in it has a carry of its own, or accept it"
+		}
+	case plan.UpstreamCommit:
+		c.Evidence = "upstream has " + who + " too, as " + short(f.Commit) + ", and no longer has its change, so " + replay + " brings it back. " + undo + " unless the fork wants to keep the change"
+	}
+	return c
+}
+
 // prLeaving names the first of the commits that leave with the sync because
 // only the previous upstream had them.
 func prLeaving(r *report.Report) string {
