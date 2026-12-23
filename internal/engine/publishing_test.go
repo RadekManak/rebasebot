@@ -27,7 +27,9 @@ const publishingSeeds = 10
 // TestPublishing lets two people and a scheduled job work on one branch in
 // a random order, while the PR is closed, reopened and merged, people push to
 // its branch before and after that, the branch is deleted, upstream moves, and
-// pushes and the forge fail. After every command it checks that
+// pushes and the forge fail. People also make the PR a draft, pause it, move it
+// to another base branch and open a second one from its branch, between two
+// commands and in the middle of one. After every command it checks that
 //
 //   - no decision that applied on the remote is gone, unless the PR ended,
 //     or the person whose command removed it had it in their session and was
@@ -41,6 +43,7 @@ const publishingSeeds = 10
 //   - no commit they removed is back while that PR is open, unless the person
 //     who published it was told;
 //   - no decision anybody made is lost from their checkout;
+//   - what people did to a PR stays;
 //   - the job replaces its own untouched output and the branch of a PR that is
 //     over, and changes nothing else.
 //
@@ -138,6 +141,21 @@ if [ -e pause ]; then
 fi
 `
 
+// upload serves a fetch or a listing of the refs, and holds one after it while
+// pause-list exists. The command that asked has the old refs by then.
+const upload = `#!/bin/sh
+git upload-pack "$@"
+rc=$?
+for repo; do :; done
+cd "$repo" || exit 1
+if [ -e pause-list ]; then
+	mv pause-list paused-list
+	while [ ! -e go-list ]; do sleep 0.01; done
+	rm go-list
+fi
+exit $rc
+`
+
 // received breaks the forge right after a push reached the branch.
 const received = `#!/bin/sh
 if [ -e break-pulls ] && grep -q refs/heads/sync; then mv rebasebot-forge/pulls broken 2>/dev/null; mkdir -p rebasebot-forge; : > rebasebot-forge/pulls; fi
@@ -182,6 +200,22 @@ type story struct {
 	// closed is the session record the branch had when its PR was closed or
 	// merged.
 	closed string
+	// marks are what people did to a PR and have not undone, by its number.
+	marks map[int]*mark
+	// amid is what a person did in the middle of the last command, or nil.
+	amid *amid
+	// over is set at the end, where nobody acts in the middle of a job.
+	over bool
+}
+
+type mark struct{ draft, paused, moved bool }
+
+// amid is an act in the middle of a command: right after the command listed
+// the refs, or at its first push. since is the state after the act, and pushed
+// is set when the act was a push to the branch.
+type amid struct {
+	listed, pushed bool
+	since          remoteState
 }
 
 // remoteState is what the remote shows of the branch.
@@ -193,8 +227,12 @@ type remoteState struct {
 	inputs       report.Inputs
 	outcome      report.Outcome
 	decisions    []report.Decision
-	pr           *forge.PR
-	pulls        string
+	// pr is the newest open PR, or else the newest, and prs are all.
+	pr    *forge.PR
+	prs   []forge.PR
+	pulls string
+	// policy is set while main has the policy, which people can drop.
+	policy bool
 	// onRef are the commits in story.pushed that a ref reaches.
 	onRef map[string]bool
 }
@@ -240,7 +278,8 @@ func (s *story) state() remoteState {
 		}
 	}
 	b, _ := json.Marshal(prs)
-	st.pulls = string(b)
+	st.prs, st.pulls = prs, string(b)
+	st.policy = s.git("ls-tree", "refs/heads/main", ".rebasebot.yaml") != ""
 	st.onRef = map[string]bool{}
 	for _, sha := range s.pushed {
 		st.onRef[sha] = s.git("for-each-ref", "--count=1", "--contains", sha) != ""
@@ -266,6 +305,37 @@ func (s *story) landed(sha string) bool {
 	return s.git("merge-base", sha, "refs/heads/main") == sha
 }
 
+// about is the PR that r is about, and the PR of the state without one.
+func (st remoteState) about(r *report.Report) *forge.PR {
+	if r != nil && r.Publish != nil && r.Publish.PR != nil {
+		for i := range st.prs {
+			if st.prs[i].Number == r.Publish.PR.Number {
+				return &st.prs[i]
+			}
+		}
+	}
+	return st.pr
+}
+
+// foreign reports whether the open PR is none of rebasebot's.
+func (st remoteState) foreign() bool {
+	if st.pr == nil || st.pr.State != forge.Open {
+		return false
+	}
+	rec, _ := forge.ParseRecord(st.pr.Body)
+	return rec == nil
+}
+
+// waits reports whether the open PR keeps a job off: it is paused, or none of
+// rebasebot's.
+func (st remoteState) waits() bool {
+	return st.foreign() || st.pr != nil && st.pr.State == forge.Open && st.paused(st.pr)
+}
+
+func (st remoteState) paused(pr *forge.PR) bool {
+	return st.policy && slices.Contains(pr.Labels, "hold")
+}
+
 // prOver reports whether the branch had a PR and none is open.
 func (st remoteState) prOver() bool { return st.pr != nil && st.pr.State != forge.Open }
 
@@ -289,31 +359,38 @@ func (s *story) chance(percent int) bool { return s.rnd.IntN(100) < percent }
 
 // tell runs the story of one seed.
 func tell(t *testing.T, seed uint64, seen *counts) {
-	s := &story{t: t, rnd: rand.New(rand.NewPCG(seed, 1)), seen: seen, file: map[string]string{}}
+	s := &story{t: t, rnd: rand.New(rand.NewPCG(seed, 1)), seen: seen, file: map[string]string{}, marks: map[int]*mark{}}
 	dir := crashFork(t)
-	if s.chance(50) {
+	pol := "pr:\n  pause-labels: [hold]\n"
+	switch k := s.rnd.IntN(100); {
+	case k < 35:
 		// The rule settles the conflict and leaves a finding, so the job's
 		// own output has something to accept.
-		run(t, dir, nil, "checkout", "-q", "main")
-		if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte("rules:\n- {paths: [a.txt], as: prefer-fork}\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		run(t, dir, nil, "add", ".rebasebot.yaml")
-		run(t, dir, nil, "commit", "-qm", "Add a policy")
+		pol += "rules:\n- {paths: [a.txt], as: prefer-fork}\n"
+	case k < 70:
+		// It leaves none, so the job's PRs are ready.
+		pol += "rules:\n- {paths: [a.txt], as: owned}\n"
 	}
+	run(t, dir, nil, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte(pol), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, nil, "add", ".rebasebot.yaml")
+	run(t, dir, nil, "commit", "-qm", "Add a policy")
 	withRemote(t, dir)
 	s.remote = filepath.Join(filepath.Dir(dir), "origin.git")
 	for name, hook := range map[string]string{"pre-receive": receive, "post-receive": received} {
 		program(t, filepath.Join(s.remote, "hooks", name), hook)
 	}
+	program(t, filepath.Join(s.remote, "upload"), upload)
 	var err error
 	if s.forge, err = local.Open(s.remote, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"ann", "bob"} {
-		s.people = append(s.people, &person{name: name, dir: checkout(t, dir, name), resolved: map[string]bool{}, made: map[string]string{}, undone: map[string]bool{}})
+		s.people = append(s.people, &person{name: name, dir: s.checkout(dir, name), resolved: map[string]bool{}, made: map[string]string{}, undone: map[string]bool{}})
 	}
-	s.ci = checkout(t, dir, "ci")
+	s.ci = s.checkout(dir, "ci")
 	s.mains = []string{s.git("rev-parse", "refs/heads/main")}
 	for i := range s.favor {
 		s.favor[i] = 1 + s.rnd.IntN(3)
@@ -339,9 +416,19 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 		s.job()
 	}
 	for range 7 {
+		if s.chance(30) {
+			s.unmark()
+		}
 		s.step()
 	}
+	s.unmark()
 	s.finish()
+}
+
+func (s *story) checkout(dir, name string) string {
+	c := checkout(s.t, dir, name)
+	run(s.t, c, nil, "config", "remote.origin.uploadpack", filepath.Join(s.remote, "upload"))
+	return c
 }
 
 // step is a run of the job, a change outside rebasebot, or a person's turn:
@@ -364,6 +451,12 @@ func (s *story) step() {
 		return
 	case k < 50:
 		s.pushByHand(p)
+		return
+	case k < 62:
+		s.markPR()
+		if s.chance(70) {
+			s.job()
+		}
 		return
 	}
 	_, err := engine.Status(p.dir, "")
@@ -474,6 +567,118 @@ func (s *story) endPR() {
 	}
 }
 
+// change writes PR n as a person changes it on the forge.
+func (s *story) change(n int, do func(pr *forge.PR)) {
+	s.t.Helper()
+	path := filepath.Join(s.remote, local.DirName, "pulls", fmt.Sprint(n, ".json"))
+	b, err := os.ReadFile(path)
+	var pr forge.PR
+	if err == nil {
+		err = json.Unmarshal(b, &pr)
+	}
+	if err == nil {
+		do(&pr)
+		b, err = json.Marshal(pr)
+	}
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// markPR lets a person make the open PR a draft, pause it or move it to
+// another base, or undo that. Or they open a second PR from its branch.
+func (s *story) markPR() {
+	st := s.state()
+	if st.pr == nil || st.pr.State != forge.Open {
+		return
+	}
+	n := st.pr.Number
+	m := s.marks[n]
+	if m == nil {
+		m = &mark{}
+		s.marks[n] = m
+	}
+	did := ""
+	k := s.rnd.IntN(4)
+	if st.outcome == report.Ready && s.chance(30) {
+		k = 0
+	}
+	switch k {
+	case 0:
+		if st.pr.Draft && !m.draft {
+			// It is rebasebot's.
+			return
+		}
+		m.draft = !m.draft
+		s.change(n, func(pr *forge.PR) { pr.Draft = m.draft })
+		did = map[bool]string{true: "made a draft", false: "marked ready"}[m.draft]
+	case 1:
+		m.paused = !m.paused
+		s.change(n, func(pr *forge.PR) {
+			pr.Labels = slices.DeleteFunc(pr.Labels, func(l string) bool { return l == "hold" })
+			if m.paused {
+				pr.Labels = append(pr.Labels, "hold")
+			}
+		})
+		did = map[bool]string{true: "paused", false: "no longer paused"}[m.paused]
+	case 2:
+		m.moved = !m.moved
+		s.change(n, func(pr *forge.PR) { pr.BaseBranch = map[bool]string{true: "other", false: "main"}[m.moved] })
+		did = map[bool]string{true: "moved to another base", false: "moved back to main"}[m.moved]
+	case 3:
+		pr := forge.PR{HeadRepo: st.pr.HeadRepo, HeadBranch: "sync", BaseBranch: "main", Title: "Mine"}
+		if s.chance(50) {
+			// As when two jobs ran at the same time.
+			pr.Title, pr.Body, pr.Draft = st.pr.Title, st.pr.Body, st.pr.Draft
+			s.marks[n+1] = &mark{draft: m.draft}
+		}
+		if _, err := s.forge.Create(pr); err != nil {
+			s.t.Fatal(err)
+		}
+		did = "joined by another PR from the branch"
+	}
+	s.say("PR #%d is %s", n, did)
+	s.seen.add("PR " + did)
+}
+
+// unmark undoes what people did to PRs, and closes all open ones but the first.
+func (s *story) unmark() {
+	open := 0
+	for _, pr := range s.state().prs {
+		if m := s.marks[pr.Number]; m != nil && *m != (mark{}) {
+			s.change(pr.Number, func(pr *forge.PR) {
+				pr.Labels = slices.DeleteFunc(pr.Labels, func(l string) bool { return l == "hold" })
+				pr.BaseBranch = "main"
+				if m.draft {
+					pr.Draft = false
+				}
+			})
+			delete(s.marks, pr.Number)
+			s.say("PR #%d is as before", pr.Number)
+		}
+		if pr.State != forge.Open {
+			continue
+		}
+		if open++; open > 1 {
+			s.setOver(s.state(), forge.Closed)
+			s.say("PR #%d is closed", s.state().prs[len(s.state().prs)-1].Number)
+		}
+	}
+}
+
+// keepsMarks checks that what people did to a PR is still so.
+func (s *story) keepsMarks(st remoteState, who string) {
+	s.t.Helper()
+	for _, pr := range st.prs {
+		if m := s.marks[pr.Number]; m != nil && (m.draft && !pr.Draft || m.paused != slices.Contains(pr.Labels, "hold") || m.moved != (pr.BaseBranch != "main")) {
+			s.errorf("%s changed what people did to PR #%d (%+v): draft is %v, the labels are %q, and the base is %s", who, pr.Number, *m, pr.Draft, pr.Labels, pr.BaseBranch)
+		}
+	}
+}
+
 func (s *story) moveUpstream() {
 	c := s.git("commit-tree", "upstream^{tree}", "-p", "upstream", "-m", fmt.Sprint("upstream ", s.next()))
 	s.git("update-ref", "refs/heads/upstream", c)
@@ -505,12 +710,20 @@ func (s *story) setOver(st remoteState, how forge.State) {
 // A person can merge one whose findings are open.
 func (s *story) mergePR() {
 	st := s.state()
-	if st.pr == nil || st.pr.State != forge.Open || st.outcome == report.NeedsResolver {
+	if st.pr == nil || st.pr.State != forge.Open || st.pr.BaseBranch != "main" || st.outcome == report.NeedsResolver {
 		return
 	}
 	s.git("update-ref", "refs/heads/main", st.head)
 	s.mains = append(s.mains, st.head)
 	s.setOver(st, forge.Merged)
+	for _, pr := range st.prs {
+		if pr.State == forge.Open && pr.Number != st.pr.Number {
+			// The forge sees that its commits are in main.
+			if err := s.forge.SetState(pr.Number, forge.Merged); err != nil {
+				s.t.Fatal(err)
+			}
+		}
+	}
 	s.say("PR #%d is merged", st.pr.Number)
 	s.seen.add("PR merged")
 }
@@ -576,13 +789,55 @@ func (s *story) trouble() (func(), bool) {
 	}, true
 }
 
-// race holds a publication between its read and its push while another one
-// runs, one time in seven.
+// race runs a publication by somebody. One time in seven another one runs
+// between its read and its push, and as often a person acts in the middle.
 func (s *story) race(by string, cmd func() (*report.Report, error)) (*report.Report, error) {
-	pause, paused := filepath.Join(s.remote, "pause"), filepath.Join(s.remote, "paused")
-	if !s.chance(15) {
-		return cmd()
+	s.amid = nil
+	switch k := s.rnd.IntN(100); {
+	case k < 15:
+		return s.during("", cmd, func() {
+			s.say("  (while %s publishes:)", by)
+			s.seen.add("race")
+			if other := s.people[s.rnd.IntN(len(s.people))]; other.name != by {
+				before := s.state()
+				r, err := engine.Publish(other.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
+				s.command(other, "  publish", before, r, err)
+			} else {
+				s.jobOnce(func() {}, false)
+			}
+			s.amid = nil
+		})
+	case k < 35:
+		return s.interrupt(by, cmd)
 	}
+	return cmd()
+}
+
+// interrupt lets a person act in the middle of cmd.
+func (s *story) interrupt(by string, cmd func() (*report.Report, error)) (*report.Report, error) {
+	a := &amid{listed: s.chance(50)}
+	at := map[bool]string{true: "-list", false: ""}[a.listed]
+	return s.during(at, cmd, func() {
+		s.say("  (in the middle of what %s does, list %v:)", by, a.listed)
+		was := s.state()
+		if a.listed && s.chance(40) {
+			s.pushByHand(s.people[s.rnd.IntN(len(s.people))])
+		} else {
+			s.markPR()
+		}
+		a.since = s.state()
+		if a.pushed = a.since.head != was.head; a.pushed || a.since.pulls != was.pulls {
+			s.amid = a
+			s.seen.add(fmt.Sprintf("(in the middle of a command: listed %v, pushed %v)", a.listed, a.pushed))
+		}
+	})
+}
+
+// during runs cmd, holds it at its first push, or right after its first
+// listing of the refs, and runs act there. at is the end of the file names
+// that the remote's programs go by.
+func (s *story) during(at string, cmd func() (*report.Report, error), act func()) (*report.Report, error) {
+	pause, paused := filepath.Join(s.remote, "pause"+at), filepath.Join(s.remote, "paused"+at)
 	if err := os.WriteFile(pause, nil, 0o644); err != nil {
 		s.t.Fatal(err)
 	}
@@ -605,18 +860,9 @@ func (s *story) race(by string, cmd func() (*report.Report, error)) (*report.Rep
 		if !exists(paused) {
 			continue
 		}
-		s.say("  (while %s publishes:)", by)
-		s.seen.add("race")
 		os.Remove(paused)
-		var before remoteState
-		if other := s.people[s.rnd.IntN(len(s.people))]; other.name != by {
-			before = s.state()
-			r, err := engine.Publish(other.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
-			s.command(other, "  publish", before, r, err)
-		} else {
-			s.jobOnce(func() {}, false)
-		}
-		if err := os.WriteFile(filepath.Join(s.remote, "go"), nil, 0o644); err != nil {
+		act()
+		if err := os.WriteFile(filepath.Join(s.remote, "go"+at), nil, 0o644); err != nil {
 			s.t.Fatal(err)
 		}
 		d := <-done
@@ -632,7 +878,7 @@ func (s *story) job() {
 func (s *story) jobOnce(mend func(), failing bool) {
 	dir := s.ci
 	if s.chance(50) {
-		dir = checkout(s.t, s.ci, fmt.Sprint("ci", s.next()))
+		dir = s.checkout(s.ci, fmt.Sprint("ci", s.next()))
 	}
 	s.pull(dir)
 	before := s.state()
@@ -649,21 +895,39 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	var r *report.Report
 	var err error
 	var next []report.Action
-	if two := s.chance(30); two {
+	s.amid = nil
+	run := func(cmd func() (*report.Report, error)) (*report.Report, error) {
+		if !failing && !s.over && s.chance(20) {
+			return s.interrupt("the job", cmd)
+		}
+		return cmd()
+	}
+	two := s.chance(30)
+	if two {
 		if s.chance(20) {
 			s.failsFirst(dir, *to)
 		}
 		r, err = engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{})
 		if err == nil && (r.Head != "" || r.Outcome == report.UpToDate) {
 			next = r.NextActions
-			r, err = engine.Publish(dir, "", *to)
+			r, err = run(func() (*report.Report, error) { return engine.Publish(dir, "", *to) })
 		}
 	} else {
-		r, err = engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{Publish: to})
+		r, err = run(func() (*report.Report, error) {
+			return engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{Publish: to})
+		})
 	}
 	mend()
 	after := s.state()
 	s.told("the job", r, err)
+	// read is the state that the job went by.
+	read, pushedAmid := before, false
+	if a := s.amid; a != nil {
+		before, pushedAmid = a.since, a.pushed
+		if a.listed {
+			read = a.since
+		}
+	}
 	said := r
 	if err != nil {
 		// What it says does not reach anybody. The next command says it again.
@@ -671,8 +935,14 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	}
 	s.keepsPublished(before, after, nil, said)
 	s.keepsPushed(before, after, "the job", said)
+	s.keepsMarks(after, "the job")
+	if pushedAmid {
+		// It fails, or leaves the branch alone for another reason.
+		return
+	}
 	if err != nil {
-		if !failing {
+		// A publish of its own refuses a PR that rebasebot did not open.
+		if !failing && !(two && read.foreign()) {
 			s.errorf("the job failed: %v", err)
 		}
 		return
@@ -682,9 +952,9 @@ func (s *story) jobOnce(mend func(), failing bool) {
 		return
 	}
 	s.seen.add("job " + r.Publish.Action)
-	switch free := before.head == "" || s.ended(before) || untouched(before) || before.prOver() && len(before.applied()) == 0; {
+	switch free := !read.waits() && (read.head == "" || s.ended(read) || untouched(read) || read.prOver() && len(read.applied()) == 0); {
 	case !free:
-		if r.Publish.Action != "left-alone" && r.Publish.Action != "up-to-date" || after.head != before.head || after.record != before.record || after.pulls != before.pulls {
+		if !slices.Contains([]string{"left-alone", "up-to-date", "paused"}, r.Publish.Action) || after.head != before.head || after.record != before.record || after.pulls != before.pulls {
 			s.errorf("the job did not leave work alone: %s", r.Publish.Action)
 		}
 		if len(r.NextActions)+len(next) == 0 {
@@ -694,7 +964,7 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	case after.head != r.Head || after.pr == nil || after.pr.State != forge.Open:
 		s.errorf("the job did not publish over its own output: %s, head %s", r.Publish.Action, after.head)
 	default:
-		if rec, err := forge.ParseRecord(after.pr.Body); err != nil || rec.Revision != after.revision || rec.PublishedHead != after.head {
+		if rec, err := forge.ParseRecord(after.about(r).Body); err != nil || rec.Revision != after.revision || rec.PublishedHead != after.head {
 			s.errorf("the PR describes %+v, not revision %d at %s (%v)", rec, after.revision, after.head, err)
 		}
 	}
@@ -745,6 +1015,7 @@ func (s *story) command(p *person, name string, before remoteState, r *report.Re
 	}
 	s.keepsPublished(before, after, p, r)
 	s.keepsPushed(before, after, p.name, r)
+	s.keepsMarks(after, p.name)
 	s.keepsLocal(p)
 }
 
@@ -760,20 +1031,14 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 	if r == nil || r.Publish == nil || r.Publish.Action != "pushed" && r.Publish.Action != "unchanged" {
 		return
 	}
-	// What main or the PR ever had is not missing, whoever removed it later.
-	had := map[string]bool{}
-	for _, f := range strings.Fields(s.git(append([]string{"log", "--full-history", "--format=", "--name-only", "--diff-filter=A", r.Head}, s.mains...)...)) {
-		had[f] = true
+	if s.amid != nil && s.amid.pushed {
+		// It may have listed the refs before that push.
+		return
 	}
-	var want, got []string
-	for _, sha := range s.hand {
-		if after.onRef[sha] && !had[s.file[sha]] {
-			want = append(want, sha)
-		}
-	}
+	want, got := s.missing(after, r.Head), []string(nil)
 	said, body := strings.Join(r.Summary, "\n"), ""
 	if r.Publish.PR != nil {
-		body = after.pr.Body
+		body = after.about(r).Body
 	}
 	for _, k := range r.Publish.Kept {
 		if k.Total != len(k.Commits) {
@@ -792,7 +1057,6 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 			}
 		}
 	}
-	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(want, got) {
 		s.errorf("%s names %q as missing, not %q", who, got, want)
@@ -813,6 +1077,24 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 			s.seen.add("found a kept commit in the PR or in main")
 		}
 	}
+}
+
+// missing lists the commits with a change that people pushed, that a ref still
+// has, and that neither head nor main ever had. Removing a change later does
+// not make it missing.
+func (s *story) missing(st remoteState, head string) []string {
+	had := map[string]bool{}
+	for _, f := range strings.Fields(s.git(append([]string{"log", "--full-history", "--format=", "--name-only", "--diff-filter=A", head}, s.mains...)...)) {
+		had[f] = true
+	}
+	var out []string
+	for _, sha := range s.hand {
+		if st.onRef[sha] && !had[s.file[sha]] {
+			out = append(out, sha)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // keepsPublished checks that what applied on the remote before a command of
@@ -1181,12 +1463,16 @@ func (s *story) publish(p *person) {
 	}
 	cmd := func() (*report.Report, error) { return engine.Publish(p.dir, "", o) }
 	r, err := (*report.Report)(nil), error(nil)
+	s.amid = nil
 	if failing {
 		r, err = cmd()
 	} else {
 		r, err = s.race(p.name, cmd)
 	}
 	mend()
+	if s.amid != nil {
+		before = s.amid.since
+	}
 	if err == nil {
 		s.seen.add(name + " " + r.Publish.Action)
 		if r.Publish.Action == "left-alone" {
@@ -1200,7 +1486,7 @@ func (s *story) publish(p *person) {
 	s.command(p, name, before, r, err)
 	var ae *engine.AmbiguousError
 	if errors.As(err, &ae) && s.chance(60) && s.follow(p, ae.Choices) {
-		before = s.state()
+		before, s.amid = s.state(), nil
 		r, err = cmd()
 		s.command(p, name, before, r, err)
 		if err == nil {
@@ -1289,6 +1575,7 @@ func (s *story) pushByHand(p *person) {
 // finish lets each person publish what they have, by the commands that
 // rebasebot suggests, and then runs the job twice.
 func (s *story) finish() {
+	s.over, s.amid = true, nil
 	s.say("the end:")
 	for _, p := range s.people {
 		s.pull(p.dir)
@@ -1349,6 +1636,11 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		m := resumes.FindStringSubmatch(cmd)
 		r, err := engine.Resume(p.dir, m[1], engine.ResumeOptions{Dest: m[2], Onto: m[3]})
 		s.command(p, "follows "+cmd, before, r, err)
+		if err != nil && (before.foreign() && strings.Contains(err.Error(), "has no rebasebot record") ||
+			before.pr != nil && before.pr.BaseBranch != "main" && strings.Contains(err.Error(), "session targets sync into main, but")) {
+			s.seen.add("(resume refused a PR that a person opened or moved)")
+			return false
+		}
 		if err != nil {
 			s.errorf("%s was told to run %s, which fails: %v", p.name, cmd, err)
 		}
@@ -1368,7 +1660,7 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		}
 		r, err := engine.FoldIn(p.dir, "", m[1], m[2], false, false)
 		s.command(p, "follows "+cmd, before, r, err)
-		if err != nil && strings.Contains(err.Error(), "is not an open repair") {
+		if err != nil && (strings.Contains(err.Error(), "is not an open repair") || strings.Contains(err.Error(), "has edits that are not the carry as saved")) {
 			// The session was here before, and its worktree still is.
 			r, err = engine.FoldIn(p.dir, "", m[1], m[2], true, false)
 			s.command(p, "follows "+cmd+" with --reset", before, r, err)

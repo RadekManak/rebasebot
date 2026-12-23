@@ -983,9 +983,18 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		summary()
 		return nil
 	}
+	if look.Open != nil && !o.DryRun {
+		// People may have changed it while this ran.
+		if look.Open, err = f.Get(look.Open.URL); err != nil {
+			return fmt.Errorf("the branch is pushed, but reading the PR failed; rerun rebasebot publish to reconcile it: %w", err)
+		}
+	}
 	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
 	if err != nil {
 		return err
+	}
+	if look.Open != nil && draftByHand(g, ep, pub, refs, look.Open, at.session) {
+		d.Draft, d.Record.DraftByHand = true, true
 	}
 	ch, err := forge.Apply(f, look, d, o.DryRun)
 	if err != nil {
@@ -1171,9 +1180,12 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 		where = res.PR.URL
 	}
 	readiness := "ready for review"
+	if res.PR != nil && res.PR.Draft {
+		readiness = "still a draft, because a person made it one"
+	}
 	if r.Outcome != report.Ready || len(openUnmapped(r)) > 0 {
 		var marks []string
-		if res.PR != nil && res.PR.Draft {
+		if res.PR != nil && res.PR.Draft && needsDraft(r) {
 			marks = append(marks, "draft")
 		}
 		if ls := r.Inputs.Policy.ResolverLabels(); len(ls) > 0 {
@@ -1246,6 +1258,40 @@ func prName(s *report.PRState) string {
 	return "(new)"
 }
 
+// needsDraft reports whether rebasebot marks the PR that shows s as a draft.
+func needsDraft(s *report.Report) bool {
+	return (s.Outcome != report.Ready || len(openUnmapped(s)) > 0) && s.Inputs.Policy.ResolverDraft()
+}
+
+// draftByHand reports whether a person made the open PR pr a draft, which
+// rebasebot then never takes back. It is rebasebot's own draft only when the
+// publication that the PR's record names asked for one. That may be an older
+// one than m, the last on the branch, when a command stopped before it updated
+// the PR. A draft that nothing explains counts as a person's.
+func draftByHand(g git.Repo, ep *endpoint, pub *report.Publication, refs map[string]string, pr *forge.PR, m *manifest) bool {
+	if !pr.Draft {
+		return false
+	}
+	rec, err := forge.ParseRecord(pr.Body)
+	if err != nil || rec == nil || rec.DraftByHand {
+		return true
+	}
+	if m == nil || m.SyncID != rec.SyncID || m.Revision != rec.Revision {
+		ref := syncPrefix(rec.SyncID) + fmt.Sprintf("rev-%d", rec.Revision)
+		sha := refs[ref]
+		if sha == "" {
+			refs, err := lsRemote(g, ep.env, pub.Remote, ref)
+			if sha = refs[ref]; err != nil || sha == "" {
+				return true
+			}
+		}
+		if m, err = readManifest(g, ep.env, pub.Remote, ref, sha); err != nil {
+			return true
+		}
+	}
+	return !needsDraft(m.Session)
+}
+
 // desiredPR is what the PR should show for this publication. The
 // policy's pr: section sets its title and how a PR that needs a
 // resolver is marked; a ready PR loses the tool's labels.
@@ -1261,13 +1307,12 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 		}
 		title = t
 	}
-	ready := r.Outcome == report.Ready && len(openUnmapped(r)) == 0
 	var labels []string
-	if !ready {
+	if r.Outcome != report.Ready || len(openUnmapped(r)) > 0 {
 		labels = slices.Clone(pol.ResolverLabels())
 	}
 	return forge.Desired{HeadRepo: repo, HeadBranch: pub.Branch, BaseBranch: pub.Base, Title: title,
-		Text: func(url string) string { return prText(r, url, rv) }, Draft: !ready && pol.ResolverDraft(), Labels: labels,
+		Text: func(url string) string { return prText(r, url, rv) }, Draft: needsDraft(r), Labels: labels,
 		Record: forge.Record{SyncID: r.Session.ID, Revision: rev, PublishedHead: head, DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto,
 			InputsHash: r.Session.ID, HasResolverWork: resolverWork(r)}}, nil
 }

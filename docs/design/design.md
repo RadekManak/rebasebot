@@ -169,7 +169,7 @@ Stage 2 in a fresh checkout
 
    **Each sync checks only what changed since the previous one**, because the previous carries were verified and reviewed. A resolver who removes upstream content on purpose says so in that PR, and the removal becomes part of the carry. Syncs made with `auto` were never checked, so their losses sit in the baseline ([example](research/corpus-replay.md#losses-carried-in-the-baseline)). `rebasebot audit --sync` runs the check over a past sync against its own upstream range. Under `strategy: merge` it checks the [landed merge and the commits its PR added](cli-design.md#past-merge-syncs), and `audit` alone finds those merges in the branch's history. Both kinds of audit also check [the merge that landed the sync](cli-design.md#past-merge-syncs) where it is not Git's own, and `audit` names the merges of other branches that it did not check.
 5. **Publish when there is work.** A changed sync gets a PR even when it needs a resolver. Tool errors, pauses, local runs and [unchanged inputs](#when-to-publish) have separate outcomes. For replay, the synthetic merge has dest and source as parents and the source tree. The carries follow it.
-   - A verified chain gets a ready PR. Otherwise the PR stays marked as needing a resolver. Use a draft by default, the repo's `needs-resolver-labels`, or both. The check fails for unresolved work. A repo can require it to prevent accidental merges.
+   - A verified chain gets a ready PR. Otherwise the PR stays marked as needing a resolver. Use a draft by default, the repo's `needs-resolver-labels`, or both. A PR that a person made a draft [stays one](#a-persons-draft). The check fails for unresolved work. A repo can require it to prevent accidental merges.
    - The note and the PR body list pending paths. A binary conflict commits the fork's version and lists both blob IDs, unless a declared rule settles it. Check 4.2 counts a binary blob as one line, so it flags the missing upstream version.
    - When dest moves, stage 1 rebuilds an open PR that holds no resolver work, because new dest commits are carries to verify. Pushes reset approvals, so `rebuild-when-dest-moves: false` waits for upstream or refresh changes.
    - The PR opens with what needs attention and the exact `rebasebot resume <PR-URL>` command for that PR. Show accepted flags and explicit drops with their reasons, then per-carry outcomes, checks, the rule or resolver behind each path, and upstream's delta on `owned` paths. Distinguish fresh conflicts from earlier resolutions. Count a carry as unchanged only after checking its edit and location.
@@ -341,7 +341,12 @@ The publisher posts the `rebasebot` check for the exact head verified. It passes
 
 ### The PR record
 
-A hidden comment in the managed PR body section records the labels the tool added, title, body section, check run, published head, sync ID, session revision, inputs and whether a resolver contributed. Reconcile only the fields the tool owns. Report other drift. Once the PR verifies, remove only the tool's own labels so a person's hold stays. On a PR without a record, replace the title only if it equals the template's. A Jira key a person added survives (#38).
+A hidden comment in the managed PR body section records the labels the tool added, title, body section, check run, published head, sync ID, session revision, inputs, whether a resolver contributed and whether a person made the PR a draft. Reconcile only the fields the tool owns. Report other drift. Once the PR verifies, remove only the tool's own labels so a person's hold stays. On a PR without a record, replace the title only if it equals the template's. A Jira key a person added survives (#38).
+
+People change a PR while a run works on it. rebasebot reads the PR again right before it writes it, and writes only what it has to change, labels one at a time. So a label that someone sets meanwhile stays.
+
+<a id="a-persons-draft"></a>
+**A person's draft stays a draft**, also when a later run publishes a ready revision to it. Only the person knows what they wait for, and a push does not settle it. To release the PR, mark it ready. rebasebot takes a draft for its own only if the publication that the record names asked for one. That is an older publication than the one on the branch when a run stopped between its push and its PR update, and the next run then marks the PR ready. A draft whose record cannot be read counts as a person's. The JSON report says whether the PR is a draft in `publish.pr.draft`.
 
 ### Text the tool did not write
 

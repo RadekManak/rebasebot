@@ -57,6 +57,9 @@ type Record struct {
 	// Labels are the labels the tool added, and Title the title it set.
 	Labels []string `json:"labels,omitempty"`
 	Title  string   `json:"title"`
+	// DraftByHand is set while a person keeps the PR a draft. The publisher
+	// decides that. A build that does not know the field drops it.
+	DraftByHand bool `json:"draft_by_hand,omitempty"`
 }
 
 // Conclusion is the result of the rebasebot check.
@@ -353,7 +356,9 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 	}
 	want.Labels = labels
 	rec.Labels = slices.Clone(d.Labels)
-	want.Draft = d.Draft
+	if want.Draft = d.Draft; d.Record.DraftByHand {
+		ch.Kept = append(ch.Kept, "draft")
+	}
 	text := d.Text(cur.URL)
 	if m := replacesRE.FindStringSubmatch(cur.Body); m != nil {
 		text += m[1]
