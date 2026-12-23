@@ -59,7 +59,10 @@ func FindForeign(g git.Repo, p report.Plan) ([]Foreign, error) {
 	since := []string{p.DestTip, "^" + p.SourceNew, "^" + p.SourceOld}
 	old := map[string]bool{}
 	if s != (Sync{}) {
-		if old, _, err = authored(g, s.Dest, "^"+p.SourceNew, "^"+p.SourceOld); err != nil {
+		// The replay of a merge has the merge's author and date.
+		if err := eachIdentity(g, "", []string{s.Dest, "^" + p.SourceNew, "^" + p.SourceOld}, func(_ string, id identity) {
+			old[id.dated()] = true
+		}); err != nil {
 			return nil, err
 		}
 		since = append(since, "^"+s.Dest)

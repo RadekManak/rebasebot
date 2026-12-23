@@ -101,6 +101,49 @@ func mergedByHand(run func(...string) string) string {
 	return run("rev-parse", "upstream")
 }
 
+// A merge can hold a change of its own, and a sync replays it as a commit.
+// The fork had it before the sync, so it reverts nothing of that sync, even
+// if it changes the same files back.
+func TestFindForeignKnowsTheReplayOfAMerge(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	put := func(f, rev string) {
+		run("update-index", "--add", "--cacheinfo", "100644,"+run("rev-parse", rev)+","+f)
+	}
+	run("commit", "-q", "--allow-empty", "-m", "base")
+	put("up.txt", run("hash-object", "-w", ".git/HEAD"))
+	run("commit", "-q", "-m", "add up")
+	run("branch", "upstream")
+	run("commit", "-q", "--allow-empty", "-m", "carry: main")
+	run("checkout", "-q", "-f", "-b", "feature", "upstream")
+	run("commit", "-q", "--allow-empty", "-m", "carry: feature")
+	run("checkout", "-q", "main")
+	run("merge", "-q", "--no-ff", "--no-commit", "feature")
+	run("rm", "-q", "up.txt")
+	run("commit", "-q", "--date=1600000000 +0000", "-m", "Merge branch 'feature' without up")
+	merge := run("rev-parse", "main")
+
+	run("checkout", "-q", "upstream")
+	put("up.txt", run("hash-object", "-w", ".git/config"))
+	run("commit", "-q", "-m", "edit up")
+	run("checkout", "-q", "-f", "main")
+	run("reset", "-q", "--hard", run("commit-tree", "upstream^{tree}", "-p", "main", "-p", "upstream", "-m", "merge upstream/main into main"))
+	run("rm", "-q", "up.txt")
+	run("commit", "-q", "-C", merge)
+	copied := run("rev-parse", "main")
+
+	run("checkout", "-q", "upstream")
+	put("more.txt", "HEAD:up.txt")
+	run("commit", "-q", "-m", "add more")
+	p, err := Build(g, copied, run("rev-parse", "upstream"))
+	if err != nil || len(p.Carries) != 1 || p.Carries[0].SHA != copied {
+		t.Fatalf("carries %+v, %v; want %s", p.Carries, err, copied)
+	}
+	if got := foreign(t, g, copied, p.SourceNew); len(got) > 0 {
+		t.Errorf("found %q", got)
+	}
+}
+
 func foreign(t *testing.T, g git.Repo, dest, onto string) []string {
 	t.Helper()
 	p, err := Build(g, dest, onto)
