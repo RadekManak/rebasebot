@@ -47,17 +47,28 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		case r.Plan.Merge():
 			why = "the last merged upstream had the change too, the new one does not, and Git's merge takes that for upstream removing it"
 			keep = "Cherry-pick it onto the destination after this sync to keep it"
+		case f.Replayed:
+			why = "the previous upstream had the change too and the new one does not, and what the replay put there is not in the final tree"
+			keep = "Add it to the files that the final tree is made from to keep it"
 		case f.PR != 0:
 			why = fmt.Sprintf("an earlier sync left it out because upstream had merged #%d, and the new upstream does not have it", f.PR)
 		}
 		c := report.Check{Name: report.CheckForkChange, Result: report.Flag, Paths: f.Paths,
 			Evidence: fmt.Sprintf("%s %s leaves the fork: %s. %s, or accept that it goes", short(f.Carry.SHA), f.Carry.Subject, why, keep)}
-		if f.Partly {
+		if f.Partly || f.Reworked {
 			// Upstream mostly went on from the change.
 			c.Result, c.Kind = report.Note, "partly"
-			c.Evidence = fmt.Sprintf("%s %s leaves the fork in %s: %s. Upstream has since worked on the rest of what it changed. %s", short(f.Carry.SHA), f.Carry.Subject, plural(len(f.Paths), "file", "files"), why, keep)
+			on := "the rest of what it changed"
+			if f.Reworked {
+				on = "what it changed"
+			}
+			c.Evidence = fmt.Sprintf("%s %s leaves the fork in %s: %s. Upstream has since worked on %s. %s", short(f.Carry.SHA), f.Carry.Subject, plural(len(f.Paths), "file", "files"), why, on, keep)
 		}
 		cs = append(cs, c)
+	}
+	for _, f := range l.Back {
+		cs = append(cs, report.Check{Name: report.CheckForkChange, Result: report.Note, Kind: "back", Paths: f.Paths,
+			Evidence: fmt.Sprintf("the fork had taken upstream's %s %s before this sync, but does not have its change to %s. Git's merge compares only the ends, so it brings that in. Undo it on the destination after this sync to keep it out", short(f.Carry.SHA), f.Carry.Subject, plural(len(f.Paths), "file", "files"))})
 	}
 	differ, err := mergedDiffers(g, r, r.FinalTree)
 	if err != nil {

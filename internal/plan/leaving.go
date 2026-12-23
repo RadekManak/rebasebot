@@ -2,6 +2,7 @@ package plan
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,10 +19,15 @@ type Left struct {
 	// PR is the pull request that retired the carry, or 0 when upstream
 	// had its change.
 	PR int
-	// Paths are the files whose change goes. Partly says that the carry
-	// changed others too, which the new upstream has worked on since.
-	Paths  []string
-	Partly bool
+	// Paths are the files whose change goes. Partly says that the new
+	// upstream has worked since on something else the carry changed, and
+	// Reworked that it has worked on what goes.
+	Paths            []string
+	Partly, Reworked bool
+	// Replayed says that p has the carry. Its replay did not last: something
+	// after it, such as regenerate, wrote the files again. No check compares
+	// them, since the change is no difference from the old upstream.
+	Replayed bool
 }
 
 // Leaving is what a plan takes out of the fork that its carries do not
@@ -35,6 +41,10 @@ type Leaving struct {
 	Commits []report.CarryRef
 	// Fork are the fork's own changes that go.
 	Fork []Left
+	// Back are upstream's commits that the fork took early, but without a
+	// part that it left out or undid. A sync that merges brings that part
+	// in, since Git compares only the ends.
+	Back []Left
 	// Unknown says why nothing can tell which of the fork's changes the
 	// previous sync left out, when its destination cannot be planned.
 	Unknown error
@@ -47,34 +57,59 @@ type Leaving struct {
 // when the old upstream still has its change, and applying it to the new
 // upstream and to final changes them. So the sync whose upstream takes a
 // change back reports it, and no later one does. A change that conflicts
-// with the new upstream is judged file by file, and only partly goes. A
-// file that conflicts says nothing, since upstream has worked on those
-// lines again.
+// with the new upstream is judged file by file, and only partly goes. In a
+// file that conflicts upstream has worked on those lines again, and the
+// change goes when nothing of it is left there (see gone).
+//
+// It asks about p's own carries too. The old upstream can have the change of
+// one, and then a replay that did not last shows in no comparison with it.
 //
 // A sync that merges replays no carry, and Git's merge takes a change out
 // when the old upstream had it and the new one does not. There every commit
 // of the fork is asked about.
 func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Leaving, error) {
 	var l Leaving
-	s, err := lastSync(g, p)
-	if err != nil || s == (Sync{}) {
-		return l, err
-	}
+	var out []former
 	if p.Merge() {
 		own, err := authoredCarries(g, p.DestTip, "^"+p.SourceNew)
 		if err != nil {
 			return l, err
 		}
-		var out []gone
 		for _, x := range own {
-			out = append(out, gone{Carry: x.carry, as: x.carry})
+			out = append(out, former{Carry: x.carry, as: x.carry})
 		}
-		l.Fork, err = left(g, p, pol, out, final)
+		if l.Fork, err = left(g, p, pol, out, final); err != nil {
+			return l, err
+		}
+		l.Back, err = back(g, p, own, final)
 		return l, err
 	}
-	planned, err := identities(g, each(p.Carries))
+	for _, c := range p.Carries {
+		if !c.Omitted() {
+			out = append(out, former{Carry: c, as: c, replayed: true})
+		}
+	}
+	s, err := lastSync(g, p)
 	if err != nil {
 		return l, err
+	}
+	if s != (Sync{}) {
+		older, err := l.before(g, p, s)
+		if err != nil {
+			return l, err
+		}
+		out = append(out, older...)
+	}
+	l.Fork, err = left(g, p, pol, out, final)
+	return l, err
+}
+
+// before returns the changes that the fork had before s and that p has no
+// carry for, and fills in what else s says.
+func (l *Leaving) before(g git.Repo, p report.Plan, s Sync) ([]former, error) {
+	planned, err := identities(g, each(p.Carries))
+	if err != nil {
+		return nil, err
 	}
 	seen := map[string]bool{}
 	see := func(id identity) bool {
@@ -87,42 +122,42 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	}
 	l.OldUpstream = s.Upstream
 	if l.Commits, err = onlyIn(g, s.Upstream, p.SourceNew, seen); err != nil {
-		return l, err
+		return nil, err
 	}
 
 	e := &earlier{}
 	last, err := e.plan(g, s)
 	if errors.As(err, new(Unplannable)) {
 		l.Unknown = err
-		return l, nil
+		return nil, nil
 	} else if err != nil {
-		return l, err
+		return nil, err
 	}
 	ids, err := identities(g, last.carries)
 	if err != nil {
-		return l, err
+		return nil, err
 	}
 	// Upstream's own copy of a carry can differ from it. It says what the
 	// old upstream had, and one in the new upstream that nothing left.
 	copies := map[string]report.Carry{}
 	theirs, err := authoredCarries(g, s.Upstream, "^"+s.Dest)
 	if err != nil {
-		return l, err
+		return nil, err
 	}
 	for _, x := range theirs {
 		copies[x.id.dated()], copies[x.id.titled()] = x.carry, x.carry
 	}
 	dates, subjects, err := authored(g, p.SourceNew, "^"+s.Upstream, "^"+s.Dest)
 	if err != nil {
-		return l, err
+		return nil, err
 	}
-	var out []gone
+	var out []former
 	for _, c := range last.carries {
 		id, ok := ids[c.SHA]
 		if ok && see(id) {
 			continue
 		}
-		x := gone{Carry: c, as: c}
+		x := former{Carry: c, as: c}
 		if t, had := copies[id.dated()]; ok && had {
 			x.as, x.held = t, true
 		} else if t, had := copies[id.titled()]; ok && had {
@@ -135,32 +170,35 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	}
 	older, err := olderCommits(g, s, p.SourceNew)
 	if err != nil {
-		return l, err
+		return nil, err
 	}
 	for _, x := range older {
 		if !see(x.id) {
-			out = append(out, gone{Carry: x.carry, as: x.carry})
+			out = append(out, former{Carry: x.carry, as: x.carry})
 		}
 	}
-	l.Fork, err = left(g, p, pol, out, final)
-	return l, err
+	return out, nil
 }
 
-// gone is a change the fork once had and p has no carry for.
-type gone struct {
+// former is a change that the fork made and the old upstream may have had.
+type former struct {
 	report.Carry
 	// as is the change as the old upstream had it. held says that this is a
 	// commit of upstream's own.
 	as   report.Carry
 	held bool
+	// replayed says that the plan has a carry for it.
+	replayed bool
 }
 
 // left returns those of out whose change the old upstream and the
 // destination had, and the new upstream and final lack.
-func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string) ([]Left, error) {
+func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final string) ([]Left, error) {
 	tagged := report.Plan{}
 	var as []report.Carry
 	for _, c := range out {
+		// Classify writes to them, and p has the same ones.
+		c.Carry.Folds = slices.Clone(c.Carry.Folds)
 		tagged.Carries, as = append(tagged.Carries, c.Carry), append(as, c.as)
 	}
 	if err := Classify(g, &tagged, pol); err != nil {
@@ -198,6 +236,10 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 	if err != nil {
 		return nil, err
 	}
+	at, err := renamed(g, p.SourceOld, p.SourceNew, of, onto)
+	if err != nil {
+		return nil, err
+	}
 	var live []part
 	for i, c := range tagged.Carries {
 		if c.Tag == policy.TagDrop || merged(is, c) != 0 {
@@ -208,10 +250,10 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 			continue
 		}
 		pr := merged(was, c)
-		live = append(live, part{Left{Carry: c, PR: pr}, of[i], out[i].held || pr != 0})
+		live = append(live, part{Left{Carry: c, PR: pr, Replayed: out[i].replayed}, of[i], at[i], out[i].held || pr != 0})
 	}
 	keep := func(rev string, ok func(x part, e effect) bool) error {
-		in, err := effects(g, live, rev)
+		in, err := effects(g, live, rev, rev == p.SourceNew || rev == final)
 		if err != nil {
 			return err
 		}
@@ -227,21 +269,26 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 	}
 	var split []part
 	if err := keep(p.SourceNew, func(x part, e effect) bool {
-		if e == conflicts && x.PR == 0 && len(x.files) > 1 {
-			for _, f := range x.files {
-				split = append(split, part{Left{Carry: x.Carry, Partly: true}, []change{f}, false})
+		if e == conflicts && x.PR == 0 {
+			for n, f := range x.files {
+				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.later[n : n+1], false})
 			}
 		}
 		return e == changes || e == conflicts && x.PR != 0
 	}); err != nil {
 		return nil, err
 	}
-	in, err := effects(g, split, p.SourceNew)
+	in, err := effects(g, split, p.SourceNew, true)
 	if err != nil {
 		return nil, err
 	}
 	for i, x := range split {
-		if in[i] == changes {
+		if in[i] == conflicts {
+			if x.Reworked, err = gone(g, x.later[0], onto); err != nil {
+				return nil, err
+			}
+		}
+		if in[i] == changes || x.Reworked {
 			live = append(live, x)
 		}
 	}
@@ -254,16 +301,17 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 	if err := keep(p.DestTip, func(_ part, e effect) bool { return e != changes }); err != nil {
 		return nil, err
 	}
-	if err := keep(final, func(_ part, e effect) bool { return e != holds }); err != nil {
+	// A replay that conflicted was settled by someone, and has its checks.
+	if err := keep(final, func(x part, e effect) bool { return e == changes || e == conflicts && !x.Replayed }); err != nil {
 		return nil, err
 	}
-	at := map[string]int{}
+	seen := map[string]int{}
 	var ls []Left
 	for _, x := range live {
 		// A commit that went back to upstream's text, such as the revert of
 		// a carry, made no change that upstream took.
 		if base, err := g.Out("merge-base", x.Carry.SHA, p.SourceOld); err == nil {
-			had, err := effects(g, []part{x}, base)
+			had, err := effects(g, []part{x}, base, false)
 			if err != nil {
 				return nil, err
 			}
@@ -273,11 +321,12 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 		} else if git.ExitCode(err) != 1 {
 			return nil, err
 		}
-		i, ok := at[x.Carry.SHA]
+		i, ok := seen[x.Carry.SHA]
 		if !ok {
 			i = len(ls)
-			at[x.Carry.SHA], ls = i, append(ls, x.Left)
+			seen[x.Carry.SHA], ls = i, append(ls, x.Left)
 		}
+		ls[i].Reworked = ls[i].Reworked || x.Reworked
 		for _, f := range x.files {
 			ls[i].Paths = append(ls[i].Paths, f.path)
 		}
@@ -286,20 +335,125 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 }
 
 // part is a carry's change to some files: to all of them, or to one when
-// the whole conflicts with the new upstream. known says that the old
-// upstream took the change, though it may have worked on it since.
+// the whole conflicts with the new upstream. later has the same files under
+// the new upstream's names. known says that the old upstream took the
+// change, though it may have worked on it since.
 type part struct {
 	Left
-	files []change
-	known bool
+	files, later []change
+	known        bool
 }
 
-func effects(g git.Repo, parts []part, rev string) ([]effect, error) {
+func effects(g git.Repo, parts []part, rev string, later bool) ([]effect, error) {
 	var of [][]change
 	for _, x := range parts {
-		of = append(of, x.files)
+		if later {
+			of = append(of, x.later)
+		} else {
+			of = append(of, x.files)
+		}
 	}
 	return try(g, of, rev)
+}
+
+// renamed is of with the names that the new upstream, whose files are at,
+// gave the old one's files.
+func renamed(g git.Repo, old, onto string, of [][]change, at map[string]string) ([][]change, error) {
+	missing := func(c change) bool { return at[c.path] == "" && c.to != "" }
+	if !slices.ContainsFunc(of, func(cs []change) bool { return slices.ContainsFunc(cs, missing) }) {
+		return of, nil
+	}
+	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "-M", "--no-rename-empty", "--diff-filter=R", "--name-status", old, onto})
+	if err != nil {
+		return nil, err
+	}
+	to := map[string]string{}
+	f := strings.Split(string(out), "\x00")
+	for i := 0; i+2 < len(f); i += 3 {
+		to[f[i+1]] = f[i+2]
+	}
+	later := make([][]change, len(of))
+	for i, cs := range of {
+		later[i] = slices.Clone(cs)
+		for n, c := range cs {
+			if name := to[c.path]; name != "" && missing(c) {
+				later[i][n].path = name
+			}
+		}
+	}
+	return later, nil
+}
+
+// gone reports whether upstream, whose files are at, took c back, which
+// conflicts there. It has the file that c deletes, another kind of file, or
+// none of the lines that c adds and all that c deletes. Without the last,
+// upstream went on from the change, as from one version to the next.
+func gone(g git.Repo, c change, at map[string]string) (bool, error) {
+	is := at[c.path]
+	if is == "" || kind(is) != kind(c.to) {
+		return true, nil
+	}
+	lines, err := fileLines(g, []string{c.from, c.to, is})
+	if err != nil {
+		return false, err
+	}
+	was, made, has := words(lines[c.from]), words(lines[c.to]), words(lines[is])
+	for l, n := range made {
+		if n > was[l] && has[l] > was[l] {
+			return false, nil
+		}
+	}
+	for l, n := range was {
+		if n > made[l] && has[l] < n {
+			return false, nil
+		}
+	}
+	return !maps.Equal(was, made), nil
+}
+
+// back finds the new upstream's commits, newest first, that own has copies
+// of, with the files where the destination lacks the change and final has it.
+func back(g git.Repo, p report.Plan, own []authoredCarry, final string) ([]Left, error) {
+	copied := map[string]bool{}
+	for _, x := range own {
+		copied[x.id.dated()] = true
+	}
+	theirs, err := authoredCarries(g, p.SourceNew, "^"+p.DestTip)
+	if err != nil {
+		return nil, err
+	}
+	var parts []part
+	for _, x := range theirs {
+		if !copied[x.id.dated()] {
+			continue
+		}
+		cs, err := changed(g, []report.Carry{x.carry})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cs[0] {
+			parts = append(parts, part{Left: Left{Carry: x.carry}, files: []change{c}})
+		}
+	}
+	in, err := effects(g, parts, p.DestTip, false)
+	if err != nil {
+		return nil, err
+	}
+	has, err := effects(g, parts, final, false)
+	if err != nil {
+		return nil, err
+	}
+	var ls []Left
+	for i, x := range parts {
+		if in[i] != changes || has[i] != holds {
+			continue
+		}
+		if len(ls) == 0 || ls[len(ls)-1].Carry.SHA != x.Carry.SHA {
+			ls = append(ls, x.Left)
+		}
+		ls[len(ls)-1].Paths = append(ls[len(ls)-1].Paths, x.files[0].path)
+	}
+	return ls, nil
 }
 
 // lastSync is the sync p starts from, or none. A plan from a bridge starts

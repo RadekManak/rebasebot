@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -289,26 +291,95 @@ func TestSyncFlagsTheForksChangeThatUpstreamTookBack(t *testing.T) {
 	}
 }
 
-// Upstream takes the fork's change to two files. It then works on one of
-// them and drops the other, which may be its own choice. That is a note.
-func TestSyncNotesAPartOfTheForksChangeThatUpstreamDropped(t *testing.T) {
+// Upstream takes the fork's change to two files and works on it. Where the
+// change is gone, a finding names the file: a flag when upstream took all of
+// it back as it was, and a note when it did something else there too. Going on
+// from the change is no loss.
+func TestSyncTellsWhichPartOfTheForksChangeUpstreamTookBack(t *testing.T) {
+	t.Parallel()
+	at := func(text string, edits map[int]string) string {
+		edits[2] = text
+		return numbered(9, edits)
+	}
+	for name, c := range map[string]struct {
+		rework func(r *repo)
+		paths  []string // None for no finding.
+		note   bool
+	}{
+		"it dropped one file and went on in the other": {func(r *repo) {
+			r.commit("upstream: rework the fix", map[string]string{"up.txt": at("better", map[int]string{}), "helper.txt": ""})
+		}, []string{"helper.txt"}, true},
+		"it went on in one": {func(r *repo) {
+			r.commit("upstream: rework the fix", map[string]string{"up.txt": at("better", map[int]string{})})
+		}, nil, false},
+		"it took one back and edited the next line": {func(r *repo) {
+			r.commit("upstream: undo the fix", map[string]string{"up.txt": numbered(9, map[int]string{3: "near"})})
+		}, []string{"up.txt"}, true},
+		"it took both back and renamed a file": {func(r *repo) {
+			r.commit("upstream: undo the fix", map[string]string{"up.txt": numbered(9, nil), "helper.txt": ""})
+			r.git("mv", "up.txt", "down.txt")
+			r.commit("upstream: rename", nil)
+		}, []string{"helper.txt", "up.txt"}, false},
+		"it made a link of one": {func(r *repo) {
+			r.git("rm", "-q", "helper.txt")
+			if err := os.Symlink("up.txt", filepath.Join(r.dir, "helper.txt")); err != nil {
+				t.Fatal(err)
+			}
+			r.commit("upstream: link the helper", nil)
+		}, []string{"helper.txt"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			fix := map[string]string{"up.txt": at("fix", map[int]string{}), "helper.txt": lines("helper")}
+			r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+			r.git("branch", "upstream")
+			carry := r.commit("carry: fix", fix)
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: the same fix", fix)
+			r.git("checkout", "-q", "main")
+			r.git("reset", "-q", "--hard", r.botSync("main", "upstream"))
+			r.git("checkout", "-q", "upstream")
+			c.rework(r)
+
+			rep, quiet := r.quietSync()
+			cs := finalCheck(rep, report.CheckForkChange)
+			if len(c.paths) == 0 {
+				if !quiet || len(cs) > 0 {
+					t.Errorf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
+				}
+				return
+			}
+			if quiet != c.note || len(cs) != 1 || cs[0].Advisory() != c.note || !slices.Equal(cs[0].Paths, c.paths) || !strings.Contains(cs[0].Evidence, carry[:12]) {
+				t.Errorf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
+			}
+		})
+	}
+}
+
+// Both branches made the same change to a generated file, and the fork merged
+// upstream. Upstream then took it back. The replay brings the fork's change
+// into the file and regenerate writes it without. The old upstream had it, so
+// only a look at the carry itself shows that.
+func TestSyncTellsThatAReplayDidNotLast(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	fix := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"}), "helper.txt": lines("helper")}
-	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+	r.commit("base", map[string]string{"source.txt": numbered(9, nil), "gen.txt": numbered(9, nil), ".rebasebot.yaml": lines(
+		"rules:", "  - {paths: [gen.txt], as: generated}", "regenerate: {run: 'cat source.txt > gen.txt', outputs: [gen.txt]}")})
 	r.git("branch", "upstream")
+	fix := map[string]string{"gen.txt": numbered(9, map[int]string{2: "fix"})}
 	carry := r.commit("carry: fix", fix)
 	r.git("checkout", "-q", "upstream")
 	r.commit("upstream: the same fix", fix)
 	r.git("checkout", "-q", "main")
-	r.git("reset", "-q", "--hard", r.botSync("main", "upstream"))
+	r.mergeNoFF("upstream", "Merge branch 'upstream'")
 	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: rework the fix", map[string]string{"up.txt": numbered(9, map[int]string{2: "better"}), "helper.txt": ""})
+	r.commit("upstream: undo the fix", map[string]string{"gen.txt": numbered(9, nil)})
 
-	rep, quiet := r.quietSync()
+	rep, _ := r.quietSync()
 	cs := finalCheck(rep, report.CheckForkChange)
-	if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Paths, []string{"helper.txt"}) || !strings.Contains(cs[0].Evidence, carry[:12]) || rep.ReviewNotes() != 1 {
-		t.Errorf("%s (%s), %d review notes: %+v", rep.Outcome, rep.Reason, rep.ReviewNotes(), cs)
+	if len(cs) != 1 || cs[0].Result != report.Flag || !slices.Equal(cs[0].Paths, []string{"gen.txt"}) || !strings.Contains(cs[0].Evidence, carry[:12]) {
+		t.Errorf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
 	}
 }
 
@@ -572,6 +643,7 @@ func TestCloneThatReachesTheLastSyncPlansLikeAFullOne(t *testing.T) {
 // spots: it takes out what the last upstream had and the new one lacks, and
 // keeps what the fork's own history did to upstream's text. Each is one
 // finding that names the commit, in the sync that does it and in no other.
+// What it brings in that the fork had left out of a commit is only a note.
 func TestMergeSyncTellsWhatItTakesOutOrBringsBack(t *testing.T) {
 	t.Parallel()
 	fixed := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
@@ -610,6 +682,16 @@ func TestMergeSyncTellsWhatItTakesOutOrBringsBack(t *testing.T) {
 			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
 			return r.git("rev-parse", "main")
 		}},
+		"the fork picked a part of a commit": {report.CheckForkChange, "back", func(r *repo) string {
+			r.git("checkout", "-q", "upstream")
+			theirs := r.commit("upstream: two files", map[string]string{"one.txt": lines("one"), "two.txt": lines("two")})
+			r.git("checkout", "-q", "main")
+			r.tick++
+			r.git("cherry-pick", "upstream")
+			r.git("rm", "-q", "two.txt")
+			r.git("commit", "-q", "--amend", "--no-edit")
+			return theirs
+		}},
 		"the fork picked a commit that upstream took back": {report.CheckCarryOrigin, "upstream-commit", func(r *repo) string {
 			r.git("checkout", "-q", "upstream")
 			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
@@ -642,11 +724,12 @@ func TestMergeSyncTellsWhatItTakesOutOrBringsBack(t *testing.T) {
 						cs = append(cs, k)
 					}
 				}
-				if len(cs) != want || (rep.Outcome == report.Ready) != (want == 0) {
+				result := map[bool]report.Level{true: report.Note, false: report.Flag}[c.kind == "back"]
+				if len(cs) != want || (rep.Outcome == report.Ready) != (want == 0 || result == report.Note) {
 					t.Fatalf("%s (%s) with %d findings, want %d: %+v", rep.Outcome, rep.Reason, len(cs), want, cs)
 				}
 				for _, k := range cs {
-					if k.Name != c.check || k.Kind != c.kind || k.Result != report.Flag || !strings.Contains(k.Evidence, named[:12]) {
+					if k.Name != c.check || k.Kind != c.kind || k.Result != result || !strings.Contains(k.Evidence, named[:12]) {
 						t.Errorf("want %s %s naming %s: %+v", c.check, c.kind, named[:12], k)
 					}
 				}
