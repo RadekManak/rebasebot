@@ -378,6 +378,37 @@ func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
 	}
 }
 
+// The fork picked a commit that upstream took back, and upstream has worked
+// on one of its files since. Whoever settles that conflict hears whose
+// commit it is, and that the other file comes back with it.
+func TestConflictingCopyOfAnUpstreamCommitNamesIt(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+	r.git("checkout", "-q", "-b", "upstream")
+	theirs := r.commit("upstream: use gone.txt", map[string]string{"up.txt": numbered(9, map[int]string{3: "with gone"}), "gone.txt": lines("gone")})
+	r.git("checkout", "-q", "main")
+	r.tick++
+	r.git("cherry-pick", "--no-ff", "upstream")
+	r.git("checkout", "-q", "upstream")
+	r.tick++
+	r.git("revert", "--no-edit", "HEAD")
+	r.commit("upstream: another way", map[string]string{"up.txt": numbered(9, map[int]string{3: "another way"})})
+	r.git("checkout", "-q", "main")
+
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if rep.Outcome != report.NeedsResolver || len(rep.Results) != 1 {
+		t.Fatalf("%s (%s) with carries %q", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries))
+	}
+	i := slices.IndexFunc(rep.Results[0].Checks, func(c report.Check) bool { return c.Name == report.CheckCarryOrigin })
+	if i < 0 {
+		t.Fatalf("no finding says that upstream has the carry: %+v", rep.Results[0].Checks)
+	}
+	if c := rep.Results[0].Checks[i]; !c.Advisory() || !slices.Equal(c.Paths, []string{"gone.txt"}) || !strings.Contains(c.Evidence, theirs[:12]) {
+		t.Errorf("the finding does not name the commit and what comes back: %+v", c)
+	}
+}
+
 // A shallow clone ends the history early, so upstream commits the fork
 // merged by hand can look like the fork's own. A plan made there must not
 // bring back what upstream has removed.

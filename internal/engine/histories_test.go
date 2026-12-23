@@ -95,11 +95,21 @@ type history struct {
 	left *node
 	// replaced is the fork's tip that the last sync replaced with its copies.
 	replaced *node
+	// mixed is the fork's commit that brings in or takes out what upstream
+	// changed: the last sync squashed, its revert, or its copy of a commit
+	// that upstream then reverted.
+	mixed *node
 	// landing is how the fork took upstream before, one of landings, or
 	// empty when it never did.
 	landing string
-	// fix is the carry that waits for upstream's pull request 7.
-	fix *node
+	// fix is the carry that waits for upstream's pull request 7. fixed says
+	// that upstream has it.
+	fix   *node
+	fixed bool
+	// patched is the file, and the line of it, that the fork patched and
+	// that upstream then edits and moves into a generated directory.
+	patched     string
+	patchedLine int
 
 	rng    *rand.Rand
 	tokens int
@@ -598,6 +608,9 @@ func generate(seed uint64) *history {
 		fork = h.commit("UPSTREAM: 7: fix\n", h.change("f", fork).tree, fork)
 		h.fix = fork
 	}
+	if seed%10 == 7 {
+		fork = h.patch(up, fork)
+	}
 	h.onto = h.upstream(up, first, fork)
 	if clash && h.onto.tree["clash.txt"].mode != "" {
 		h.onto = h.clash("u", h.onto, h.onto.tree)
@@ -662,8 +675,11 @@ func (h *history) baseTree() tree {
 	}
 	h.hot = h.pick([]string{"a.txt", "dir/b.txt", "run.sh", "repeat.txt", "crlf.txt", "noeol.txt", "link", "mods/0", "data.bin"})
 	policy := h.rng.IntN(11)
-	if h.seed%10 == 1 {
+	switch h.seed % 10 {
+	case 1:
 		policy = -1
+	case 7:
+		policy = 6
 	}
 	switch policy {
 	case -1:
@@ -707,6 +723,25 @@ regenerate:
   outputs: ['gen/**']
 `
 
+// patch adds a carry that changes a line of a file upstream has too.
+func (h *history) patch(up, fork *node) *node {
+	t := maps.Clone(fork.tree)
+	h.patched = h.target(t, func(f file) bool {
+		return f.mode == modeFile && f.text() && strings.Count(f.data, "\n") > 4
+	})
+	if h.patched == "" || t[h.patched] != up.tree[h.patched] {
+		h.patched = ""
+		return fork
+	}
+	f := t[h.patched]
+	ls := strings.Split(f.data, "\n")
+	h.patchedLine = h.rng.IntN(len(ls) - 1)
+	ls[h.patchedLine] = h.line("f")
+	f.data = strings.Join(ls, "\n")
+	t.put(h.patched, f)
+	return h.commit("carry: patch\n", t, fork)
+}
+
 // release moves a file, one the fork patched if it can, into gen/, sometimes
 // with an edit. Regenerate writes it as upstream released it, or leaves it alone.
 func (h *history) release(up, fork *node) *node {
@@ -716,17 +751,23 @@ func (h *history) release(up, fork *node) *node {
 	if ps := slices.DeleteFunc(t.paths(keep), func(p string) bool { return fork.tree[p] == t[p] || !fork.tree[p].text() }); len(ps) > 0 {
 		p = h.pick(ps)
 	}
+	if f := t[h.patched]; h.patched != "" && f.mode == modeFile {
+		p = h.patched
+	}
 	if p == "" {
 		return up
 	}
 	h.saw("moved-to-generated")
 	f := t[p]
 	delete(t, p)
-	if h.rng.IntN(2) == 0 {
+	if ls := strings.Split(f.data, "\n"); p == h.patched && h.patchedLine < len(ls) {
+		ls[h.patchedLine] = h.line("u")
+		f.data = strings.Join(ls, "\n")
+	} else if h.rng.IntN(2) == 0 {
 		f.data += h.line("u") + "\n"
 	}
 	t.put("gen/moved.txt", f)
-	if h.rng.IntN(2) == 0 {
+	if p != h.patched && h.rng.IntN(2) == 0 {
 		return h.commit("move a file\n", t, up)
 	}
 	body, final := strings.CutSuffix(f.data, "\n")
@@ -813,7 +854,7 @@ func (h *history) copy(n, tip *node) *node {
 var landings = []string{
 	"merged-sync",            // This tool's branch, by a landing merge.
 	"replay-branch-landed",   // The carries' copies alone, under a sync's title.
-	"squashed-sync",          // One commit, and then upstream merged by hand.
+	"squashed-sync",          // One commit, sometimes with upstream then merged by hand.
 	"release-line",           // Upstream then moves to a line without that upstream.
 	"reverted-sync",          // The landing merge, reverted.
 	"merge-replaces-nothing", // Both sides had made the same change (see agree).
@@ -847,18 +888,23 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 	case "replay-branch-landed":
 		tip = h.commit("Merge upstream/main into main (#1)\n", tip.tree, fork, tip)
 	case "squashed-sync":
-		// The squash holds upstream's changes as the fork's, and only the
-		// merge a person makes next says which upstream the fork is on.
+		// The squash holds upstream's changes as the fork's, and only a
+		// merge that a person makes next says which upstream the fork is on.
 		tip = h.commit("Merge upstream/main into main (#1)\n", tip.tree, fork)
-		tip = h.commit("Merge branch 'upstream'\n", tip.tree, tip, next)
 		h.replaced = nil
+		if h.seed/20%2 == 0 {
+			h.saw("squashed-sync-alone")
+			h.oldUp, h.mixed = up, tip
+			break
+		}
+		tip = h.commit("Merge branch 'upstream'\n", tip.tree, tip, next)
 	case "rebased-sync":
 		tip = h.copy(next, fork)
-		h.oldUp, h.replaced = up, nil
+		h.oldUp, h.replaced, h.mixed = up, nil, tip
 	case "reverted-sync":
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
 		tip = h.commit("Revert \"Merge pull request #1 from bot/sync\"\n", fork.tree, tip)
-		h.base = up
+		h.base, h.mixed = up, tip
 	}
 	for range h.rng.IntN(3) {
 		tip = h.change("f", tip)
@@ -906,6 +952,14 @@ func (h *history) upstream(up, first, fork *node) *node {
 			h.saw("crossed-merge")
 		}
 	}
+	if h.landing == "rebased-sync" {
+		if was := h.base.parents[0].tree; up == h.base && !maps.Equal(was, up.tree) && h.seed/20%3 > 0 {
+			up = h.commit("Revert the change that the fork copied\n", was, up)
+			h.saw("copied-commit-reverted")
+		} else {
+			h.mixed = nil
+		}
+	}
 	for range 1 + h.rng.IntN(3) {
 		if h.rng.IntN(5) == 0 {
 			up = h.merge("Merge pull request #99 from dev/up\n", up, h.change("u", up), h.change("u", up))
@@ -914,7 +968,7 @@ func (h *history) upstream(up, first, fork *node) *node {
 		}
 		up = h.change("u", up)
 	}
-	if h.policy == generatedPolicy && h.rng.IntN(4) > 0 {
+	if h.policy == generatedPolicy && (h.patched != "" || h.rng.IntN(4) > 0) {
 		up = h.release(up, fork)
 	}
 	if h.fix != nil {
@@ -924,7 +978,7 @@ func (h *history) upstream(up, first, fork *node) *node {
 }
 
 // pullRequest has upstream merge the fix the fork carries, by turns for
-// good, reverted, and landed again.
+// good, reverted, and landed again under its own name or another.
 func (h *history) pullRequest(up *node) *node {
 	without := up.tree
 	up = h.commit("Fix (#7)\n", h.combine(h.fix.parents[0].tree, up.tree, h.fix.tree), up)
@@ -935,9 +989,14 @@ func (h *history) pullRequest(up *node) *node {
 		return h.commit("Revert \"Fix (#7)\" (#8)\n", without, up)
 	case 1:
 		h.saw("pull-request-landed-again")
+		h.fixed = true
 		up = h.commit("Revert \"Fix (#7)\" (#8)\n", without, up)
-		return h.commit("Reapply \"Fix (#7)\" (#9)\n", with, up)
+		if h.seed/30%2 == 0 {
+			return h.commit("Reapply \"Fix (#7)\" (#9)\n", with, up)
+		}
+		return h.commit("Bring the fix back (#9)\n\nReverts dev/up#8\n", with, up)
 	}
+	h.fixed = true
 	h.saw("merged-pull-request")
 	return up
 }

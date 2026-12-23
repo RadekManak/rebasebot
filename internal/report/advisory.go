@@ -112,11 +112,11 @@ type Span struct {
 }
 
 // Advisory reports whether c is a note to review: one the analyzer wrote, a
-// line-level finding that a rule or generated path makes advisory, or a
-// part of a change that leaves the fork. Other notes record how the tool
-// worked.
+// line-level finding that a rule or generated path makes advisory, a part of
+// a change that leaves the fork, or a carry that upstream has too and has
+// worked on since. Other notes record how the tool worked.
 func (c Check) Advisory() bool {
-	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, CheckForkChange, "upstream-preserved", "intent-preserved"}, c.Name)
+	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, CheckForkChange, CheckCarryOrigin, "upstream-preserved", "intent-preserved"}, c.Name)
 }
 
 // Source names the check that a note comes from. For a note the analyze

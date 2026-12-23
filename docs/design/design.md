@@ -102,9 +102,9 @@ Stage 2 in a fresh checkout
 
    - A revert of a merge that brought upstream in, such as a reverted sync. Its message names the merge, or it changes the same files back. A revert that is itself reverted is not flagged.
    - A sync that landed as one commit, known by its subject. A squash under any other title is not recognized, because nothing in the commit tells it from a large carry.
-   - A commit of upstream's own, with the same author and date as one in `source_new`, whose change `source_new` no longer has. A sync that landed by rebase leaves these.
+   - A commit of upstream's own, with the same author and date as one in `source_new`, whose change `source_new` no longer has. A sync that landed by rebase leaves these. When upstream has worked on the same lines since, the carry usually conflicts and a person looks at it anyway. It then gets a note, which names upstream's commit and the files where that change is gone, since the replay brings those back without a conflict.
 
-   Under `strategy: merge` both flags hold too. Git's merge takes a change out when the last merged upstream had it and the new one does not, even if the fork made the change itself.
+   Under `strategy: merge` both checks hold too. Git's merge takes a change out when the last merged upstream had it and the new one does not, even if the fork made the change itself.
 2. **Replay without stopping.** Stopping early hides [later conflicts](research/corpus-replay.md#syncs-that-need-a-resolver). One `git merge-tree --write-tree --stdin` process takes one `C^ -- <prev> C` line per carry. Pin `--attr-source` to dest's tip before the sync. Keep the unmodified Git result for comparison. Where a custom driver can affect the result, run it as a separate proposal against the same inputs. Read each full response before sending the next request to avoid blocking either pipe. A timeout, hung driver or rejected line is a tool error. See the [batch replay measurements](research/engine-measurements.md#batch-replay).
 
    The result must not depend on who runs it. Every Git command pins the settings that change a merge, a diff or how either is printed. Only the files of a repair worktree are read with the person's own `core.autocrlf`, because their Git may have written them. Listings include every submodule, whatever its `ignore` setting says.

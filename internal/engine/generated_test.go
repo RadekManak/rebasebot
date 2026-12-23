@@ -359,9 +359,9 @@ func (c *checker) shown(command string, r *report.Report) {
 // are the fork's, and what the fork had of upstream, since a loss
 // against the plan's own old upstream cannot show a wrong plan. The base is
 // the upstream whose text the fork has. A result that lost something
-// against it is not ready. Unless a careless hand lost it, a finding on a
-// carry or on a change that leaves the fork says so. A note names the
-// upstream commit that goes.
+// against it is not ready. Unless a careless hand or a rule lost it, a
+// finding on a carry or on a change that leaves the fork says so. A note
+// names the upstream commit that goes.
 func (c *checker) planned(command string, r *report.Report) {
 	c.t.Helper()
 	if r.Outcome != report.UpToDate && !r.Plan.Merge() && r.Plan.Reproduction.Result == report.Pass {
@@ -369,6 +369,9 @@ func (c *checker) planned(command string, r *report.Report) {
 		for _, k := range r.Plan.Carries {
 			if k.Kind == report.KindCommit {
 				got = append(got, k.SHA)
+			}
+			if c.h.fix != nil && k.SHA == c.h.fix.sha && k.Absorbed() != c.h.fixed {
+				c.errorf("%s omits the fix: %v, and upstream has it: %v\n%s", command, k.Absorbed(), c.h.fixed, evidence(r))
 			}
 		}
 		want, before := c.h.carries()
@@ -379,15 +382,21 @@ func (c *checker) planned(command string, r *report.Report) {
 			c.errorf("%s plans %q as the fork's commits, want %q:\n%s", command, got, want, evidence(r))
 		}
 	}
+	about := func(k report.Check) bool {
+		return (k.Name == report.CheckCarryOrigin || k.Name == report.CheckForkChange) && (k.Open() || k.Advisory())
+	}
+	for i, res := range r.Results {
+		if command == "sync" && c.h.mixed != nil && res.Outcome != report.Empty && (r.Plan.Merge() || r.Plan.Carries[i].SHA == c.h.mixed.sha) && !slices.ContainsFunc(res.Checks, about) {
+			c.errorf("%s replays %s, which holds upstream's changes, and no finding says so:\n%s", command, c.h.mixed.sha, evidence(r))
+		}
+	}
 	if r.Outcome == report.NeedsResolver {
 		return
 	}
-	about := func(k report.Check) bool {
-		return k.Name == report.CheckCarryOrigin && k.Open() || k.Name == report.CheckForkChange && (k.Open() || k.Advisory())
-	}
 	told := slices.ContainsFunc(r.FinalChecks, about) ||
 		slices.ContainsFunc(r.Results, func(res report.Result) bool { return slices.ContainsFunc(res.Checks, about) })
-	told = told || command != "sync" && r.Outcome != report.Ready
+	careless := command != "sync" || slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Outcome == report.Rule })
+	told = told || careless && r.Outcome != report.Ready
 	// Git's merge keeps what the old upstream brought in.
 	if h := c.h; h.base != nil && !told && !(h.left != nil && r.Plan.Merge()) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
 		var steps [][2]tree

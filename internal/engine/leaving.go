@@ -74,34 +74,44 @@ func origins(g git.Repo, r *report.Report) (map[string][]report.Check, error) {
 	}
 	cs := map[string][]report.Check{}
 	for _, f := range found {
-		at := f.Carry.SHA
+		at, part := f.Carry.SHA, ""
 		if r.Plan.Merge() {
-			at = r.Plan.Carries[0].SHA
+			at, part = r.Plan.Carries[0].SHA, "the merge"
 		}
-		cs[at] = append(cs[at], originCheck(f, r.Plan.Merge()))
+		cs[at] = append(cs[at], originCheck(f, part))
 	}
 	return cs, nil
 }
 
-// originCheck asks about one of them. merge says that the sync merges, so
-// that no carry can be dropped.
-func originCheck(f plan.Foreign, merge bool) report.Check {
+// originCheck asks about one of them. part names what takes the commit along
+// with others, so that it cannot be dropped, and is empty for a carry of its
+// own. What upstream has reworked since is a note, since the conflict there
+// already asks for a person.
+func originCheck(f plan.Foreign, part string) report.Check {
 	c := report.Check{Name: report.CheckCarryOrigin, Result: report.Flag, Kind: string(f.Kind)}
 	who, replay, undo := "this carry", "its replay", "Drop it"
-	if merge {
-		who, replay, undo = short(f.Carry.SHA)+" "+f.Carry.Subject, "the merge", "Revert it on the destination"
+	if part != "" {
+		who, replay, undo = short(f.Carry.SHA)+" "+f.Carry.Subject, part, "Revert it on the destination"
 	}
 	switch f.Kind {
 	case plan.UndoesMerge:
 		c.Evidence = who + " reverts merge " + short(f.Commit) + ", which brought upstream's commits into the fork, so " + replay + " leaves upstream's changes out. " + undo + " to take them with this sync, or accept that the fork stays without them"
 	case plan.SquashedSync:
 		c.Evidence = who + " is by its subject a sync that landed as one commit, so it holds upstream's changes of that day, and " + replay + " brings back what upstream has removed since. "
-		if merge {
+		if part != "" {
 			c.Evidence += "Take that out on the destination, or accept it"
 		} else {
 			c.Evidence += "Drop it once each change of the fork's in it has a carry of its own, or accept it"
 		}
 	case plan.UpstreamCommit:
+		if f.Partly {
+			c.Result, c.Paths = report.Note, f.Paths
+			c.Evidence = "upstream has " + who + " too, as " + short(f.Commit) + ", and has worked on the same lines since"
+			if len(f.Paths) > 0 {
+				c.Evidence += ". Its change to these files is no longer there, and " + replay + " brings it back"
+			}
+			break
+		}
 		c.Evidence = "upstream has " + who + " too, as " + short(f.Commit) + ", and no longer has its change, so " + replay + " brings it back. " + undo + " unless the fork wants to keep the change"
 	}
 	return c

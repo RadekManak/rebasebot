@@ -21,16 +21,20 @@ const (
 	// brings in the upstream of that day.
 	SquashedSync ForeignKind = "squashed-sync"
 	// UpstreamCommit: upstream has the carry's commit too, and no longer
-	// has its change, so the carry brings that back.
+	// has all of its change, so the carry brings the rest back.
 	UpstreamCommit ForeignKind = "upstream-commit"
 )
 
 // Foreign is why a carry is not only the fork's own change. Commit is the
-// merge it undoes or upstream's commit.
+// merge it undoes or upstream's commit. Partly says that upstream has worked
+// on that commit's lines since, and Paths are then the files where its
+// change is gone all the same.
 type Foreign struct {
 	Carry  report.Carry
 	Kind   ForeignKind
 	Commit string
+	Partly bool
+	Paths  []string
 }
 
 // squashSubject matches the subject of a sync that landed as one commit:
@@ -99,19 +103,23 @@ func FindForeign(g git.Repo, p report.Plan) ([]Foreign, error) {
 	for _, c := range all {
 		switch {
 		case undone[c.SHA] != "":
-			found = append(found, Foreign{c, UndoesMerge, undone[c.SHA]})
+			found = append(found, Foreign{Carry: c, Kind: UndoesMerge, Commit: undone[c.SHA]})
 		case isFresh[c.SHA] && squashSubject.MatchString(c.Subject):
 			found = append(found, Foreign{Carry: c, Kind: SquashedSync})
-		case twins[c.SHA] != "":
-			found = append(found, Foreign{c, UpstreamCommit, twins[c.SHA]})
+		case twins[c.SHA].Commit != "":
+			t := twins[c.SHA]
+			t.Carry, t.Kind = c, UpstreamCommit
+			found = append(found, t)
 		}
 	}
 	return found, nil
 }
 
 // upstreamTwins finds, by carry, the commit of the new upstream with the
-// carry's author and date whose change the new upstream no longer has.
-func upstreamTwins(g git.Repo, p report.Plan, carries []report.Carry, ids map[string]identity) (map[string]string, error) {
+// carry's author and date, unless the new upstream still has all of its
+// change. A commit that conflicts with the new upstream is judged file by
+// file, as in FindLeaving.
+func upstreamTwins(g git.Repo, p report.Plan, carries []report.Carry, ids map[string]identity) (map[string]Foreign, error) {
 	of := map[string]string{}
 	for _, c := range carries {
 		of[ids[c.SHA].dated()] = c.SHA
@@ -127,15 +135,36 @@ func upstreamTwins(g git.Repo, p report.Plan, carries []report.Carry, ids map[st
 			same, twin = append(same, x.carry), append(twin, sha)
 		}
 	}
-	in, err := applied(g, same, p.SourceNew)
+	all, err := changed(g, same)
 	if err != nil {
 		return nil, err
 	}
-	m := map[string]string{}
+	in, err := try(g, all, p.SourceNew)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]Foreign{}
 	for i, c := range same {
-		if in[i] == changes {
-			m[twin[i]] = c.SHA
+		if in[i] == holds {
+			continue
 		}
+		f := Foreign{Commit: c.SHA, Partly: in[i] == conflicts}
+		if f.Partly {
+			var files [][]change
+			for _, x := range all[i] {
+				files = append(files, []change{x})
+			}
+			each, err := try(g, files, p.SourceNew)
+			if err != nil {
+				return nil, err
+			}
+			for n, e := range each {
+				if e == changes {
+					f.Paths = append(f.Paths, all[i][n].path)
+				}
+			}
+		}
+		m[twin[i]] = f
 	}
 	return m, nil
 }
