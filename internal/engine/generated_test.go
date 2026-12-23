@@ -1139,8 +1139,10 @@ func inPlace(k string, b, d, o, f tree) bool {
 // submodule's commit has another one in its place. nb and nd count the
 // tokens of the old upstream and the destination.
 func beside(k string, have, lack tree, nb, nd map[string]int) bool {
+	// However a line ends, its text is whose it is.
+	n := func(count map[string]int, t string) int { return count[t] + count[t+" with CRLF"] }
 	own := func(l string) bool {
-		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return nd[t] != nb[t] })
+		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return n(nd, t) != n(nb, t) })
 	}
 	if sha, ok := strings.CutPrefix(k, "commit "); ok {
 		for p, f := range have {
@@ -1153,7 +1155,7 @@ func beside(k string, have, lack tree, nb, nd map[string]int) bool {
 	name, _, _ := strings.Cut(k, " with CRLF")
 	other := tokens(lack)
 	in := func(l string, count map[string]int) bool {
-		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return count[t] > 0 })
+		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return n(count, t) > 0 })
 	}
 	for p, f := range have {
 		ls := strings.Split(f.data, "\n")
