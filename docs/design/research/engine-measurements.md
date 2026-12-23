@@ -77,17 +77,17 @@ Both single and batch `git merge-tree` reported a clean merge. The model's `clea
 
 | Planted error in repeated text | Merges | Diffs alone | Copies counted |
 |---|---:|---:|---:|
-| Line of the base dropped | 18,115 | 5,325 | 581 |
-| Line the fork added dropped | 13,178 | 500 | 349 |
-| Line upstream added dropped | 13,081 | 2,498 | 766 |
-| Line the fork deleted put back | 13,159 | 5,182 | 570 |
-| Line upstream deleted put back | 10,925 | 4,652 | 822 |
+| Line of the base dropped | 18,115 | 5,325 | 577 |
+| Line the fork added dropped | 13,178 | 500 | 348 |
+| Line upstream added dropped | 13,081 | 2,498 | 762 |
+| Line the fork deleted put back | 13,159 | 5,182 | 569 |
+| Line upstream deleted put back | 10,925 | 4,652 | 819 |
 
-Of the 52,125 errors in lines that do not repeat, 919 went unseen before and 16 do now. Of 33,169 correct merges, 4,769 raised a finding before and 4,229 do now.
+Of the 52,125 errors in lines that do not repeat, 919 went unseen before and 2 do now. Of 33,169 correct merges, 4,769 raised a finding before and 4,295 do now.
 
-Most of the 3,088 errors left cannot be told from a correct merge. The result equals the base with both sides' changes applied, or both sides changed the text and one of the two changes explains the count, or one stretch is short of a line that another has too many of. In about 800 the result has a copy more than either side, which neither side deleted. That is how a resolver's own text looks.
+Most of the 3,075 errors left cannot be told from a correct merge. The result equals the base with both sides' changes applied, or both sides changed the text and one of the two changes explains the count, or one stretch is short of a line that another has too many of. In about 800 the result has a copy more than either side, which neither side deleted. That is how a resolver's own text looks.
 
-When the correct resolution moves lines to another place, counting raises more findings: 34,765 of 88,659 correct merges against 31,290 before. It misses 4,318 of 80,699 planted errors there, against 10,654.
+When the correct resolution moves lines to another place, counting raises more findings: 34,873 of 88,659 correct merges against 31,290 before. It misses 3,602 of 80,699 planted errors there, against 10,654.
 
 ## Prototype against history
 

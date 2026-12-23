@@ -476,7 +476,14 @@ func (c *checker) excused(r *report.Report) bool {
 	// changed as a whole. The fork's text may still have copies elsewhere.
 	base, up, final := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.onto.tree, readTree(c.t, c.dir, r.Head)
 	reverted := func(k report.Check) bool {
-		n := func(t tree, l string) int { return occurs(strings.Split(t[k.Path].data, "\n"), l) }
+		n := func(t tree, l string) int {
+			f := t[k.Path]
+			if f.binary() {
+				sum := sha256.Sum256([]byte(f.data))
+				return occurs([]string{"binary content " + hex.EncodeToString(sum[:8])}, l)
+			}
+			return occurs(strings.Split(f.data, "\n"), l)
+		}
 		all := func(ok func(l string) bool) bool {
 			return len(k.Lines) > 0 && !slices.ContainsFunc(k.Lines, func(l string) bool { return !ok(l) })
 		}
@@ -488,7 +495,11 @@ func (c *checker) excused(r *report.Report) bool {
 		case k.Kind == "resurrected":
 			return all(func(l string) bool { return n(up, l) < min(n(base, l), n(final, l)) })
 		}
-		return k.Kind == "lost-kind" && up[k.Path].mode != base[k.Path].mode && final[k.Path].mode != up[k.Path].mode && c.h.dest.tree[k.Path] == base[k.Path]
+		return k.Kind == "lost-kind" && up[k.Path].mode != base[k.Path].mode && final[k.Path].mode != up[k.Path].mode && dest[k.Path].mode == base[k.Path].mode
+	}
+	// undid: carries made for something else can undo each other too.
+	undid := func(k report.Check) bool {
+		return dest[k.Path] == base[k.Path] || k.Kind == "lost-kind" && dest[k.Path].mode == base[k.Path].mode
 	}
 	rebuilt := func(k report.Check) bool {
 		return k.Name == "intent-preserved" && strings.HasPrefix(k.Path, "gen/") && final[k.Path] == up[k.Path]
@@ -501,7 +512,7 @@ func (c *checker) excused(r *report.Report) bool {
 			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
 			return false
 		}
-		if c.h.shapes["reverted-carry"] > 0 && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
+		if (c.h.shapes["reverted-carry"] > 0 || undid(k)) && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
 		paths := []string{k.Path}
@@ -1175,7 +1186,8 @@ type plant struct {
 // that at most one side had changed: it drops one of several copies, or
 // puts back a line that the side deleted. Nothing excuses either. The
 // lines hardest to place come first: a copy beside one that the side
-// added, and a deleted line of which the file still has another.
+// added, and a deleted line of which the file still has another, or that
+// comes back in another place.
 func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[string][4]file, set func(string, file)) *plant {
 	c.t.Helper()
 	i := slices.IndexFunc(plan.Carries, func(k report.Carry) bool { return k.SHA == rep.Carry })
@@ -1215,6 +1227,11 @@ func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[
 		for _, l := range gone {
 			if strings.TrimSpace(l) != "" && strings.HasSuffix(l, "\n") && !slices.ContainsFunc(now, func(n string) bool { return occurs(gone, n) > 0 }) {
 				all = append(all, change{plant{"put back", rep.Carry, name, l, occurs(is, l) > 0}, strings.Join(slices.Insert(slices.Clone(is), lo, l), "")})
+				if occurs(was, l) == 1 && occurs(is, l) == 0 {
+					// What SplitAfter leaves last has no line ending.
+					at := c.rng.IntN(len(is))
+					all = append(all, change{plant{"put back elsewhere", rep.Carry, name, l, true}, strings.Join(slices.Insert(slices.Clone(is), at, l), "")})
+				}
 			}
 		}
 	}

@@ -145,6 +145,50 @@ func flagsOn(checks []report.Check, path string) []string {
 	return slices.DeleteFunc(flagged(checks), func(s string) bool { return !strings.HasSuffix(s, " "+path) })
 }
 
+// Moving one block past another reads as moving either, so a line that
+// upstream deleted can look like the carry's own addition. The carry adds
+// no copy of it, wherever the diffs place it.
+func TestLineUpstreamDeletedAndTheCarryMovedIsFlagged(t *testing.T) {
+	t.Parallel()
+	const flag = "upstream-preserved resurrected f.txt"
+	body := func(digits string) map[string]string {
+		return map[string]string{"f.txt": strings.Join(strings.Split(digits, ""), "\n") + "\n"}
+	}
+	for name, tc := range map[string]struct {
+		base, carry, parent, result string
+		want                        []string
+	}{
+		"the resolution takes the carry's file":     {"12345678", "12367845", "123458", "12367845", []string{flag}},
+		"the resolution takes both changes":         {"12345678", "12367845", "123458", "123845", nil},
+		"the line moved, and the deletion followed": {"123456", "134526", "13456", "13456", nil},
+		"the line moved, and Git kept it":           {"123456", "134526", "13456", "134526", []string{flag}},
+		"the resolution puts it elsewhere":          {"123456", "12345a", "13456", "1345a2", []string{flag}},
+		"the carry added another copy":              {"123456", "1234526", "13456", "134526", nil},
+		"upstream moved it too":                     {"123456", "134526", "134562", "134526", nil},
+		"upstream added it, and the carry moved":    {"123456", "134526", "7123456", "7134526", nil},
+	} {
+		var got []string
+		for _, f := range flagged(carry(t, body(tc.base), body(tc.carry), body(tc.parent), body(tc.result))) {
+			if strings.HasPrefix(f, CheckUpstream) {
+				got = append(got, f)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: flags %v, want %v", name, got, tc.want)
+		}
+	}
+
+	// The resolution also gave the file other line endings.
+	crlf := func(digits string) map[string]string {
+		return map[string]string{"f.txt": strings.ReplaceAll(body(digits)["f.txt"], "\n", "\r\n")}
+	}
+	if !slices.ContainsFunc(carry(t, crlf("123456"), crlf("12345a"), crlf("13456"), body("1345a2")), func(c report.Check) bool {
+		return c.Kind == "resurrected" && slices.Equal(c.Lines, []string{"2"})
+	}) {
+		t.Error("a line is not named when the result has other line endings")
+	}
+}
+
 // The carry sorted a line that upstream also sorted, and conflicted in
 // another file. The result has the line where the carry put it.
 func TestMoveUpstreamAlsoMadePasses(t *testing.T) {

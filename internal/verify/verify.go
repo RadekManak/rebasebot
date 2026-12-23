@@ -1314,10 +1314,11 @@ func markerLines(ls []string, size int) (int, int) {
 // its own in that place (see claims). Elsewhere its steps cancel out, and
 // what upstream has must stay. When no line tells, upstream's change of the
 // file's kind (its mode, its type, or whether it exists) must survive too,
-// unless the original changed the kind to what the result has. With whole,
-// what neither side changed must survive as well: a line of the parent
-// that the replay removed is dropped when the file has fewer copies of it
-// than the parent, beyond those the original deleted.
+// unless the original changed the kind to what the result has. A line that
+// the original only moved is upstream's to delete (see followedMove). With
+// whole, what neither side changed must survive as well: a line of the
+// parent that the replay removed is dropped when the file has fewer copies
+// of it than the parent, beyond those the original deleted.
 func upstreamPreserved(path string, q *quad, whole bool) []report.Check {
 	if q.same {
 		return nil
@@ -1326,6 +1327,7 @@ func upstreamPreserved(path string, q *quad, whole bool) []report.Check {
 	if len(cs) > 0 && woven(q) {
 		cs = nil
 	}
+	cs = append(cs, followedMove(path, q, cs)...)
 	b, c, p, r := q.e[0].mode, q.e[1].mode, q.e[2].mode, q.e[3].mode
 	if len(cs) > 0 || r == p || c != b && (r == c || p == b || q.kinds[r]) || q.kinds[r] && p == "" && q.e[0] != q.e[1] {
 		return cs
@@ -1445,6 +1447,42 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 			Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry did not add them", count(len(resurrected), "line"))})
 	}
 	return cs
+}
+
+// followedMove finds the lines that upstream deleted, the result has, and
+// the base and the original both hold once. To a diff the original may add
+// such a line, when it moved it or when the two are too far apart to compare
+// line by line. That excuses nothing, even when both sides' changes are all
+// in the result: the file had the line, upstream took it out, and the
+// original added no copy. A line of which one of the original's steps added
+// a copy is left to claims, and one that found names is not named again. A
+// line is the same with either line ending, as a resolution can change all
+// of a file's.
+func followedMove(path string, q *quad, found []report.Check) []report.Check {
+	bare := func(s string) string { return strings.TrimSuffix(s, "\r") }
+	folded := func(ls []string) bag {
+		m := bag{}
+		for _, s := range ls {
+			m[bare(s)]++
+		}
+		return m
+	}
+	named := bag{}
+	for _, k := range found {
+		named.join(folded(k.Lines))
+	}
+	b, c, p := folded(q.b), folded(q.c), folded(q.p)
+	var at []int
+	for i, l := range q.r {
+		if s := bare(l); !blank(s) && b[s] == 1 && c[s] == 1 && p[s] == 0 && q.added[s]+q.added[s+"\r"] == 0 && named[s] == 0 {
+			at = append(at, i)
+		}
+	}
+	if len(at) == 0 {
+		return nil
+	}
+	return []report.Check{{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "resurrected", Line: at[0] + 1, Lines: texts(q.r, at),
+		Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry added no copy: it has each of them once, as its parent does", count(len(at), "line"))}}
 }
 
 // claims says where the result holds something of the original's own: ours
