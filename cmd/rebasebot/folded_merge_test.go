@@ -213,8 +213,9 @@ func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
 			report.VerificationFailed, []string{"policy", "merge"}, map[int]string{3: "bot 3", 6: "both"}},
 		"omits one of upstream's": {[2]string{"UPSTREAM: 12: a", carry + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
 			report.VerificationFailed, []string{"policy"}, bot},
+		// Upstream's pull request 12 lacks the change that won over main's.
 		"omits all of upstream's": {[2]string{"UPSTREAM: 12: a", drop + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
-			report.Ready, nil, map[int]string{3: "main 3", 6: "main 6"}},
+			report.VerificationFailed, nil, map[int]string{3: "main 3", 6: "main 6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -273,6 +274,53 @@ func TestAFoldNamesWhatLostToAnOmittedCommit(t *testing.T) {
 	_, was := f.folded(past)
 	if past.Outcome != report.VerificationFailed || !slices.ContainsFunc(was.Checks, func(c report.Check) bool { return c.Kind == "given-up" && c.Open() }) {
 		t.Errorf("audit: %s (%s) %+v", past.Outcome, past.Reason, was.Checks)
+	}
+}
+
+// Upstream merged the pull request of a commit that had won over an earlier
+// carry, but not all of it. Without that commit the earlier carry writes the
+// line again that the fork had given up.
+func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		upstream map[int]string
+		renamed  string
+		flagged  bool
+	}{
+		"upstream left that line out": {map[int]string{7: "bot"}, "", true},
+		"and renamed the file":        {map[int]string{7: "bot"}, "b.txt", true},
+		"upstream has the line":       {map[int]string{3: "main", 7: "bot"}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFoldedFork(t, []edit{{"UPSTREAM: <carry>: main", map[int]string{3: "main"}}},
+				[]edit{{"UPSTREAM: 7: bot", map[int]string{3: "bot", 7: "bot"}}}, map[int]string{3: "bot", 7: "bot"})
+			f.git("checkout", "-q", "upstream")
+			f.commit("bot (#7)", map[string]string{"a.txt": numbered(9, c.upstream)})
+			file := "a.txt"
+			if c.renamed != "" {
+				file = c.renamed
+				f.git("mv", "a.txt", file)
+				f.commit("upstream: rename", nil)
+			}
+			f.git("checkout", "-q", "main")
+			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+			var flags []report.Check
+			for _, k := range finalCheck(rep, report.CheckForkChange) {
+				if k.Kind == "restored" {
+					flags = append(flags, k)
+				}
+			}
+			if got, want := f.blob(rep.Head, file), numbered(9, map[int]string{3: "main", 7: "bot"}); got != want {
+				t.Errorf("%s\n%swant\n%s", file, got, want)
+			}
+			if (rep.Outcome == report.VerificationFailed) != c.flagged || (len(flags) == 1) != c.flagged {
+				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, flags)
+			}
+			if c.flagged && (!flags[0].Open() || !slices.Equal(flags[0].Paths, []string{file}) || !slices.Equal(flags[0].Lines, []string{file + ": main"})) {
+				t.Errorf("%+v", flags[0])
+			}
+		})
 	}
 }
 

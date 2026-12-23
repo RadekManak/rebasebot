@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -75,6 +76,25 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		return nil, err
 	}
 	cs = append(cs, differ...)
+	again, err := plan.FindRestored(g, r.Plan, r.Inputs.Policy, r.FinalTree)
+	if err != nil {
+		return nil, fmt.Errorf("looking for lines that come back with a dropped carry: %w", err)
+	}
+	// An unresolved file holds both sides of its conflicts.
+	unresolved := map[string]bool{}
+	for _, res := range r.Results {
+		if res.Outcome == report.Pending {
+			for _, x := range res.Conflicts {
+				unresolved[x.Path] = true
+			}
+		}
+	}
+	for _, x := range again {
+		x.Files = slices.DeleteFunc(x.Files, func(f plan.LackingFile) bool { return unresolved[f.Path] })
+		if len(x.Files) > 0 {
+			cs = append(cs, restoredCheck(x))
+		}
+	}
 	taken, err := plan.FindTaken(g, r.Plan)
 	if err != nil {
 		return nil, fmt.Errorf("looking for merges that took upstream: %w", err)
@@ -127,6 +147,40 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 		cs = append(cs, k)
 	}
 	return cs, nil
+}
+
+// restoredCheck asks about lines that the fork had given up and that come
+// back, since the carry that took them out goes.
+func restoredCheck(x plan.Restored) report.Check {
+	c := x.Carry
+	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: "restored"}
+	n := 0
+	for _, f := range x.Files {
+		k.Paths = append(k.Paths, f.Path)
+		for _, l := range f.Removed {
+			k.Lines = append(k.Lines, f.Path+": "+clipTo(l, 160))
+		}
+		if f.Whole {
+			k.Lines = append(k.Lines, f.Path+" as a whole")
+		}
+		n += len(f.Removed)
+	}
+	what := plural(n, "line", "lines")
+	if n == 0 {
+		n = len(x.Files)
+		what = plural(n, "file", "files")
+	}
+	them, comes := "them", "they return"
+	if n == 1 {
+		them, comes = "it", "it returns"
+	}
+	took := "It"
+	if c.Kind == report.KindFolded {
+		took = "Its merge"
+	}
+	k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream has its pull request. %s had taken out %s of an earlier carry, and without that the replay of the earlier carry writes %[5]s again. Neither the destination nor the new upstream has %[5]s. Take %[5]s out of the earlier carry's result, or accept that %[6]s",
+		short(c.SHA), c.Subject, took, what, them, comes)
+	return k
 }
 
 // takenCheck asks whose the commits are that a merge took from upstream and

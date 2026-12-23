@@ -65,19 +65,31 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	if err != nil {
 		return nil, err
 	}
+	onto, err := files(g, p.SourceNew)
+	if err != nil {
+		return nil, err
+	}
+	later, err := renamed(g, p.SourceOld, p.SourceNew, of, onto)
+	if err != nil {
+		return nil, err
+	}
 	var out []Lacking
 	for i, c := range cs {
 		up, err := files(g, c.AbsorbedBy)
 		if err != nil {
 			return nil, err
 		}
-		var open []change
+		var open []versions
 		var need []string
-		for _, f := range of[i] {
+		for n, f := range of[i] {
+			v := versions{f, dest[f.path], up[later[i][n].path], is[later[i][n].path]}
+			if v.up == "" {
+				v.up = up[f.path] // It may have the file's old name.
+			}
 			// Upstream or the sync has the file just as the carry left it.
-			if up[f.path] != f.to && is[f.path] != f.to && !pol.CoversGenerated(f.path) {
-				open = append(open, f)
-				need = append(need, f.from, f.to, dest[f.path], up[f.path], is[f.path])
+			if v.up != f.to && v.is != f.to && !pol.CoversGenerated(f.path) {
+				open = append(open, v)
+				need = append(need, f.from, f.to, v.dest, v.up, v.is)
 			}
 		}
 		lines, err := fileLines(g, need)
@@ -85,8 +97,8 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 			return nil, err
 		}
 		l := Lacking{Carry: c}
-		for _, f := range open {
-			if x := lackingIn(f, dest[f.path], up[f.path], is[f.path], lines); x.Whole || len(x.Added)+len(x.Removed) > 0 {
+		for _, v := range open {
+			if x := v.lacking(lines); x.Whole || len(x.Added)+len(x.Removed) > 0 {
 				l.Files = append(l.Files, x)
 			}
 		}
@@ -102,18 +114,23 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	return out, nil
 }
 
-// lackingIn compares one file of a carry. dest, up and is are what the
-// destination, upstream's merge and the result have at its path, and lines
-// has the lines of them all.
-func lackingIn(f change, dest, up, is string, lines map[string]map[string]int) LackingFile {
+// versions is one file of a carry, with what the destination, upstream and
+// the result have there.
+type versions struct {
+	change
+	dest, up, is string
+}
+
+// lacking compares them. lines has the lines of them all.
+func (f versions) lacking(lines map[string]map[string]int) LackingFile {
 	x := LackingFile{Path: f.path}
-	from, to, has, theirs, now := words(lines[f.from]), words(lines[f.to]), words(lines[dest]), words(lines[up]), words(lines[is])
+	from, to, has, theirs, now := words(lines[f.from]), words(lines[f.to]), words(lines[f.dest]), words(lines[f.up]), words(lines[f.is])
 	text := true
-	for _, e := range []string{f.from, f.to, dest, up, is} {
+	for _, e := range []string{f.from, f.to, f.dest, f.up, f.is} {
 		text = text && lines[e] != nil
 	}
 	if !text || f.to == "" || f.from != "" && kind(f.from) != kind(f.to) || maps.Equal(from, to) {
-		x.Whole = dest == f.to
+		x.Whole = f.dest == f.to
 		return x
 	}
 	for l, n := range to {
@@ -127,6 +144,88 @@ func lackingIn(f change, dest, up, is string, lines map[string]map[string]int) L
 		}
 	}
 	slices.Sort(x.Added)
+	slices.Sort(x.Removed)
+	return x
+}
+
+// Restored is a carry that a sync drops because upstream merged its pull
+// request, with the lines that the carry had taken out of an earlier one.
+type Restored struct {
+	Carry report.Carry
+	// Files have those lines in Removed, or are Whole.
+	Files []LackingFile
+}
+
+// FindRestored looks for what comes back when p drops a carry for a merged
+// pull request. An earlier carry can have written lines that the dropped one
+// replaced, and a folded carry can hold a merge that decided against them.
+// The replay of the earlier carry then writes them again. A line counts when
+// final has it and neither the destination nor the new upstream does.
+func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]Restored, error) {
+	var cs []report.Carry
+	for _, c := range p.Carries {
+		if c.Omitted() && (c.Absorbed() || slices.ContainsFunc(c.FoldedCommits(), report.Carry.Absorbed)) {
+			cs = append(cs, c)
+		}
+	}
+	if len(cs) == 0 {
+		return nil, nil
+	}
+	of, err := changed(g, cs)
+	if err != nil {
+		return nil, err
+	}
+	var at [3]map[string]string // the destination, upstream and the result
+	for i, rev := range []string{p.DestTip, p.SourceNew, final} {
+		if at[i], err = files(g, rev); err != nil {
+			return nil, err
+		}
+	}
+	later, err := renamed(g, p.SourceOld, p.SourceNew, of, at[1])
+	if err != nil {
+		return nil, err
+	}
+	var need []string
+	for i, fs := range later {
+		for n, f := range fs {
+			need = append(need, f.from, f.to, at[0][of[i][n].path], at[1][f.path], at[2][f.path])
+		}
+	}
+	lines, err := fileLines(g, need)
+	if err != nil {
+		return nil, err
+	}
+	var out []Restored
+	for i, c := range cs {
+		x := Restored{Carry: c}
+		for n, f := range later[i] {
+			v := versions{f, at[0][of[i][n].path], at[1][f.path], at[2][f.path]}
+			if v.from == "" || v.is == "" || v.is == v.dest || v.is == v.up || pol.CoversGenerated(f.path) {
+				continue
+			}
+			if y := v.restored(lines); y.Whole || len(y.Removed) > 0 {
+				x.Files = append(x.Files, y)
+			}
+		}
+		if len(x.Files) > 0 {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+func (f versions) restored(lines map[string]map[string]int) LackingFile {
+	x := LackingFile{Path: f.path}
+	if lines[f.from] == nil || lines[f.is] == nil {
+		x.Whole = f.is == f.from
+		return x
+	}
+	from, to, has, theirs, now := words(lines[f.from]), words(lines[f.to]), words(lines[f.dest]), words(lines[f.up]), words(lines[f.is])
+	for l, n := range from {
+		if n > to[l] && now[l] >= n && has[l] < n && theirs[l] < n {
+			x.Removed = append(x.Removed, l)
+		}
+	}
 	slices.Sort(x.Removed)
 	return x
 }
