@@ -680,7 +680,9 @@ func (c *checker) reviewed(command string, r *report.Report) {
 					continue
 				}
 				if m > left[k] && more(k) && r.Outcome != report.NeedsResolver && !slices.ContainsFunc(allChecks(r), func(x report.Check) bool {
-					return x.Open() && slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) || l == p+" as a whole" })
+					// A resolution can keep a file under the name that Git gave it in a conflict.
+					return x.Open() && (x.Kind == "outside-original" && count(final[x.Path])[k] > 0 ||
+						slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) || l == p+" as a whole" }))
 				}) {
 					c.errorf("%s drops %s, which took out %s in %q, and no finding says that it is back:\n%s", command, n.sha, k, p, evidence(r))
 				}
