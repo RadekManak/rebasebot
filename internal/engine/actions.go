@@ -36,11 +36,17 @@ func scopeActionList(dir string, r *report.Report, actions []report.Action) {
 	if r == nil || r.Session == nil || r.Session.Dir == "" {
 		return
 	}
+	// publish takes a session that is set aside only when it is named.
+	aside := false
+	if dir != "" {
+		mark, err := asideMark(git.Repo{Dir: dir}, r.Session.ID)
+		aside = err == nil && mark != ""
+	}
 	dirs, err := sessionDirs(filepath.Dir(r.Session.Dir))
-	if err == nil && len(dirs) == 1 && samePath(dirs[0], r.Session.Dir) {
+	if err == nil && len(dirs) == 1 && samePath(dirs[0], r.Session.Dir) && !aside {
 		return
 	}
-	bound := dir != "" && boundSession(git.Repo{Dir: dir}) == r.Session.ID
+	bound := dir != "" && boundSession(git.Repo{Dir: dir}) == r.Session.ID && !aside
 	for i, a := range actions {
 		rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
 		if ok && bound {

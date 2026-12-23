@@ -147,7 +147,7 @@ rebasebot publish --to origin/rebase/main
 
 Never publish from the first clone. A command can change its Git settings, and Git runs programs that settings name. If the first clone needs a token, take it out of `.git/config` before the sync; `actions/checkout` leaves one there unless `persist-credentials` is `false`.
 
-If the fork already has everything from upstream, the first step saves no session, and the second prints `Nothing to publish` and exits 0. If the first step failed or its files were not copied, the second exits 1.
+If the fork already has everything from upstream, the first step saves no session, and the second prints `Nothing to publish` and exits 0. If the first step failed or its files were not copied, the second exits 1. It never publishes a session that an earlier sync left in the first clone.
 
 The second step publishes the commits and check results that the first one saved, so a hostile command can still put anything into the PR. It cannot reach the credentials. As with `sync --to`, a PR that someone paused or repaired since stays as it is.
 

@@ -81,22 +81,27 @@ type SyncOptions struct {
 // replays onto the upstream the destination policy's onto: selects.
 // Repeating it with the same inputs keeps the session's decisions and
 // open repair. The worktree it runs in is bound to the saved session. One
-// that finds nothing to do saves no session. Without o.Publish and with no
-// session from before, it records that for a publish that follows.
+// that finds nothing to do saves no session and records that for a publish
+// that follows. As soon as it starts, that publish no longer takes the
+// session from before.
 func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
+	g := git.Repo{Dir: dir}
+	if o.Publish == nil || !o.Publish.DryRun {
+		// Whatever stops this sync, neither the last one nor its session
+		// speaks for it.
+		if err := forgetNothing(g); err != nil {
+			return nil, err
+		}
+		if err := setAside(dir, nil); err != nil {
+			return nil, err
+		}
+	}
 	if len(o.Exclude) > 0 && strings.TrimSpace(o.Reason) == "" {
 		return nil, fmt.Errorf("--exclude-commits needs --reason \"explain why\"")
 	}
 	if o.Force && onto == "" {
 		// Moving to an older upstream is a deliberate choice of commit.
 		return nil, fmt.Errorf("--force-rebase needs an explicit --onto <commit>; it never replays onto what onto: selects")
-	}
-	g := git.Repo{Dir: dir}
-	if o.Publish == nil || !o.Publish.DryRun {
-		// Whatever stops this sync, the last one no longer speaks for it.
-		if err := forgetNothing(g); err != nil {
-			return nil, err
-		}
 	}
 	cmdLine := "rebasebot " + command
 	switch {
@@ -141,11 +146,11 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 			}
 		}
 		if r.Head == "" {
-			switch {
-			case o.Publish != nil:
+			if o.Publish != nil {
 				leave(g, r, *o.Publish, "up-to-date")
-			case r.Outcome == report.UpToDate:
-				return r, foundNothing(g, r)
+			}
+			if r.Outcome == report.UpToDate && (o.Publish == nil || !o.Publish.DryRun) {
+				return r, foundNothing(g, dir, r)
 			}
 			return r, nil
 		}

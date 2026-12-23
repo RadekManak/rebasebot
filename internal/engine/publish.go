@@ -75,8 +75,10 @@ type mapping struct {
 
 // Publish pushes the saved session and updates its PR. With PushOnly it
 // is the push plumbing and leaves the PR alone; with PROnly it is the pr
-// plumbing and pushes nothing. When no session is saved because the last
-// sync found nothing to do, it reports that instead.
+// plumbing and pushes nothing. It goes by the last sync: when that one found
+// nothing to do it reports so, and when it left no session for another
+// reason, it refuses. A session from before that sync is published only when
+// stateDir names it.
 func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err error) {
 	cmd := "publish"
 	switch {
@@ -97,6 +99,11 @@ func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err erro
 		return nil, err
 	}
 	defer s.unlock()
+	if stateDir == "" {
+		if r, err := s.passedOver(cmd, o); r != nil || err != nil {
+			return r, err
+		}
+	}
 	defer func() { err = s.scopeErr(err) }()
 	return s.r, publish(s.g, s.r, o, false)
 }

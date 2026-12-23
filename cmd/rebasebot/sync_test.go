@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -250,8 +251,10 @@ func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
 	}
 }
 
-// Polling again after a sync landed is up to date and leaves no trace:
-// no refs appear or move, and every saved session file stays the same.
+// Polling again after a sync landed is up to date: no refs appear or move,
+// and every saved session file stays the same. The first poll adds only the
+// mark that keeps publish from taking the session that landed, and the next
+// one changes nothing.
 func TestPollAfterLandingChangesNothing(t *testing.T) {
 	t.Parallel()
 	r, _, _ := firstRun(t)
@@ -260,29 +263,35 @@ func TestPollAfterLandingChangesNothing(t *testing.T) {
 		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
 	}
 	r.mergeNoFF(rep.Head, "land sync")
-	state := func() string {
-		refs := r.git("for-each-ref", "--format=%(objectname) %(refname)")
-		var files []string
-		root := filepath.Join(r.dir, ".git", "rebasebot")
-		filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	mark := filepath.Join(rep.Session.Dir, "set-aside")
+	state := func() map[string]string {
+		files := map[string]string{"refs": r.git("for-each-ref", "--format=%(objectname) %(refname)")}
+		filepath.WalkDir(filepath.Join(r.dir, ".git", "rebasebot"), func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
 			b, err := os.ReadFile(p)
-			files = append(files, p+"\n"+string(b))
+			files[p] = string(b)
 			return err
 		})
-		return refs + "\n" + strings.Join(files, "\n")
+		return files
 	}
-	before := state()
-	for range 2 {
+	want := state()
+	for i := range 2 {
 		r.tick++
 		again, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		if code != 0 || again.Outcome != report.UpToDate || again.Head != "" || again.Session != nil {
 			t.Fatalf("poll after landing: exit %d outcome %s head %q session %v", code, again.Outcome, again.Head, again.Session)
 		}
-	}
-	if after := state(); after != before {
-		t.Fatalf("poll changed refs or saved state:\nbefore:\n%s\nafter:\n%s", before, after)
+		got := state()
+		if i == 0 {
+			if _, was := want[mark]; was || got[mark] == "" {
+				t.Fatalf("the mark was there before (%t) or the poll left none: %q", was, got[mark])
+			}
+			want[mark] = got[mark]
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("poll %d changed refs or saved state:\nbefore:\n%v\nafter:\n%v", i+1, want, got)
+		}
 	}
 }

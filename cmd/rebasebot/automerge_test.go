@@ -191,6 +191,23 @@ func TestAutoMergeNamesEveryConditionThatHoldsThePR(t *testing.T) {
 			c.git("push", "-q", "origin", "main")
 			return f.sync()
 		}, []string{"resolutions"}, 1},
+		{"in the clone of the repair, up to date", false, func(f *publishFork) report.Report {
+			f.sync()
+			p := f.clone()
+			p.json("resume", f.url)
+			opened, _ := p.json("next")
+			p.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
+			settle(p, "The fork keeps its timeout")
+			f.publish(p)
+			p.git("merge", "-q", "-X", "ours", "-m", "Merge upstream by hand", "origin/upstream")
+			p.git("push", "-q", "origin", "main")
+			p.json("sync", "--onto", "origin/upstream", "--no-publish")
+			rep, _ := p.json("publish")
+			if rep.Publish.Action != "up-to-date" {
+				f.t.Errorf("publish %s", rep.Publish.Action)
+			}
+			return rep
+		}, []string{"resolutions"}, 1},
 		{"in two steps, up to date with a repaired PR", false, func(f *publishFork) report.Report {
 			f.sync()
 			f.repair(1, settingsCorrect)

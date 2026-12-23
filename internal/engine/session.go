@@ -271,6 +271,11 @@ func boundSession(g git.Repo) string {
 	if err != nil {
 		return ""
 	}
+	return boundIn(d)
+}
+
+// boundIn is boundSession for the worktree whose own git directory is d.
+func boundIn(d string) string {
 	b, err := os.ReadFile(filepath.Join(d, sessionPointerFile))
 	if err != nil {
 		return ""
@@ -288,7 +293,8 @@ func validSessionID(id string) bool {
 }
 
 // saveAndBind saves r and binds the caller's worktree, dir, to it, so
-// later commands there load this session without --state-dir. dir is
+// later commands there load this session without --state-dir, and publish
+// takes it even if an earlier sync had set it aside. dir is
 // where the command ran, not the main worktree it may run git in.
 func saveAndBind(g git.Repo, dir string, r *report.Report) error {
 	if err := save(g, r); err != nil || r.Session == nil {
@@ -296,6 +302,15 @@ func saveAndBind(g git.Repo, dir string, r *report.Report) error {
 	}
 	if err := bindSession(git.Repo{Dir: dir}, r.Session.ID); err != nil {
 		return fmt.Errorf("session %s is saved, but binding the worktree %s to it failed: %w", r.Session.ID, dir, err)
+	}
+	marks, err := asideMarks(r.Session.Dir)
+	for _, m := range marks {
+		if err == nil {
+			err = os.Remove(m)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("session %s is saved, but publish would still leave it out: %w", r.Session.ID, err)
 	}
 	return nil
 }

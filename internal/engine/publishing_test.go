@@ -653,10 +653,11 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	var err error
 	var next []report.Action
 	if two := s.chance(30); two {
-		// A sync that finds nothing saves no session. In a clone that has one
-		// from before, publish would take that.
+		if s.chance(20) {
+			s.failsFirst(dir, *to)
+		}
 		r, err = engine.Sync(dir, "origin/upstream", "sync", engine.SyncOptions{})
-		if err == nil && (r.Head != "" || r.Outcome == report.UpToDate && dir != s.ci) {
+		if err == nil && (r.Head != "" || r.Outcome == report.UpToDate) {
 			next = r.NextActions
 			r, err = engine.Publish(dir, "", *to)
 		}
@@ -701,6 +702,21 @@ func (s *story) jobOnce(mend func(), failing bool) {
 			s.errorf("the PR describes %+v, not revision %d at %s (%v)", rec, after.revision, after.head, err)
 		}
 	}
+}
+
+// failsFirst runs a job in dir that publishes although its sync failed. No
+// session from before may stand in for the one that is missing.
+func (s *story) failsFirst(dir string, to engine.PublishOptions) {
+	before := s.state()
+	if _, err := engine.Sync(dir, "origin/gone", "sync", engine.SyncOptions{}); err == nil {
+		s.errorf("a sync onto a branch that is gone went well")
+	}
+	r, err := engine.Publish(dir, "", to)
+	s.told("the job, whose sync failed,", r, err)
+	if after := s.state(); err == nil || after.head != before.head || after.record != before.record || after.pulls != before.pulls {
+		s.errorf("the job published after its sync had failed")
+	}
+	s.seen.add("(job publishes after a failed sync)")
 }
 
 // told records what a command printed.
