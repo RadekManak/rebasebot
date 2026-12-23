@@ -26,6 +26,11 @@ func TestFindTakenNamesUpstreamsCommitsInThePlan(t *testing.T) {
 			add("carry 1")
 			take(run, "Merge tag 'v1.2.3'")
 		}, []string{"fix 2", "fix 1"}, ""},
+		"one that the fork took out again": {func(run func(...string) string, add func(string)) {
+			add("carry 1")
+			take(run, "Merge tag 'v1.2.3'")
+			run("revert", "--no-edit", "release")
+		}, []string{"fix 1"}, ""},
 		"a sync before the fork had a commit": {func(run func(...string) string, add func(string)) {
 			take(run, "merge upstream/release")
 			add("carry 1")

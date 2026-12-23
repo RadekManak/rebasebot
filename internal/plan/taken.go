@@ -30,10 +30,11 @@ type Taken struct {
 // took an upstream whose commits the new upstream lacks. Such a merge is no
 // sync that the plan starts from: a person made it, or the fork had nothing
 // of its own yet. Nothing shows whose the commits are, so a person has to
-// say. A commit counts for the first merge that has it. The fork's own
-// copies of what it had before do not count, nor does a subject that only
-// forks use. Upstream's side can also hold the fork's, when a person merged
-// the fork there first. Then only what this merge brought counts.
+// say. A commit counts for the first merge that has it, unless the fork has
+// taken its change out again. The fork's own copies of what it had before do
+// not count, nor does a subject that only forks use. Upstream's side can also
+// hold the fork's, when a person merged the fork there first. Then only what
+// this merge brought counts.
 func FindTaken(g git.Repo, p report.Plan) ([]Taken, error) {
 	if p.SourceOld == "" || len(p.Carries) == 0 {
 		return nil, nil
@@ -95,19 +96,30 @@ func FindTaken(g git.Repo, p report.Plan) ([]Taken, error) {
 		if err != nil {
 			return nil, err
 		}
-		brought := []string{"--no-merges", t.Upstream, "^" + p.SourceNew, "^" + p.SourceOld}
+		brought := []string{t.Upstream, "^" + p.SourceNew, "^" + p.SourceOld}
 		if mixed {
 			brought = append(brought, "^"+dest)
 		}
-		err = eachIdentity(g, "", brought, func(sha string, id identity) {
-			if _, ok := carried[sha]; !ok && !p.Merge() || seen[sha] || had[id.dated()] || had[id.titled()] || ownSubject.MatchString(id.subject) {
-				return
-			}
-			seen[sha] = true
-			t.Commits = append(t.Commits, report.CarryRef{SHA: sha, Subject: id.subject})
-		})
+		theirs, err := authoredCarries(g, brought...)
 		if err != nil {
 			return nil, err
+		}
+		var cs []report.Carry
+		for _, x := range theirs {
+			if _, ok := carried[x.carry.SHA]; !ok && !p.Merge() || seen[x.carry.SHA] || had[x.id.dated()] || had[x.id.titled()] || ownSubject.MatchString(x.id.subject) {
+				continue
+			}
+			seen[x.carry.SHA] = true
+			cs = append(cs, x.carry)
+		}
+		in, err := applied(g, cs, p.DestTip)
+		if err != nil {
+			return nil, err
+		}
+		for i, c := range cs {
+			if in[i] != changes {
+				t.Commits = append(t.Commits, report.CarryRef{SHA: c.SHA, Subject: c.Subject})
+			}
 		}
 		if len(t.Commits) > 0 {
 			found = append(found, t)
