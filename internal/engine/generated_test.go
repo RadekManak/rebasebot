@@ -131,6 +131,9 @@ type checker struct {
 //     and is ready with no flags;
 //   - a ready result holds every line, mode, link and submodule that either
 //     side changed, also after careless resolutions and planted losses;
+//   - the plan starts from the upstream whose text the fork has, or a
+//     finding says what that costs, and a shallow clone either plans the
+//     same or refuses;
 //   - a second repository with other Git settings gives the same commits
 //     and flag IDs, verify agrees with the sync, and audit agrees with
 //     both once the result landed;
@@ -170,6 +173,7 @@ func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	}
 	c.sound("sync", r)
 	c.independent(r)
+	c.shallow(root, r)
 	c.repeated(root, r)
 	c.verified(r)
 	c.audited(r)
@@ -308,6 +312,7 @@ func (c *checker) sound(command string, r *report.Report) {
 			c.errorf("%s is ready, but:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
+	c.planned(command, r)
 	if r.Outcome == report.VerificationFailed {
 		if lost := c.unnamed(r); len(lost) > 0 {
 			c.errorf("no open finding of %s names what is lost:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
@@ -315,7 +320,7 @@ func (c *checker) sound(command string, r *report.Report) {
 	}
 	c.shown(command, r)
 	if command == "sync" && clean(r) && r.Outcome != report.Ready && !c.excused(r) {
-		if len(c.differences(r, nil)) > 0 {
+		if len(c.differences(r, r.Plan.SourceOld, nil)) > 0 {
 			c.saw("Git's clean merge lost a line")
 			return
 		}
@@ -348,6 +353,58 @@ func (c *checker) shown(command string, r *report.Report) {
 		look(res.Checks, true)
 	}
 	look(r.FinalChecks, r.Outcome != report.NeedsResolver)
+}
+
+// planned checks the plan against what the generator knows: which commits
+// are the fork's, and what the fork had of upstream, since a loss
+// against the plan's own old upstream cannot show a wrong plan. The base is
+// the upstream whose text the fork has. A result that lost something
+// against it is not ready. Unless a careless hand lost it, a finding on a
+// carry or on a change that leaves the fork says so. A note names the
+// upstream commit that goes.
+func (c *checker) planned(command string, r *report.Report) {
+	c.t.Helper()
+	if r.Outcome != report.UpToDate && !r.Plan.Merge() && r.Plan.Reproduction.Result == report.Pass {
+		var got []string
+		for _, k := range r.Plan.Carries {
+			if k.Kind == report.KindCommit {
+				got = append(got, k.SHA)
+			}
+		}
+		want, before := c.h.carries()
+		got = slices.DeleteFunc(got, func(sha string) bool { return slices.Contains(before, sha) })
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			c.errorf("%s plans %q as the fork's commits, want %q:\n%s", command, got, want, evidence(r))
+		}
+	}
+	if r.Outcome == report.NeedsResolver {
+		return
+	}
+	about := func(k report.Check) bool {
+		return k.Name == report.CheckCarryOrigin && k.Open() || k.Name == report.CheckForkChange && (k.Open() || k.Advisory())
+	}
+	told := slices.ContainsFunc(r.FinalChecks, about) ||
+		slices.ContainsFunc(r.Results, func(res report.Result) bool { return slices.ContainsFunc(res.Checks, about) })
+	told = told || command != "sync" && r.Outcome != report.Ready
+	// Git's merge keeps what the old upstream brought in.
+	if h := c.h; h.base != nil && !told && !(h.left != nil && r.Plan.Merge()) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
+		var steps [][2]tree
+		for _, k := range r.Plan.Carries {
+			steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
+		}
+		if lost := c.differences(r, h.base.sha, steps); len(lost) > 0 {
+			c.errorf("the plan of %s starts from %s and not from %s, and no finding says so:\n%s\n%s", command, r.Plan.SourceOld, h.base.sha, strings.Join(lost, "\n"), evidence(r))
+		}
+	}
+	if c.h.left != nil && !r.Plan.Merge() {
+		c.saw("old upstream commit leaves")
+		note := r.OldUpstream()
+		if note == nil || !slices.ContainsFunc(note.Lines, func(l string) bool { return strings.HasPrefix(l, c.h.left.sha[:12]) }) {
+			c.errorf("%s does not say that %s leaves:\n%s", command, c.h.left.sha, evidence(r))
+		}
+	}
 }
 
 // unnamed lists the losses that no open finding shows: by its lines, or by
@@ -396,8 +453,9 @@ func (c *checker) unnamed(r *report.Report) []string {
 // excused reports whether every open finding of a clean sync is one that
 // belongs there: the fork itself commits marker lines, its attributes make
 // Git keep both sides of a conflict, Git kept a file the fork removed, a
-// revert took out what upstream has, or regenerate wrote upstream's version
-// of a file that the fork patched where it was before.
+// revert took out what upstream has, regenerate wrote upstream's version of
+// a file that the fork patched where it was before, or the history has a
+// shape that a finding on the plan is for.
 func (c *checker) excused(r *report.Report) bool {
 	c.t.Helper()
 	_, upstream := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, c.h.onto.tree)
@@ -435,7 +493,14 @@ func (c *checker) excused(r *report.Report) bool {
 	rebuilt := func(k report.Check) bool {
 		return k.Name == "intent-preserved" && strings.HasPrefix(k.Path, "gen/") && final[k.Path] == up[k.Path]
 	}
+	shaped := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(s string) bool { return c.h.shapes[s] > 0 })
+	}
 	flagged := func(k report.Check) bool {
+		if k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
+			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
+			return false
+		}
 		if c.h.shapes["reverted-carry"] > 0 && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
@@ -467,24 +532,24 @@ func (c *checker) union(path string) bool {
 func (c *checker) losses(r *report.Report) []string {
 	c.t.Helper()
 	if r.Plan.Merge() {
-		return c.differences(r, nil)
+		return c.differences(r, r.Plan.SourceOld, nil)
 	}
 	var steps [][2]tree
 	for _, k := range r.Plan.Carries {
 		steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
 	}
-	return c.differences(r, steps)
+	return c.differences(r, r.Plan.SourceOld, steps)
 }
 
-// differences compares the final tree with the old upstream, the
-// destination and the new upstream, and lists what one side changed and the
-// result does not have, or has again. See missing for steps.
-func (c *checker) differences(r *report.Report, steps [][2]tree) []string {
+// differences compares the final tree with commit base, the old upstream,
+// the destination and the new upstream, and lists what one side changed and
+// the result does not have, or has again. See missing for steps.
+func (c *checker) differences(r *report.Report, base string, steps [][2]tree) []string {
 	c.t.Helper()
-	b, d := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree
+	b, d := readTree(c.t, c.dir, base), c.h.dest.tree
 	o, f := c.h.onto.tree, readTree(c.t, c.dir, r.Head)
-	up, _ := c.renamed(r.Plan.SourceOld, r.Inputs.Onto, o)
-	down, _ := c.renamed(r.Plan.SourceOld, r.Inputs.DestTip, d)
+	up, _ := c.renamed(base, r.Inputs.Onto, o)
+	down, _ := c.renamed(base, r.Inputs.DestTip, d)
 	fresh := tokens(up)
 	for k, n := range tokens(down) {
 		fresh[k] = max(fresh[k], n)
@@ -851,6 +916,36 @@ const otherSettings = `[merge]
 	recurse = true
 `
 
+// shallow syncs a clone that holds only the newest commits. It plans the
+// carries of the full one, or says that it is shallow.
+func (c *checker) shallow(root string, r *report.Report) {
+	c.t.Helper()
+	other := &checker{t: c.t, h: c.h, rng: c.rng, events: c.events, dir: filepath.Join(root, "shallow")}
+	depth := 1 + c.rng.IntN(8)
+	run(c.t, root, nil, "clone", "-q", "--no-single-branch", "--depth", strconv.Itoa(depth), "file://"+c.dir, other.dir)
+	run(c.t, other.dir, nil, "branch", "-q", "upstream", "origin/upstream")
+	got, err := other.guard("a sync in a shallow clone", func() (*report.Report, error) {
+		return engine.Sync(other.dir, "upstream", "sync", engine.SyncOptions{})
+	})
+	if err != nil {
+		if !strings.Contains(err.Error(), "this clone is shallow") {
+			c.errorf("a sync at depth %d failed: %v", depth, err)
+		}
+		c.saw("shallow clone refused")
+		return
+	}
+	c.saw("shallow clone synced")
+	carries := func(r *report.Report) (out []string) {
+		for _, k := range r.Plan.Carries {
+			out = append(out, k.SHA+" "+string(k.Kind))
+		}
+		return out
+	}
+	if a, b := carries(r), carries(got); !slices.Equal(a, b) || r.FinalTree != got.FinalTree {
+		c.errorf("a sync at depth %d plans %v and gives %s, the full one %v and %s", depth, b, got.FinalTree, a, r.FinalTree)
+	}
+}
+
 // repeated syncs the same history in another repository, whose Git
 // settings differ, and again in this one.
 func (c *checker) repeated(root string, r *report.Report) {
@@ -937,13 +1032,19 @@ func (c *checker) audited(r *report.Report) {
 // means nothing is missing.
 func (c *checker) resolved(r *report.Report) {
 	c.t.Helper()
-	if r.Plan.Merge() && r.Outcome != report.NeedsResolver || len(r.Results) == 0 {
+	var kept []string // A policy's drops have nothing to edit.
+	for _, res := range r.Results {
+		if res.Outcome != report.Dropped {
+			kept = append(kept, res.Carry.SHA)
+		}
+	}
+	if r.Plan.Merge() && r.Outcome != report.NeedsResolver || len(kept) == 0 {
 		return
 	}
 	for range 8 {
 		carry := ""
 		if r.Outcome != report.NeedsResolver {
-			carry = r.Results[c.rng.IntN(len(r.Results))].Carry.SHA
+			carry = kept[c.rng.IntN(len(kept))]
 		}
 		n, err := c.guard("next", func() (*report.Report, error) { return engine.Next(c.dir, "", carry, false, "next") })
 		if err != nil {
