@@ -158,6 +158,11 @@ func TestVendoredKeepsWhatAForkCommitPatched(t *testing.T) {
 	}
 	cut := vendorTree("v1.1.0", "v1.0.0", map[string]string{one: numbered("a.example/a one v1.1.0", 8)})
 	base, moved, patched := at("v1.0.0", ""), at("v1.1.0", ""), at("v1.1.0", patch)
+	// Without one.go: its package is in use in the first and not in the second.
+	lacking, unused := at("v1.1.0", ""), at("v1.1.0", "")
+	delete(lacking, one)
+	delete(unused, one)
+	unused["vendor/modules.txt"] = strings.Replace(unused["vendor/modules.txt"], "\na.example/a\n", "\n", 1)
 	for _, c := range []struct {
 		name string
 		// fork is the fork's history, one tree for each commit.
@@ -170,6 +175,8 @@ func TestVendoredKeepsWhatAForkCommitPatched(t *testing.T) {
 		{name: "the fork took its patch back", fork: []map[string]string{moved, patched, moved}, result: at("v1.3.0", "")},
 		{name: "a line the fork took out is back", fork: []map[string]string{moved, cut}, result: at("v1.3.0", "a.example/a one v1.1.0 8\n"), alone: true},
 		{name: "the version moved in the same commit", fork: []map[string]string{patched}, result: at("v1.3.0", "")},
+		{name: "the file came with its package", fork: []map[string]string{unused, moved}, result: at("v1.3.0", "")},
+		{name: "the fork added the file to a package in use", fork: []map[string]string{lacking, moved}, result: at("v1.3.0", ""), alone: true},
 		{name: "a patch from before the version moved", fork: []map[string]string{at("v1.0.0", patch), patched}, result: at("v1.3.0", ""), alone: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

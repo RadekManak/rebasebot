@@ -141,7 +141,8 @@ func (v *Verifier) lostEdit(f *vendoredFile, p string, fork entry) (bool, error)
 }
 
 // edits lists by path what the commits in ForkRange changed below a vendor
-// directory without moving the module. Every merge is left out: a branch it
+// directory without moving the module. A file that came or went with a
+// package of the module is no edit. Every merge is left out: a branch it
 // brought in has its own commits.
 func (v *Verifier) edits(root string) (map[string][]edit, error) {
 	if es, ok := v.edited[root]; ok || v.ForkRange == "" {
@@ -182,11 +183,15 @@ func (v *Verifier) edits(root string) (map[string][]edit, error) {
 				continue
 			}
 			// go mod vendor adds and removes files with the packages in use.
+			e := edit{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)}
 			dir := path.Dir(rel)
-			if len(a.using(dir)) == 0 || len(b.using(dir)) == 0 {
+			before, after := a.using(dir), b.using(dir)
+			slices.Sort(before)
+			slices.Sort(after)
+			if len(before) == 0 || len(after) == 0 || (e.old.oid == "" || e.new.oid == "") && !slices.Equal(before, after) {
 				continue
 			}
-			es[c.Path] = append(es[c.Path], edit{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID)})
+			es[c.Path] = append(es[c.Path], e)
 		}
 	}
 	v.edited[root] = es

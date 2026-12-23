@@ -33,15 +33,17 @@ func (p vendorPatch) line() string {
 func vendoredLine(p string, i int) string { return fmt.Sprintf("%s line %d", p, i) }
 
 // vendorState is a repository that vendors two modules of four files each.
-// The fork patches the .go files only, so two stay to be gathered.
+// The fork patches the .go files only, so two stay to be gathered. sub says
+// of which modules it also uses the package sub, which has two more files.
 type vendorState struct {
 	version map[string]int
+	sub     map[string]bool
 	patches []vendorPatch
 	notes   string
 }
 
 func (s vendorState) clone() vendorState {
-	return vendorState{maps.Clone(s.version), slices.Clone(s.patches), s.notes}
+	return vendorState{maps.Clone(s.version), maps.Clone(s.sub), slices.Clone(s.patches), s.notes}
 }
 
 var vendoredModules = []string{"a.example/a", "b.example/b"}
@@ -53,7 +55,12 @@ func (s vendorState) tree() tree {
 		v := fmt.Sprintf("v1.%d.0", s.version[m])
 		mod += "\t" + m + " " + v + "\n"
 		list += "# " + m + " " + v + "\n## explicit; go 1.24\n" + m + "\n"
-		for _, name := range []string{"one.go", "two.go", "three.s", "four.s"} {
+		names := []string{"one.go", "two.go", "three.s", "four.s"}
+		if s.sub[m] {
+			list += m + "/sub\n"
+			names = append(names, "sub/five.go", "sub/six.go")
+		}
+		for _, name := range names {
 			p := "vendor/" + m + "/" + name
 			var b strings.Builder
 			for i := range 10 {
@@ -115,27 +122,37 @@ func vendoredMerge(t *testing.T, seed uint64) {
 			s.patches = append(s.patches, p)
 		}
 	}
-	base := vendorState{version: map[string]int{}}
+	// use takes package sub of a module into use, or out of it.
+	use := func(s *vendorState) {
+		m := h.pick(vendoredModules)
+		s.sub[m] = !s.sub[m]
+	}
+	base := vendorState{version: map[string]int{}, sub: map[string]bool{"a.example/a": h.rng.IntN(2) == 0}}
 	first := h.commit("base\n", base.tree())
 	up, upstream := base.clone(), first
 	for range 1 + h.rng.IntN(3) {
-		if h.rng.IntN(3) > 0 {
-			move(&up, 0)
-		} else {
+		switch h.rng.IntN(6) {
+		case 0:
+			use(&up)
+		case 1:
 			up.notes += h.line("u") + "\n"
+		default:
+			move(&up, 0)
 		}
 		upstream = h.commit("upstream\n", up.tree(), upstream)
 	}
 	ours, fork := base.clone(), first
 	ours.notes = h.line("f") + "\n"
 	for range 2 + h.rng.IntN(4) {
-		switch n := h.rng.IntN(8); {
+		switch n := h.rng.IntN(9); {
 		case n < 3:
 			patch(&ours, true)
 		case n < 4:
 			patch(&ours, false)
 		case n < 6:
 			move(&ours, 3)
+		case n < 7:
+			use(&ours)
 		case len(ours.patches) > 0:
 			i := h.rng.IntN(len(ours.patches))
 			ours.patches = slices.Delete(ours.patches, i, i+1)
@@ -148,6 +165,9 @@ func vendoredMerge(t *testing.T, seed uint64) {
 	merged.notes += up.notes
 	for _, m := range vendoredModules {
 		merged.version[m] = max(ours.version[m], up.version[m])
+		if h.rng.IntN(2) == 0 {
+			merged.sub[m] = up.sub[m]
+		}
 	}
 	for range h.rng.IntN(4) {
 		move(&merged, 4)
