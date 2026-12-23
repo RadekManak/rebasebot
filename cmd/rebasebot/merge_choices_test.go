@@ -303,6 +303,55 @@ func TestAWholeConflictInACommitIsNamed(t *testing.T) {
 	}
 }
 
+// The merge took out the line that both a carry and a <drop> commit had
+// changed. Leaving the folded carry out undoes that, so the carry's line
+// comes back although the fork had decided against it.
+func TestADroppedFoldNamesTheLinesThatItsMergeTookOut(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		subject string
+		merged  map[string]string
+		result  report.Level
+		lines   []string
+	}{
+		"the policy drops it":   {"UPSTREAM: <drop>: regenerate", map[string]string{"a.txt": without(7, nil)}, report.Flag, []string{"a.txt: fork 7"}},
+		"a person drops it":     {"UPSTREAM: <carry>: regenerate", map[string]string{"a.txt": without(7, nil)}, report.Note, []string{"a.txt: fork 7"}},
+		"its merge took a side": {"UPSTREAM: <drop>: regenerate", map[string]string{"a.txt": numbered(14, map[int]string{7: "generated 7"})}, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := settledFork(t, map[int]string{7: "fork 7"})
+			r.git("checkout", "-q", "-b", "bot", "main~1")
+			r.commit(c.subject, map[string]string{"a.txt": numbered(14, map[int]string{7: "generated 7"})})
+			r.git("checkout", "-q", "main")
+			m := r.landBy("bot", c.merged)
+			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
+			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+			if name == "a person drops it" {
+				rep, _ = r.json("drop", m[:12], "--reason", "not needed")
+			}
+			if got := r.blob(rep.Head, "a.txt"); got != numbered(14, map[int]string{7: "fork 7"}) {
+				t.Fatalf("%s (%s), a.txt\n%s", rep.Outcome, rep.Reason, got)
+			}
+			var got []report.Check
+			for _, k := range finalCheck(rep, report.CheckForkChange) {
+				if k.Kind == "restored" {
+					got = append(got, k)
+				}
+			}
+			if c.lines == nil {
+				if len(got) > 0 || rep.Outcome != report.Ready {
+					t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Result != c.result || !slices.Equal(got[0].Lines, c.lines) || (rep.Outcome == report.Ready) != (c.result == report.Note) {
+				t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, got)
+			}
+		})
+	}
+}
+
 // The union driver keeps what both sides have. Upstream took the fork's entry
 // and added one of its own, so the carry is empty and nothing is lost. An
 // entry that the fork had taken out is back when upstream changed the line

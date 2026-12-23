@@ -82,7 +82,11 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		return nil, err
 	}
 	cs = append(cs, differ...)
-	again, err := plan.FindRestored(g, r.Plan, r.Inputs.Policy, r.FinalTree)
+	decided := map[string]bool{}
+	for _, res := range r.Results {
+		decided[res.Carry.SHA] = res.Outcome == report.Dropped
+	}
+	again, err := plan.FindRestored(g, r.Plan, r.Inputs.Policy, r.FinalTree, decided)
 	if err != nil {
 		return nil, fmt.Errorf("looking for lines that come back with a dropped carry: %w", err)
 	}
@@ -98,7 +102,7 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	for _, x := range again {
 		x.Files = slices.DeleteFunc(x.Files, func(f plan.LackingFile) bool { return unresolved[f.Path] })
 		if len(x.Files) > 0 {
-			cs = append(cs, restoredCheck(x))
+			cs = append(cs, restoredCheck(x, activeDrop(r, x.Carry.SHA) != nil))
 		}
 	}
 	taken, err := plan.FindTaken(g, r.Plan)
@@ -156,8 +160,9 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 }
 
 // restoredCheck asks about lines that the fork had given up and that come
-// back, since the carry that took them out goes.
-func restoredCheck(x plan.Restored) report.Check {
+// back, since the carry that took them out goes. A person who dropped a
+// folded carry has seen what its merge decided, so that is a note.
+func restoredCheck(x plan.Restored, decided bool) report.Check {
 	c := x.Carry
 	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: "restored"}
 	n, whole := 0, 0
@@ -183,12 +188,21 @@ func restoredCheck(x plan.Restored) report.Check {
 	if n+whole == 1 {
 		them, comes = "it", "it returns"
 	}
-	took := "It"
+	why, took := "upstream has its pull request", "It"
 	if c.Kind == report.KindFolded {
 		took = "Its merge"
 	}
-	k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream has its pull request. %s had taken out %s of an earlier carry, and without that the replay of the earlier carry writes %[5]s again. Neither the destination nor the new upstream has %[5]s. Take %[5]s out of the earlier carry's result, or accept that %[6]s",
-		short(c.SHA), c.Subject, took, strings.Join(what, " and "), them, comes)
+	if x.Merge {
+		why, took = "the policy omits its commits", "None of them, but their merge,"
+	}
+	do := fmt.Sprintf("Take %s out of the earlier carry's result, or accept that %s", them, comes)
+	if x.Merge && decided {
+		k.Result = report.Note
+		why, took = "of a decision", "Its merge"
+		do = fmt.Sprintf("Take %s out of the earlier carry's result if the fork is still not to have %[1]s", them)
+	}
+	k.Evidence = fmt.Sprintf("the sync drops %s %s because %s. %s had taken out %s of an earlier carry, and without that the replay of the earlier carry writes %[6]s again. Neither the destination nor the new upstream has %[6]s. %[7]s",
+		short(c.SHA), c.Subject, why, took, strings.Join(what, " and "), them, do)
 	return k
 }
 
