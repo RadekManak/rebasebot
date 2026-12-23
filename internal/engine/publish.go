@@ -98,10 +98,7 @@ func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err erro
 	}
 	defer s.unlock()
 	defer func() { err = s.scopeErr(err) }()
-	if err := publish(s.g, s.r, o, false); err != nil {
-		return nil, err
-	}
-	return s.r, nil
+	return s.r, publish(s.g, s.r, o, false)
 }
 
 // target resolves where r publishes, from the options and the session.
@@ -694,42 +691,74 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return &AmbiguousError{Msg: "the replay is stopped at " + short(r.Stop.At) + "; step through the rest before publishing; nothing pushed",
 			Choices: []report.Action{{Command: "rebasebot next", Description: "open the carry it stopped at"}}}
 	}
-	pub, err := target(g, r, o)
+	t, err := readTarget(g, r, o)
 	if err != nil {
 		return err
+	}
+	res := &report.PublishResult{DryRun: o.DryRun, Target: t.pub.Remote + "/" + t.pub.Branch, Shape: t.pub.Shape}
+	r.Publish = res
+	if err := publishTo(g, r, o, stage1, t); err != nil {
+		// The PR may have the new head already.
+		if res.PR == nil {
+			res.PR = standingPR(t.look.Open)
+		}
+		res.AutoMerge = answer([]report.Hold{cannotTell(err)})
+		return err
+	}
+	if res.AutoMerge == nil {
+		res.AutoMerge = t.standing(g, r, o)
+	}
+	return nil
+}
+
+// branchTarget is where a session publishes and what is there: the refs of the
+// remote and, unless push asks, the PRs of the branch.
+type branchTarget struct {
+	pub  *report.Publication
+	ep   *endpoint
+	refs map[string]string
+	f    forge.Forge
+	look forge.Lookup
+}
+
+func readTarget(g git.Repo, r *report.Report, o PublishOptions) (*branchTarget, error) {
+	pub, err := target(g, r, o)
+	if err != nil {
+		return nil, err
 	}
 	ep, err := resolveRemote(g, pub.Remote, o.GitHub)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	repo := ep.repo
-	pub.Repo = repo
+	pub.Repo = ep.repo
 	if ep.gh != nil && !o.PushOnly && pub.BaseRepo == "" {
 		pub.BaseRepo = baseRepo(g, ep, pub.Base, r.Inputs.DestTip)
 	}
 	if !o.PushOnly && pub.Branch == pub.Base {
-		return &AmbiguousError{Msg: fmt.Sprintf("the PR would merge %s into itself; publish to a branch of its own; nothing pushed", pub.Branch),
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("the PR would merge %s into itself; publish to a branch of its own; nothing pushed", pub.Branch),
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/rebase-"+pub.Base), Description: "open the PR from rebase-" + pub.Base + " into " + pub.Base}}}
 	}
-	id := r.Session.ID
-	refs, err := lsRemote(g, ep.env, pub.Remote, branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), syncPrefix(id)+"*", reviewPrefix(pub.Base)+"*", keptPrefix(pub.Branch)+"*", branchRef(pub.Base))
-	if err != nil {
-		return err
+	want := []string{branchRef(pub.Branch), recordRef(pub.Branch), notesRef(pub.Base), reviewPrefix(pub.Base) + "*", keptPrefix(pub.Branch) + "*", branchRef(pub.Base)}
+	if r.Session != nil {
+		want = append(want, syncPrefix(r.Session.ID)+"*")
 	}
-	observedNotes := refs[notesRef(pub.Base)]
-	res := &report.PublishResult{DryRun: o.DryRun, Target: pub.Remote + "/" + pub.Branch, Shape: pub.Shape}
-	r.Publish = res
+	t := &branchTarget{pub: pub, ep: ep}
+	if t.refs, err = lsRemote(g, ep.env, pub.Remote, want...); err != nil || o.PushOnly {
+		return t, err
+	}
+	if t.f, err = ep.open(pub.BaseRepo, pub.ForgeDir, o.GitHub); err != nil {
+		return nil, err
+	}
+	t.look, err = forge.Find(t.f, ep.repo, pub.Branch)
+	return t, err
+}
 
-	var f forge.Forge
-	var look forge.Lookup
-	if !o.PushOnly {
-		if f, err = ep.open(pub.BaseRepo, pub.ForgeDir, o.GitHub); err != nil {
-			return err
-		}
-		if look, err = forge.Find(f, repo, pub.Branch); err != nil {
-			return err
-		}
-	}
+// publishTo does the work of publish on t. It answers for the PR it writes,
+// and leaves that to publish when it changes nothing.
+func publishTo(g git.Repo, r *report.Report, o PublishOptions, stage1 bool, t *branchTarget) error {
+	pub, ep, refs, f, look, res := t.pub, t.ep, t.refs, t.f, t.look, r.Publish
+	repo, id, observedNotes := ep.repo, r.Session.ID, refs[notesRef(pub.Base)]
+	var err error
 	var rec *forge.Record
 	if look.Open != nil {
 		if rec, err = forge.ParseRecord(look.Open.Body); err != nil {
@@ -757,7 +786,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	if !o.PushOnly {
 		if closed, same := look.ClosedUnchanged(id); same {
 			res.Action = "up-to-date"
-			res.PR = &report.PRState{URL: closed.URL, Number: closed.Number, Action: "unchanged", State: string(closed.State), Draft: closed.Draft, Title: closed.Title}
+			res.PR = standingPR(closed)
 			r.Outcome = report.UpToDate
 			r.Reason = fmt.Sprintf("PR #%d was %s with these inputs; rebasebot does not reopen it", closed.Number, closed.State)
 			r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was %s with these same inputs. Nothing pushed; it stays %s.", closed.Number, closed.URL, closed.State, closed.State))
@@ -976,6 +1005,11 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		summary()
 		return nil
 	}
+	var holds []report.Hold
+	if look.Open != nil {
+		holds = ofPR(r.Inputs.Policy, look.Open)
+	}
+	res.AutoMerge = answer(append(holds, ofSession(r.Inputs.Policy, r, res.Kept)...))
 	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
 	if err != nil {
 		return err
@@ -1057,7 +1091,7 @@ func pushChoices(pub *report.Publication) []report.Action {
 func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label string) error {
 	res := r.Publish
 	res.Action = "paused"
-	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	res.PR = standingPR(pr)
 	r.Outcome = report.Paused
 	r.Reason = fmt.Sprintf("PR #%d carries the pause label %s", pr.Number, label)
 	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so rebasebot left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
@@ -1080,7 +1114,7 @@ func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label strin
 func waitForUpstream(r *report.Report, pr *forge.PR, dest, resume string) error {
 	res := r.Publish
 	res.Action = "left-alone"
-	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	res.PR = standingPR(pr)
 	r.Summary = append(r.Summary, fmt.Sprintf("Only the destination moved, from %s to %s, since PR #%d (%s) was published. pr.rebuild-when-dest-moves is false, so the PR waits for upstream or refresh changes. Nothing pushed.",
 		short(dest), short(r.Inputs.DestTip), pr.Number, pr.URL))
 	r.NextActions = []report.Action{{Command: resume, Description: "move the PR onto the new destination anyway, then publish"}}
@@ -1096,7 +1130,7 @@ func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, why, de
 	res.Action = "left-alone"
 	what := "The branch " + res.Target
 	if pr != nil {
-		res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+		res.PR = standingPR(pr)
 		what = fmt.Sprintf("PR #%d (%s)", pr.Number, pr.URL)
 	}
 	line := fmt.Sprintf("%s was left as is because %s. Nothing pushed.", what, why)
@@ -1327,6 +1361,9 @@ func prText(r *report.Report, url string, rv prReviews) string {
 		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
 	}
 	if r.Publish != nil {
+		if r.Publish.AutoMerge != nil {
+			b.WriteString(AutoMergeText(r.Publish.AutoMerge, ""))
+		}
 		b.WriteString(prKept(r.Publish.Kept))
 	}
 	b.WriteString(prLeaving(r))

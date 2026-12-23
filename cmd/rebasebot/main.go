@@ -417,6 +417,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		codes = *exitCode
 		if err == nil {
 			r, err = engine.Sync(dir, *onto, "sync", o)
+			if o.Publish != nil {
+				err = tellActions(r, err, *dryRun)
+			}
 		}
 	case "plan":
 		r, err = engine.Plan(dir, *onto)
@@ -479,7 +482,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		defer func() { notify(notifyCmds, cmd, r, err, stderr) }()
 	}
 	if err != nil {
-		return fail(stdout, stderr, cmd, *asJSON, err)
+		return failOn(r, stdout, stderr, cmd, *asJSON, err)
 	}
 	engine.ScopeActions(dir, r)
 	if edit != nil && *edit {
@@ -524,7 +527,16 @@ func (l *listFlag) Set(v string) error {
 // fail reports an operational error. With --json, stdout still carries one
 // report object with outcome error.
 func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
+	return failOn(nil, stdout, stderr, cmd, asJSON, err)
+}
+
+// failOn is fail for a command that may have reached a PR. The report names
+// it and holds it.
+func failOn(r *report.Report, stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 	out := errorReport(cmd, err)
+	if r != nil && r.Publish != nil && r.Publish.AutoMerge != nil {
+		out["publish"] = map[string]any{"pr": r.Publish.PR, "auto_merge": r.Publish.AutoMerge}
+	}
 	var amb *engine.AmbiguousError
 	errors.As(err, &amb)
 	if asJSON {

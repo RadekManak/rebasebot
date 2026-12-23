@@ -88,7 +88,7 @@ func overrides(t *testing.T) []string {
 // identity on top. exec keeps the last value of a repeated key.
 func (r *repo) env() []string {
 	date := fmt.Sprintf("%d +0000", 1700000000+r.tick*60)
-	return append(append(os.Environ(), overrides(r.t)...),
+	return append(append(append(os.Environ(), "GITHUB_ACTIONS="), overrides(r.t)...),
 		"HOME="+r.home, "XDG_CONFIG_HOME="+r.home, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_AUTHOR_DATE="+date,
 		"GIT_COMMITTER_NAME=Bot", "GIT_COMMITTER_EMAIL=bot@example.com", "GIT_COMMITTER_DATE="+date)

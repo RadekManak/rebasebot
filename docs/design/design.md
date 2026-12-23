@@ -324,6 +324,31 @@ This needs no permission beyond those for the session refs and the branch. A kep
 
 Two checkouts number their decisions independently, so rebasebot compares what was decided and never the ID. When `resume` finds local decisions that the branch lacks, it applies both. One that either side undid stays undone. Where both resolved the same carry, it says which resolution applies and where the other one is kept. A publication that no longer applies a published decision names it, together with the revision that still holds it.
 
+### Whether a PR may merge on its own
+
+rebasebot decides and a workflow obeys. rebasebot merges no PR and turns auto-merge neither on nor off, so how a PR merges stays with the repository. The outcome of a run cannot stand in for the decision, because it is about the run's own attempt. When the run leaves a PR alone, the PR holds something else. So each command that publishes, or that leaves a branch as it is, answers for the open PR itself.
+
+Some reasons hold a PR under any policy:
+
+- no PR is open (`no-pr`);
+- its session is not `ready`, or a commit on its branch is in no carry (`not-ready`);
+- it carries a pause label (`paused`), or it is a draft although its session is ready (`draft`);
+- its head is not the one that rebasebot published (`pushed`), because nobody checked that one;
+- rebasebot cannot tell (`unknown`): the PR has no record, its session cannot be read, or the command failed.
+
+`pr.hold-auto-merge` lists the others. A list replaces the default, and an empty one holds for none of them.
+
+- `kept-commits`, the default: the PR [lacks commits that people pushed](#kept-commits).
+- `resolutions`: a person or an agent resolved or edited a carry, or the merge.
+- `accepted-findings`: a person or an agent accepted a finding.
+- `dropped-carries`: a person or an agent dropped a carry, also with `--exclude-commits`. Carries that the plan leaves out are not meant, such as those that `classify` tags or that upstream has.
+
+The last three go by the decisions that apply in the session, so one that was undone or went stale holds nothing. Regrouped commits are not a condition, because the result is checked like any other.
+
+For a PR that a run wrote, the session is its own. For one that it left alone, it reads the session published on the branch and the kept refs, and takes the policy from the destination as it is now. The PR text is as old as the last publication, so a workflow goes by the run and not by the text.
+
+Auto-merge that an earlier run turned on stays on when a new head is pushed. The workflow therefore has to turn it off when the answer is no, also after a failed run, because the push can come before the failure. Until that step runs, GitHub still waits for the required checks of the new head.
+
 ### When to publish
 
 Decide whether a sync is needed **before** constructing a synthetic merge. Its first parent changes when the previous PR lands, so even an identical stack would acquire new commit IDs.

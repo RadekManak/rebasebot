@@ -15,6 +15,21 @@ const (
 	NeedsResolverLabels = "labels"
 )
 
+// Conditions that pr.hold-auto-merge can list.
+const (
+	// HoldKeptCommits is a PR that names commits which people pushed to its
+	// branch and which it lacks.
+	HoldKeptCommits = "kept-commits"
+	// HoldResolutions is a carry that a person or an agent resolved or edited,
+	// HoldAcceptedFindings a finding that one accepted, and HoldDroppedCarries
+	// a carry that one dropped, also with --exclude-commits.
+	HoldResolutions      = "resolutions"
+	HoldAcceptedFindings = "accepted-findings"
+	HoldDroppedCarries   = "dropped-carries"
+)
+
+var holdConditions = []string{HoldKeptCommits, HoldResolutions, HoldAcceptedFindings, HoldDroppedCarries}
+
 // PR is the pr: section: how the tool titles and marks the PR it
 // publishes. Unset fields keep their defaults, which the methods on
 // Policy apply.
@@ -26,6 +41,8 @@ type PR struct {
 	NeedsResolver        []string `json:"needs_resolver,omitempty"`
 	NeedsResolverLabels  []string `json:"needs_resolver_labels,omitempty"`
 	RebuildWhenDestMoves *bool    `json:"rebuild_when_dest_moves,omitempty"`
+	// HoldAutoMerge is nil when unset. An empty list holds nothing.
+	HoldAutoMerge []string `json:"hold_auto_merge,omitzero"`
 }
 
 // OntoRef is the upstream commit a PR title names. Ref is the ref or
@@ -87,6 +104,15 @@ func (p Policy) RebuildWhenDestMoves() bool {
 	return p.PR == nil || p.PR.RebuildWhenDestMoves == nil || *p.PR.RebuildWhenDestMoves
 }
 
+// HoldAutoMerge are the conditions that keep a ready PR from merging on its
+// own.
+func (p Policy) HoldAutoMerge() []string {
+	if p.PR == nil || p.PR.HoldAutoMerge == nil {
+		return []string{HoldKeptCommits}
+	}
+	return p.PR.HoldAutoMerge
+}
+
 func renderTitle(text string, d PRTitleData) (string, error) {
 	t, err := template.New("title").Option("missingkey=error").Parse(text)
 	if err != nil {
@@ -99,7 +125,7 @@ func renderTitle(text string, d PRTitleData) (string, error) {
 	return b.String(), nil
 }
 
-var prKeys = []string{"title", "pause-labels", "needs-resolver", "needs-resolver-labels", "rebuild-when-dest-moves"}
+var prKeys = []string{"title", "pause-labels", "needs-resolver", "needs-resolver-labels", "rebuild-when-dest-moves", "hold-auto-merge"}
 
 func prEntries(v *yaml.Node) (*PR, error) {
 	f, err := entries(v, "pr", prKeys, nil)
@@ -165,6 +191,16 @@ func prEntries(v *yaml.Node) (*PR, error) {
 		}
 		b := bv.Value == "true"
 		out.RebuildWhenDestMoves = &b
+	}
+	if hv, ok := f["hold-auto-merge"]; ok {
+		if out.HoldAutoMerge, err = labels("pr.hold-auto-merge", hv, true); err != nil {
+			return nil, err
+		}
+		for i, c := range out.HoldAutoMerge {
+			if !slices.Contains(holdConditions, c) {
+				return nil, &Error{Line: hv.Content[i].Line, Msg: fmt.Sprintf("pr.hold-auto-merge entry %q is not one of %s", c, strings.Join(holdConditions, ", "))}
+			}
+		}
 	}
 	return out, nil
 }
