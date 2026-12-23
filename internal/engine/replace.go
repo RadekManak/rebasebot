@@ -107,10 +107,11 @@ func (s branchState) inputs() (dest, onto string) {
 // what was published on it is over, and when it is still rebasebot's own
 // output, with no commit and no decision that a person or agent added. While
 // no PR shows them, commits that people pushed are no work in progress, and
-// keep saves them. A command that runs unattended goes by touched alone. A session may replace more, by replaceable: exactly the
-// state it read, whose decisions it therefore holds. If it never read the
-// branch, it has to hold every decision of the last publication, and
-// nothing may have been pushed since.
+// keep saves them. A command that runs unattended goes by touched alone. A
+// session may replace more, by replaceable: exactly the state it read, whose
+// decisions it therefore holds. If it never read the branch, it has to hold
+// every decision of the last publication, and nothing may have been pushed
+// since.
 
 // touched says what a person or agent added to the branch since rebasebot
 // built it, or "" when a new build can replace it.
