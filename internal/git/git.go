@@ -33,16 +33,17 @@ func init() {
 
 // plainDriver stands in for every merge driver the caller configured. It
 // is Git's own text merge, so a path marked merge=<name> merges as if the
-// driver did not exist. Git gives up on the whole merge when a driver exits
-// with more than 128, as merge-file does for binary files, where Git itself
-// reports a conflict.
-const plainDriver = "git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B || exit 1"
+// driver did not exist. The diff algorithm can decide whether there is a
+// conflict, and Git's merge and merge-file have different defaults. Git
+// gives up on the whole merge when a driver exits with more than 128, as
+// merge-file does for binary files, where Git itself reports a conflict.
+const plainDriver = "git merge-file --diff-algorithm=histogram --marker-size=%L -L %X -L %S -L %Y %A %O %B || exit 1"
 
 // builtinDrivers stand in for a configured driver that has the name of one
 // of Git's own, which it would replace. Where only punctuation stands between
 // two conflicts, merge-file joins them and Git's union driver does not.
 var builtinDrivers = map[string]string{
-	"merge.union.driver":  "git -c merge.conflictStyle=merge merge-file --union %A %O %B || exit 1",
+	"merge.union.driver":  "git -c merge.conflictStyle=merge merge-file --diff-algorithm=histogram --union %A %O %B || exit 1",
 	"merge.binary.driver": "exit 1",
 }
 

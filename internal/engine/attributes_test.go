@@ -251,6 +251,8 @@ func TestConfiguredDriversDoNotChangeASync(t *testing.T) {
 	for _, name := range []string{"union", "binary", "text", "ours"} {
 		base["f."+name], up["f."+name], fork["f."+name] = of("a b c d e"), of("a up c d e"), of("a fork c d fork-two")
 		base["apart."+name], up["apart."+name], fork["apart."+name] = of("a b c d e"), of("up b c d e"), of("a b c d fork")
+		// Whether these conflict depends on how a diff matches the equal lines.
+		base["equal."+name], up["equal."+name], fork["equal."+name] = of("} 3 3 3"), of("} } 3 3"), of("} 3 3 a 3")
 		base["nul."+name], up["nul."+name], fork["nul."+name] = file{modeFile, "a\x00b\n"}, file{modeFile, "a\x00up\n"}, file{modeExec, "a\x00fork\n"}
 	}
 	plain := repository(t, base, []tree{up}, []tree{fork})

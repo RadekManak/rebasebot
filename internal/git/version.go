@@ -12,8 +12,8 @@ import (
 // The oldest Git whose merge-tree --stdin answers each merge at once.
 // Before 2.49 it kept its answers until its input ended, so a replay
 // waited forever. What else the callers need is older: merges of bare
-// trees are from 2.45, merge-file --object-id from 2.43 and --attr-source
-// from 2.41.
+// trees are from 2.45, merge-file --diff-algorithm from 2.44 and
+// --object-id from 2.43, and --attr-source from 2.41.
 const oldestMajor, oldestMinor = 2, 49
 
 var numbered = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
