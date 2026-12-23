@@ -576,7 +576,61 @@ func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, 
 		return nil, err
 	}
 	in, err := s.edits(forkCh, marked, "every addition and deletion of the fork's delta is present in the final tree")
-	return append(append(checks, up...), in...), err
+	if err != nil {
+		return nil, err
+	}
+	re, err := s.rebuilt(forkCh, out, marked)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(checks, up...), dropPassIfFound(append(in, re...))...), nil
+}
+
+// rebuilt checks what regenerate made of a file that a step changed although
+// the whole delta shows no change there. The old upstream then has the step's
+// change too, and the new one has taken it back. The step's own checks left
+// the file to the final tree, so the change to keep there is what the replay
+// made of upstream's file.
+func (s *scope) rebuilt(forkCh, out []change, marked map[string]bool) ([]report.Check, error) {
+	if s.steps == nil || len(s.wrote) == 0 {
+		return nil, nil
+	}
+	cs, err := changes(s.v.g, s.parent, s.v.Replayed)
+	if err != nil {
+		return nil, err
+	}
+	shown := map[string]bool{}
+	for _, c := range forkCh {
+		shown[c.Path] = true
+	}
+	cs = slices.DeleteFunc(cs, func(c change) bool {
+		return !s.wrote[c.Path] || !pathmatch.Any(s.v.Regenerate.Outputs, c.Path) ||
+			shown[c.Path] || slices.ContainsFunc(s.names[c.Path], func(name string) bool { return shown[name] })
+	})
+	if len(cs) == 0 {
+		return nil, nil
+	}
+	if err := s.readSteps(); err != nil {
+		return nil, err
+	}
+	// Upstream may have moved the file. The step's parent shows that best, as
+	// the old upstream has the step's lines besides.
+	touched := map[string]bool{}
+	for i, step := range s.each {
+		by, err := renames(s.v.g, step.Base, s.parent)
+		if err != nil {
+			return nil, err
+		}
+		for path := range s.stepped[i] {
+			touched[path] = true
+			for _, to := range by.to[path] {
+				touched[to] = true
+			}
+		}
+	}
+	cs = slices.DeleteFunc(cs, func(c change) bool { return !touched[c.Path] })
+	found, err := s.v.scope(Change{Base: s.parent, Tree: s.v.Replayed}, s.parent, s.result, cs, out).edits(cs, marked, "")
+	return slices.DeleteFunc(found, func(c report.Check) bool { return c.Result == report.Pass }), err
 }
 
 // Upstream lists the lines upstream changed since the fork's base that

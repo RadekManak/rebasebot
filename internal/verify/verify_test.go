@@ -734,3 +734,57 @@ func TestFinalSeesWhatAResolutionLostInAFileThatRegenerateLeft(t *testing.T) {
 		}
 	}
 }
+
+// The old upstream can have a carry's change too, when upstream took it and
+// then took it back. The fork's whole delta shows nothing in that file, and
+// each carry leaves an output of regenerate to the final tree. What
+// regenerate made of the carry's change there is named all the same.
+func TestFinalSeesWhatRegenerateDidToAChangeThatTheOldUpstreamHasToo(t *testing.T) {
+	t.Parallel()
+	const gen, src = "gen/a", "src/a"
+	before, forks := "1\n2\n3\n4\n5\n", "1\n2\n3\n4\nfork\n"
+	long := before + strings.Repeat("fork", 99) + "\n"
+	for name, c := range map[string]struct {
+		was, now              string // The path before and after upstream's change.
+		step, replayed, final string
+		rule                  string
+		want                  report.Level
+	}{
+		"regenerate takes the line out":     {gen, gen, forks, forks, before, "", report.Flag},
+		"and the policy calls it generated": {gen, gen, forks, forks, before, policy.RuleGenerated, report.Note},
+		"upstream moved the file there":     {src, gen, forks, forks, before, policy.RuleGenerated, report.Note},
+		"and the line is most of the file":  {src, gen, long, long, before, policy.RuleGenerated, report.Note},
+		"regenerate keeps the line":         {gen, gen, forks, forks, "1\n2\n3\n4\nfork\nnew\n", "", ""},
+		"no carry had changed the file":     {gen, gen, before, forks, before, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, ts := trees(t, map[string]string{c.was: before}, map[string]string{c.was: c.step}, map[string]string{c.was: c.replayed},
+				map[string]string{c.now: before}, map[string]string{c.now: c.replayed}, map[string]string{c.now: c.final})
+			v, err := Open(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Close()
+			v.Regenerate = &policy.Command{Run: "make", Outputs: []string{"gen/**"}, Line: 4}
+			if c.rule != "" {
+				v.Rules = []policy.Rule{{Paths: []string{"gen/**"}, As: c.rule, Line: 2}}
+			}
+			v.Replayed = ts[4]
+			steps := func() ([]Change, error) { return []Change{{Base: ts[0], Tree: ts[1]}}, nil }
+			checks, err := v.Final(Change{Base: ts[2], Tree: ts[2]}, steps, ts[3], ts[5])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got report.Level
+			for _, k := range checks {
+				if k.Kind == "lost-addition" && k.Path == gen && len(k.Lines) == 1 && strings.HasPrefix(k.Lines[0], "fork") {
+					got = k.Result
+				}
+			}
+			if intent := checks[len(checks)-1]; got != c.want || (got == "") != (intent.Name == CheckIntent && intent.Result == report.Pass) {
+				t.Errorf("%q, want %q:\n%+v", got, c.want, checks)
+			}
+		})
+	}
+}
