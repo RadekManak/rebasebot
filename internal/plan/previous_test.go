@@ -248,7 +248,7 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 	base := tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x")}
 	upstream := tree{"a": text("1 2 3 up 5 6 7 8"), "b": text("x")}
 	one := tree{"a": text("1 2 3 fork 5 6 7 8"), "b": text("x")}
-	both := tree{"a": one["a"], "b": text("x y")}
+	both, three := tree{"a": one["a"], "b": text("x y")}, tree{"a": one["a"], "b": text("x y z")}
 	const title = "merge upstream/main into main"
 	for name, c := range map[string]struct {
 		fork    tree
@@ -270,8 +270,10 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 		"one line of many comes back":       {tree{"a": one["a"], "b": text("x p q r s")}, "x", tree{"a": upstream["a"], "b": text("x q")}, false, 3, ""},
 		"and under a sync's subject":        {tree{"a": one["a"], "b": text("x p q r s")}, title, tree{"a": upstream["a"], "b": text("x q")}, true, 1, ""},
 		"only something else follows":       {both, "x", tree{"a": upstream["a"], "b": text("x z")}, false, 3, ""},
-		"a file comes back":                 {both, "x", tree{"a": upstream["a"], "b": both["b"]}, true, 1, ""},
-		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1, ""},
+		"one of two files comes back":       {both, "x", tree{"a": upstream["a"], "b": both["b"]}, false, 3, ""},
+		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, false, 3, ""},
+		"two of three things come back":     {three, "x", tree{"a": upstream["a"], "b": three["b"]}, true, 1, ""},
+		"everything comes back":             {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": both["b"]}, true, 1, ""},
 		"a sync's subject":                  {both, title, nil, false, 2, ""},
 		"a sync's subject, and a file back": {both, title, tree{"a": upstream["a"], "b": both["b"]}, true, 1, ""},
 		"and the fork deletes the file":     {tree{"a": text("1 2 3 4 5 6 7"), "b": text("x y")}, title, tree{"b": text("x")}, false, 3, ""},
