@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -68,12 +70,38 @@ func whole(g git.Repo, cut, commits []string, revs ...string) error {
 	return eachDate(g, strings.Join(commits, "\n")+"\n", []string{"--no-walk=unsorted", "--stdin"}, func(sha string, date int64) error {
 		switch {
 		case ends[sha]:
-			return Unplannable{&Shallow{"the destination's history ends at " + short(sha) + " before it meets upstream's"}}
+			return Unplannable{ended(sha)}
 		case date <= newest:
 			return Unplannable{&Shallow{fmt.Sprintf("upstream's history ends at %s, which is newer than %s in the plan", short(end), short(sha))}}
 		}
 		return nil
 	})
+}
+
+// hidden turns err into a Shallow error when dest's history ends before it
+// meets onto's. What no plan reads there can be upstream's own history.
+func hidden(g git.Repo, dest, onto string, err error) error {
+	if !errors.As(err, new(Unplannable)) || errors.As(err, new(*Shallow)) {
+		return err
+	}
+	cut, serr := g.Shallow()
+	if serr != nil || len(cut) == 0 {
+		return errors.Join(err, serr)
+	}
+	own, serr := g.Lines("rev-list", dest, "^"+onto)
+	if serr != nil {
+		return serr
+	}
+	for _, c := range own {
+		if slices.Contains(cut, c) {
+			return Unplannable{ended(c)}
+		}
+	}
+	return err
+}
+
+func ended(sha string) *Shallow {
+	return &Shallow{"the destination's history ends at " + short(sha) + " before it meets upstream's"}
 }
 
 // eachDate reads the commit date of each commit git log lists.

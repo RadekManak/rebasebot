@@ -35,6 +35,11 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 }
 
 func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
+	p, err := read(g, dest, onto, e)
+	return p, hidden(g, dest, onto, err)
+}
+
+func read(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
 	prev, sync, why, err := previousSync(g, dest, onto, e)
 	if err != nil {
@@ -274,7 +279,16 @@ func autoMerge(g git.Repo, a, b string) (tree string, conflicts bool, err error)
 
 // syncSubject matches the subjects sync merges get: this tool's own
 // "Merge upstream <onto> into <dest>" and the older "merge upstream/<ref>".
-var syncSubject = regexp.MustCompile(`^(?i:merge upstream/\S)|^Merge upstream [0-9a-f]{7,64} into [0-9a-f]{7,64}$`)
+var (
+	syncSubject = regexp.MustCompile(`^(?i:merge upstream/\S)|^Merge upstream [0-9a-f]{7,64} into [0-9a-f]{7,64}$`)
+	bothSides   = regexp.MustCompile(`^Merge upstream ([0-9a-f]{7,64}) into ([0-9a-f]{7,64})$`)
+)
+
+// names reports whether subject is this tool's, with s's two sides in it.
+func (s Sync) names(subject string) bool {
+	m := bothSides.FindStringSubmatch(subject)
+	return m != nil && strings.HasPrefix(s.Upstream, m[1]) && strings.HasPrefix(s.Dest, m[2])
+}
 
 // Sync is a sync merge's two sides: the upstream commit whose tree it
 // took and the destination commit it replaced.
@@ -299,7 +313,9 @@ type Sync struct {
 // second parent, which this tool and the Python rebasebot use, is no
 // ancestor of onto. A sync subject shows it then, unless the commits show a
 // branch of the fork (forkBranch): a person can land a replay of the
-// carries under such a subject.
+// carries under such a subject. This tool's subject names both parents, so
+// it counts as it is, also when the fork had no commit of its own and that
+// parent contains the other.
 //
 // A person who merges the fork into upstream with -s ours keeps the first
 // parent, and only an ancestor of onto counts there. A PR that lands a sync
@@ -315,17 +331,21 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 		return "", Sync{}, "", err
 	}
 	for _, c := range cands {
-		if landed, err := g.IsAncestor(c.sync.Dest, c.sync.Upstream); err != nil {
+		landed, err := g.IsAncestor(c.sync.Dest, c.sync.Upstream)
+		if err != nil {
 			return "", Sync{}, "", err
-		} else if landed {
-			continue
 		}
 		up, err := g.IsAncestor(c.sync.Upstream, onto)
 		if err != nil {
 			return "", Sync{}, "", err
 		}
+		if landed && (up || !c.named) {
+			continue
+		}
 		why := ""
 		switch {
+		case c.named && !up:
+			why = "its subject names both parents, as this tool writes it"
 		case c.titled && up:
 			why = "its subject is a sync subject"
 		case c.titled:
@@ -358,8 +378,9 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 type candidate struct {
 	sha, tree string
 	sync      Sync
-	// titled says that it keeps its second parent under a sync subject.
-	titled bool
+	// titled says that it keeps its second parent under a sync subject, and
+	// named that the subject names both parents.
+	titled, named bool
 }
 
 // candidates lists those of a range, newest first. A merge of two equal
@@ -377,9 +398,10 @@ func candidates(g git.Repo, revs ...string) ([]candidate, error) {
 		if len(f) != 4 {
 			continue
 		}
+		took := Sync{f[3], f[2], "second", "first"}
 		all = append(all,
-			candidate{f[0], f[1], Sync{f[3], f[2], "second", "first"}, syncSubject.MatchString(subject)},
-			candidate{f[0], f[1], Sync{f[2], f[3], "first", "second"}, false})
+			candidate{f[0], f[1], took, syncSubject.MatchString(subject), took.names(subject)},
+			candidate{f[0], f[1], Sync{f[2], f[3], "first", "second"}, false, false})
 		parents = append(parents, f[3], f[2])
 	}
 	kept, err := trees(g, parents)

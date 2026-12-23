@@ -109,7 +109,7 @@ func mergedAsOne(g git.Repo, s Sync, dates, subjects map[string]bool) (map[strin
 func forkBranch(g git.Repo, s Sync, onto string, e *earlier) (bool, error) {
 	r, err := e.held(g, s)
 	if errors.As(err, new(Unplannable)) {
-		return false, nil // Only the subject is left to go by.
+		return copies(g, s, onto, err)
 	} else if err != nil || len(r.carries) == 0 {
 		return false, err
 	}
@@ -162,6 +162,43 @@ func forkBranch(g git.Repo, s Sync, onto string, e *earlier) (bool, error) {
 		}
 	})
 	return 2*gained > lacking || 2*same > side, err
+}
+
+// copies is forkBranch for a replaced destination that no plan reads, as why
+// says. Only authors, dates and subjects are left to go by: most of the
+// commits on one side have a copy on the other. A merge counts for the
+// commit that a person made of it. A shallow clone can end before the
+// copies, so there it finds a branch of the fork or refuses.
+func copies(g git.Repo, s Sync, onto string, why error) (bool, error) {
+	named := func(from, without string) (map[string]bool, error) {
+		m := map[string]bool{}
+		return m, eachIdentity(g, "", []string{from, "^" + without, "^" + onto}, func(_ string, id identity) {
+			m[id.dated()], m[id.titled()] = true, true
+		})
+	}
+	most := func(from, without string, there map[string]bool) (bool, error) {
+		all, same := 0, 0
+		err := eachIdentity(g, "", []string{"--no-merges", from, "^" + without, "^" + onto}, func(_ string, id identity) {
+			all++
+			if there[id.dated()] || there[id.titled()] {
+				same++
+			}
+		})
+		return 2*same > all, err
+	}
+	for _, x := range [][2]string{{s.Upstream, s.Dest}, {s.Dest, s.Upstream}} {
+		there, err := named(x[1], x[0])
+		if err != nil {
+			return false, err
+		}
+		if fork, err := most(x[0], x[1], there); err != nil || fork {
+			return fork, err
+		}
+	}
+	if errors.As(why, new(*Shallow)) {
+		return false, why
+	}
+	return false, nil
 }
 
 // effect is what applying a carry to a commit does.
