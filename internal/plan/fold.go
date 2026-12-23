@@ -531,7 +531,7 @@ func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 		from, to := lines[x.from], lines[x.to]
 		in := func(l string, n int) bool { // l is in at least n of the sides
 			for _, s := range sides[x.path] {
-				if lines[s][l] {
+				if lines[s][l] > 0 {
 					n--
 				}
 			}
@@ -539,10 +539,10 @@ func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 		}
 		mine := from == nil || to == nil || len(sides[x.path]) == 0
 		for l := range to {
-			mine = mine || !from[l] && !in(l, 1)
+			mine = mine || from[l] == 0 && !in(l, 1)
 		}
 		for l := range from {
-			mine = mine || !to[l] && in(l, len(sides[x.path]))
+			mine = mine || to[l] == 0 && in(l, len(sides[x.path]))
 		}
 		if mine {
 			own = append(own, x.path)
@@ -592,10 +592,10 @@ func GivenUp(g git.Repo, c report.Carry, out []report.Carry) (paths []string, by
 		from, to, now := lines[x.from], lines[x.to], lines[has[x.path]]
 		lost := from == nil || to == nil || now == nil
 		for l := range to {
-			lost = lost || !from[l] && !now[l]
+			lost = lost || from[l] == 0 && now[l] == 0
 		}
 		for l := range from {
-			lost = lost || !to[l] && now[l]
+			lost = lost || to[l] == 0 && now[l] > 0
 		}
 		if lost && !slices.Contains(paths, x.path) {
 			paths = append(paths, x.path)
@@ -612,10 +612,10 @@ func GivenUp(g git.Repo, c report.Carry, out []report.Carry) (paths []string, by
 	return paths, by, nil
 }
 
-// fileLines reads the lines of files, each named by its mode and object. A
+// fileLines counts the lines of files, each named by its mode and object. A
 // file that is no text has none, and one that is not there is empty.
-func fileLines(g git.Repo, files []string) (map[string]map[string]bool, error) {
-	out := map[string]map[string]bool{"": {}}
+func fileLines(g git.Repo, files []string) (map[string]map[string]int, error) {
+	out := map[string]map[string]int{"": {}}
 	var ids []string
 	for _, f := range files {
 		if _, ok := out[f]; ok {
@@ -654,9 +654,9 @@ func fileLines(g git.Repo, files []string) (map[string]map[string]bool, error) {
 		if strings.ContainsRune(text, 0) {
 			continue
 		}
-		ls := map[string]bool{}
+		ls := map[string]int{}
 		for _, l := range strings.Split(text, "\n") {
-			ls[l] = true
+			ls[l]++
 		}
 		out[f] = ls
 	}

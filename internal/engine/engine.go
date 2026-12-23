@@ -43,6 +43,11 @@ func Plan(dir, onto string) (*report.Report, error) {
 	if err := buildPlan(g, r); err != nil {
 		return nil, err
 	}
+	if r.Plan.Reproduction.Result != report.Fail {
+		if r.FinalChecks, err = mergedDiffers(g, r, r.Plan.SourceNew); err != nil {
+			return nil, err
+		}
+	}
 	r.Decide()
 	if r.Outcome == report.Ready {
 		r.Reason = "the plan reproduces the destination branch"

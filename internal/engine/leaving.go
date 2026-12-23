@@ -59,12 +59,61 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		}
 		cs = append(cs, c)
 	}
+	differ, err := mergedDiffers(g, r, r.FinalTree)
+	if err != nil {
+		return nil, err
+	}
+	cs = append(cs, differ...)
 	taken, err := plan.FindTaken(g, r.Plan)
 	if err != nil {
 		return nil, fmt.Errorf("looking for merges that took upstream: %w", err)
 	}
 	for _, t := range taken {
 		cs = append(cs, takenCheck(r, t))
+	}
+	return cs, nil
+}
+
+// mergedDiffers notes each carry that goes because upstream merged its pull
+// request, when upstream's version does not contain all of it. Reviews reword
+// changes, so it is a note with the lines and no flag. final is the tree the
+// sync gives, or the new upstream's while there is only a plan.
+func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, error) {
+	ls, err := plan.FindLacking(g, r.Plan, r.Inputs.Policy, final)
+	if err != nil {
+		return nil, fmt.Errorf("comparing carries with what upstream merged: %w", err)
+	}
+	var cs []report.Check
+	for _, l := range ls {
+		k := report.Check{Name: report.CheckForkChange, Result: report.Note, Kind: "merged-differs"}
+		add, del, whole := 0, 0, 0
+		for _, f := range l.Files {
+			k.Paths = append(k.Paths, f.Path)
+			for _, s := range f.Added {
+				k.Lines = append(k.Lines, f.Path+": +"+clipTo(s, 160))
+			}
+			for _, s := range f.Removed {
+				k.Lines = append(k.Lines, f.Path+": -"+clipTo(s, 160))
+			}
+			if f.Whole {
+				whole++
+				k.Lines = append(k.Lines, f.Path+" as a whole")
+			}
+			add, del = add+len(f.Added), del+len(f.Removed)
+		}
+		var what []string
+		if add > 0 {
+			what = append(what, "lacks "+plural(add, "line", "lines")+" that the carry adds")
+		}
+		if del > 0 {
+			what = append(what, "still has "+plural(del, "line", "lines")+" that it removes")
+		}
+		if whole > 0 {
+			what = append(what, "has "+plural(whole, "file", "files")+" in another form")
+		}
+		k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream merged #%d in %s. Upstream's version %s. A review may have reworked them. Put what the fork still needs in a commit of its own",
+			short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR, short(l.Carry.AbsorbedBy), strings.Join(what, " and "))
+		cs = append(cs, k)
 	}
 	return cs, nil
 }

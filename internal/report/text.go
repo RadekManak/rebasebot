@@ -358,7 +358,11 @@ func (p *printer) reviewNotes() {
 			p.line("  Inspect the evidence with rebasebot show %s", abbrev(res.Carry.SHA))
 		}
 	}
-	group("Final tree "+abbrev(r.FinalTree), r.FinalChecks, GroupRegenerate, GroupRefresh, GroupFinal)
+	final := "Final tree " + abbrev(r.FinalTree)
+	if r.FinalTree == "" {
+		final = "Plan"
+	}
+	group(final, r.FinalChecks, GroupRegenerate, GroupRefresh, GroupFinal)
 }
 
 // triage writes what triage said about each group, once per report. Its

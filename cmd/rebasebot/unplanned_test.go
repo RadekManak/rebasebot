@@ -474,6 +474,49 @@ func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
 	}
 }
 
+// Upstream merged the pull request a carry names in another form, so the sync
+// drops the carry. The plan, the report and the PR name what upstream's
+// version does not contain. That is a note, since a review may have reworked
+// it.
+func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil), "old.txt": lines("old")})
+	r.git("branch", "upstream")
+	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
+		"classify:",
+		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
+	)})
+	carry := r.commit("UPSTREAM: 7: fix a crash", map[string]string{
+		"up.txt": numbered(9, map[int]string{2: "fix", 5: "same  place", 8: "moved"}), "guard.txt": lines("guard"), "old.txt": ""})
+	r.git("checkout", "-q", "upstream")
+	merged := r.commit("Fix a crash (#7)", map[string]string{"up.txt": numbered(9, map[int]string{5: "same place"}), "other.txt": lines("moved")})
+	r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
+	p := attachBareRemote(t, r)
+
+	rep, quiet := r.quietSync()
+	cs := finalCheck(rep, report.CheckForkChange)
+	want := []string{"guard.txt: +guard", "old.txt as a whole", "up.txt: +fix", "up.txt: -line 2", "up.txt: -line 8"}
+	if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, merged[:12]) {
+		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
+	}
+	for _, args := range [][]string{{"plan", "--onto", "upstream"}, {"report"}} {
+		if out := r.cli(args...).stdout; !strings.Contains(out, "guard.txt: +guard") || !strings.Contains(out, carry[:7]) {
+			t.Errorf("rebasebot %s does not name what goes:\n%s", args[0], out)
+		}
+	}
+	if pub, _ := r.json("publish", "--to", "origin/rebase-main"); pub.Publish.PR == nil {
+		t.Fatalf("not published: %+v", pub.Publish)
+	}
+	if body := p.pr(1).Body; !strings.Contains(body, "guard.txt: +guard") || !strings.Contains(body, carry[:12]) {
+		t.Errorf("the PR does not name what goes:\n%s", body)
+	}
+	planned, _ := r.json("plan", "--onto", "upstream")
+	if got := finalCheck(planned, report.CheckForkChange); planned.Outcome != report.Ready || len(got) != 1 || !slices.Equal(got[0].Lines, want) {
+		t.Errorf("the plan is %s with %+v", planned.Outcome, got)
+	}
+}
+
 // A CI clone need not hold the whole history. One that reaches back past
 // the last sync, or that leaves out file contents, plans what a full clone
 // does. A person who follows the refusal's advice gets there too.
