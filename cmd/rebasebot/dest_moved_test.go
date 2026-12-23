@@ -133,6 +133,31 @@ func TestResumeDestCarriesForwardDisjointResolutions(t *testing.T) {
 	}
 }
 
+// An acceptance that the new destination makes needless asks nobody for a
+// new decision.
+func TestResumeDestSaysWhichAcceptancesNothingNeeds(t *testing.T) {
+	t.Parallel()
+	f, b, _ := resolvedPR(t)
+	newMain := f.advanceMain("Follow upstream's settings", map[string]string{settings: settingsUpstream})
+
+	moved, _ := b.json("resume", f.url, "--dest", newMain)
+	settled := 0
+	for _, d := range moved.Decisions {
+		if d.Settled() {
+			settled++
+		}
+	}
+	if settled == 0 || countDecisions(moved, report.DecisionAccept, report.DecisionStale) != settled {
+		t.Fatalf("%d acceptances settled: %+v", settled, moved.Decisions)
+	}
+	if !summaryHas(moved, "no longer needed, because") || summaryHas(moved, "a new decision") {
+		t.Fatalf("summary %q", moved.Summary)
+	}
+	if again, _ := b.json("resume", moved.Session.ID); summaryHas(again, "no longer needed") {
+		t.Fatalf("said again: %q", again.Summary)
+	}
+}
+
 // When main is rewritten under the PR, the warning says it diverged, and
 // resume --dest reopens the rewritten carry: the old resolution goes
 // stale with its tree kept, and the session needs a resolver again.

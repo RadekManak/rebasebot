@@ -178,6 +178,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	}
 	if old != nil {
 		joined := joinDecisions(r.Decisions, old, pub.Manifest)
+		_, known := staleCount(r)
 		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
 			r.Repair = old.Repair
 		}
@@ -190,9 +191,11 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 			}
 		}
 		summary = append(summary, joined.lines(r, name)...)
-		if n := staleCount(r); n > 0 {
+		n, settled := staleCount(r)
+		if n > 0 {
 			summary = append(summary, fmt.Sprintf("%s no longer %s on the new head; status lists %s.", capital(plural(n, "decision", "decisions")), map[bool]string{true: "applies", false: "apply"}[n == 1], map[bool]string{true: "it", false: "them"}[n == 1]))
 		}
+		summary = append(summary, settledLines(settled-known)...)
 	}
 	from, took, err := takeReplacement(g, r, m.PublishedHead, observed)
 	if err != nil {
@@ -207,12 +210,15 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		}
 	}
 	if o.Dest != "" || o.Onto != "" {
-		before, stale := r.Inputs, staleCount(r)
+		before := r.Inputs
+		stale, settled := staleCount(r)
 		var joined []string
 		if r, joined, err = moveSession(g, r, o.Dest, o.Onto, name, seen); err != nil {
 			return nil, err
 		}
-		summary = append(append(summary, movedLines(before, r, staleCount(r)-stale)...), joined...)
+		n, gone := staleCount(r)
+		summary = append(summary, movedLines(before, r, n-stale)...)
+		summary = append(append(summary, settledLines(gone-settled)...), joined...)
 	}
 	again := url
 	if again == "" {
@@ -652,14 +658,28 @@ func (j joined) lines(r *report.Report, name string) []string {
 	return out
 }
 
-func staleCount(r *report.Report) int {
-	n := 0
+// staleCount counts the decisions that no longer apply, and apart from them
+// the acceptances that nothing needs any more.
+func staleCount(r *report.Report) (stale, settled int) {
 	for _, d := range r.Decisions {
-		if d.Status == report.DecisionStale {
-			n++
+		switch {
+		case d.Settled():
+			settled++
+		case d.Status == report.DecisionStale:
+			stale++
 		}
 	}
-	return n
+	return stale, settled
+}
+
+func settledLines(n int) []string {
+	switch {
+	case n <= 0:
+		return nil
+	case n == 1:
+		return []string{"1 acceptance is no longer needed, because its finding is no longer reported."}
+	}
+	return []string{fmt.Sprintf("%d acceptances are no longer needed, because their findings are no longer reported.", n)}
 }
 
 // moveSession replays the session onto a newer destination, a newer

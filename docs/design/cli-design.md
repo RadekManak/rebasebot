@@ -221,6 +221,8 @@ rebasebot accept --flag f12 --flag f13 --reason "Both paths use the downstream A
 
 The preview shows every selected path, diff and check. If any ID is stale or points to a failure, reject the whole selection and show how to inspect current findings. Record the actor and reason on each accepted flag. The PR displays them for review. Acceptance cannot clear a pending conflict or a failed check.
 
+An acceptance goes stale when the check no longer reports the finding as it was accepted. If the same check still flags the same file, the report says what changed, and the new finding needs its own decision. If it does not, nothing is left to decide: the report says so, in one line for all such acceptances. While the carry has conflicts its findings are not known yet, so its stale acceptances are not called settled.
+
 ### Advisory findings
 
 If the only findings are advisory notes, the PR stays ready. Show the next action before the optional details.

@@ -281,6 +281,10 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 			continue
 		}
 		c := byID[d.Flag.ID]
+		if c == nil && notReported(r, *d) {
+			d.Status, d.Note = report.DecisionStale, report.NotReported
+			continue
+		}
 		if c == nil || c.Result != report.Flag {
 			what := "evidence, parent or result"
 			if ps := about(*d.Flag); len(ps) > 0 {
@@ -293,6 +297,29 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		d.Status, d.Note = report.DecisionActive, ""
 	}
 	return nil
+}
+
+// notReported reports whether the finding that d accepted is gone, rather
+// than reported with other evidence: the same check flags nothing about the
+// same files there. While a carry still has conflicts its findings, and those
+// of the final tree, are not settled.
+func notReported(r *report.Report, d report.Decision) bool {
+	again := func(cs []report.Check) bool {
+		return slices.ContainsFunc(cs, func(c report.Check) bool {
+			if c.Name != d.Flag.Name || c.Result != report.Flag && c.Result != report.Fail {
+				return false
+			}
+			ps, was := about(c), about(*d.Flag)
+			return len(ps) == 0 || len(was) == 0 || slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(was, p) })
+		})
+	}
+	final := d.Carry == "final"
+	for _, res := range r.Results {
+		if (final || res.Carry.SHA == d.Carry) && (res.Outcome == report.Pending || !final && again(res.Checks)) {
+			return false
+		}
+	}
+	return !final || !again(r.FinalChecks)
 }
 
 // about lists the paths a finding is about, if it names any.

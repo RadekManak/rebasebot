@@ -927,6 +927,15 @@ func (p *printer) decisions(ds []Decision) {
 	}
 	p.gap()
 	p.line("Decisions, all local:")
+	var settled []string
+	for _, d := range ds {
+		if d.Settled() {
+			settled = append(settled, d.ID)
+		}
+	}
+	if len(settled) > 1 {
+		ds = slices.DeleteFunc(slices.Clone(ds), Decision.Settled)
+	}
 	for _, d := range ds {
 		what := d.Kind
 		if d.Flag != nil {
@@ -953,5 +962,8 @@ func (p *printer) decisions(ds []Decision) {
 		if d.Note != "" {
 			p.line("    %s", d.Note)
 		}
+	}
+	if len(settled) > 1 {
+		p.line("  %d acceptances of findings that are no longer reported, so nothing is needed: %s", len(settled), shorts(settled, 10))
 	}
 }

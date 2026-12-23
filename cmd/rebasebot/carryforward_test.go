@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -204,6 +205,85 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 	}
 	if c, f := flagsOn(changed, b, "b"); len(c) == 0 || len(f) == 0 || slices.Contains(c, onCarry[0]) || slices.Contains(f, onFinal[0]) {
 		t.Fatalf("flags on the changed b kept their IDs: carry %v final %v", c, f)
+	}
+}
+
+// An acceptance whose finding is gone asks for nothing, and the report says
+// so in one line for all of them. While the carry has conflicts, nobody
+// knows yet whether the finding comes back.
+func TestAcceptanceOfAGoneFindingNeedsNothing(t *testing.T) {
+	t.Parallel()
+	r, a, b := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	resolve := func(carry, path string, text ...string) report.Report {
+		t.Helper()
+		opened, _ := r.json("next", carry[:8])
+		r.write(filepath.Join(opened.Repair.Worktree, path), lines(text...))
+		rep, _ := r.json("continue")
+		return rep
+	}
+	resolve(a, "a", "up a", "fork a")
+	flagged := resolve(b, "b", "fork b")
+	onCarry, onFinal := flagsOn(flagged, b, "b")
+	args := []string{"accept"}
+	for _, id := range append(slices.Clone(onCarry), onFinal...) {
+		args = append(args, "--flag", id)
+	}
+	if rep, code := r.json(append(args, "--reason", "The fork replaces b")...); code != 0 || len(onCarry) == 0 || len(onFinal) == 0 {
+		t.Fatalf("accept %v exit %d: %s", args, code, rep.Reason)
+	}
+
+	fixed := resolve(b, "b", "up b", "fork b")
+	if fixed.Outcome != report.Ready {
+		t.Fatalf("outcome %s (%s) %+v", fixed.Outcome, fixed.Reason, failing(fixed))
+	}
+	n := 0
+	for _, d := range fixed.Decisions {
+		if d.Kind == report.DecisionAccept {
+			n++
+			if !d.Settled() || !strings.Contains(d.Note, "no longer reported") {
+				t.Errorf("acceptance %s is %s: %s", d.ID, d.Status, d.Note)
+			}
+		}
+	}
+	text := r.cli("status").stdout
+	if want := fmt.Sprintf("  %d acceptances of findings that are no longer reported, so nothing is needed: d", n); n != len(onCarry)+len(onFinal) || strings.Count(text, "no longer reported") != 1 || !strings.Contains(text, want) {
+		t.Fatalf("want one line %q for all acceptances:\n%s", want, text)
+	}
+
+	if rep := resolve(b, "b", "fork b"); rep.Outcome != report.Ready {
+		t.Fatalf("the finding is back as it was accepted, but the outcome is %s (%s): %+v", rep.Outcome, rep.Reason, rep.Decisions)
+	}
+}
+
+// While a carry has conflicts nobody knows whether its findings come
+// back, so its acceptances are not called settled.
+func TestAcceptanceOnAConflictedCarryIsNotSettled(t *testing.T) {
+	t.Parallel()
+	r, a, b := sameFile(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	resolve := func(carry string, text ...string) report.Report {
+		t.Helper()
+		opened, _ := r.json("next", carry[:8])
+		r.write(filepath.Join(opened.Repair.Worktree, "f"), lines(text...))
+		rep, _ := r.json("continue")
+		return rep
+	}
+	resolve(a, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=up")
+	onCarry, _ := flagsOn(resolve(b, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=b"), b, "f")
+	if len(onCarry) == 0 {
+		t.Fatal("no flag for the lost upstream line")
+	}
+	if rep, _ := r.json("accept", "--flag", onCarry[0], "--reason", "The fork replaces it"); decisionFor(rep, report.DecisionAccept, b) == nil {
+		t.Fatalf("not accepted: %s", rep.Reason)
+	}
+	rep := resolve(a, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=other")
+	d := decisionFor(rep, report.DecisionAccept, b)
+	if res := resultFor(t, rep, b); res.Outcome != report.Pending || d == nil {
+		t.Fatalf("b is %s, want pending; acceptance %+v", res.Outcome, d)
+	}
+	if d.Status != report.DecisionStale || d.Settled() || !strings.Contains(d.Note, "changed") {
+		t.Fatalf("acceptance is %s: %s", d.Status, d.Note)
 	}
 }
 

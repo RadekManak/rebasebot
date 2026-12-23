@@ -220,6 +220,15 @@ type Decision struct {
 	Arrangement *Arrangement `json:"arrangement,omitempty"`
 }
 
+// NotReported is the note of an acceptance whose finding is gone.
+const NotReported = "the finding is no longer reported, so nothing is needed"
+
+// Settled reports whether d is an acceptance that went stale because its
+// finding is gone. It asks for nothing.
+func (d Decision) Settled() bool {
+	return d.Kind == DecisionAccept && d.Status == DecisionStale && d.Note == NotReported
+}
+
 // Repair is the carry open in a repair worktree.
 type Repair struct {
 	Carry   string `json:"carry"`
