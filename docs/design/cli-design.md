@@ -105,31 +105,6 @@ With `publish` in a step of its own, [no repository command runs beside the cred
 
 To tell them, a sync that finds nothing leaves the file `.git/rebasebot/.nothing-to-publish` with the destination, upstream and reason. The next `sync` removes the file as it starts, and so does every command that saves a session. If the repository has sessions, `sync` marks the one that `publish` would take in that worktree instead. As it starts, it creates the file `set-aside` in the directory of that session, and it writes the same three things into it when it finds nothing. A linked worktree adds its name to that of the file. The mark counts everywhere, also in a copy, except in a worktree that is bound to the session when the one that made the mark is not. The `sync` or `resume` that saves the session next removes it. The files are copied with the sessions, and older builds ignore them. A session that is missing without `.nothing-to-publish` is an error.
 
-### The answer about auto-merge
-
-`sync --to`, `publish` and `pr` answer [whether the open PR may merge on its own](design.md#whether-a-pr-may-merge-on-its-own). The answer is about the PR that is open when the command ends, whether the command wrote it or left it as it is. The text output and the managed section of the PR show it too. In the JSON report it is `publish.auto_merge`, next to `publish.pr`:
-
-```json
-"auto_merge": {
-  "allowed": false,
-  "reasons": [
-    {"condition": "kept-commits", "reason": "1 commit that people pushed is not in it (0b1c2d3e4f50)"}
-  ]
-}
-```
-
-`reasons` is empty when `allowed` is true. A command that fails after it read the PR adds `publish` with `pr` and `auto_merge` to its error report. A dry run answers for the PR it would write.
-
-In GitHub Actions, where `GITHUB_ACTIONS` is `true`, the same commands and `push` write three outputs of their step and add the answer to the job summary. They do so when they fail as well. A dry run writes none.
-
-| Output | Value |
-| --- | --- |
-| `auto-merge` | `true` or `false` |
-| `auto-merge-pr` | the number of the open PR, or empty |
-| `auto-merge-reasons` | one reason on each line, or empty |
-
-The [README](../../README.md#let-a-pr-merge-on-its-own) has the step that obeys them.
-
 ### Preflight for pinned releases
 
 For a job such as OADP's Velero sync, check the selected tag before replay or preparation. The job fetches the tag from the expected upstream, resolves it to a commit and compares it with the expected SHA from its release configuration. Abort on a missing tag or mismatch. Pass the verified SHA to `--onto` so a subsequent tag move cannot change the input.
@@ -467,7 +442,6 @@ pr:
   needs-resolver: [draft, labels]      # default [draft]
   needs-resolver-labels: [do-not-merge/hold, rebase/agent]
   rebuild-when-dest-moves: true        # default
-  hold-auto-merge: [kept-commits, resolutions, accepted-findings, dropped-carries]   # default [kept-commits]
 ```
 
 ### Analyzer input and output

@@ -147,46 +147,7 @@ type PublishResult struct {
 	// the published head nor its base branch has. It is set when Action is
 	// pushed or unchanged.
 	Kept []KeptCommits `json:"kept,omitempty"`
-	// AutoMerge is about the open PR of the branch, whatever Action is.
-	AutoMerge *AutoMerge `json:"auto_merge,omitempty"`
 }
-
-// OpenPR returns the PR that is open for the branch, or nil.
-func (p *PublishResult) OpenPR() *PRState {
-	if p == nil || p.PR == nil || p.PR.State != "open" || p.PR.Number == 0 {
-		return nil
-	}
-	return p.PR
-}
-
-// AutoMerge says whether a workflow may let the PR merge on its own. It is an
-// answer and no more: rebasebot merges no PR and turns auto-merge neither on
-// nor off. Without an answer, the PR has to wait for a person.
-type AutoMerge struct {
-	Allowed bool `json:"allowed"`
-	// Reasons are all that hold it, and empty when it is allowed.
-	Reasons []Hold `json:"reasons"`
-}
-
-// Hold is one reason why a PR may not merge on its own.
-type Hold struct {
-	// Condition is one that pr.hold-auto-merge lists, or one of the Hold
-	// constants, which no setting turns off.
-	Condition string `json:"condition"`
-	Reason    string `json:"reason"`
-}
-
-const (
-	HoldNoPR     = "no-pr"
-	HoldNotReady = "not-ready"
-	// HoldPaused is a pause label, and HoldDraft a draft.
-	HoldPaused = "paused"
-	HoldDraft  = "draft"
-	// HoldPushed is a head that rebasebot did not publish.
-	HoldPushed = "pushed"
-	// HoldUnknown is a PR that rebasebot cannot answer for.
-	HoldUnknown = "unknown"
-)
 
 // KeptCommits are commits that people pushed to a branch and that the
 // publication lacks. rebasebot left them on Ref at the remote when it replaced
@@ -274,27 +235,6 @@ func (p *printer) publishDetail() {
 			state = "posted"
 		}
 		p.line("  Check %s on %s: %s (%s)", c.Name, abbrev(c.HeadSHA), c.Conclusion, state)
-	}
-	p.autoMerge()
-}
-
-// autoMerge says whether the open PR may merge on its own.
-func (p *printer) autoMerge() {
-	res := p.r.Publish
-	a, pr := res.AutoMerge, res.OpenPR()
-	switch {
-	case a == nil || pr == nil && !(res.DryRun && res.PR != nil):
-		return
-	case a.Allowed:
-		p.line("  Auto-merge: allowed")
-		return
-	}
-	p.line("  Auto-merge: held")
-	for _, h := range a.Reasons {
-		p.line("    %s (%s)", h.Reason, h.Condition)
-	}
-	if pr != nil && !res.DryRun && strings.HasPrefix(pr.URL, "https://") {
-		p.line("    If it is on from before, turn it off: %s", CommandLine("gh pr merge "+pr.URL+" --disable-auto"))
 	}
 }
 

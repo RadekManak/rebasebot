@@ -123,6 +123,30 @@ func failure(t *testing.T, res result) (string, []report.Action) {
 	return out.Reason, out.NextActions
 }
 
+// prFork is a fork with the given lines in its policy's pr: section. Its
+// sync has a conflict, or is ready when clean is set.
+func prFork(t *testing.T, clean bool, pr ...string) *publishFork {
+	f := newPublishFork(t)
+	text := lines(append([]string{"pr:", "  pause-labels: [hold]"}, pr...)...)
+	if clean {
+		text += "rules:\n  - {paths: [\"service settings.ini\"], as: owned}\n"
+	}
+	c := f.clone()
+	c.commit("Set the policy", map[string]string{".rebasebot.yaml": text})
+	c.git("push", "-q", "origin", "main")
+	return f
+}
+
+// sync returns the report of a job that has to exit 0.
+func (f *publishFork) sync() report.Report {
+	f.t.Helper()
+	rep, code := f.job()
+	if code != 0 {
+		f.t.Fatalf("the job: exit %d %s", code, rep.Reason)
+	}
+	return rep
+}
+
 // settle runs continue and accepts every flag it leaves open.
 func settle(r *repo, reason string) (report.Report, int) {
 	r.t.Helper()

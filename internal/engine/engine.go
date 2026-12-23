@@ -146,9 +146,6 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 			}
 		}
 		if r.Head == "" {
-			if o.Publish != nil {
-				leave(g, r, *o.Publish, "up-to-date")
-			}
 			if r.Outcome == report.UpToDate && (o.Publish == nil || !o.Publish.DryRun) {
 				return r, foundNothing(g, dir, r)
 			}
@@ -174,7 +171,6 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 	if r.Head == "" {
 		// A plan that does not reproduce the destination writes nothing
 		// to publish; its report says why.
-		leave(g, r, *o.Publish, "left-alone")
 		return r, nil
 	}
 	return r, publish(g, r, *o.Publish, true)

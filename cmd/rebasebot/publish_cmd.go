@@ -99,10 +99,9 @@ func runPublish(cmd string, rest []string, stdout, stderr io.Writer) int {
 		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, Dest: *dest, ForgeDir: *forgeDir, GitHub: creds})
 	} else {
 		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun, PushOnly: cmd == "push", PROnly: cmd == "pr", GitHub: creds})
-		err = tellActions(r, err, *dryRun)
 	}
 	if err != nil {
-		return failOn(r, stdout, stderr, cmd, *asJSON, err)
+		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
 	engine.ScopeActions(dir, r)
 	if *asJSON {

@@ -105,9 +105,6 @@ func TestPublishRecoversFromAnyGitHubFailure(t *testing.T) {
 				return onGitHub(f), seen
 			}
 			t.Logf("exit %d: %s", code, first.Reason)
-			if p := first.Publish; code != 0 && p != nil && p.AutoMerge != nil && p.AutoMerge.Allowed {
-				t.Errorf("the failed command allows auto-merge: %+v", p)
-			}
 			if r, code := c.again(f, d).json(c.args...); code != 0 {
 				t.Errorf("the rerun exits %d: %s", code, r.Reason)
 			}

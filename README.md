@@ -84,44 +84,6 @@ Two optional commands add notes for reviewers. Nothing they return changes the o
 
 The checkout isolates file changes, but a command can still read your home directory and use the network. The candidate supplies build files, imports and test code. Treat the whole candidate as executable code.
 
-## Let a PR merge on its own
-
-Rebasebot never merges a PR and never turns auto-merge on or off. `sync --to`, `publish` and `pr` say whether the open PR may merge on its own and, if not, every reason. They do so for a PR they leave alone as well. The answer is in the output, in the PR, in the JSON report as `publish.auto_merge` and, in GitHub Actions, in the job summary and the outputs of the step. A step after it obeys:
-
-```yaml
-- id: sync
-  run: rebasebot sync --to origin/rebase/main
-- if: ${{ !cancelled() && steps.sync.outputs.auto-merge-pr != '' }}
-  env:
-    GH_TOKEN: ${{ steps.app.outputs.token }}
-    GH_REPO: ${{ github.repository }}
-    NUMBER: ${{ steps.sync.outputs.auto-merge-pr }}
-    ALLOWED: ${{ steps.sync.outputs.auto-merge }}
-  run: |
-    if [ "$ALLOWED" = true ]; then
-      gh pr merge "$NUMBER" --auto --merge
-      exit
-    fi
-    by_bot=$(gh pr view "$NUMBER" --json autoMergeRequest --jq '.autoMergeRequest.enabledBy.is_bot')
-    if [ "$by_bot" = true ]; then
-      gh pr merge "$NUMBER" --disable-auto
-    fi
-```
-
-The second half turns off what an earlier run turned on, and leaves alone what a person turned on. If the job uses a person's token, GitHub cannot tell the two apart, so turn it off whenever `autoMergeRequest` is set. The step also runs after a failed sync, which can have changed the PR before it failed.
-
-A PR that is not ready, that is a draft, that carries a pause label or that someone pushed to is always held. `pr.hold-auto-merge` in `.rebasebot.yaml` lists what else holds a PR. This is the longest list:
-
-```yaml
-pr:
-  hold-auto-merge: [kept-commits, resolutions, accepted-findings, dropped-carries]
-```
-
-- `kept-commits`: the PR lacks commits that people pushed to its branch. This is the default.
-- `resolutions`: a person or an agent resolved a conflict or edited a carry.
-- `accepted-findings`: a person or an agent accepted a finding.
-- `dropped-carries`: a person or an agent dropped a carry.
-
 ## Keep credentials away from repository commands
 
 Repository commands run as the same user as rebasebot. Variables such as `GITHUB_TOKEN` are left out of their environment, but they can read that user's key files, a token in the clone's `.git/config`, and the environment of the shell or CI step that started rebasebot.

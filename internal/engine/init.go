@@ -259,15 +259,12 @@ func skeleton(upstream, onto string) (string, error) {
 # Pull request settings. pr.title can use .Onto (.SHA, .Short, .Ref) and
 # .Dest (.SHA, .Short, .Branch). Pause labels stop sync --to (unless
 # --ignore-pause is passed), while resume and publish always go ahead.
-# hold-auto-merge lists what keeps a ready PR from merging on its own:
-# kept-commits (the default), resolutions, accepted-findings, dropped-carries.
 # pr:
 #   title: "Sync upstream {{.Onto.Short}} into {{.Dest.Branch}}"
 #   pause-labels: ["hold"]
 #   needs-resolver: [draft, labels]
 #   needs-resolver-labels: ["needs-resolver"]
 #   rebuild-when-dest-moves: true
-#   hold-auto-merge: [kept-commits]
 `, nil
 }
 

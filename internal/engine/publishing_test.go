@@ -182,8 +182,6 @@ type story struct {
 	// closed is the session record the branch had when its PR was closed or
 	// merged.
 	closed string
-	// raced is set when something else ran during the last publication.
-	raced bool
 }
 
 // remoteState is what the remote shows of the branch.
@@ -609,7 +607,6 @@ func (s *story) race(by string, cmd func() (*report.Report, error)) (*report.Rep
 		}
 		s.say("  (while %s publishes:)", by)
 		s.seen.add("race")
-		s.raced = true
 		os.Remove(paused)
 		var before remoteState
 		if other := s.people[s.rnd.IntN(len(s.people))]; other.name != by {
@@ -674,7 +671,6 @@ func (s *story) jobOnce(mend func(), failing bool) {
 	}
 	s.keepsPublished(before, after, nil, said)
 	s.keepsPushed(before, after, "the job", said)
-	s.answers(after, "the job", r, err)
 	if err != nil {
 		if !failing {
 			s.errorf("the job failed: %v", err)
@@ -764,7 +760,17 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 	if r == nil || r.Publish == nil || r.Publish.Action != "pushed" && r.Publish.Action != "unchanged" {
 		return
 	}
-	want, got := s.missing(after, r.Head), []string(nil)
+	// What main or the PR ever had is not missing, whoever removed it later.
+	had := map[string]bool{}
+	for _, f := range strings.Fields(s.git(append([]string{"log", "--full-history", "--format=", "--name-only", "--diff-filter=A", r.Head}, s.mains...)...)) {
+		had[f] = true
+	}
+	var want, got []string
+	for _, sha := range s.hand {
+		if after.onRef[sha] && !had[s.file[sha]] {
+			want = append(want, sha)
+		}
+	}
 	said, body := strings.Join(r.Summary, "\n"), ""
 	if r.Publish.PR != nil {
 		body = after.pr.Body
@@ -786,6 +792,7 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 			}
 		}
 	}
+	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(want, got) {
 		s.errorf("%s names %q as missing, not %q", who, got, want)
@@ -804,77 +811,6 @@ func (s *story) keepsPushed(before, after remoteState, who string, r *report.Rep
 			}
 		case s.git("for-each-ref", "--count=1", "--contains", sha, "refs/rebasebot/kept/sync") != "":
 			s.seen.add("found a kept commit in the PR or in main")
-		}
-	}
-}
-
-// missing lists the commits with a change that people pushed, that a ref still
-// has, and that neither head nor main ever had. Removing a change later does
-// not make it missing.
-func (s *story) missing(st remoteState, head string) []string {
-	had := map[string]bool{}
-	for _, f := range strings.Fields(s.git(append([]string{"log", "--full-history", "--format=", "--name-only", "--diff-filter=A", head}, s.mains...)...)) {
-		had[f] = true
-	}
-	var out []string
-	for _, sha := range s.hand {
-		if st.onRef[sha] && !had[s.file[sha]] {
-			out = append(out, sha)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// answers checks what a command by who said about merging the open PR on its
-// own, against the state it left. No policy of a story sets a condition.
-func (s *story) answers(after remoteState, who string, r *report.Report, err error) {
-	s.t.Helper()
-	if r == nil || r.Publish == nil {
-		return
-	}
-	a := r.Publish.AutoMerge
-	switch {
-	case err != nil && a != nil && a.Allowed:
-		s.errorf("%s failed and still allows auto-merge", who)
-	case err != nil:
-		return
-	case a == nil || a.Allowed != (len(a.Reasons) == 0):
-		s.errorf("%s gives no answer about auto-merge, or one that contradicts itself: %+v", who, a)
-	}
-	var want []string
-	if after.pr == nil || after.pr.State != forge.Open {
-		want = append(want, report.HoldNoPR)
-	} else {
-		if after.outcome != report.Ready {
-			want = append(want, report.HoldNotReady)
-		} else if after.pr.Draft {
-			// A publication stopped before it updated the PR.
-			want = append(want, report.HoldDraft)
-		}
-		if after.head != after.published {
-			want = append(want, report.HoldPushed)
-		} else if len(s.missing(after, after.head)) > 0 {
-			want = append(want, "kept-commits")
-		}
-	}
-	var got []string
-	for _, h := range a.Reasons {
-		// The commits on top of a published head are missing in what is
-		// published, and that the branch has them is another reason.
-		if h.Condition != "kept-commits" || after.head == after.published {
-			got = append(got, h.Condition)
-		}
-	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if want = slices.Compact(want); !slices.Equal(slices.Compact(got), want) {
-		s.errorf("%s holds auto-merge for %+v, want %q", who, a.Reasons, want)
-	}
-	s.seen.add(fmt.Sprintf("%s, auto-merge held for %q", r.Publish.Action, want))
-	if r.Publish.Action == "pushed" || r.Publish.Action == "unchanged" {
-		if line := map[bool]string{true: "**Auto-merge: allowed**", false: "**Auto-merge: held**"}[a.Allowed]; !strings.Contains(after.pr.Body, line) {
-			s.errorf("the PR that %s wrote does not say %s", who, line)
 		}
 	}
 }
@@ -1245,7 +1181,6 @@ func (s *story) publish(p *person) {
 	}
 	cmd := func() (*report.Report, error) { return engine.Publish(p.dir, "", o) }
 	r, err := (*report.Report)(nil), error(nil)
-	s.raced = false
 	if failing {
 		r, err = cmd()
 	} else {
@@ -1263,9 +1198,6 @@ func (s *story) publish(p *person) {
 		before = s.state()
 	}
 	s.command(p, name, before, r, err)
-	if !o.PushOnly && !s.raced {
-		s.answers(s.state(), p.name, r, err)
-	}
 	var ae *engine.AmbiguousError
 	if errors.As(err, &ae) && s.chance(60) && s.follow(p, ae.Choices) {
 		before = s.state()
@@ -1436,7 +1368,7 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		}
 		r, err := engine.FoldIn(p.dir, "", m[1], m[2], false, false)
 		s.command(p, "follows "+cmd, before, r, err)
-		if err != nil && (strings.Contains(err.Error(), "is not an open repair") || strings.Contains(err.Error(), "has edits that are not the carry as saved")) {
+		if err != nil && strings.Contains(err.Error(), "is not an open repair") {
 			// The session was here before, and its worktree still is.
 			r, err = engine.FoldIn(p.dir, "", m[1], m[2], true, false)
 			s.command(p, "follows "+cmd+" with --reset", before, r, err)

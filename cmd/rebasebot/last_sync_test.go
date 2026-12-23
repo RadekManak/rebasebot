@@ -54,7 +54,7 @@ func TestPublishLeavesOutASessionFromBeforeTheLastSync(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := autoMergeFork(t, true)
+			f := prFork(t, true)
 			r := f.clone()
 			old, code := r.json("sync", "--onto", "origin/upstream", "--no-publish")
 			if code != 0 || old.Outcome != report.Ready {
@@ -113,7 +113,7 @@ func TestResumeAfterASyncThatLeftNoSession(t *testing.T) {
 	for _, how := range []string{"the printed command", "a resume"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
-			f := autoMergeFork(t, true)
+			f := prFork(t, true)
 			f.sync()
 			p := f.clone()
 			p.json("resume", f.url)
@@ -208,7 +208,7 @@ func TestASyncThatLeftNoSessionStopsNoOtherWork(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := autoMergeFork(t, true)
+			f := prFork(t, true)
 			first := f.clone()
 			old, code := first.json("sync", "--onto", "origin/upstream", "--no-publish")
 			if code != 0 {

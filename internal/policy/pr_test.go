@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -14,8 +13,7 @@ func TestPRSectionDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := p.PRTitle(prSample); ok || !p.ResolverDraft() || p.ResolverLabels() != nil || p.PauseLabels() != nil || !p.RebuildWhenDestMoves() ||
-		!slices.Equal(p.HoldAutoMerge(), []string{HoldKeptCommits}) {
+	if _, ok, _ := p.PRTitle(prSample); ok || !p.ResolverDraft() || p.ResolverLabels() != nil || p.PauseLabels() != nil || !p.RebuildWhenDestMoves() {
 		t.Fatalf("defaults: %+v", p.PR)
 	}
 }
@@ -40,37 +38,6 @@ func TestPRSectionParses(t *testing.T) {
 	if p.ResolverDraft() || !slices.Equal(p.ResolverLabels(), []string{"do-not-merge/hold", "rebase/agent"}) ||
 		!slices.Equal(p.PauseLabels(), []string{"rebase/manual"}) || p.RebuildWhenDestMoves() {
 		t.Fatalf("%+v", p.PR)
-	}
-}
-
-// The list replaces the default, and an empty one holds nothing. A session
-// keeps the policy as JSON, so an empty list has to come back as one. A policy
-// that does not name the setting keeps the bytes that older builds write.
-func TestHoldAutoMerge(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string][]string{
-		"pr:\n  title: x\n":            {HoldKeptCommits},
-		"pr:\n  hold-auto-merge: []\n": {},
-		"pr:\n  hold-auto-merge: [resolutions, accepted-findings]\n": {HoldResolutions, HoldAcceptedFindings},
-	} {
-		p, err := Parse([]byte(in))
-		if err != nil {
-			t.Fatalf("%q: %v", in, err)
-		}
-		b, err := json.Marshal(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var saved Policy
-		if err := json.Unmarshal(b, &saved); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(p.HoldAutoMerge(), want) || !slices.Equal(saved.HoldAutoMerge(), want) {
-			t.Errorf("%q holds for %q, and for %q once saved, want %q", in, p.HoldAutoMerge(), saved.HoldAutoMerge(), want)
-		}
-		if named := strings.Contains(in, "hold-auto-merge"); strings.Contains(string(b), "hold_auto_merge") != named {
-			t.Errorf("%q is saved as %s", in, b)
-		}
 	}
 }
 
@@ -99,11 +66,6 @@ func TestPRSectionFailsClosed(t *testing.T) {
 		{"pr:\n  needs-resolver-labels: [hold]\n", "line 2: pr.needs-resolver-labels applies only when pr.needs-resolver lists labels"},
 		{"pr:\n  needs-resolver: [labels]\n  needs-resolver-labels: []\n", "pr.needs-resolver-labels must list at least one entry"},
 		{"pr:\n  pause-labels: [hold]\n  needs-resolver: [labels]\n  needs-resolver-labels: [agent, hold]\n", "line 4: label \"hold\" is both a pause label and a needs-resolver label"},
-		{"pr:\n  title: x\n  hold-auto-merge: [kept-commits, resolved]\n", "line 3: pr.hold-auto-merge entry \"resolved\" is not one of kept-commits, resolutions, accepted-findings, dropped-carries"},
-		{"pr:\n  hold-auto-merge:\n    - kept-commits\n    - not-ready\n", "line 4: pr.hold-auto-merge entry \"not-ready\" is not one of"},
-		{"pr:\n  hold-auto-merge: [resolutions, resolutions]\n", "pr.hold-auto-merge lists \"resolutions\" twice"},
-		{"pr:\n  hold-auto-merge: true\n", "line 2: pr.hold-auto-merge must list"},
-		{"pr:\n  hold-auto-merge:\n", "line 2: pr.hold-auto-merge must list"},
 		{"pr:\n  rebuild-when-dest-moves: 'no'\n", "pr.rebuild-when-dest-moves must be true or false"},
 		{"pr:\n  rebuild-when-dest-moves: yes\n", "pr.rebuild-when-dest-moves must be true or false"},
 	} {

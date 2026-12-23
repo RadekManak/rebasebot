@@ -210,15 +210,10 @@ func nothingFrom(g git.Repo, b []byte, cmd string, o PublishOptions) *report.Rep
 	if json.Unmarshal(b, &n) != nil || !fullID.MatchString(n.DestTip) || !fullID.MatchString(n.Onto) {
 		return nil
 	}
-	r := &report.Report{Version: report.Version, Command: cmd, Outcome: report.UpToDate, Reason: n.Reason,
+	return &report.Report{Version: report.Version, Command: cmd, Outcome: report.UpToDate, Reason: n.Reason,
 		Inputs:  report.Inputs{DestTip: n.DestTip, Onto: n.Onto},
 		Summary: []string{fmt.Sprintf("Nothing to publish. The last sync found upstream %s already in %s.", short(n.Onto), short(n.DestTip))},
+		Publish: &report.PublishResult{DryRun: o.DryRun, Action: "up-to-date", Target: o.To},
 		Results: []report.Result{}, FinalChecks: []report.Check{}, NextActions: []report.Action{},
 		Plan: report.Plan{Strategy: n.Strategy, SourceNew: n.Onto, DestTip: n.DestTip, Carries: []report.Carry{}}}
-	var err error
-	r.Inputs.Policy, err = loadPolicy(g, n.DestTip)
-	if leave(g, r, o, "up-to-date"); err != nil {
-		r.Publish.AutoMerge = answer([]report.Hold{cannotTell(err)})
-	}
-	return r
 }
