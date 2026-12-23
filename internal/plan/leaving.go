@@ -456,7 +456,7 @@ func versionsBetween(g git.Repo, old, onto string, paths []string) (map[string][
 		return m, nil
 	}
 	in := old + ".." + onto + "\n--\n" + strings.Join(paths, "\n") + "\n"
-	out, err := g.Run([]byte(in), []string{"--literal-pathspecs", "log", "--stdin", "--ancestry-path", "--full-history", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format="})
+	out, err := g.Run([]byte(in), []string{"log", "--stdin", "--ancestry-path", "--full-history", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format="})
 	if err != nil {
 		return nil, err
 	}
@@ -622,12 +622,19 @@ func onlyIn(g git.Repo, old, onto string, has map[string]bool) ([]report.CarryRe
 	if up, err := g.IsAncestor(old, onto); err != nil || up {
 		return nil, err
 	}
-	all, err := authoredCarries(g, "--cherry-pick", "--right-only", onto+"..."+old)
+	all, err := authoredCarries(g, "--cherry-mark", "--right-only", onto+"..."+old)
+	if err != nil {
+		return nil, err
+	}
+	other, err := otherMoves(g, old, onto, all)
 	if err != nil {
 		return nil, err
 	}
 	var cs []report.Carry
 	for _, x := range all {
+		if x.equal && !other[x.carry.SHA] {
+			continue
+		}
 		if !has[x.id.dated()] && !has[x.id.titled()] {
 			cs = append(cs, x.carry)
 		}
@@ -645,15 +652,69 @@ func onlyIn(g git.Repo, old, onto string, has map[string]bool) ([]report.CarryRe
 	return refs, nil
 }
 
+// otherMoves finds those of all, commits of old, that Git calls equal to one
+// of onto's although they move a submodule as none of those does. Git
+// compares patches by the ignore setting in .gitmodules, whatever its options
+// say, and a move of an ignored submodule is not in them.
+func otherMoves(g git.Repo, old, onto string, all []authoredCarry) (map[string]bool, error) {
+	moves := func(all []authoredCarry) (map[string][]change, error) {
+		var cs []report.Carry
+		for _, x := range all {
+			if x.equal {
+				cs = append(cs, x.carry)
+			}
+		}
+		of, err := changed(g, cs)
+		if err != nil {
+			return nil, err
+		}
+		m := map[string][]change{}
+		for i, c := range cs {
+			for _, f := range of[i] {
+				if kind(f.from) == "16" || kind(f.to) == "16" {
+					m[c.SHA] = append(m[c.SHA], f)
+				}
+			}
+		}
+		return m, nil
+	}
+	ours, err := moves(all)
+	if err != nil || len(ours) == 0 {
+		return nil, err
+	}
+	theirs, err := authoredCarries(g, "--cherry-mark", "--left-only", onto+"..."+old)
+	if err != nil {
+		return nil, err
+	}
+	made, err := moves(theirs)
+	if err != nil {
+		return nil, err
+	}
+	has := map[change]bool{}
+	for _, fs := range made {
+		for _, f := range fs {
+			has[f] = true
+		}
+	}
+	other := map[string]bool{}
+	for sha, fs := range ours {
+		other[sha] = slices.ContainsFunc(fs, func(f change) bool { return !has[f] })
+	}
+	return other, nil
+}
+
+// authoredCarry is a commit with its identity. equal says that git log
+// --cherry-mark found its patch on the other side.
 type authoredCarry struct {
 	carry report.Carry
 	id    identity
+	equal bool
 }
 
 // authoredCarries reads commits, merges left out, as changes with their
 // authors. args are a revision range for git log.
 func authoredCarries(g git.Repo, args ...string) ([]authoredCarry, error) {
-	out, err := g.Run(nil, append([]string{"log", "-z", "--no-merges", "--format=%H%x1f%T%x1f%P%x1f%an <%ae>%x1f%at%x1f%s"}, args...))
+	out, err := g.Run(nil, append([]string{"log", "-z", "--no-merges", "--format=%H%x1f%T%x1f%P%x1f%m%x1f%an <%ae>%x1f%at%x1f%s"}, args...))
 	if err != nil {
 		return nil, err
 	}
@@ -664,12 +725,12 @@ func authoredCarries(g git.Repo, args ...string) ([]authoredCarry, error) {
 	var cs []authoredCarry
 	var bases []string
 	for _, rec := range strings.Split(git.Text(out), "\x00") {
-		f := strings.SplitN(rec, "\x1f", 6)
-		if len(f) != 6 {
+		f := strings.SplitN(rec, "\x1f", 7)
+		if len(f) != 7 {
 			continue
 		}
-		id := identity{f[3], f[4], f[5]}
-		cs = append(cs, authoredCarry{report.Carry{SHA: f[0], Subject: id.subject, Author: id.author, Kind: report.KindCommit, Tree: f[1]}, id})
+		id := identity{f[4], f[5], f[6]}
+		cs = append(cs, authoredCarry{report.Carry{SHA: f[0], Subject: id.subject, Author: id.author, Kind: report.KindCommit, Tree: f[1]}, id, f[3] == "="})
 		if f[2] == "" {
 			f[2] = empty
 		}
