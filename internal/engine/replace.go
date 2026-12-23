@@ -110,6 +110,9 @@ func (s branchState) inputs() (dest, onto string) {
 // every decision of the last publication, and nothing may have been pushed
 // since.
 
+// holdsWork is what touched says of decisions.
+const holdsWork = "it holds resolver work"
+
 // touched says what a person or agent added to the branch since rebasebot
 // built it, or "" when a new build can replace it.
 func (s branchState) touched() string {
@@ -117,7 +120,7 @@ func (s branchState) touched() string {
 	case s.head == "" || s.over:
 		return ""
 	case s.session != nil && resolverWork(s.session.Session), s.session == nil && s.pr != nil && s.pr.HasResolverWork:
-		return "it holds resolver work"
+		return holdsWork
 	case s.head != s.publishedHead() && !s.prEnded:
 		return "someone pushed to its branch since the last publication"
 	}

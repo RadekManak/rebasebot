@@ -45,7 +45,8 @@ const publishingSeeds = 10
 //   - no decision anybody made is lost from their checkout;
 //   - what people did to a PR stays;
 //   - the job replaces its own untouched output and the branch of a PR that is
-//     over, and changes nothing else.
+//     over, and changes nothing else. When it leaves work alone that no open PR
+//     shows, it says that a person is needed.
 //
 // At the end, each person gets their work published by following the
 // commands that refusals print. The ordinary run covers seeds 1 to
@@ -959,6 +960,14 @@ func (s *story) jobOnce(mend func(), failing bool) {
 		}
 		if len(r.NextActions)+len(next) == 0 {
 			s.errorf("the job left work alone without a next step: %q", r.Summary)
+		}
+		// Somebody hears of it when no PR shows it.
+		hidden, says := read.pr == nil || read.pr.State != forge.Open, strings.Contains(r.Reason, "but no PR is open; run rebasebot resume origin/sync")
+		if hidden != says || hidden && (r.Publish.Action != "left-alone" || r.Outcome != report.NeedsResolver) {
+			s.errorf("the job left work alone, which an open PR shows: %v; it says %s, %s (%s)", !hidden, r.Publish.Action, r.Outcome, r.Reason)
+		}
+		if hidden {
+			s.seen.add("job needs a person for work without a PR")
 		}
 	case r.Publish.Action == "up-to-date":
 	case after.head != r.Head || after.pr == nil || after.pr.State != forge.Open:

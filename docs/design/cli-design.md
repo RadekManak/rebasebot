@@ -127,7 +127,7 @@ rebasebot sync --onto "$actual" --to rebase/main --json
 | Outcome | Exit | Where it shows |
 | --- | --- | --- |
 | `error`: auth, a failed push or PR update, a required command or merge driver that cannot run | 1 | The CI job goes red, and the notify commands get the reason. Someone fixes the job. |
-| `needs-resolver` or `verification-failed` | 0 | A PR marked as needing a resolver, a failing `rebasebot` check, and the notify commands |
+| `needs-resolver` or `verification-failed` | 0 | A PR marked as needing a resolver, a failing `rebasebot` check, and the notify commands. For [work on the branch that no open PR shows](design.md#what-a-publication-may-replace), only the notify commands |
 | `ready` or `up-to-date` | 0 | A ready PR, or nothing to do |
 
 `sync --exit-code` returns 2 when a resolver is needed and 3 when verification fails. Stage 2 and the lower-level replay and verification commands use these codes by default. Exit 0 means success and exit 1 means an operational error. A successful read such as `status` exits 0 even if the session has pending work.

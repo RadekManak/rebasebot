@@ -182,6 +182,28 @@ func TestCompactReportGivesTheSameMessage(t *testing.T) {
 	}
 }
 
+// Work that no PR shows is posted by default, with the command that goes on
+// with it, because the message has no PR to link.
+func TestPostsWorkWithoutAPR(t *testing.T) {
+	t.Parallel()
+	h := newHook(t)
+	left := `{"version":1,"command":"sync","outcome":"needs-resolver","reason":"decisions are saved on origin/sync, but no PR is open; run rebasebot resume origin/sync, then rebasebot publish","publish":{"dry_run":false,"action":"left-alone","target":"origin/sync"},"next_actions":[{"command":"rebasebot resume origin/sync","description":"continue the work on it"}]}`
+	o := cli(left, "--webhook-file", h.file(t))
+	sent := h.sent()
+	if o.code != 0 || len(sent) != 1 {
+		t.Fatalf("exit %d, sent %v\n%s", o.code, sent, o.stderr)
+	}
+	var p map[string]string
+	if err := json.Unmarshal([]byte(sent[0]), &p); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"*rebasebot sync: needs-resolver* for origin/sync", "Decisions are saved on origin/sync, but no PR is open", "\nNext: `rebasebot resume origin/sync`"} {
+		if !strings.Contains(p["text"], want) {
+			t.Errorf("text =\n%s\nwant %q", p["text"], want)
+		}
+	}
+}
+
 func TestSkipsOtherOutcomes(t *testing.T) {
 	t.Parallel()
 	h := newHook(t)

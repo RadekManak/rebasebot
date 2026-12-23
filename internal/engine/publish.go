@@ -761,8 +761,17 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		return &AmbiguousError{Msg: fmt.Sprintf("PR #%d (%s) from %s was not opened by rebasebot; rebasebot does not take it over; nothing pushed", look.Open.Number, look.Open.URL, pub.Branch),
 			Choices: []report.Action{{Command: "rebasebot publish --to " + quote(pub.Remote+"/<another-branch>"), Description: "publish to a branch of its own"}}}
 	}
+	prs := &look
+	if o.PushOnly {
+		prs = nil
+	}
+	at, err := readBranch(g, ep, r, pub, refs, prs, rec)
+	if err != nil {
+		return err
+	}
 	if !o.PushOnly {
-		if closed, same := look.ClosedUnchanged(id); same {
+		// Work published after that PR was closed did not end with it.
+		if closed, same := look.ClosedUnchanged(id); same && at.touched() == "" {
 			res.Action = "up-to-date"
 			res.PR = &report.PRState{URL: closed.URL, Number: closed.Number, Action: "unchanged", State: string(closed.State), Draft: closed.Draft, Title: closed.Title}
 			r.Outcome = report.UpToDate
@@ -771,14 +780,6 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 			r.NextActions = []report.Action{{Command: "rebasebot sync --onto <newer-upstream> --to " + quote(res.Target), Description: "open a new PR once upstream has new commits"}}
 			return nil
 		}
-	}
-	prs := &look
-	if o.PushOnly {
-		prs = nil
-	}
-	at, err := readBranch(g, ep, r, pub, refs, prs, rec)
-	if err != nil {
-		return err
 	}
 	if at.foreign() && pub.ExpectedHead == "" {
 		return foreignError(pub, at.head)
@@ -789,6 +790,9 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if why := at.touched(); why != "" {
 			dest, onto := at.inputs()
 			err := leaveAlone(r, pub, look.Open, why, dest, onto, resume)
+			if look.Open == nil && !o.PushOnly {
+				needsPerson(r, pub, why, resume)
+			}
 			if rec != nil && at.session != nil && rec.Revision < at.session.Revision {
 				r.Summary = append(r.Summary, fmt.Sprintf("The last publication stopped before it updated the PR, which still describes revision %d instead of %d. Publishing after the resume updates it.", rec.Revision, at.session.Revision))
 			}
@@ -1130,11 +1134,22 @@ func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, why, de
 	}
 	r.Summary = append(r.Summary, line)
 	r.NextActions = []report.Action{{Command: resume, Description: do}}
-	if pr == nil {
-		r.Summary = append(r.Summary, "No PR is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.")
-		r.NextActions = append(r.NextActions, report.Action{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "or discard that work, so the next sync starts over"})
-	}
 	return nil
+}
+
+// needsPerson makes that the outcome of r when no PR shows the work that kept
+// it off the branch. Nobody is asked to look at that work then, and it stops
+// every later sync as well.
+func needsPerson(r *report.Report, pub *report.Publication, why, resume string) {
+	target := pub.Remote + "/" + pub.Branch
+	work := "decisions are saved on " + target
+	if why != holdsWork {
+		work = "someone pushed to " + target
+	}
+	r.Outcome = report.NeedsResolver
+	r.Reason = fmt.Sprintf("%s, but no PR is open; run %s, then rebasebot publish", work, resume)
+	r.Summary = append(r.Summary, "No PR is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.")
+	r.NextActions = append(r.NextActions, report.Action{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "or discard that work, so the next sync starts over"})
 }
 
 // lostLease says what moved on the remote between publish's read, at, and
