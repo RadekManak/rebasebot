@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"maps"
 	"slices"
 )
 
@@ -29,6 +30,48 @@ func (v *Verifier) Held(orig Change, tree string) (bool, []string, error) {
 	}
 	slices.Sort(conflicted)
 	return false, slices.Compact(conflicted), nil
+}
+
+// Restored lists the lines that orig deleted and that final, the landed tree,
+// has again: more often than the destination dest, the new upstream onto, and
+// both of their changes to the old upstream old put together. Held cannot
+// show that on onto, which never had a line that an earlier carry added.
+func (v *Verifier) Restored(orig Change, old, dest, onto, final string) (paths, lines []string, err error) {
+	cs, err := changes(v.g, orig.Base, orig.Tree)
+	if err != nil || len(cs) == 0 {
+		return nil, nil, err
+	}
+	at := make([]string, len(cs))
+	for i, c := range cs {
+		at[i] = c.Path
+	}
+	var in [4][]entry
+	for i, tree := range []string{old, dest, onto, final} {
+		if in[i], err = entries(v.g, tree, at); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i, c := range cs {
+		var n [6]bag
+		for j, e := range []entry{entryOf(c.OldMode, c.OldOID), entryOf(c.NewMode, c.NewOID), in[0][i], in[1][i], in[2][i], in[3][i]} {
+			ls, err := v.text(e)
+			if err != nil {
+				return nil, nil, err
+			}
+			n[j] = counts(ls)
+		}
+		was, is, inOld, inDest, inOnto, inFinal := n[0], n[1], n[2], n[3], n[4], n[5]
+		some := false
+		for _, l := range slices.Sorted(maps.Keys(was)) {
+			if was[l] > is[l] && !blank(l) && inFinal[l] > max(inDest[l], inOnto[l], inDest[l]+inOnto[l]-inOld[l]) {
+				lines, some = append(lines, c.Path+": "+l), true
+			}
+		}
+		if some {
+			paths = append(paths, c.Path)
+		}
+	}
+	return paths, lines, nil
 }
 
 // Superseded reports whether nothing of orig was left to land: dest, a

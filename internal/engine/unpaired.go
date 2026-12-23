@@ -95,16 +95,16 @@ func before(pairs map[int]landedCommit, i int) *landedCommit {
 
 // explainer holds the trees and dates explainUnpaired asks about.
 type explainer struct {
-	g                 git.Repo
-	v                 *verify.Verifier
-	landed            []landedCommit
-	onto, dest, final string
-	destDate          int64
+	g                      git.Repo
+	v                      *verify.Verifier
+	landed                 []landedCommit
+	old, onto, dest, final string
+	destDate               int64
 }
 
 func newExplainer(g git.Repo, v *verify.Verifier, r *report.Report, landed []landedCommit, tip string) (*explainer, error) {
 	e := &explainer{g: g, v: v, landed: landed}
-	for rev, tree := range map[string]*string{r.Inputs.Onto: &e.onto, r.Inputs.DestTip: &e.dest, tip: &e.final} {
+	for tree, rev := range map[*string]string{&e.old: r.Plan.SourceOld, &e.onto: r.Inputs.Onto, &e.dest: r.Inputs.DestTip, &e.final: tip} {
 		var err error
 		if *tree, err = g.Tree(rev); err != nil {
 			return nil, err
@@ -137,11 +137,17 @@ func (e *explainer) original(c report.Carry, prev *landedCommit) (report.Check, 
 		k.Kind, k.Evidence = report.InventoryUpstream, "the original commit changes nothing"
 		return k, nil
 	}
+	restored, back, err := e.v.Restored(orig, e.old, e.dest, e.onto, e.final)
+	if err != nil {
+		return k, err
+	}
 	held, _, err := e.v.Held(orig, e.onto)
 	if err != nil {
 		return k, err
 	}
-	if held {
+	// A tree that never had a line holds its removal too.
+	onlyBack := held && len(back) > 0
+	if held && !onlyBack {
 		k.Kind, k.Evidence = report.InventoryUpstream, "the new upstream already has this whole change: Git replays it there to no change"
 		return k, nil
 	}
@@ -167,7 +173,8 @@ func (e *explainer) original(c report.Carry, prev *landedCommit) (report.Check, 
 		if held, _, err = e.v.Held(orig, prev.tree); err != nil {
 			return k, err
 		}
-		if held {
+		onlyBack = onlyBack || held && len(back) > 0
+		if held && !onlyBack {
 			k.Kind, k.Evidence = report.InventoryFolded, fmt.Sprintf("landed commit %s, which it would follow, already holds this whole change: Git replays it to no change there", short(prev.sha))
 			return k, nil
 		}
@@ -190,6 +197,10 @@ func (e *explainer) original(c report.Carry, prev *landedCommit) (report.Check, 
 	}
 	k.Result, k.Kind, k.Paths = report.Flag, report.InventoryUnexplained, missing
 	k.Evidence = fmt.Sprintf("no landed commit replays it, and Git's replay of it onto the landed tree changes or conflicts in %s", some(missing))
+	if onlyBack {
+		k.Paths, k.Lines = slices.Compact(slices.Sorted(slices.Values(slices.Concat(missing, restored)))), back
+		k.Evidence = fmt.Sprintf("no landed commit replays it, and the landed tree has %d %s again that it deletes, more often than the destination and the new upstream account for", len(back), plural(len(back), "line", "lines"))
+	}
 	return k, nil
 }
 

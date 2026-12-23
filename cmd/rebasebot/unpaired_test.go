@@ -237,3 +237,40 @@ func TestAuditExplainsAClassifiedDrop(t *testing.T) {
 		t.Fatalf("exit %d (%s) check %+v", code, rep.Reason, k)
 	}
 }
+
+// The new upstream never had a line that one carry adds and a later one takes
+// out, so Git finds nothing to do there for the later one. That is no proof
+// when the sync landed the first carry only: its line is back.
+func TestAuditFlagsALineThatALostRemovalBringsBack(t *testing.T) {
+	t.Parallel()
+	for _, landed := range []bool{true, false} {
+		r := newRepo(t)
+		r.commit("base", map[string]string{"x.go": numbered(20, nil)})
+		r.git("branch", "upstream")
+		adds := r.commit("UPSTREAM: <carry>: log the request", map[string]string{"x.go": numbered(20, map[int]string{5: "line 5\nlog request", 15: "fork 15"})})
+		removes := r.commit("UPSTREAM: <carry>: keep requests out of the log", map[string]string{"x.go": numbered(20, map[int]string{15: "fork 15"})})
+		r.git("checkout", "-q", "upstream")
+		r.commit("upstream moves", map[string]string{"u.txt": lines("u")})
+		r.git("checkout", "-q", "main")
+		m := r.syncMerge("main", "upstream")
+		r.git("checkout", "-q", "-b", "sync", m)
+		r.replayed(adds, "UPSTREAM: <carry>: log the request", map[string]string{"x.go": r.git("show", adds+":x.go") + "\n"})
+		if landed {
+			r.commit("rework the log", map[string]string{"x.go": numbered(20, map[int]string{15: "fork 15"})})
+		}
+		r.git("checkout", "-q", "main")
+		r.mergeNoFF("sync", "land")
+
+		rep, _ := r.json("audit", "--sync", m)
+		k := inventory(t, resultFor(t, rep, removes))
+		if landed {
+			if k.Result != report.Note || k.Kind != "already-upstream" {
+				t.Errorf("with the line gone: %+v", k)
+			}
+			continue
+		}
+		if k.Result != report.Flag || k.Kind != "unexplained" || !slices.Equal(k.Lines, []string{"x.go: log request"}) || !slices.Equal(k.Paths, []string{"x.go"}) || rep.Outcome != report.VerificationFailed {
+			t.Errorf("with the line back: %s, %+v", rep.Outcome, k)
+		}
+	}
+}

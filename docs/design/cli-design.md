@@ -337,11 +337,11 @@ A commit with no partner gets an `inventory` check whose `kind` says why. The au
 | Kind | The commit | Result |
 |---|---|---|
 | `classified-drop` | an original the destination's own policy drops | note |
-| `already-upstream` | an original whose change the new upstream already has | note |
+| `already-upstream` | an original whose change the new upstream already has, unless the landed tree has a line again that it deletes | note |
 | `folded` | an original whose change another landed commit brings in, which `commit` names | note |
 | `undone` | an original whose change the destination had already reversed | note |
 | `superseded` | an original of which the destination had nothing left | note |
-| `unexplained` | an original whose change is missing, with the files that lack it in `paths`, or a landed commit with nothing to go on | flag |
+| `unexplained` | an original whose change is missing, with the files that lack it in `paths` and the lines that are back in `lines`, or a landed commit with nothing to go on | flag |
 | `squash` | a landed commit that holds the whole change of other originals, which it names | note when it is paired, else flag |
 | `upstream-pick` | a landed commit whose subject names an upstream PR | flag |
 | `modules` | a landed commit that changes only `go.mod`, `go.sum` and vendored files | flag |
