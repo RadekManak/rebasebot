@@ -1141,8 +1141,10 @@ func (h *history) pullRequest(up *node) *node {
 // that a plan can have besides: the ones that change nothing, and where a
 // replay branch landed what it replaced, since the plan is right from the
 // branch's start and from the old destination's. It is also right from the
-// branch's end for what the new upstream has. Merges are in neither.
-func (h *history) carries() (want, spare []string) {
+// branch's end for what the new upstream has. kept says that the last sync's
+// merge is what Git makes of its parents. It replaced nothing then, and the
+// plan is right from before it too. Merges are in neither.
+func (h *history) carries(kept bool) (want, spare []string) {
 	theirs := map[*node]bool{}
 	var walk func(n *node, do func(*node))
 	walk = func(n *node, do func(*node)) {
@@ -1154,7 +1156,7 @@ func (h *history) carries() (want, spare []string) {
 			}
 		}
 	}
-	var before, same []string
+	var before, old, same []string
 	list := func(ids *[]string) func(*node) {
 		return func(n *node) {
 			switch {
@@ -1168,10 +1170,13 @@ func (h *history) carries() (want, spare []string) {
 	walk(h.onto, func(*node) {})
 	if h.replaced != nil {
 		// Without a sync, the commits of an upstream that moved away stay.
-		walk(h.oldUp, list(&before))
+		walk(h.oldUp, list(&old))
 		walk(h.replaced, list(&before))
 	}
-	if h.landing != "replay-branch-landed" {
+	switch {
+	case h.landing == "replay-branch-landed":
+		before = append(before, old...)
+	case !kept:
 		before = nil
 	}
 	walk(h.dest, list(&want))

@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -399,7 +400,7 @@ func (c *checker) planned(command string, r *report.Report) {
 				c.partly(r, i, k)
 			}
 		}
-		want, spare := c.h.carries()
+		want, spare := c.h.carries(c.replacedNothing())
 		spare = append(spare, taken...)
 		got = slices.DeleteFunc(got, func(sha string) bool { return slices.Contains(spare, sha) })
 		want = slices.DeleteFunc(want, func(sha string) bool { return slices.Contains(taken, sha) })
@@ -448,6 +449,17 @@ func (c *checker) noop(n, tip *node) bool {
 	c.t.Helper()
 	out, err := try(c.dir, nil, "merge-tree", "--write-tree", "--merge-base="+n.parents[0].sha, tip.sha, n.sha)
 	return tip.has(n) || err == nil && out == run(c.t, c.dir, nil, "rev-parse", tip.sha+"^{tree}")
+}
+
+// replacedNothing reports whether the merge of the last sync is what Git
+// makes of its parents, though it has upstream's tree.
+func (c *checker) replacedNothing() bool {
+	c.t.Helper()
+	if c.h.replaced == nil {
+		return false
+	}
+	out, err := try(c.dir, nil, "merge-tree", "--write-tree", c.h.replaced.sha, c.h.oldUp.sha)
+	return err == nil && out == run(c.t, c.dir, nil, "rev-parse", c.h.oldUp.sha+"^{tree}")
 }
 
 // taken are upstream's commits that the plan has as the fork's and that a
@@ -570,7 +582,8 @@ func (c *checker) partly(r *report.Report, i int, k report.Carry) {
 // unnamed lists those of lost that no open finding shows: by its lines, or by
 // the path of a file that has the text. The path is enough when the finding
 // has no lines, only a carry in between has the text, or a carry deleted,
-// added or moved the line itself.
+// added or moved the line itself. A path below that of the file will do, since
+// a file and a directory of one name cannot both be there.
 func (c *checker) unnamed(r *report.Report, lost []string) []string {
 	c.t.Helper()
 	open := slices.DeleteFunc(allChecks(r), func(k report.Check) bool { return !k.Open() })
@@ -599,7 +612,12 @@ func (c *checker) unnamed(r *report.Report, lost []string) []string {
 			return lines && slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) || strings.Contains(binary[l], k) }) ||
 				slices.ContainsFunc(slices.Concat(f.Paths, f.Lines, []string{f.Path}), func(p string) bool {
 					return slices.ContainsFunc(trees, func(t tree) bool {
-						return strings.Contains(t[p].data, k) && (!lines || pathIsEnough)
+						for q := p; q != "" && q != "." && q != "/"; q = path.Dir(q) {
+							if strings.Contains(t[q].data, k) {
+								return !lines || pathIsEnough
+							}
+						}
+						return false
 					})
 				})
 		})
