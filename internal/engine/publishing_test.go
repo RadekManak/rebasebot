@@ -272,9 +272,7 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 	withRemote(t, dir)
 	s.remote = filepath.Join(filepath.Dir(dir), "origin.git")
 	for name, hook := range map[string]string{"pre-receive": receive, "post-receive": received} {
-		if err := os.WriteFile(filepath.Join(s.remote, "hooks", name), []byte(hook), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		program(t, filepath.Join(s.remote, "hooks", name), hook)
 	}
 	var err error
 	if s.forge, err = local.Open(s.remote, ""); err != nil {

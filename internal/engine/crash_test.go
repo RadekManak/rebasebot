@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/engine"
@@ -152,6 +153,19 @@ func start(t *testing.T, dir string, env []string, args ...string) process {
 	return p
 }
 
+// program writes an executable for a test to run. No process may start while
+// the file is open for writing: it would hold the file open until it runs its
+// own program, and Linux refuses to run a file that a process can write to
+// ("text file busy"). Tests that run in parallel start processes at any time.
+func program(t *testing.T, path, text string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func inProgress(t *testing.T, dir string) string {
 	t.Helper()
 	return run(t, dir, nil, "for-each-ref", "refs/rebasebot/in-progress")
@@ -170,9 +184,7 @@ var settings = regexp.MustCompile(` (-c \S+|--attr-source=\S+)`)
 func lasting(t *testing.T, dir string, n int, args ...string) []string {
 	t.Helper()
 	tmp := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tmp, "git"), []byte(crashGit), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, filepath.Join(tmp, "git"), crashGit)
 	log := filepath.Join(tmp, "log")
 	p := start(t, dir, []string{crashAt + "=" + strconv.Itoa(n), crashLog + "=" + log,
 		"REBASEBOT_TEST_PATH=" + os.Getenv("PATH"), "PATH=" + tmp + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR=" + tmp}, args...)

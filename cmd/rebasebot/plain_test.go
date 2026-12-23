@@ -36,9 +36,7 @@ func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
 	r.git("config", "merge.custom.driver", "echo driver >> '"+ran+"'; true")
 	r.git("config", "merge.default", "custom")
 	hook := filepath.Join(r.dir, ".git", "hooks", "reference-transaction")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho hook >> '"+ran+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, hook, "#!/bin/sh\necho hook >> '"+ran+"'\n")
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver {

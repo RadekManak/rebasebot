@@ -541,8 +541,7 @@ func TestArrangeInTheEditor(t *testing.T) {
 	dir := t.TempDir()
 	seen := filepath.Join(dir, "seen")
 	unchanged := filepath.Join(dir, "unchanged")
-	f.write(unchanged, "#!/bin/sh\ncp \"$1\" '"+seen+"'\n")
-	os.Chmod(unchanged, 0o755)
+	program(t, unchanged, "#!/bin/sh\ncp \"$1\" '"+seen+"'\n")
 	res := f.cliEnv([]string{"VISUAL=" + unchanged}, "arrange")
 	if res.code != 0 || !strings.Contains(res.stdout, "unchanged or empty. Nothing changed.") || f.sessionState(base) != before {
 		t.Fatalf("unchanged: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
@@ -552,24 +551,21 @@ func TestArrangeInTheEditor(t *testing.T) {
 	}
 
 	empty := filepath.Join(dir, "empty")
-	f.write(empty, "#!/bin/sh\nsed -i '/^[^#]/d' \"$1\"\n")
-	os.Chmod(empty, 0o755)
+	program(t, empty, "#!/bin/sh\nsed -i '/^[^#]/d' \"$1\"\n")
 	if res := f.cliEnv([]string{"VISUAL=" + empty}, "arrange"); res.code != 0 || !strings.Contains(res.stdout, "Nothing changed.") || f.sessionState(base) != before {
 		t.Fatalf("emptied: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
 	}
 
 	tidy := filepath.Join(dir, "tidy")
 	f.write(filepath.Join(dir, "todo"), f.todo())
-	f.write(tidy, "#!/bin/sh\ncp '"+filepath.Join(dir, "todo")+"' \"$1\"\n")
-	os.Chmod(tidy, 0o755)
+	program(t, tidy, "#!/bin/sh\ncp '"+filepath.Join(dir, "todo")+"' \"$1\"\n")
 	res = f.cliEnv([]string{"VISUAL=" + tidy}, "arrange")
 	if res.code != 0 || !strings.Contains(res.stdout, "Arranged the carries as 2 commits") || !strings.Contains(res.stdout, "5 carries as 2 commits") {
 		t.Fatalf("tidy: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
 	}
 
 	broken := filepath.Join(dir, "broken")
-	f.write(broken, "#!/bin/sh\necho 'bogus line' >> \"$1\"\n")
-	os.Chmod(broken, 0o755)
+	program(t, broken, "#!/bin/sh\necho 'bogus line' >> \"$1\"\n")
 	res = f.cliEnv([]string{"VISUAL=" + broken}, "arrange")
 	if res.code != 1 || !strings.Contains(res.stderr, `unknown action "bogus"`) || !strings.Contains(res.stderr, "rebasebot arrange --file ") {
 		t.Fatalf("broken: exit %d\n%s", res.code, res.stderr)

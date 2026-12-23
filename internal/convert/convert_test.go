@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -381,6 +382,10 @@ func TestGoModulesScript(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			// A process that another test starts while a script is open for
+			// writing keeps it open, and Linux then refuses to run it.
+			syscall.ForkLock.RLock()
+			defer syscall.ForkLock.RUnlock()
 			if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
 				t.Fatal(err)
 			}

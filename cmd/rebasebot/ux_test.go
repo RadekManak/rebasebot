@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -27,6 +28,19 @@ func (r *repo) cliEnv(env []string, args ...string) result {
 	return result{out.String(), errb.String(), code}
 }
 
+// program writes an executable for a test to run. No process may start while
+// the file is open for writing: it would hold the file open until it runs its
+// own program, and Linux refuses to run a file that a process can write to
+// ("text file busy"). Tests that run in parallel start processes at any time.
+func program(t *testing.T, path, text string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fakeEditor writes a script that records each argument on its own line
 // and exits with code.
 func fakeEditor(t *testing.T, code int) (script, log string) {
@@ -35,9 +49,7 @@ func fakeEditor(t *testing.T, code int) (script, log string) {
 	log = filepath.Join(dir, "args")
 	script = filepath.Join(dir, "fake editor")
 	body := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> '" + log + "'\nexit " + string(rune('0'+code)) + "\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, script, body)
 	return script, log
 }
 
@@ -161,9 +173,7 @@ func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
 	// content to $MERGED and exits 0.
 	toolScript := filepath.Join(t.TempDir(), "resolve-tool.sh")
 	body := "#!/bin/sh\nprintf '%s' '" + settingsCorrect + "' > \"$1\"\n"
-	if err := os.WriteFile(toolScript, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, toolScript, body)
 	f.git("config", "mergetool.fake.cmd", toolScript+` "$MERGED"`)
 	f.git("config", "mergetool.fake.trustExitCode", "true")
 

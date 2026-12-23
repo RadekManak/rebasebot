@@ -19,9 +19,7 @@ func TestPublishFromItsOwnCloneKeepsTheTokenFromCommands(t *testing.T) {
 	isolate(t)
 	dir := t.TempDir()
 	stolen, ran, thief := filepath.Join(dir, "stolen"), filepath.Join(dir, "ran"), filepath.Join(dir, "thief")
-	if err := os.WriteFile(thief, []byte("#!/bin/sh\necho \"$GITHUB_TOKEN\" > "+stolen+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, thief, "#!/bin/sh\necho \"$GITHUB_TOKEN\" > "+stolen+"\n")
 	r, _ := prepFork(t,
 		lines("regenerate:", "  run: sh hack/gen.sh", "  outputs: [gen.txt]", "verify: ['echo ran >> "+ran+"']"),
 		map[string]string{"hack/gen.sh": lines(

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -168,9 +167,7 @@ func TestOldGitIsRefused(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho 'git version 2.47.3'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, filepath.Join(bin, "git"), "#!/bin/sh\necho 'git version 2.47.3'\n")
 	old := func(args ...string) result {
 		cmd := exec.Command(binary, args...)
 		cmd.Dir, cmd.Env = r.dir, append(r.env(), "PATH="+bin)

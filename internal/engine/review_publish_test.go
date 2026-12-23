@@ -171,9 +171,7 @@ func TestLostLeaseSaysWhatMoved(t *testing.T) {
 			published(t, dir)
 			must(t, dir, "drop", must(t, dir, "verify").Results[1].Carry.SHA)
 			tmp, remote := t.TempDir(), filepath.Join(filepath.Dir(dir), "origin.git")
-			if err := os.WriteFile(filepath.Join(tmp, "git"), []byte(racingGit), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			program(t, filepath.Join(tmp, "git"), racingGit)
 			race := "c=$(git -C " + remote + " commit-tree " + ref + "^{tree} -p " + ref + " -m moved) && git -C " + remote + " update-ref " + ref + " $c"
 			p := start(t, dir, []string{"RACE=" + race, "RACED=" + filepath.Join(tmp, "raced"), "REBASEBOT_TEST_PATH=" + os.Getenv("PATH"),
 				"PATH=" + tmp + string(os.PathListSeparator) + os.Getenv("PATH")}, "publish")
