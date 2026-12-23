@@ -124,11 +124,13 @@ func (p *printer) line(format string, a ...any) {
 func (p *printer) raw(s string) { p.write(s) }
 
 // write is the only way out to the terminal, so everything on it is
-// printable but the printer's own styles.
+// printable but the printer's own styles. It writes one line: a line break
+// in a file name or a message shows as \n, and cannot pass for a line of
+// the report.
 func (p *printer) write(s string) {
 	parts := strings.Split(s, p.esc)
 	for i := range parts {
-		parts[i] = Printable(parts[i])
+		parts[i] = strings.ReplaceAll(Printable(parts[i]), "\n", `\n`)
 	}
 	fmt.Fprintln(p.w, strings.Join(parts, "\x1b["))
 	p.blank = s == ""
@@ -178,7 +180,7 @@ func stateDirSuffix(as []Action) string {
 
 // command writes one runnable command on its own line.
 func (p *printer) command(indent, c string) {
-	p.write(indent + p.paint(p.commandText(c), cyan))
+	p.write(indent + p.paint(CommandLine(p.commandText(c)), cyan))
 }
 
 // commandText shortens paths in a command unless it changes directory,

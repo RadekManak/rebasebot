@@ -293,7 +293,7 @@ Carry subjects, author names, reasons, paths, ref names and command output come 
 - **PR body and check.** Put it in a code span, where GitHub reads no Markdown, HTML, mention or reference. Escape `|` in a table cell. Use a fence longer than any run of backticks inside. A reason made only of plain words may stay prose. A zero-width joiner splits `<!--` and `-->`, so no text can form the markers of the managed section or the hidden record.
 - **Commit messages the tool writes.** Git hosts link and notify from these too, and they have no code spans. A zero-width joiner after `@`, `#`, `GH-` and `://` keeps the text readable and inert. Replayed carries keep their own messages exactly.
 - **Slack.** Escape `&`, `<` and `>`, and show the text as code unless it is only plain words.
-- **Terminal.** Keep line breaks and tabs. Drop colour codes and show every other control or invisible formatting character as an escape such as `\x1b`. The printer does this in one place. `--json` stays exact.
+- **Terminal.** Keep tabs, drop colour codes and show every other control or invisible formatting character as an escape such as `\x1b`. A report is written line by line, so a line break inside a file name or a message shows as `\n` and cannot start a line of its own. A suggested command writes such a name as a `$'...'` word, which bash and zsh read as the same name. The printer does this in one place. Errors keep their line breaks, because Git's own messages have them. `--json` stays exact.
 
 `pr.title` is the repo's own text and stays exact, because jobs parse it.
 

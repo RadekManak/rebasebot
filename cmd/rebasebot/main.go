@@ -534,7 +534,7 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 	say(stderr, "rebasebot %s: %v\n", cmd, err)
 	if amb != nil {
 		for _, a := range amb.Choices {
-			say(stderr, "  %s\n    %s\n", capitalize(a.Description), a.Command)
+			say(stderr, "  %s\n    %s\n", capitalize(report.OneLine(a.Description)), report.CommandLine(a.Command))
 		}
 	}
 	return 1

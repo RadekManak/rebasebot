@@ -55,3 +55,35 @@ func Printable(s string) string {
 func OneLine(s string) string {
 	return strings.NewReplacer("\n", " ", "\t", " ").Replace(strings.TrimRight(Printable(s), "\n"))
 }
+
+// shellWord is an escaped character or a quoted part of a shell command.
+var shellWord = regexp.MustCompile(`(?s)\\.|"[^"]*"|'[^']*'`)
+
+// CommandLine is a suggested command on one line of printable text that
+// still runs as meant: a single-quoted part that holds a line break or a
+// control character, as a file name can, becomes a $'...' word, which
+// bash and zsh read.
+func CommandLine(c string) string {
+	return shellWord.ReplaceAllStringFunc(c, func(q string) string {
+		if q[0] != '\'' || !strings.Contains(q, "\n") && Printable(q) == q {
+			return q
+		}
+		var b strings.Builder
+		for _, r := range q[1 : len(q)-1] {
+			switch {
+			case r == '\\':
+				b.WriteString(`\\`)
+			case r == '\n':
+				b.WriteString(`\n`)
+			case r == '\t':
+				b.WriteString(`\t`)
+			case r >= 0x80 && r < 0xa0:
+				// \x85 would be a byte, and not this character.
+				fmt.Fprintf(&b, `\u%04x`, r)
+			default:
+				b.WriteString(Printable(string(r)))
+			}
+		}
+		return "$'" + b.String() + "'"
+	})
+}

@@ -297,6 +297,11 @@ func TestSuggestedCommandsQuotePaths(t *testing.T) {
 	if ran != 2 {
 		t.Fatalf("ran %d of the git show and report suggestions in %v", ran, rep.NextActions)
 	}
+
+	text := r.cli("sync", "--onto", "upstream", "--no-publish").stdout
+	if strings.Contains(text, "file\nname") || !strings.Contains(text, `conflict: odd	file\nname`) || !strings.Contains(text, `:odd\tfile\nname'`) {
+		t.Fatalf("the file name breaks a line of the report, or is not there:\n%s", text)
+	}
 }
 
 // sh runs a suggested command line the way a user would paste it, with
