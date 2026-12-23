@@ -289,6 +289,29 @@ func TestSyncFlagsTheForksChangeThatUpstreamTookBack(t *testing.T) {
 	}
 }
 
+// Upstream takes the fork's change to two files. It then works on one of
+// them and drops the other, which may be its own choice. That is a note.
+func TestSyncNotesAPartOfTheForksChangeThatUpstreamDropped(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	fix := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"}), "helper.txt": lines("helper")}
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+	r.git("branch", "upstream")
+	carry := r.commit("carry: fix", fix)
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: the same fix", fix)
+	r.git("checkout", "-q", "main")
+	r.git("reset", "-q", "--hard", r.botSync("main", "upstream"))
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: rework the fix", map[string]string{"up.txt": numbered(9, map[int]string{2: "better"}), "helper.txt": ""})
+
+	rep, quiet := r.quietSync()
+	cs := finalCheck(rep, report.CheckForkChange)
+	if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Paths, []string{"helper.txt"}) || !strings.Contains(cs[0].Evidence, carry[:12]) || rep.ReviewNotes() != 1 {
+		t.Errorf("%s (%s), %d review notes: %+v", rep.Outcome, rep.Reason, rep.ReviewNotes(), cs)
+	}
+}
+
 // The fork reverts a landed sync. The next sync must not carry that revert
 // on without a word, since it takes upstream's own changes out again.
 func TestRevertedSyncDoesNotRevertUpstream(t *testing.T) {

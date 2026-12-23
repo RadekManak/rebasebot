@@ -12,7 +12,8 @@ import (
 // leaving reports what the sync takes out of the fork although no carry
 // shows it. Commits that only the old upstream had are one note: that is
 // what moving to another release line means. A change of the fork's own is a
-// flag, since no decision ever dropped it.
+// flag, since no decision ever dropped it. When upstream has worked on a
+// part of that change since, the rest is a note to review.
 func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	if r.Plan.SourceOld == "" || r.Plan.Reproduction.Result == report.Fail {
 		return nil, nil
@@ -41,16 +42,21 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	}
 	for _, f := range l.Fork {
 		why := "an earlier sync left it out because upstream had the change, and the new upstream does not"
-		keep := "Cherry-pick it onto the destination to keep it, or accept that it goes"
+		keep := "Cherry-pick it onto the destination to keep it"
 		switch {
 		case r.Plan.Merge():
 			why = "the last merged upstream had the change too, the new one does not, and Git's merge takes that for upstream removing it"
-			keep = "Cherry-pick it onto the destination after this sync to keep it, or accept that it goes"
+			keep = "Cherry-pick it onto the destination after this sync to keep it"
 		case f.PR != 0:
 			why = fmt.Sprintf("an earlier sync left it out because upstream had merged #%d, and the new upstream does not have it", f.PR)
 		}
-		c := report.Check{Name: report.CheckForkChange, Result: report.Flag,
-			Evidence: fmt.Sprintf("%s %s leaves the fork: %s. %s", short(f.Carry.SHA), f.Carry.Subject, why, keep), Paths: f.Paths}
+		c := report.Check{Name: report.CheckForkChange, Result: report.Flag, Paths: f.Paths,
+			Evidence: fmt.Sprintf("%s %s leaves the fork: %s. %s, or accept that it goes", short(f.Carry.SHA), f.Carry.Subject, why, keep)}
+		if f.Partly {
+			// Upstream mostly went on from the change.
+			c.Result, c.Kind = report.Note, "partly"
+			c.Evidence = fmt.Sprintf("%s %s leaves the fork in %s: %s. Upstream has since worked on the rest of what it changed. %s", short(f.Carry.SHA), f.Carry.Subject, plural(len(f.Paths), "file", "files"), why, keep)
+		}
 		cs = append(cs, c)
 	}
 	return cs, nil

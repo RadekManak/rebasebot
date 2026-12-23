@@ -18,8 +18,10 @@ type Left struct {
 	// PR is the pull request that retired the carry, or 0 when upstream
 	// had its change.
 	PR int
-	// Paths are the files whose change goes.
-	Paths []string
+	// Paths are the files whose change goes. Partly says that the carry
+	// changed others too, which the new upstream has worked on since.
+	Paths  []string
+	Partly bool
 }
 
 // Leaving is what a plan takes out of the fork that its carries do not
@@ -45,8 +47,9 @@ type Leaving struct {
 // when the old upstream still has its change, and applying it to the new
 // upstream and to final changes them. So the sync whose upstream takes a
 // change back reports it, and no later one does. A change that conflicts
-// with the new upstream is judged file by file, and a file that conflicts
-// says nothing, since upstream has worked on those lines again.
+// with the new upstream is judged file by file, and only partly goes. A
+// file that conflicts says nothing, since upstream has worked on those
+// lines again.
 //
 // A sync that merges replays no carry, and Git's merge takes a change out
 // when the old upstream had it and the new one does not. There every commit
@@ -205,7 +208,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 			continue
 		}
 		pr := merged(was, c)
-		live = append(live, part{Left{c, pr, nil}, of[i], out[i].held || pr != 0})
+		live = append(live, part{Left{Carry: c, PR: pr}, of[i], out[i].held || pr != 0})
 	}
 	keep := func(rev string, ok func(x part, e effect) bool) error {
 		in, err := effects(g, live, rev)
@@ -226,7 +229,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []gone, final string
 	if err := keep(p.SourceNew, func(x part, e effect) bool {
 		if e == conflicts && x.PR == 0 && len(x.files) > 1 {
 			for _, f := range x.files {
-				split = append(split, part{x.Left, []change{f}, false})
+				split = append(split, part{Left{Carry: x.Carry, Partly: true}, []change{f}, false})
 			}
 		}
 		return e == changes || e == conflicts && x.PR != 0
