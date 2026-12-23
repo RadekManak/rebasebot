@@ -202,21 +202,25 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 		after   tree // What the fork has in the end, if a commit follows.
 		sync    bool
 		carries int
+		copied  string // When the author wrote an empty commit that follows.
 	}{
-		"upstream's side of the only file":  {one, "x", nil, false, 2},
-		"a file that the fork had renamed":  {tree{"c": one["a"], "b": text("x")}, "x", nil, false, 2},
-		"a file that the fork had deleted":  {tree{"b": text("x")}, "x", nil, false, 1}, // Git's own merge keeps the file.
-		"another file of the fork's goes":   {both, "x", nil, false, 2},
-		"no conflict":                       {tree{"a": base["a"], "b": text("x y")}, "x", nil, false, 2},
-		"one line of many comes back":       {tree{"a": one["a"], "b": text("x p q r s")}, "x", tree{"a": upstream["a"], "b": text("x q")}, false, 3},
-		"and under a sync's subject":        {tree{"a": one["a"], "b": text("x p q r s")}, title, tree{"a": upstream["a"], "b": text("x q")}, true, 1},
-		"only something else follows":       {both, "x", tree{"a": upstream["a"], "b": text("x z")}, false, 3},
-		"a file comes back":                 {both, "x", tree{"a": upstream["a"], "b": both["b"]}, true, 1},
-		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1},
-		"a sync's subject":                  {both, title, nil, false, 2},
-		"a sync's subject, and a file back": {both, title, tree{"a": upstream["a"], "b": both["b"]}, true, 1},
-		"a sync's subject, nothing to lose": {base, title, nil, true, 0},
-		"the subject of this tool":          {both, "", nil, true, 0},
+		"upstream's side of the only file":  {one, "x", nil, false, 2, ""},
+		"a file that the fork had renamed":  {tree{"c": one["a"], "b": text("x")}, "x", nil, false, 2, ""},
+		"a file that the fork had deleted":  {tree{"b": text("x")}, "x", nil, false, 1, ""}, // Git's own merge keeps the file.
+		"another file of the fork's goes":   {both, "x", nil, false, 2, ""},
+		"no conflict":                       {tree{"a": base["a"], "b": text("x y")}, "x", nil, false, 2, ""},
+		"one line of many comes back":       {tree{"a": one["a"], "b": text("x p q r s")}, "x", tree{"a": upstream["a"], "b": text("x q")}, false, 3, ""},
+		"and under a sync's subject":        {tree{"a": one["a"], "b": text("x p q r s")}, title, tree{"a": upstream["a"], "b": text("x q")}, true, 1, ""},
+		"only something else follows":       {both, "x", tree{"a": upstream["a"], "b": text("x z")}, false, 3, ""},
+		"a file comes back":                 {both, "x", tree{"a": upstream["a"], "b": both["b"]}, true, 1, ""},
+		"a line comes back in another file": {both, "x", tree{"a": text("1 2 3 up 5 6 fork 7 8"), "b": text("x")}, true, 1, ""},
+		"a sync's subject":                  {both, title, nil, false, 2, ""},
+		"a sync's subject, and a file back": {both, title, tree{"a": upstream["a"], "b": both["b"]}, true, 1, ""},
+		"a sync's subject, nothing to lose": {base, title, nil, true, 0, ""},
+		"the subject of this tool":          {both, "", nil, true, 0, ""},
+		"and an empty copy of the carry":    {both, title, nil, true, 1, "1700000000 +0000"},
+		"and an empty commit of another":    {both, title, nil, false, 3, "1700000060 +0000"},
+		"no sync's subject, and a copy":     {both, "x", nil, false, 3, "1700000000 +0000"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -229,6 +233,11 @@ func TestPreviousSyncIsNoMergeThatGaveUpTheCarries(t *testing.T) {
 			dest := run("commit-tree", up+"^{tree}", "-p", fork, "-p", up, "-m", c.subject)
 			if c.after != nil {
 				dest = commitTree(t, g, run, c.after, dest)
+			}
+			if c.copied != "" {
+				run("update-ref", "HEAD", dest)
+				run("commit", "-q", "--allow-empty", "--date="+c.copied, "-m", "x")
+				dest = run("rev-parse", "HEAD")
 			}
 			onto := commitTree(t, g, run, tree{"a": upstream["a"], "b": text("x"), "new": text("n")}, up)
 			p, err := Build(g, dest, onto)

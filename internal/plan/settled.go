@@ -205,8 +205,8 @@ func (t *threeWay) settles() bool {
 // buries reports whether what the merge took out of side i's changes is gone
 // for good. After a sync the carries are back in tip. Without a sync's subject
 // that takes a quarter of what is gone: any later commit can have one of its
-// lines by chance. With one, a single line or file is enough, since people drop
-// carries in a sync too.
+// lines by chance. With one, a single line, file or commit is enough, since
+// people drop carries in a sync too.
 func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, error) {
 	now, err := files(g, tip)
 	if err != nil {
@@ -219,10 +219,27 @@ func (t *threeWay) buries(g git.Repo, i int, tip string, titled bool) (bool, err
 		return false, nil
 	}
 	gone, back, err := t.returned(g, i, later)
-	if titled {
-		return gone > 0 && back == 0, err
+	if err != nil || !titled {
+		return 4*back < gone, err
 	}
-	return 4*back < gone, err
+	if gone == 0 || back > 0 {
+		return false, nil
+	}
+	// A replay can also end with empty copies of the carries.
+	was, _, err := authored(g, t.parents[i], "^"+t.parents[1-i])
+	if err != nil {
+		return false, err
+	}
+	is, _, err := authored(g, tip, "^"+t.sha)
+	if err != nil {
+		return false, err
+	}
+	for id := range was {
+		if is[id] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // returned counts the lines that side i had changed and the merge has not so,
