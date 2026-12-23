@@ -13,7 +13,9 @@ import (
 )
 
 // Lacking is a carry that a sync drops because upstream merged its pull
-// request, with what upstream's version of it does not contain.
+// request, or a commit that is no carry because upstream merged it itself,
+// with what upstream's version of it does not contain. The Carry of the second
+// has no AbsorbedPR.
 type Lacking struct {
 	Carry report.Carry
 	// Files are in the order of their paths.
@@ -37,18 +39,23 @@ func (x LackingFile) empty() bool {
 	return !x.Whole && x.Mode == "" && len(x.Added)+len(x.Removed) == 0
 }
 
-// FindLacking compares the carries that p drops for a merged pull request
-// with what upstream merged. final is the tree the sync would give the
-// destination. A line counts when the destination has it as the carry left
-// it, final does not, and upstream's pull request did not make the same
-// change in any file. So neither what the fork has changed since, nor what
-// upstream took and has worked on later, counts. Nor does a file whose whole
-// change Git finds in upstream's merge or in final, or one that regenerate
-// writes. A carry in decided was dropped by a person.
+// FindLacking compares the carries that p drops for a merged pull request, and
+// the commits that p has no carry for because upstream merged them itself, with
+// what upstream merged. final is the tree the sync would give the destination.
+// A line counts when the destination has it as the carry left it, final does
+// not, and upstream's merge did not make the same change in any file. So
+// neither what the fork has changed since, nor what upstream took and has
+// worked on later, counts. Nor does a file whose whole change Git finds in
+// upstream's merge or in final, or one that regenerate writes. A carry in
+// decided was dropped by a person.
 //
 // A review can reword a change, so what is lacking need not be a loss.
 func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string, decided map[string]bool) ([]Lacking, error) {
-	cs := absorbed(p, decided)
+	cs, err := mergedItself(g, p)
+	if err != nil {
+		return nil, err
+	}
+	cs = append(absorbed(p, decided), cs...)
 	if len(cs) == 0 {
 		return nil, nil
 	}
@@ -170,6 +177,77 @@ func absorbed(p report.Plan, decided map[string]bool) []report.Carry {
 		}
 	}
 	return cs
+}
+
+// mergedItself are the commits of the destination that upstream merged since,
+// as when somebody proposes the same branch to both. They are in the new
+// upstream's history, so p has no carry for them, whatever that merge made of
+// their changes. AbsorbedBy is the merge that brought each to upstream's own
+// line, which is that of first parents. What the destination took from there
+// or in the last sync is no such commit, nor is one that p replays a copy of.
+func mergedItself(g git.Repo, p report.Plan) ([]report.Carry, error) {
+	line, err := g.Lines("rev-list", "--first-parent", "--parents", "--reverse", p.SourceNew, "^"+p.DestTip)
+	if err != nil || len(line) == 0 {
+		return nil, err
+	}
+	oldest := strings.Fields(line[0])
+	if len(oldest) < 2 {
+		return nil, nil // Upstream shares nothing with the destination.
+	}
+	had := []string{"^" + oldest[1]}
+	if s, err := lastSync(g, p); err != nil {
+		return nil, err
+	} else if s.Upstream != "" {
+		had = append(had, "^"+s.Upstream) // It can be of another release line.
+	}
+	theirs, err := g.Lines(append([]string{"rev-list", p.DestTip}, had...)...)
+	if err != nil {
+		return nil, err
+	}
+	in := map[string]bool{}
+	for _, sha := range theirs {
+		in[sha] = true
+	}
+	ups, err := g.Lines(append([]string{"rev-list", "--no-merges", p.SourceNew}, had...)...)
+	if err != nil {
+		return nil, err
+	}
+	left := map[string]bool{}
+	for _, sha := range ups {
+		if in[sha] {
+			left[sha] = true
+		}
+	}
+	if len(left) == 0 {
+		return nil, nil
+	}
+	ids, err := identities(g, each(p.Carries))
+	if err != nil {
+		return nil, err
+	}
+	planned := map[string]bool{}
+	for _, id := range ids {
+		planned[id.dated()] = true
+	}
+	var cs []report.Carry
+	for _, l := range line {
+		f := strings.Fields(l)
+		if len(f) < 3 || len(left) == 0 {
+			continue
+		}
+		brought, err := authoredCarries(g, f[0], "^"+f[1])
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range brought {
+			if left[x.carry.SHA] && !planned[x.id.dated()] {
+				x.carry.AbsorbedBy = f[0]
+				cs = append(cs, x.carry)
+			}
+			delete(left, x.carry.SHA)
+		}
+	}
+	return cs, nil
 }
 
 // versions is one file of a carry, with what the destination, upstream and

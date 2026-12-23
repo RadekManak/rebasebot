@@ -139,6 +139,10 @@ const CheckForkChange = "fork-change"
 // not contain all of it. Commit is that carry.
 const ForkChangePartlyMerged = "merged-differs"
 
+// ForkChangeMergedItself is the kind of the same finding on a commit of the
+// fork that upstream merged itself, so that the plan has no carry for it.
+const ForkChangeMergedItself = "merged-itself-differs"
+
 // CheckFolded names what is said about a KindFolded carry.
 const CheckFolded = "folded-merge"
 

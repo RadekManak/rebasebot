@@ -50,6 +50,9 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		why := "an earlier sync left it out because upstream had the change, and the new upstream does not"
 		keep := "Cherry-pick it onto the destination after this sync to keep it"
 		switch {
+		case f.Itself:
+			why = fmt.Sprintf("upstream merged this commit itself in %s, so no carry has it, and upstream has taken the change back since", short(f.Now))
+			keep = "Cherry-pick it onto the destination after this sync, under a subject that names no pull request, to keep it"
 		case r.Plan.Merge():
 			why = "the last merged upstream had the change too, the new one does not, and Git's merge takes that for upstream removing it"
 		case f.Replayed:
@@ -121,11 +124,12 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 }
 
 // mergedDiffers asks about each carry that goes because upstream merged its
-// pull request, when the result does not contain all of it. A review can have
-// reworked the change, which only a person can tell from a loss, so the flag
-// names the lines and how to let them go or keep them. final is the tree the
-// sync gives. While there is only a plan it is the new upstream's, which a
-// later carry can still bring the lines to, so there it is a note.
+// pull request, and each commit that upstream merged itself, when the result
+// does not contain all of it. A review can have reworked the change, which only
+// a person can tell from a loss, so the flag names the lines and how to let
+// them go or keep them. final is the tree the sync gives. While there is only a
+// plan it is the new upstream's, which a later carry can still bring the lines
+// to, so there it is a note.
 func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, error) {
 	decided := map[string]bool{}
 	for _, c := range r.Plan.Carries {
@@ -176,9 +180,13 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 		if whole > 0 {
 			what = append(what, "has "+plural(whole, "file", "files")+" in another form")
 		}
+		why, itself := fmt.Sprintf("the sync drops %s %s because upstream merged #%d", short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR), l.Carry.AbsorbedPR == 0
+		if itself {
+			why = fmt.Sprintf("the sync has no carry for %s %s because upstream merged this commit itself", short(l.Carry.SHA), l.Carry.Subject)
+			k.Kind = report.ForkChangeMergedItself
+		}
 		k.ID = partlyMergedID(k)
-		k.Evidence = fmt.Sprintf("the sync drops %s %s because upstream merged #%d in %s, but the result %s, in %s. ",
-			short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR, short(l.Carry.AbsorbedBy), strings.Join(what, " and "), place(k, asWritten))
+		k.Evidence = fmt.Sprintf("%s in %s, but the result %s, in %s. ", why, short(l.Carry.AbsorbedBy), strings.Join(what, " and "), place(k, asWritten))
 		switch {
 		case r.Command == "plan":
 			k.Result = report.Note
@@ -187,6 +195,10 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 			k.Evidence += "Put what the fork still needs in a commit of its own"
 		default:
 			k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. "
+			if itself {
+				k.Evidence += "To keep it, accept it as well, and cherry-pick the commit onto the destination once this sync has landed, under a subject that names no pull request"
+				break
+			}
 			if into := keepIn(r, k.Paths, touched); into != "" {
 				k.Evidence += "To keep it in a carry that stays, run rebasebot edit " + into + " --fold-in " + short(k.Commit) + ", take out what upstream has, run rebasebot continue and accept its findings on that edit. "
 			}

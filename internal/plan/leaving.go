@@ -19,10 +19,11 @@ type Left struct {
 	// PR is the pull request that retired the carry, or 0 when upstream
 	// had its change. Merged says that by its commits the new upstream still
 	// has that one, and only its files show that the change is gone. Now is
-	// upstream's merge of it when p itself omits the carry.
-	PR     int
-	Merged bool
-	Now    string
+	// upstream's merge of it when p itself omits the carry. Itself says that
+	// p has none, because Now brought this very commit.
+	PR             int
+	Merged, Itself bool
+	Now            string
 	// Paths are the files whose change goes. Partly says that the new
 	// upstream has worked since on something else the carry changed, and
 	// Reworked that it has worked on what goes.
@@ -70,12 +71,19 @@ type Leaving struct {
 // And p can omit one for a pull request that upstream merged and took back
 // under a subject that does not say so.
 //
+// The same goes for a commit of the fork that upstream merged itself and took
+// back. It is in upstream's history, so p has no carry for it.
+//
 // A sync that merges replays no carry, and Git's merge takes a change out
 // when the old upstream had it and the new one does not. There every commit
 // of the fork is asked about.
 func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Leaving, error) {
 	var l Leaving
 	var out []former
+	itself, err := mergedItself(g, p)
+	if err != nil {
+		return l, err
+	}
 	if p.Merge() {
 		own, err := authoredCarries(g, p.DestTip, "^"+p.SourceNew)
 		if err != nil {
@@ -83,6 +91,9 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 		}
 		for _, x := range own {
 			out = append(out, former{Carry: x.carry, as: x.carry})
+		}
+		for _, c := range itself {
+			out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy, itself: true})
 		}
 		if l.Fork, err = left(g, p, pol, out, final); err != nil {
 			return l, err
@@ -97,6 +108,9 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	}
 	for _, c := range absorbed(p, nil) {
 		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy})
+	}
+	for _, c := range itself {
+		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy, itself: true})
 	}
 	s, err := lastSync(g, p)
 	if err != nil {
@@ -197,9 +211,11 @@ type former struct {
 	as   report.Carry
 	held bool
 	// replayed says that the plan replays a carry for it. now is upstream's
-	// merge of its pull request when the plan omits the carry for that.
+	// merge of its pull request when the plan omits the carry for that, or of
+	// the commit itself.
 	replayed bool
 	now      string
+	itself   bool
 }
 
 // left returns those of out whose change the old upstream and the
@@ -259,7 +275,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		if out[i].now == "" && !slices.ContainsFunc(at[i], func(n names) bool { return in.old[n.old] != in.up[n.up] }) {
 			continue
 		}
-		x := Left{Carry: c, PR: merged(was, c), Replayed: out[i].replayed, Now: out[i].now}
+		x := Left{Carry: c, PR: merged(was, c), Replayed: out[i].replayed, Now: out[i].now, Itself: out[i].itself}
 		if pr := merged(is, c); pr != 0 {
 			x.PR, x.Merged = pr, true
 		}
@@ -287,7 +303,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		// Upstream goes on working on a pull request that it has merged.
 		if e == conflicts && !x.undone && !x.Merged {
 			for n, f := range x.files {
-				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false, false})
+				split = append(split, part{Left{Carry: x.Carry, Now: x.Now, Itself: x.Itself, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false, false})
 			}
 		}
 		return e == changes || e == conflicts && x.undone
@@ -359,8 +375,9 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	var ls []Left
 	for _, x := range live {
 		// A commit that went back to upstream's text, such as the revert of
-		// a carry, made no change that upstream took.
-		if base, err := g.Out("merge-base", x.Carry.SHA, p.SourceOld); err == nil {
+		// a carry, made no change that upstream took. One that upstream merged
+		// itself did.
+		if base, err := g.Out("merge-base", x.Carry.SHA, p.SourceOld); err == nil && base != x.Carry.SHA {
 			had, err := try(g, [][]change{x.files}, base)
 			if err != nil {
 				return nil, err
@@ -368,7 +385,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 			if had[0] == holds {
 				continue
 			}
-		} else if git.ExitCode(err) != 1 {
+		} else if err != nil && git.ExitCode(err) != 1 {
 			return nil, err
 		}
 		i, ok := seen[x.Carry.SHA]

@@ -315,7 +315,9 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 	return nil
 }
 
-func partlyMerged(c report.Check) bool { return c.Kind == report.ForkChangePartlyMerged }
+func partlyMerged(c report.Check) bool {
+	return c.Kind == report.ForkChangePartlyMerged || c.Kind == report.ForkChangeMergedItself
+}
 
 // partlyMergedID names such a flag by its carry and lines alone, so an
 // acceptance holds in later syncs.
@@ -349,7 +351,11 @@ func subjectOf(p report.Plan, sha string) string {
 func partlyMergedActions(r *report.Report) []report.Action {
 	var as []report.Action
 	for _, c := range r.FinalChecks {
-		if partlyMerged(c) && c.Open() {
+		switch {
+		case !partlyMerged(c) || !c.Open():
+		case c.Kind == report.ForkChangeMergedItself:
+			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what upstream's merge of a commit of the fork left out, before you let it go"})
+		default:
 			as = append(as, report.Action{Command: "rebasebot show " + short(c.Commit), Description: "see what upstream did not merge of a dropped carry, and let it go or keep it"})
 		}
 	}

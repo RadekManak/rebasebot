@@ -325,6 +325,7 @@ func (c *checker) sound(command string, r *report.Report) {
 		}
 	}
 	c.planned(command, r)
+	c.crossed(command, r)
 	c.settled(command, r)
 	if r.Outcome == report.VerificationFailed {
 		if lost := c.unnamed(r, c.losses(r)); len(lost) > 0 {
@@ -343,6 +344,34 @@ func (c *checker) sound(command string, r *report.Report) {
 			return
 		}
 		c.errorf("a clean sync is %s:\n%s", r.Outcome, evidence(r))
+	}
+}
+
+// crossed checks that a sync names what goes of the fork's commit that upstream
+// merged itself, when that merge left it out or upstream has reverted the merge.
+// What upstream took and has worked on since is upstream's.
+func (c *checker) crossed(command string, r *report.Report) {
+	c.t.Helper()
+	h := c.h
+	if h.crossed == nil || command != "sync" || r.Outcome == report.NeedsResolver || r.Outcome == report.UpToDate {
+		return
+	}
+	was, is, merged := tokens(h.crossed.parents[0].tree), tokens(h.crossed.tree), tokens(h.crossing.tree)
+	dest, onto, final := tokens(h.dest.tree), tokens(h.onto.tree), tokens(readTree(c.t, c.dir, r.Head))
+	var lost []string
+	for _, k := range slices.Sorted(maps.Keys(is)) {
+		if was[k] > 0 || dest[k] == 0 || onto[k]+final[k] > 0 || merged[k] > 0 && h.shapes["crossed-merge-reverted"] == 0 {
+			continue
+		}
+		c.saw("upstream has a commit of the fork without its change")
+		if !slices.ContainsFunc(allChecks(r), func(f report.Check) bool {
+			return f.Result != report.Pass && (strings.Contains(f.Evidence, h.crossed.sha[:12]) || slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) }))
+		}) {
+			lost = append(lost, k)
+		}
+	}
+	if len(lost) > 0 {
+		c.errorf("%s loses %q of %s, which upstream merged itself, and no finding says so:\n%s", command, lost, h.crossed.sha, evidence(r))
 	}
 }
 
@@ -808,12 +837,17 @@ func (c *checker) excused(r *report.Report) bool {
 	}
 	// both: Git's union driver kept what each side made of the same lines. So
 	// the line that the fork replaced stays as upstream has it, and marker
-	// text of one side can land within the other's.
+	// text of one side can land within the other's. A carry that only
+	// deletes such lines replays to nothing.
 	both := func(k report.Check) bool {
+		stands := func(l string) bool { return n(up, k.Path, l) >= n(final, k.Path, l) }
 		if k.Name == "no-new-markers" {
 			return c.h.shapes["marker-text-in-a-conflict"] > 0 && c.union(k.Path)
 		}
-		return k.Kind == "lost-deletion" && c.union(k.Path) && all(k, func(l string) bool { return n(up, k.Path, l) >= n(final, k.Path, l) })
+		if k.Name == "empty-replay" {
+			return k.Kind == "union" && all(k, func(l string) bool { return l[0] == '-' && stands(l[1:]) })
+		}
+		return k.Kind == "lost-deletion" && c.union(k.Path) && all(k, stands)
 	}
 	// repeated: Git's union driver wrote the line more often than both sides
 	// together have it.
@@ -848,7 +882,7 @@ func (c *checker) excused(r *report.Report) bool {
 	}
 	flagged := func(k report.Check) bool {
 		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
-			k.Name == report.CheckForkChange && k.Kind == "restored" || // See reviewed.
+			k.Name == report.CheckForkChange && (k.Kind == "restored" || k.Kind == report.ForkChangeMergedItself || shaped("crossed-merge-reverted")) || // See reviewed and crossed.
 			k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
 			// A squashed sync is a commit of the fork, and upstream can take
 			// back what it brought.

@@ -99,8 +99,9 @@ type history struct {
 	// changed: the last sync squashed, its revert, or its copy of a commit
 	// that upstream then reverted.
 	mixed *node
-	// crossed is the commit of the fork that upstream merged.
-	crossed *node
+	// crossed is the commit of the fork that upstream merged, and crossing
+	// that merge.
+	crossed, crossing *node
 	// landing is how the fork took upstream before, one of landings, or
 	// empty when it never did.
 	landing string
@@ -1212,7 +1213,11 @@ func (h *history) upstream(up, first, fork *node) *node {
 		if n != fork && len(n.parents) == 1 {
 			up = h.merge("Merge the fork's change\n", shared, h.change("u", up), n)
 			h.saw("crossed-merge")
-			h.crossed = n
+			h.crossed, h.crossing = n, up
+			if h.seed%5 == 2 {
+				up = h.commit("Revert \"Merge the fork's change\"\n", up.parents[0].tree, up)
+				h.saw("crossed-merge-reverted")
+			}
 		}
 	}
 	if h.landing == "rebased-sync" {
