@@ -1272,10 +1272,18 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	}
 	v.DriverSettled = allDriverSettledPaths(r.Results)
 	steps := carriedSteps(v, r)
+	for _, pr := range r.Preparation {
+		if pr.Name == policy.Regenerate && pr.Ran() {
+			if v.Replayed, err = g.Tree(pr.Parent); err != nil {
+				return nil, err
+			}
+		}
+	}
 	checks, err := v.Final(fork, steps, ontoTree, r.FinalTree)
 	if err != nil {
 		return nil, err
 	}
+	v.Replayed = ""
 	excused, err := v.Upstream(fork, steps, ontoTree, r.FinalTree, delta.overlapPaths())
 	if err != nil {
 		return nil, err

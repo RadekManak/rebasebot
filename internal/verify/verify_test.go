@@ -667,3 +667,70 @@ func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
 		t.Fatalf("an empty change flagged %v", got)
 	}
 }
+
+// Upstream renamed a file and added a copy of it. To Git either name can be
+// the rename, and when the result lacks one of them, the other is.
+func TestFinalSeesThatACopyOfARenamedFileIsGone(t *testing.T) {
+	t.Parallel()
+	file := "1\n2\n3\n4\n5\n6\n"
+	for _, gone := range []string{"m.txt", "n.txt"} {
+		b := map[string]string{"a.txt": file}
+		p := map[string]string{"m.txt": file, "n.txt": file}
+		r := map[string]string{"m.txt": file, "n.txt": file}
+		delete(r, gone)
+		g, ts := trees(t, b, p, r)
+		v, err := Open(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Close()
+		checks, err := v.Final(Change{Base: ts[0], Tree: ts[0]}, nil, ts[1], ts[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := flagged(checks); !slices.Contains(got, "upstream-preserved lost "+gone) {
+			t.Errorf("without %s: %v", gone, got)
+		}
+	}
+}
+
+// A carry leaves what regenerate can write to the final tree. When
+// regenerate did not write such a file, a line that the carry's resolution
+// lost is lost there too, also one that neither side had changed.
+func TestFinalSeesWhatAResolutionLostInAFileThatRegenerateLeft(t *testing.T) {
+	t.Parallel()
+	b := map[string]string{"gen/a": "1\n2\n3\n4\n5\n", "gen/b": "1\n2\n3\n"}
+	c := map[string]string{"gen/a": "1\n2\n3\n4\nfork\n", "gen/b": "1\n2\n3\n"}
+	p := map[string]string{"gen/a": "up\n2\n3\n4\n5\n", "gen/b": "1\n2\n3\n"}
+	lost := map[string]string{"gen/a": "up\n2\n4\nfork\n", "gen/b": "1\n2\n3\n"}
+	final := map[string]string{"gen/a": "up\n2\n4\nfork\n", "gen/b": "1\n3\n"}
+	g, ts := trees(t, b, c, p, lost, final)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.Regenerate = &policy.Command{Run: "make", Outputs: []string{"gen/**"}, Line: 4}
+	for as, want := range map[string][2]report.Level{"": {report.Flag, ""}, policy.RuleGenerated: {report.Note, ""}} {
+		v.Rules = nil
+		if as != "" {
+			v.Rules = []policy.Rule{{Paths: []string{"gen/**"}, As: as, Line: 2}}
+		}
+		v.Replayed = ts[3]
+		checks, err := v.Final(Change{Base: ts[0], Tree: ts[1]}, nil, ts[2], ts[4])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, path := range []string{"gen/a", "gen/b"} {
+			var got report.Level
+			for _, k := range checks {
+				if k.Path == path && k.Kind == "dropped" {
+					got = k.Result
+				}
+			}
+			if got != want[i] {
+				t.Errorf("rule %q, %s: %q, want %q\n%+v", as, path, got, want[i], checks)
+			}
+		}
+	}
+}

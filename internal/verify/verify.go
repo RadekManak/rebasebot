@@ -5,6 +5,7 @@ package verify
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -71,6 +72,11 @@ type Verifier struct {
 	// cover reports findings as notes; a path only listed in its outputs
 	// is checked as usual.
 	Regenerate *policy.Command
+	// Replayed is the tree that regenerate ran on for the tree that Final is
+	// given, or empty when it did not run. A path in its outputs that it did
+	// not write still has what the replay left there, which no carry's
+	// checks have judged.
+	Replayed string
 	// DriverSettled names paths that a driver rule settled for the check
 	// being run. When a path is in DriverSettled and its first matching
 	// rule in Rules is driver, per-path upstream-preserved and
@@ -548,6 +554,16 @@ func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, 
 	}
 	s := v.scope(fork, upstream, final, forkCh, out)
 	s.steps = steps
+	if v.Regenerate != nil && v.Replayed != "" {
+		wrote, err := changes(v.g, v.Replayed, final)
+		if err != nil {
+			return nil, err
+		}
+		s.wrote = map[string]bool{}
+		for _, c := range wrote {
+			s.wrote[c.Path] = true
+		}
+	}
 	checks, marked, err := s.markers(out, "upstream and the destination", "upstream's nor the fork's", "the final tree has no conflict markers beyond upstream's and the destination's")
 	if err != nil {
 		return nil, err
@@ -660,6 +676,9 @@ type scope struct {
 	// keep what neither side changed. The final tree is made of such
 	// results and of preparation commands, whose changes Prepared checks.
 	ofCarry bool
+	// wrote has the paths that preparation commands wrote, or is nil when
+	// none ran. The carries left the other outputs of regenerate unjudged.
+	wrote map[string]bool
 	// byUpstream and byOriginal are the renames from the original's base
 	// to the parent and to the original's result, once read.
 	byUpstream, byOriginal *renamed
@@ -806,8 +825,8 @@ func (s *scope) trace(path string, byOriginal *renamed) (*move, error) {
 }
 
 // follow picks the name a merge took a renamed file to, out of those that
-// version has it under: the one whose content the result changed, else the
-// first.
+// version has it under: of the ones that the result has, the one whose
+// content it changed, else the first. The others are copies.
 func (s *scope) follow(names []string, version int) (string, error) {
 	if len(names) < 2 {
 		return strings.Join(names, ""), nil
@@ -815,12 +834,17 @@ func (s *scope) follow(names []string, version int) (string, error) {
 	if err := s.list(names); err != nil {
 		return "", err
 	}
+	pick := ""
 	for _, name := range names {
-		if e := s.listed[name].e; e[version] != e[3] {
+		switch e := s.listed[name].e; {
+		case e[3].oid == "":
+		case e[version] != e[3]:
 			return name, nil
+		case pick == "":
+			pick = name
 		}
 	}
-	return names[0], nil
+	return cmp.Or(pick, names[0]), nil
 }
 
 // readSteps reads what each step of the original changed, and follows the
@@ -1155,7 +1179,8 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 // counted runs a line check on a path, and adds what the line checks missed
 // where a resolution or Git's union driver decided.
 func (s *scope) counted(path, check string, q *quad) []report.Check {
-	upstream := func() []report.Check { return upstreamPreserved(path, q, s.ofCarry) }
+	whole := s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path)
+	upstream := func() []report.Check { return upstreamPreserved(path, q, whole) }
 	edits := func() []report.Check { return editsPresent(path, q) }
 	run, other := upstream, edits
 	if check == CheckIntent {
