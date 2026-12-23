@@ -224,11 +224,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		}
 		return 0
 	}
-	old, err := files(g, p.SourceOld)
-	if err != nil {
-		return nil, err
-	}
-	onto, err := files(g, p.SourceNew)
+	in, err := sidesOf(g, p, final)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +232,9 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	if err != nil {
 		return nil, err
 	}
-	at, err := renamed(g, p.SourceOld, p.SourceNew, of, onto)
+	at, err := named(g, p, as, of, in, func(i int) bool {
+		return out[i].held || merged(was, tagged.Carries[i]) != 0
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -246,20 +244,20 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 			continue
 		}
 		// Without a difference there it does the same to both upstreams.
-		if !slices.ContainsFunc(of[i], func(f change) bool { return old[f.path] != onto[f.path] }) {
+		if !slices.ContainsFunc(at[i], func(n names) bool { return in.old[n.old] != in.up[n.up] }) {
 			continue
 		}
 		pr := merged(was, c)
 		live = append(live, part{Left{Carry: c, PR: pr, Replayed: out[i].replayed}, of[i], at[i], out[i].held || pr != 0})
 	}
-	keep := func(rev string, ok func(x part, e effect) bool) error {
-		in, err := effects(g, live, rev, rev == p.SourceNew || rev == final)
+	keep := func(rev string, as func(names) string, ok func(x part, e effect) bool) error {
+		does, err := effects(g, live, rev, as)
 		if err != nil {
 			return err
 		}
 		n := 0
 		for i, x := range live {
-			if ok(x, in[i]) {
+			if ok(x, does[i]) {
 				live[n] = x
 				n++
 			}
@@ -267,25 +265,26 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		live = live[:n]
 		return nil
 	}
+	ups := func(n names) string { return n.up }
 	var split []part
-	if err := keep(p.SourceNew, func(x part, e effect) bool {
+	if err := keep(p.SourceNew, ups, func(x part, e effect) bool {
 		if e == conflicts && x.PR == 0 {
 			for n, f := range x.files {
-				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.later[n : n+1], false})
+				split = append(split, part{Left{Carry: x.Carry, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false})
 			}
 		}
 		return e == changes || e == conflicts && x.PR != 0
 	}); err != nil {
 		return nil, err
 	}
-	in, err := effects(g, split, p.SourceNew, true)
+	does, err := effects(g, split, p.SourceNew, ups)
 	if err != nil {
 		return nil, err
 	}
 	var open []string
 	for i, x := range split {
-		if in[i] == conflicts {
-			open = append(open, x.files[0].path, x.later[0].path)
+		if does[i] == conflicts {
+			open = append(open, x.files[0].path, x.at[0].old, x.at[0].up)
 		}
 	}
 	between, err := versionsBetween(g, p.SourceOld, p.SourceNew, open)
@@ -293,30 +292,30 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		return nil, err
 	}
 	for i, x := range split {
-		if in[i] == conflicts {
-			then := between[x.files[0].path]
-			if name := x.later[0].path; name != x.files[0].path {
-				then = append(slices.Clone(then), between[name]...)
+		if does[i] == conflicts {
+			var then []string
+			for _, name := range slices.Compact([]string{x.files[0].path, x.at[0].old, x.at[0].up}) {
+				then = append(then, between[name]...)
 			}
-			if x.Reworked, err = gone(g, x.later[0], onto[x.later[0].path], then); err != nil {
+			if x.Reworked, err = gone(g, x.files[0], in.up[x.at[0].up], then); err != nil {
 				return nil, err
 			}
 		}
-		if in[i] == changes || x.Reworked {
+		if does[i] == changes || x.Reworked {
 			live = append(live, x)
 		}
 	}
-	if err := keep(p.SourceOld, func(x part, e effect) bool {
+	if err := keep(p.SourceOld, func(n names) string { return n.old }, func(x part, e effect) bool {
 		return e == holds || x.known && (e == conflicts || x.PR != 0)
 	}); err != nil {
 		return nil, err
 	}
 	// The fork may have taken it out itself.
-	if err := keep(p.DestTip, func(_ part, e effect) bool { return e != changes }); err != nil {
+	if err := keep(p.DestTip, func(n names) string { return n.dest }, func(_ part, e effect) bool { return e != changes }); err != nil {
 		return nil, err
 	}
 	// A replay that conflicted was settled by someone, and has its checks.
-	if err := keep(final, func(x part, e effect) bool { return e == changes || e == conflicts && !x.Replayed }); err != nil {
+	if err := keep(final, func(n names) string { return n.final }, func(x part, e effect) bool { return e == changes || e == conflicts && !x.Replayed }); err != nil {
 		return nil, err
 	}
 	seen := map[string]int{}
@@ -325,7 +324,7 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 		// A commit that went back to upstream's text, such as the revert of
 		// a carry, made no change that upstream took.
 		if base, err := g.Out("merge-base", x.Carry.SHA, p.SourceOld); err == nil {
-			had, err := effects(g, []part{x}, base, false)
+			had, err := try(g, [][]change{x.files}, base)
 			if err != nil {
 				return nil, err
 			}
@@ -349,53 +348,25 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 }
 
 // part is a carry's change to some files: to all of them, or to one when
-// the whole conflicts with the new upstream. later has the same files under
-// the new upstream's names. known says that the old upstream took the
-// change, though it may have worked on it since.
+// the whole conflicts with the new upstream. known says that the old
+// upstream took the change, though it may have worked on it since.
 type part struct {
 	Left
-	files, later []change
-	known        bool
+	files []change
+	at    []names
+	known bool
 }
 
-func effects(g git.Repo, parts []part, rev string, later bool) ([]effect, error) {
-	var of [][]change
-	for _, x := range parts {
-		if later {
-			of = append(of, x.later)
-		} else {
-			of = append(of, x.files)
+// effects is what each part does to rev, which calls the files what as says.
+func effects(g git.Repo, parts []part, rev string, as func(names) string) ([]effect, error) {
+	of := make([][]change, len(parts))
+	for i, x := range parts {
+		of[i] = slices.Clone(x.files)
+		for n := range of[i] {
+			of[i][n].path = as(x.at[n])
 		}
 	}
 	return try(g, of, rev)
-}
-
-// renamed is of with the names that the new upstream, whose files are at,
-// gave the old one's files.
-func renamed(g git.Repo, old, onto string, of [][]change, at map[string]string) ([][]change, error) {
-	missing := func(c change) bool { return at[c.path] == "" && c.to != "" }
-	if !slices.ContainsFunc(of, func(cs []change) bool { return slices.ContainsFunc(cs, missing) }) {
-		return of, nil
-	}
-	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "-M", "--no-rename-empty", "--diff-filter=R", "--name-status", old, onto})
-	if err != nil {
-		return nil, err
-	}
-	to := map[string]string{}
-	f := strings.Split(string(out), "\x00")
-	for i := 0; i+2 < len(f); i += 3 {
-		to[f[i+1]] = f[i+2]
-	}
-	later := make([][]change, len(of))
-	for i, cs := range of {
-		later[i] = slices.Clone(cs)
-		for n, c := range cs {
-			if name := to[c.path]; name != "" && missing(c) {
-				later[i][n].path = name
-			}
-		}
-	}
-	return later, nil
 }
 
 // gone reports whether upstream took c back, which conflicts with is, what
@@ -472,30 +443,44 @@ func back(g git.Repo, p report.Plan, own []authoredCarry, final string) ([]Left,
 	if err != nil {
 		return nil, err
 	}
-	var parts []part
+	var cs []report.Carry
 	for _, x := range theirs {
-		if !copied[x.id.dated()] {
-			continue
-		}
-		cs, err := changed(g, []report.Carry{x.carry})
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range cs[0] {
-			parts = append(parts, part{Left: Left{Carry: x.carry}, files: []change{c}})
+		if copied[x.id.dated()] {
+			cs = append(cs, x.carry)
 		}
 	}
-	in, err := effects(g, parts, p.DestTip, false)
+	if len(cs) == 0 {
+		return nil, nil
+	}
+	of, err := changed(g, cs)
 	if err != nil {
 		return nil, err
 	}
-	has, err := effects(g, parts, final, false)
+	in, err := sidesOf(g, p, final)
+	if err != nil {
+		return nil, err
+	}
+	at, err := named(g, p, cs, of, in, always)
+	if err != nil {
+		return nil, err
+	}
+	var parts []part
+	for i, c := range cs {
+		for n := range of[i] {
+			parts = append(parts, part{Left: Left{Carry: c}, files: of[i][n : n+1], at: at[i][n : n+1]})
+		}
+	}
+	had, err := effects(g, parts, p.DestTip, func(n names) string { return n.dest })
+	if err != nil {
+		return nil, err
+	}
+	has, err := effects(g, parts, final, func(n names) string { return n.final })
 	if err != nil {
 		return nil, err
 	}
 	var ls []Left
 	for i, x := range parts {
-		if in[i] != changes || has[i] != holds {
+		if had[i] != changes || has[i] != holds {
 			continue
 		}
 		if len(ls) == 0 || ls[len(ls)-1].Carry.SHA != x.Carry.SHA {

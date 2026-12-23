@@ -57,19 +57,11 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	if err != nil {
 		return nil, err
 	}
-	dest, err := files(g, p.DestTip)
+	in, err := sidesOf(g, p, final)
 	if err != nil {
 		return nil, err
 	}
-	is, err := files(g, final)
-	if err != nil {
-		return nil, err
-	}
-	onto, err := files(g, p.SourceNew)
-	if err != nil {
-		return nil, err
-	}
-	later, err := renamed(g, p.SourceOld, p.SourceNew, of, onto)
+	at, err := named(g, p, cs, of, in, always)
 	if err != nil {
 		return nil, err
 	}
@@ -82,10 +74,9 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 		var open []versions
 		var need []string
 		for n, f := range of[i] {
-			v := versions{f, dest[f.path], up[later[i][n].path], is[later[i][n].path]}
-			if v.up == "" {
-				v.up = up[f.path] // It may have the file's old name.
-			}
+			// Upstream can have renamed the file before that merge or since.
+			as := at[i][n]
+			v := versions{f, in.dest[as.dest], up[first(up, f.path, as.up, as.old)], in.final[as.final]}
 			// Upstream or the sync has the file just as the carry left it.
 			if v.up != f.to && v.is != f.to && !pol.CoversGenerated(f.path) {
 				open = append(open, v)
@@ -113,6 +104,9 @@ func FindLacking(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]
 	}
 	return out, nil
 }
+
+// always is for the carries that upstream is known to have.
+func always(int) bool { return true }
 
 // versions is one file of a carry, with what the destination, upstream and
 // the result have there.
@@ -176,20 +170,19 @@ func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([
 	if err != nil {
 		return nil, err
 	}
-	var at [3]map[string]string // the destination, upstream and the result
-	for i, rev := range []string{p.DestTip, p.SourceNew, final} {
-		if at[i], err = files(g, rev); err != nil {
-			return nil, err
-		}
+	in, err := sidesOf(g, p, final)
+	if err != nil {
+		return nil, err
 	}
-	later, err := renamed(g, p.SourceOld, p.SourceNew, of, at[1])
+	at, err := named(g, p, cs, of, in, always)
 	if err != nil {
 		return nil, err
 	}
 	var need []string
-	for i, fs := range later {
+	for i, fs := range of {
 		for n, f := range fs {
-			need = append(need, f.from, f.to, at[0][of[i][n].path], at[1][f.path], at[2][f.path])
+			as := at[i][n]
+			need = append(need, f.from, f.to, in.dest[as.dest], in.up[as.up], in.final[as.final])
 		}
 	}
 	lines, err := fileLines(g, need)
@@ -199,8 +192,10 @@ func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([
 	var out []Restored
 	for i, c := range cs {
 		x := Restored{Carry: c}
-		for n, f := range later[i] {
-			v := versions{f, at[0][of[i][n].path], at[1][f.path], at[2][f.path]}
+		for n, f := range of[i] {
+			as := at[i][n]
+			f.path = as.final
+			v := versions{f, in.dest[as.dest], in.up[as.up], in.final[as.final]}
 			if v.from == "" || v.is == "" || v.is == v.dest || v.is == v.up || pol.CoversGenerated(f.path) {
 				continue
 			}

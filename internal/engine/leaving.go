@@ -43,11 +43,10 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 	}
 	for _, f := range l.Fork {
 		why := "an earlier sync left it out because upstream had the change, and the new upstream does not"
-		keep := "Cherry-pick it onto the destination to keep it"
+		keep := "Cherry-pick it onto the destination after this sync to keep it"
 		switch {
 		case r.Plan.Merge():
 			why = "the last merged upstream had the change too, the new one does not, and Git's merge takes that for upstream removing it"
-			keep = "Cherry-pick it onto the destination after this sync to keep it"
 		case f.Replayed:
 			why = "the previous upstream had the change too and the new one does not, and what the replay put there is not in the final tree"
 			keep = "Add it to the files that the final tree is made from to keep it"

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -625,6 +626,170 @@ func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
 	}
 }
 
+// The fork can have renamed a file before the carry that goes, or after it.
+// Upstream has it under the old name. What upstream's version lacks is named
+// all the same, and upstream's own line that comes back with it is no line
+// that only the fork had given up.
+func TestDroppedCarryInAFileThatTheForkRenamed(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]bool{"before the carry": true, "after the carry": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"up.txt": numbered(9, nil), "more.txt": lines("more")})
+			r.git("branch", "upstream")
+			r.commit("policy", map[string]string{".rebasebot.yaml": lines(
+				"classify:",
+				`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
+			)})
+			rename := func() {
+				r.git("mv", "up.txt", "ours.txt")
+				r.commit("UPSTREAM: <carry>: rename", nil)
+			}
+			file := "up.txt"
+			if before {
+				rename()
+				file = "ours.txt"
+			}
+			r.commit("UPSTREAM: 7: fix a crash", map[string]string{file: numbered(9, map[int]string{2: "fix"}), "more.txt": lines("more", "fix")})
+			if !before {
+				rename()
+			}
+			r.git("checkout", "-q", "upstream")
+			r.commit("Fix a crash (#7)", map[string]string{"more.txt": lines("more", "fixed")})
+
+			rep, quiet := r.quietSync()
+			if got := r.blob(rep.Head, "ours.txt"); got != numbered(9, nil) {
+				t.Fatalf("ours.txt is\n%s", got)
+			}
+			cs := finalCheck(rep, report.CheckForkChange)
+			want := []string{"more.txt: +fix", file + ": +fix", file + ": -line 2"}
+			slices.Sort(want)
+			if !quiet || len(cs) != 1 || !cs[0].Advisory() || !slices.Equal(cs[0].Lines, want) {
+				t.Fatalf("%s (%s): %+v, want a note with %q", rep.Outcome, rep.Reason, cs, want)
+			}
+		})
+	}
+}
+
+// The fork's name for a file need not be upstream's, nor the one it had when
+// the fix was made. A fix that an earlier sync left out goes with upstream's
+// revert, whoever renamed the file and when. While upstream has the fix, or
+// where the fork has made it again, nothing goes. A person who does what the
+// flag says keeps the fix.
+func TestSyncFlagsWhatUpstreamTookBackInARenamedFile(t *testing.T) {
+	t.Parallel()
+	plain, fixed := numbered(9, nil), numbered(9, map[int]string{2: "fix"})
+	type shape struct {
+		renamed                  string
+		merges, samePatch, stays bool
+	}
+	var shapes []shape
+	for _, renamed := range []string{"", "fork, before the fix", "fork, after the sync", "fork, and it made the fix again", "upstream, before the fix", "upstream, in a sync between", "upstream, with the revert"} {
+		for _, stays := range []bool{false, true} {
+			shapes = append(shapes, shape{renamed, false, false, stays}, shape{renamed, false, true, stays}, shape{renamed, true, true, stays})
+		}
+	}
+	for _, s := range shapes {
+		t.Run(fmt.Sprintf("%+v", s), func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"up.txt": plain, "more.txt": lines("more")})
+			r.git("branch", "upstream")
+			policy := lines("classify:", `  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`)
+			if s.merges {
+				policy = lines("strategy: merge")
+			}
+			r.commit("policy", map[string]string{".rebasebot.yaml": policy})
+			// Each side has its own name for the file.
+			file := map[string]string{"main": "up.txt", "upstream": "up.txt"}
+			on := func(branch, message, text string) string {
+				r.git("checkout", "-q", branch)
+				return r.commit(message, map[string]string{file[branch]: text})
+			}
+			rename := func(branch, when string) {
+				if s.renamed == when {
+					r.git("checkout", "-q", branch)
+					r.git("mv", "up.txt", "new.txt")
+					r.commit("UPSTREAM: <carry>: rename", nil)
+					file[branch] = "new.txt"
+				}
+			}
+			sync := func() report.Report {
+				r.git("checkout", "-q", "main")
+				rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+				return rep
+			}
+			land := func() {
+				t.Helper()
+				rep := sync()
+				if rep.Outcome != report.Ready || len(finalCheck(rep, report.CheckForkChange)) > 0 {
+					t.Fatalf("an earlier sync is %s (%s): %+v", rep.Outcome, rep.Reason, rep.FinalChecks)
+				}
+				r.git("reset", "-q", "--hard", rep.Head)
+				file["main"] = "up.txt"
+				if slices.Contains(r.tree("main"), "new.txt") {
+					file["main"] = "new.txt"
+				}
+			}
+			rename("main", "fork, before the fix")
+			rename("upstream", "upstream, before the fix")
+			subject := "UPSTREAM: 7: fix a crash"
+			fix := on("main", subject, fixed)
+			if !s.samePatch {
+				subject = "Fix a crash (#7)"
+			}
+			on("upstream", subject, fixed)
+			land()
+			rename("main", "fork, after the sync")
+			rename("main", "fork, and it made the fix again")
+			if s.renamed == "fork, and it made the fix again" {
+				on("main", "UPSTREAM: <carry>: back out the fix", plain)
+				on("main", "UPSTREAM: <carry>: fix it again", fixed)
+			}
+			if s.renamed == "upstream, in a sync between" {
+				rename("upstream", s.renamed)
+				land()
+			}
+			rename("upstream", "upstream, with the revert")
+			if !s.stays {
+				on("upstream", "Revert \""+subject+"\"", plain)
+			}
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: more", map[string]string{"more.txt": lines("more", "and more")})
+
+			rep := sync()
+			name := "up.txt"
+			if s.renamed != "" {
+				name = "new.txt"
+			}
+			goes := r.blob(rep.Head, name) == plain
+			if want := !s.stays && (s.renamed != "fork, and it made the fix again" || s.merges); goes != want {
+				t.Fatalf("%s (%s): the fix goes: %t, want %t", rep.Outcome, rep.Reason, goes, want)
+			}
+			cs := finalCheck(rep, report.CheckForkChange)
+			if !goes && len(cs) != 0 {
+				t.Errorf("%s (%s): %+v, want no finding", rep.Outcome, rep.Reason, cs)
+			}
+			if goes && (len(cs) == 0 || cs[0].Result != report.Flag || !slices.ContainsFunc(cs, func(c report.Check) bool { return strings.Contains(c.Evidence, fix[:12]) })) {
+				t.Fatalf("%s (%s): %+v, want a flag for %s", rep.Outcome, rep.Reason, cs, fix[:12])
+			}
+			if !goes {
+				return
+			}
+			r.git("reset", "-q", "--hard", rep.Head)
+			file["main"] = name
+			on("main", "UPSTREAM: 7: fix a crash", fixed)
+			r.git("checkout", "-q", "upstream")
+			r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
+			rep = sync()
+			if got := r.blob(rep.Head, name); rep.Outcome != report.Ready || got != fixed || len(finalCheck(rep, report.CheckForkChange)) != 0 {
+				t.Errorf("the next sync is %s (%s) with %+v and\n%s", rep.Outcome, rep.Reason, rep.FinalChecks, got)
+			}
+		})
+	}
+}
+
 // A CI clone need not hold the whole history. One that reaches back past
 // the last sync, or that leaves out file contents, plans what a full clone
 // does. A person who follows the refusal's advice gets there too.
@@ -726,6 +891,18 @@ func TestMergeSyncTellsWhatItTakesOutOrBringsBack(t *testing.T) {
 			r.tick++
 			r.git("cherry-pick", "upstream")
 			r.git("rm", "-q", "two.txt")
+			r.git("commit", "-q", "--amend", "--no-edit")
+			return theirs
+		}},
+		"the fork picked a part and had renamed the other file": {report.CheckForkChange, "back", func(r *repo) string {
+			r.git("mv", "up.txt", "ours.txt")
+			r.commit("fork: rename", nil)
+			r.git("checkout", "-q", "upstream")
+			theirs := r.commit("upstream: two files", map[string]string{"one.txt": lines("one"), "up.txt": fixed["up.txt"]})
+			r.git("checkout", "-q", "main")
+			r.tick++
+			r.git("cherry-pick", "upstream")
+			r.git("checkout", "-q", "HEAD^", "--", "ours.txt")
 			r.git("commit", "-q", "--amend", "--no-edit")
 			return theirs
 		}},
