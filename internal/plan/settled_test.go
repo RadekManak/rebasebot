@@ -74,6 +74,8 @@ func TestFindSettledNamesWhatEachSideLost(t *testing.T) {
 			[]string{"b g -11 (clean)", "b g +b2 (clean)", "b g +b"}},
 		"the new name": {f(ten), tree{"g": text("1 2 3 a 5 6 7 8 9 10 11 12")}, f("1 2 3 b 5 6 7 8 9 10 11 12"), f("1 2 3 b 5 6 7 8 9 10 11 12"),
 			[]string{"a f the name g", "a f +a"}},
+		"both names": {f(ten), tree{"g": text("1 2 3 a 5 6 7 8 9 10 11 12")}, f("1 2 3 b 5 6 7 8 9 10 11 12"), tree{"f": text("1 2 3 b 5 6 7 8 9 10 11 12"), "g": text("1 2 3 a 5 6 7 8 9 10 11 12")},
+			[]string{"a f its move to g, since the merge has both files", "b g +b"}},
 		"the mode": {f(ten), f("1 2 3 a 5 6 7 8 9 10 11 12"), tree{"f*": text("1 2 3 b 5 6 7 8 9 10 11 12")}, f("1 2 3 a 5 6 7 8 9 10 11 12"),
 			[]string{"b f the mode 100755", "b f +b"}},
 		"no text":      {tree{"f": "\x00"}, tree{"f": "\x00a"}, tree{"f": "\x00b"}, tree{"f": "\x00a"}, []string{"b f its version of the file"}},
@@ -147,6 +149,27 @@ func TestFindSettledReadsTheMergesInAFold(t *testing.T) {
 		if got := saysSettled(found, a, b); !slices.Equal(got, x.want) {
 			t.Errorf("%s: settled\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(x.want, "\n"))
 		}
+	}
+}
+
+// Git leaves the first side's version of a binary file in a conflict. A merge
+// that takes it has no change of its own to fold, and still loses the other's.
+func TestFindSettledReadsMergesThatAreNotInTheFold(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	f := func(bin, words string) tree { return tree{"b": "\x00" + bin, "f": text(words)} }
+	base := commitTree(t, g, run, f("0", "1 2 3"))
+	a, b := commitTree(t, g, run, f("a", "1 2 3"), base), commitTree(t, g, run, f("b", "1 2 3"), base)
+	first := commitTree(t, g, run, f("a", "1 2 3"), a, b)
+	left, right := commitTree(t, g, run, f("a", "x 2 3"), first), commitTree(t, g, run, f("0", "y 2 3"), base)
+	outer := commitTree(t, g, run, f("a", "x 2 3"), left, right)
+	c := report.Carry{SHA: outer, Kind: report.KindFolded, Tree: outer, Folds: []report.Carry{{SHA: b, Kind: report.KindCommit}, {SHA: right, Kind: report.KindCommit}}}
+	found, _, err := FindSettled(g, c, policy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := saysSettled(found, right, b), []string{"b b its version of the file", "a f +y"}; !slices.Equal(got, want) {
+		t.Errorf("settled %q, want %q", got, want)
 	}
 }
 

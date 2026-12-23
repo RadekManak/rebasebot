@@ -45,10 +45,9 @@ func among(all []Settled) map[[4]string]bool {
 
 // FindSettled compares each merge whose choices are in carry c, which is a
 // folded one or a merge's own changes, with Git's own merge of its two
-// parents. In a conflict a person takes a side,
-// or neither, and with a whole file goes what the other side had changed
-// elsewhere in it. The carry holds that under the name of the commits that
-// it folds, so nothing else shows it. A line counts by how many copies there
+// parents. In a conflict a person takes a side, or neither, and with a whole
+// file goes what the other side had changed elsewhere in it. The carry holds
+// that under the name of the commits that it folds, so nothing else shows it. A line counts by how many copies there
 // are, since a side can add one that the file has already. What an earlier
 // merge gave up and c has again is left out. So are the files that regenerate
 // writes, which rebuilt counts.
@@ -56,7 +55,11 @@ func among(all []Settled) map[[4]string]bool {
 // What no conflict asked for comes first.
 func FindSettled(g git.Repo, c report.Carry, pol policy.Policy) (found []Settled, rebuilt int, err error) {
 	merges := slices.DeleteFunc(slices.Clone(c.Folds), func(x report.Carry) bool { return x.Kind == report.KindCommit || x.SHA == c.SHA })
-	for _, x := range append(merges, c) {
+	silent, err := silentMerges(g, c)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, x := range append(append(merges, silent...), c) {
 		t, err := readThreeWay(g, x.SHA)
 		if err != nil {
 			return nil, 0, err
@@ -92,6 +95,47 @@ func FindSettled(g git.Repo, c report.Carry, pol policy.Policy) (found []Settled
 		return cmp.Compare(rank(a), rank(b))
 	})
 	return found, rebuilt, nil
+}
+
+// silentMerges finds the merges between the commits that c folds and c's own
+// that settled a conflict but have no change of their own to fold. Git leaves
+// the first side's version of a file without lines, such as a binary one, so a
+// merge that takes it is no different from Git's.
+func silentMerges(g git.Repo, c report.Carry) ([]report.Carry, error) {
+	seen := map[string]bool{c.SHA: true}
+	for _, x := range c.Folds {
+		seen[x.SHA] = true
+	}
+	var out []report.Carry
+	for _, x := range c.FoldedCommits() {
+		merges, err := g.Lines("rev-list", "--reverse", "--topo-order", "--merges", "--parents", "--ancestry-path", x.SHA+".."+c.SHA)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range merges {
+			f := strings.Fields(l)
+			if seen[f[0]] || len(f) != 3 {
+				continue
+			}
+			seen[f[0]] = true
+			auto, conflicts, err := autoMerge(g, f[1], f[2])
+			if err != nil {
+				return nil, err
+			}
+			if len(conflicts) == 0 {
+				continue
+			}
+			tree, err := g.Tree(f[0])
+			if err != nil {
+				return nil, err
+			}
+			// With a change of its own, it has a carry that says so.
+			if tree == auto {
+				out = append(out, report.Carry{SHA: f[0], Kind: report.KindRecovered})
+			}
+		}
+	}
+	return out, nil
 }
 
 // threeWay is a merge as Git sees it: the files of its base, its parents,
@@ -333,6 +377,8 @@ type track struct {
 	side       [2]string
 	renamed    [2]string // Its new name on a side that gave it one.
 	inConflict bool
+	// old is its name in the base when the merge has a file there too.
+	old string
 }
 
 // tracks follows each open file through the renames of both sides.
@@ -355,17 +401,20 @@ func (t *threeWay) tracks(now map[string]string) []track {
 		}
 		seen[name] = true
 		k := track{path: p, base: t.base[name]}
-		names := []string{p, name}
 		for i := range k.side {
 			k.renamed[i] = t.moved[i][name]
 			k.side[i] = t.side[i][cmp.Or(k.renamed[i], name)]
-			names = append(names, k.renamed[i])
 		}
+		// The merge can have the file under its old name as well.
+		names := []string{k.renamed[0], k.renamed[1], p, name}
 		for _, n := range names {
 			k.inConflict = k.inConflict || t.conflicts[n]
 			if k.now == "" && n != "" && now[n] != "" {
 				k.path, k.now = n, now[n]
 			}
+		}
+		if k.now != "" && k.path != name && k.base != "" && now[name] != "" {
+			k.old = name
 		}
 		out = append(out, k)
 	}
@@ -395,7 +444,7 @@ func (t *threeWay) settled(g git.Repo, now map[string]string, pol policy.Policy)
 			return nil, 0, err
 		}
 		for _, s := range found {
-			s.Merge, s.Path = t.sha, k.path
+			s.Merge, s.Path = t.sha, cmp.Or(s.Path, k.path)
 			s.Clean = s.Clean && len(s.Parents) > 0
 			out = append(out, s)
 		}
@@ -418,6 +467,9 @@ func (t *threeWay) compare(g git.Repo, k track, lines map[string]map[string]int)
 	for i, to := range k.renamed {
 		if to != "" && k.now != "" && k.path != to {
 			thing("the name "+to, !k.inConflict && k.renamed[1-i] == "", i)
+		}
+		if to != "" && k.old != "" && k.path == to && t.side[i][k.old] == "" {
+			out = append(out, Settled{Path: k.old, What: "its move to " + to + ", since the merge has both files", Clean: !k.inConflict, Parents: []string{t.parents[i]}})
 		}
 	}
 	switch {
