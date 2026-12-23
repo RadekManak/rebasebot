@@ -625,9 +625,24 @@ func (c *checker) reviewed(command string, r *report.Report) {
 		if !omits(r, n) {
 			continue
 		}
+		had, has := all(n.parents[0].tree), all(n.tree)
+		// A fix that moved a file took nothing out of it, and an earlier
+		// carry's line follows upstream's own move of that file.
+		follows := func(k, p string) bool {
+			for q, f := range final {
+				if n := count(f)[k]; n > max(count(c.h.dest.tree[q])[k], count(c.h.onto.tree[q])[k]) && (q == p || c.h.onto.tree[q].mode == "") {
+					return false
+				}
+			}
+			return has[k] >= had[k]
+		}
 		for p, f := range n.parents[0].tree {
 			left := count(n.tree[p])
 			for k, m := range count(f) {
+				if m > left[k] && more(k) && follows(k, p) {
+					c.saw("carry follows a file that the dropped fix had moved")
+					continue
+				}
 				if m > left[k] && more(k) && r.Outcome != report.NeedsResolver && !slices.ContainsFunc(allChecks(r), func(x report.Check) bool {
 					return x.Open() && slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) || l == p+" as a whole" })
 				}) {
