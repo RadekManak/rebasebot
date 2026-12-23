@@ -113,6 +113,9 @@ type history struct {
 	// that upstream then edits and moves into a generated directory.
 	patched     string
 	patchedLine int
+	// copied is the last sync's own merge, which leaves what the fork had to
+	// the copies on top of it.
+	copied *node
 
 	rng    *rand.Rand
 	tokens int
@@ -604,9 +607,14 @@ func generate(seed uint64) *history {
 	}
 	h.oldUp = up
 	var fork *node
+	if h.oneSided() {
+		h.landing = []string{"merged-sync", "upstream-by-hand"}[seed/10%2]
+	}
 	switch h.landing {
 	case "":
 		fork = h.fork(up)
+	case "upstream-by-hand":
+		up, fork = h.byHand(up, h.fork(up))
 	case "merge-replaces-nothing":
 		up, fork = h.agree(up)
 	default:
@@ -626,6 +634,9 @@ func generate(seed uint64) *history {
 	}
 	if seed%10 == 7 {
 		fork = h.patch(up, fork)
+	}
+	if h.policy == dropPolicy {
+		fork = h.settledDrop(fork)
 	}
 	h.onto = h.upstream(up, first, fork)
 	if clash && h.onto.tree["clash.txt"].mode != "" {
@@ -757,7 +768,12 @@ func (h *history) baseTree() tree {
 	case 7:
 		policy = 6
 	}
+	if h.seed%20 == 15 {
+		policy = -2
+	}
 	switch policy {
+	case -2:
+		h.policy = dropPolicy
 	case -1:
 		h.policy = pullRequestPolicy
 	case 0, 1, 2:
@@ -782,6 +798,11 @@ func (h *history) baseTree() tree {
 // pullRequestPolicy drops a carry once upstream has merged its pull request.
 const pullRequestPolicy = `classify:
   - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
+`
+
+// dropPolicy leaves out a commit of the fork by its subject.
+const dropPolicy = `classify:
+  - {subject: '^UPSTREAM: <drop>:', as: drop}
 `
 
 // generatedPolicy writes gen/ from the releases in released/, whose lines
@@ -948,6 +969,104 @@ func (h *history) parallel(tip *node) *node {
 	return h.commit("Merge pull request #8 from dev/b\n", t, a, m)
 }
 
+// oneSided says that the last merge of upstream takes one side of a file
+// that both had changed. A sync's pull request lands so when main got another
+// carry in between, or a person merges upstream by hand.
+func (h *history) oneSided() bool { return h.seed%10 == 3 }
+
+// contested picks a file that is the same in all of ns, and a line of it.
+func (h *history) contested(ns ...*node) (string, int) {
+	ps := slices.DeleteFunc(ns[0].tree.paths(file.text), func(p string) bool {
+		f := ns[0].tree[p]
+		return strings.HasPrefix(p, ".") || strings.Contains(f.data, "\r") || strings.Count(f.data, "\n") < 6 ||
+			slices.ContainsFunc(ns, func(n *node) bool { return n.tree[p] != f })
+	})
+	if len(ps) == 0 {
+		return "", 0
+	}
+	p := h.pick(ps)
+	return p, h.rng.IntN(strings.Count(ns[0].tree[p].data, "\n"))
+}
+
+// contest commits side's version of line i of p on parent, by turns with a
+// line that it adds or takes out where the other side changes nothing.
+func (h *history) contest(side string, parent *node, p string, i int) *node {
+	if p == "" {
+		return parent
+	}
+	t := maps.Clone(parent.tree)
+	f := t[p]
+	ls := strings.Split(f.data, "\n")
+	ls[i] = h.line(side)
+	var far []int
+	for j := range len(ls) - 1 {
+		if j < i-2 || j > i+2 {
+			far = append(far, j)
+		}
+	}
+	if n := h.rng.IntN(3); n > 0 && len(far) > 0 {
+		j := far[h.rng.IntN(len(far))]
+		if n == 1 {
+			ls = slices.Insert(ls, j, h.line(side))
+		} else {
+			ls = slices.Delete(ls, j, j+1)
+		}
+	}
+	f.data = strings.Join(ls, "\n")
+	t.put(p, f)
+	return h.commit(fmt.Sprintf("%s %d: contest\n", map[string]string{"u": "upstream", "f": "carry"}[side], len(h.nodes)+1), t, parent)
+}
+
+// take merges side into onto with one side's version of p.
+func (h *history) take(message string, base, onto, side *node, p string) *node {
+	t := h.combine(base.tree, onto.tree, side.tree)
+	if p != "" {
+		h.saw("merge-took-one-side")
+		t.put(p, []*node{onto, side}[h.rng.IntN(2)].tree[p])
+	}
+	return h.commit(message, t, onto, side)
+}
+
+// byHand has a person merge a newer upstream into fork, with one side of a
+// file that both changed.
+func (h *history) byHand(up, fork *node) (*node, *node) {
+	h.saw("upstream-by-hand")
+	next := h.change("u", up)
+	p, i := h.contested(up, fork, next)
+	next, fork = h.contest("u", next, p, i), h.contest("f", fork, p, i)
+	h.base, h.oldUp = next, next
+	tip := h.take("Merge branch 'upstream'\n", up, fork, next, p)
+	for range h.rng.IntN(3) {
+		tip = h.change("f", tip)
+	}
+	return next, tip
+}
+
+// settledDrop adds a carry, and from before it a branch with a commit that
+// the policy drops and that changes the same line. The merge takes the line
+// out, or writes its own. Without the merge, the line of the carry is back.
+func (h *history) settledDrop(tip *node) *node {
+	p, i := h.contested(tip)
+	if p == "" {
+		return tip
+	}
+	h.saw("settled-drop")
+	edit := func(with ...string) tree {
+		t := maps.Clone(tip.tree)
+		f := t[p]
+		f.data = strings.Join(slices.Replace(strings.Split(f.data, "\n"), i, i+1, with...), "\n")
+		t.put(p, f)
+		return t
+	}
+	fork := h.commit(fmt.Sprintf("carry %d: contest\n", len(h.nodes)+1), edit(h.line("f")), tip)
+	side := h.commit("UPSTREAM: <drop>: contest\n", edit(h.line("f")), tip)
+	var own []string
+	if h.rng.IntN(4) == 0 {
+		own = append(own, h.line("f"))
+	}
+	return h.commit("Merge pull request #8 from dev/drop\n", edit(own...), fork, side)
+}
+
 // agree gives both sides the same change. The fork merges upstream, which
 // replaces nothing, and upstream then takes the change back.
 func (h *history) agree(up *node) (*node, *node) {
@@ -986,10 +1105,16 @@ var landings = []string{
 func (h *history) previousSync(up, fork *node) (*node, *node) {
 	h.saw(h.landing)
 	next := h.change("u", up)
+	contested, line := "", 0
+	if h.oneSided() {
+		contested, line = h.contested(up, fork, next)
+		next = h.contest("u", next, contested, line)
+	}
 	h.base, h.oldUp, h.replaced = next, next, fork
 	tip := next
 	if h.landing != "replay-branch-landed" {
 		tip = h.commit("merge upstream/main into main\n", next.tree, fork, next)
+		h.copied = tip
 	}
 	var chain []*node
 	for n := fork; n != up && len(n.parents) > 0; n = n.parents[0] {
@@ -1000,9 +1125,15 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 	}
 	switch h.landing {
 	case "merged-sync", "release-line":
+		if h.oneSided() {
+			main := h.contest("f", fork, contested, line)
+			tip = h.take("Merge pull request #1 from bot/sync\n", fork, main, tip, contested)
+			break
+		}
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
 	case "replay-branch-landed":
 		tip = h.commit("Merge upstream/main into main (#1)\n", tip.tree, fork, tip)
+		h.copied = tip
 	case "squashed-sync":
 		// The squash holds upstream's changes as the fork's, and only a
 		// merge that a person makes next says which upstream the fork is on.

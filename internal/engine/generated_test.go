@@ -135,6 +135,8 @@ type checker struct {
 //   - a ready result holds every line, mode, link and submodule that either
 //     side changed, also after careless resolutions and planted losses;
 //   - a finding names each line that Git's union driver repeats;
+//   - a finding names each line that one side of a merge in the fork had
+//     added or taken out, and that the merge does not have so;
 //   - text of the fork's own that looks like conflict markers fails no
 //     check, and a conflict left in does, also beside such text;
 //   - the plan starts from the upstream whose text the fork has, or a
@@ -323,6 +325,7 @@ func (c *checker) sound(command string, r *report.Report) {
 		}
 	}
 	c.planned(command, r)
+	c.settled(command, r)
 	if r.Outcome == report.VerificationFailed {
 		if lost := c.unnamed(r, c.losses(r)); len(lost) > 0 {
 			c.errorf("no open finding of %s names what is lost:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
@@ -442,6 +445,83 @@ func (c *checker) planned(command string, r *report.Report) {
 			c.errorf("%s does not say that %s leaves:\n%s", command, c.h.left.sha, evidence(r))
 		}
 	}
+}
+
+// settled checks each merge of the fork that the plan replays against its two
+// sides, since the plan takes a merge's own result for the fork's change, and
+// so losses does too. What a side had added and the merge lacks, or a side had
+// taken out and the merge has, an open finding on that merge has to name,
+// unless a later commit of the fork settled it. The last sync's own merge
+// leaves the fork's side to the copies of its carries.
+func (c *checker) settled(command string, r *report.Report) {
+	c.t.Helper()
+	if command != "sync" || r.Outcome == report.UpToDate || r.Plan.Merge() || r.Plan.Reproduction.Result != report.Pass {
+		return
+	}
+	seen := map[*node]bool{nil: true}
+	var walk func(n *node, do func(*node))
+	walk = func(n *node, do func(*node)) {
+		if !seen[n] {
+			seen[n] = true
+			do(n)
+			for _, p := range n.parents {
+				walk(p, do)
+			}
+		}
+	}
+	for _, n := range []*node{c.h.onto, c.h.oldUp, c.h.replaced} {
+		walk(n, func(*node) {})
+	}
+	written := func(t tree) tree { // without what regenerate writes
+		if c.h.policy == generatedPolicy {
+			t = maps.Clone(t)
+			maps.DeleteFunc(t, func(p string, _ file) bool { return strings.HasPrefix(p, "gen/") })
+		}
+		return t
+	}
+	dest := written(c.h.dest.tree)
+	walk(c.h.dest, func(n *node) {
+		if len(n.parents) != 2 || n == c.h.copied || omits(r, n) {
+			return
+		}
+		bases, _ := try(c.dir, nil, "merge-base", "--all", n.parents[0].sha, n.parents[1].sha)
+		if len(strings.Fields(bases)) > 1 {
+			c.saw("merge of the fork with several bases")
+			return
+		}
+		was := tree{}
+		if bases != "" {
+			was = written(readTree(c.t, c.dir, strings.TrimSpace(bases)))
+		}
+		a, b, is := written(n.parents[0].tree), written(n.parents[1].tree), written(n.tree)
+		// A finding names a line, or a file as a whole.
+		named := func(k string) func(l string) bool {
+			return func(l string) bool {
+				p, what, _ := strings.Cut(l, ": ")
+				_, what, _ = strings.Cut(what, ": ")
+				whole := what != "" && !strings.ContainsAny(what[:1], "+-")
+				return strings.Contains(what, strings.TrimSuffix(k, " with CRLF")) ||
+					whole && slices.ContainsFunc([]tree{was, a, b, is}, func(t tree) bool { return tokens(tree{p: t[p]})[k] > 0 })
+			}
+		}
+		nw, na, nb, ni, nd := tokens(was), tokens(a), tokens(b), tokens(is), tokens(dest)
+		all := maps.Clone(nw)
+		maps.Copy(all, na)
+		maps.Copy(all, nb)
+		for _, k := range slices.Sorted(maps.Keys(all)) {
+			lo, hi := span(nw[k], na[k], nb[k])
+			lost := ni[k] < lo && nd[k] < lo
+			// Where the sides renamed a file apart, the merge may keep both.
+			back := ni[k] > hi && nd[k] > hi && min(na[k], nb[k]) < nw[k]
+			if !lost && !back || inPlace(k, was, a, b, is) {
+				continue
+			}
+			c.saw(fmt.Sprintf("merge without what a side changed: lost %t", lost))
+			if !slices.ContainsFunc(allChecks(r), func(x report.Check) bool { return x.Open() && x.OfMerge() && slices.ContainsFunc(x.Lines, named(k)) }) {
+				c.errorf("merge %s %q has %s %d times, its base %d and its sides %d and %d, and no open finding says so:\n%s", n.sha[:7], strings.TrimSpace(n.message), k, ni[k], nw[k], na[k], nb[k], evidence(r))
+			}
+		}
+	})
 }
 
 // noop reports whether a pick of n onto tip changes nothing there.
