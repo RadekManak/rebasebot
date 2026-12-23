@@ -782,6 +782,9 @@ func (c *checker) excused(r *report.Report) bool {
 	base, up, final := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.onto.tree, readTree(c.t, c.dir, r.Head)
 	n := func(t tree, p, l string) int {
 		f := t[p]
+		if f.mode == modeSub {
+			return occurs([]string{"commit " + f.data}, l)
+		}
 		if f.binary() {
 			sum := sha256.Sum256([]byte(f.data))
 			return occurs([]string{"binary content " + hex.EncodeToString(sum[:8])}, l)
