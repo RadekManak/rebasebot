@@ -299,7 +299,7 @@ var (
 	// coreNames are the names rebasebot gives its own checks. A note that
 	// took one would read as that check's result.
 	coreNames = []string{forge.CheckName, report.CheckAnalysis, report.CheckInventory,
-		verify.CheckMarkers, verify.CheckUpstream, verify.CheckIntent, verify.CheckEmpty, verify.CheckOutputs, CheckReproducible, verify.CheckVendored,
+		verify.CheckMarkers, verify.CheckUpstream, verify.CheckIntent, verify.CheckEmpty, verify.CheckOutputs, CheckReproducible, verify.CheckVendored, CheckLanding,
 		checkSquashed, "classify", "decision", "dependencies-resolved", "drops-accounted", "plan-reproduces-dest", "policy-from-destination",
 		"preparation", "recovered-merge", "regeneration-required", "repository-check", "repository-checks"}
 	fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)

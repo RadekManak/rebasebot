@@ -192,6 +192,19 @@ func auditActions(r *report.Report) []report.Action {
 			}
 		}
 	}
+	return append(as, landingActions(r)...)
+}
+
+// landingActions suggests what shows how a merge that landed the sync
+// differs from Git's own: plain git show leaves out what equals a parent.
+func landingActions(r *report.Report) []report.Action {
+	var as []report.Action
+	for _, m := range r.LandedBy {
+		if i := slices.IndexFunc(m.Checks, func(c report.Check) bool { return c.Open() && c.Path != "" }); i >= 0 {
+			as = append(as, report.Action{Command: "git show --remerge-diff " + short(m.SHA) + " -- " + quote(pathspec(m.Checks[i].Path)),
+				Description: "show how " + short(m.SHA) + " differs from Git's own merge"})
+		}
+	}
 	return as
 }
 
@@ -219,6 +232,7 @@ func auditMergeActions(r *report.Report) []report.Action {
 		}
 		seen[c.Name+c.Commit], seen[c.Name] = true, true
 	}
+	as = append(as, landingActions(r)...)
 	if r.Outcome != report.Ready && !r.Results[0].Landed.TreeEqual {
 		as = append(as, report.Action{Command: "rebasebot replay --sync " + m, Description: "redo the merge and compare it with what landed"})
 	}

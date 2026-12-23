@@ -99,7 +99,8 @@ func Compact(r *Report) CompactReport {
 }
 
 // OpenChecks counts the failed checks and unaccepted flags on the
-// carries, the final tree and the plan's reproduction.
+// carries, the final tree, the merges that landed a past sync and the
+// plan's reproduction.
 func (r *Report) OpenChecks() int {
 	n := 0
 	count := func(cs []Check) {
@@ -113,6 +114,9 @@ func (r *Report) OpenChecks() int {
 		count(res.Checks)
 	}
 	count(r.FinalChecks)
+	for _, m := range r.LandedBy {
+		count(m.Checks)
+	}
 	count([]Check{r.Plan.Reproduction})
 	return n
 }

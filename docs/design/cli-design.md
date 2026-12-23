@@ -287,6 +287,8 @@ When none does, the command stops and asks for `--onto`. It also refuses a squas
 
 **Which commits belong to the sync.** A PR's landing merge bounds it: the commits between the sync merge and the PR's head belong, and everything after the landing merge is later work. Each is listed as `regenerate`, `refresh`, `merge` (the PR branch was updated from its destination) or `follow-up`. A second merge of upstream in the same PR starts another sync. Without a landing merge only the commits rebasebot writes after its merge belong, unless `--landed <commit>` names the last one. A finding on the merge is one the sync's last commit still has. A finding a later commit brought in names that commit, and one a later commit settled becomes a note.
 
+**The merge that landed the sync.** Everything between the sync and the branch can lose what the sync kept, so the audit also looks at each merge the sync passed through: the one that landed its PR, and any later one that brought that branch into the one checked out. Git's own merge of the two parents was nobody's decision and passes. All 558 merges that landed a sync in the 910 syncs of the corpus are like that. Any other is somebody's resolution and gets a sync's checks, with what the merge brought in standing where upstream does and what the branch had gained standing where the carry does. The findings appear under `Landing merge <sha>`, or in `landed_by` with `--json --full`. The policy's rules are for merging upstream, so they excuse nothing here. A landing merge with more than two parents, or whose parents have more than two merge bases, is a flag, since what it lost cannot be told. When a PR holds two syncs, the audit of the last one checks the landing.
+
 **Finding syncs.** `audit` without `--sync` walks the history of the checked-out branch, newest first. A merge is a sync when upstream's branch holds exactly one of its parents or when it records its upstream range. A replay sync of an upstream release branch has neither parent there. Such a merge has its second parent's tree, and its parents last met in upstream, or on a release branch that an earlier sync took. The parents of a merge that lands a PR last met in the fork. Upstream's own merges on a release branch are left out. A squashed sync leaves no merge to find.
 
 It audits every merge sync and the newest 3 replay syncs, since a replay sync takes a check for each carry. `--replays <n>` or `--replays all` changes that number. Older replay syncs are listed as not checked, the reason counts them, and the next action checks them all. It exits 3 when a sync it checked has a finding or cannot be audited.
@@ -310,7 +312,7 @@ A commit with no partner gets an `inventory` check whose `kind` says why. The au
 | `modules` | a landed commit that changes only `go.mod`, `go.sum` and vendored files | flag |
 | `new` | a landed commit written after the destination's last commit | flag |
 
-A landed commit with no partner stays a flag even when its kind is known, because its content was compared with nothing.
+A landed commit with no partner stays a flag even when its kind is known, because its content was compared with nothing. The merge that landed the sync is checked as for a merge sync, against the last landed commit.
 
 ### Findings on vendored files
 

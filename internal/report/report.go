@@ -563,6 +563,21 @@ type Landing struct {
 	Later int `json:"later"`
 }
 
+// LandingMerge is a merge through which a past sync reached its branch.
+type LandingMerge struct {
+	SHA string `json:"sha"`
+	// Before is the branch before the merge, and Tip what the merge
+	// brought in: the sync, or the branch it had landed on.
+	Before string `json:"before"`
+	Tip    string `json:"tip"`
+	// Own says that the merge is the one Git itself makes of its parents.
+	// Any other is checked as a sync's merge is, with Tip in the place of
+	// upstream and what Before had gained in the place of the carry.
+	Own      bool    `json:"own"`
+	Evidence string  `json:"evidence"`
+	Checks   []Check `json:"checks,omitempty"`
+}
+
 // Session locates saved local state.
 type Session struct {
 	ID  string `json:"id"`
@@ -603,12 +618,15 @@ type Report struct {
 	Triage     []Triage    `json:"triage,omitempty"`
 	Comparison *Comparison `json:"comparison,omitempty"`
 	// Landing is set for audit and replay --sync of a past merge sync.
-	Landing   *Landing   `json:"landing,omitempty"`
-	Session   *Session   `json:"session,omitempty"`
-	Published bool       `json:"published"`
-	Decisions []Decision `json:"decisions,omitempty"`
-	Repair    *Repair    `json:"repair,omitempty"`
-	Stop      *Stop      `json:"stop,omitempty"`
+	Landing *Landing `json:"landing,omitempty"`
+	// LandedBy is set for audit --sync: the merges through which the sync
+	// reached its branch, the one that landed its PR last.
+	LandedBy  []LandingMerge `json:"landed_by,omitempty"`
+	Session   *Session       `json:"session,omitempty"`
+	Published bool           `json:"published"`
+	Decisions []Decision     `json:"decisions,omitempty"`
+	Repair    *Repair        `json:"repair,omitempty"`
+	Stop      *Stop          `json:"stop,omitempty"`
 	// Publication is the session's publish target and last publication.
 	Publication *Publication `json:"publication,omitempty"`
 	// Publish says what this publish, push or sync --to did. It is not
@@ -675,6 +693,15 @@ func (r *Report) Decide() {
 	}
 	if tally(r.FinalChecks) {
 		where = append(where, "the final tree")
+	}
+	landings := 0
+	for _, m := range r.LandedBy {
+		if tally(m.Checks) {
+			landings++
+		}
+	}
+	if landings > 0 {
+		where = append(where, plural(landings, "landing merge", "landing merges"))
 	}
 	switch {
 	case r.Plan.Reproduction.Result == Fail:

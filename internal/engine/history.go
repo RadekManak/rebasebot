@@ -55,7 +55,13 @@ type site struct {
 	// tip is the PR's head, and line the last commit of the line the PR
 	// landed on. Without a PR both are the end of the line.
 	tip, line string
+	// way holds every merge that the commit passed through to reach ref,
+	// the innermost last.
+	way []step
 }
+
+// step is a merge that brought tip into a branch, which was at before.
+type step struct{ merge, before, tip string }
 
 // siteOn finds where m reached the history of ref, or returns nil when
 // ref does not contain m. It follows m into the innermost PR, so a
@@ -103,6 +109,7 @@ func siteOn(g git.Repo, m, ref string) (*site, error) {
 		s.merge, s.before, s.line = row[0], row[1], tip
 		tip = row[k]
 		s.tip = tip
+		s.way = append(s.way, step{s.merge, s.before, s.tip})
 	}
 }
 
@@ -796,6 +803,13 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		}
 		r.FinalChecks = append(r.FinalChecks, cs...)
 	}
+	// The next sync in the PR landed with the same merge, and its audit
+	// checks that merge.
+	if l.NextSync == "" {
+		if err := landedBy(g, s, r); err != nil {
+			return nil, err
+		}
+	}
 	r.Decide()
 	r.NextActions = auditActions(r)
 	return r, nil
@@ -1084,6 +1098,9 @@ func findings(r *report.Report) (n int, paths []string, vendored int) {
 		count(res.Checks, nil)
 	}
 	count(r.FinalChecks, slices.Clone(seen))
+	for _, m := range r.LandedBy {
+		count(m.Checks, nil)
+	}
 	return n, paths, len(grouped)
 }
 

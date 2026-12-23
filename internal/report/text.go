@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -46,6 +47,7 @@ func (p *printer) sync() {
 		p.landing()
 		p.gap()
 		p.findings()
+		p.landedBy()
 	case r.Command == "audit":
 		landed := 0
 		for _, res := range r.Results {
@@ -56,6 +58,7 @@ func (p *printer) sync() {
 		p.line("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), abbrev(r.SyncMerge))
 		p.inventory()
 		p.findings()
+		p.landedBy()
 	default:
 		switch r.Command {
 		case "verify":
@@ -139,6 +142,19 @@ func (p *printer) sync() {
 	p.reviewNotes()
 }
 
+// landedBy shows what the merges that landed a past sync lost.
+func (p *printer) landedBy() {
+	for _, m := range p.r.LandedBy {
+		if w := Worst(m.Checks); w != Flag && w != Fail {
+			continue
+		}
+		p.gap()
+		p.line("Landing merge %s: %s.", abbrev(m.SHA), m.Evidence)
+		p.line("Here upstream is what the merge brought in, %s, and the original carry is what the branch had gained, %s.", abbrev(m.Tip), abbrev(m.Before))
+		p.checks(m.Checks)
+	}
+}
+
 // landing says how a past merge sync reached its branch and which
 // commits after the merge belong to it.
 func (p *printer) landing() {
@@ -151,6 +167,13 @@ func (p *printer) landing() {
 	switch {
 	case l.Via != "":
 		p.line("Landed by merge %s, which %s got through merge %s.", abbrev(l.Merge), branch, abbrev(l.Via))
+	case l.Merge != "" && len(p.r.LandedBy) == 1 && !slices.ContainsFunc(p.r.LandedBy[0].Checks, Check.Open):
+		m := p.r.LandedBy[0]
+		if m.Own {
+			p.line("Landed in %s by merge %s, Git's own merge.", branch, abbrev(l.Merge))
+		} else {
+			p.line("Landed in %s by merge %s, which kept both sides: %s.", branch, abbrev(l.Merge), m.Evidence)
+		}
 	case l.Merge != "":
 		p.line("Landed in %s by merge %s.", branch, abbrev(l.Merge))
 	case l.Branch != "":
@@ -173,7 +196,7 @@ func (p *printer) landing() {
 		}
 	}
 	if l.NextSync != "" {
-		p.line("It ends before %s, a later merge of upstream in the same PR.", abbrev(l.NextSync))
+		p.line("It ends before %s, a later merge of upstream in the same PR, whose audit checks the landing.", abbrev(l.NextSync))
 	}
 	if l.Base != "" {
 		p.line("Its last commit is checked against %s, the newest destination commit merged into the PR.", abbrev(l.Base))
