@@ -694,6 +694,39 @@ func TestFinalSeesThatACopyOfARenamedFileIsGone(t *testing.T) {
 	}
 }
 
+// Git takes an exact copy for the renamed file, also when upstream has edited
+// the file under another name. A carry and its revert can take the copy out,
+// and the whole delta does not show that.
+func TestFinalSeesThatAFileUpstreamMovedIsGone(t *testing.T) {
+	t.Parallel()
+	file, edited := "1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\n5\n"
+	b := map[string]string{"a.txt": file}
+	p := map[string]string{"copy.txt": file, "moved.txt": edited}
+	g, ts := trees(t, b, p, map[string]string{"moved.txt": edited}, map[string]string{"moved.txt": edited, "x.txt": "x\n"})
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	const gone = "upstream-preserved lost-kind copy.txt"
+	for name, c := range map[string]struct {
+		fork, final string
+		want        bool
+	}{
+		"the copy is gone":          {ts[0], ts[2], true},
+		"the fork had deleted them": {ts[3], ts[3], false},
+		"both are there":            {ts[0], ts[1], false},
+	} {
+		checks, err := v.Final(Change{Base: ts[0], Tree: c.fork}, nil, ts[1], c.final)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := flagged(checks); slices.Contains(got, gone) != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 // A carry leaves what regenerate can write to the final tree. When
 // regenerate did not write such a file, a line that the carry's resolution
 // lost is lost there too, also one that neither side had changed.

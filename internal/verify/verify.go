@@ -1234,7 +1234,16 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 // where a resolution or Git's union driver decided.
 func (s *scope) counted(path, check string, q *quad) []report.Check {
 	whole := s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path)
-	upstream := func() []report.Check { return upstreamPreserved(path, q, whole) }
+	upstream := func() []report.Check {
+		found := upstreamPreserved(path, q, whole)
+		// A file that upstream only moved is unchanged to both of those.
+		if names := s.names[path]; len(found) == 0 && len(names) > 1 && !s.wrote[path] && s.byUpstream != nil && s.byUpstream.from[path] == names[0] &&
+			q.e[1].oid != "" && q.e[2].oid != "" && q.e[3].oid == "" {
+			found = append(found, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
+				Evidence: "upstream has " + names[0] + " here, and the result has nothing here, though the original carry kept the file"})
+		}
+		return found
+	}
 	edits := func() []report.Check { return editsPresent(path, q) }
 	run, other := upstream, edits
 	if check == CheckIntent {
