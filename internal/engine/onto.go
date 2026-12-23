@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -263,6 +264,70 @@ func localKey(p, base string) string {
 		p = e
 	}
 	return strings.TrimSuffix(p, string(filepath.Separator))
+}
+
+// fetchOnto brings the upstream commit onto here when a full commit ID names
+// it and this clone lacks it, as a fresh clone of a fork does when upstream
+// is another repository. It asks the remotes that are upstream for the
+// policy at dest, or the address in upstream: itself, and then head, where
+// the PR's branch is. Without upstream: every remote may have it. Only head
+// gets the forge's credentials.
+func fetchOnto(g git.Repo, head *endpoint, dest, onto string) error {
+	if !fullID.MatchString(onto) {
+		return nil
+	}
+	if _, err := g.Commit(onto); err == nil {
+		return nil
+	}
+	tip, err := g.Commit(dest)
+	if err != nil {
+		return nil // start says what is wrong with dest
+	}
+	pol, err := loadPolicy(g, tip)
+	if err != nil {
+		return err
+	}
+	from, err := upstreamRemotes(g, pol.Upstream)
+	if err != nil {
+		return err
+	}
+	if len(from) == 0 && strings.ContainsAny(pol.Upstream, "/:") {
+		from = []string{pol.Upstream}
+	}
+	address := "<upstream-url>"
+	if pol.Upstream != "" && len(from) > 0 {
+		address = quote(from[0])
+	}
+	if !slices.Contains(from, head.remote) {
+		from = append(from, head.remote)
+	}
+	why := ""
+	for _, remote := range from {
+		var env []string
+		if remote == head.remote {
+			env = head.env
+		}
+		_, err := g.RunEnv(env, nil, []string{"fetch", "-q", "--no-tags", "--", remote, onto})
+		if err == nil {
+			_, err = g.Commit(onto)
+		}
+		if err == nil {
+			return nil
+		}
+		if why == "" {
+			why = err.Error()
+			var ge *git.Error
+			if errors.As(err, &ge) && strings.TrimSpace(ge.Stderr) != "" {
+				why, _, _ = strings.Cut(strings.TrimSpace(ge.Stderr), "\n")
+			}
+		}
+	}
+	then := "fetch it, then run the command again"
+	if pol.Upstream == "" {
+		then += "; with upstream: in " + policy.File + " rebasebot fetches it itself"
+	}
+	return &AmbiguousError{Msg: fmt.Sprintf("this clone lacks the upstream commit %s, and it could not be fetched from %s; nothing resumed: %s", short(onto), strings.Join(from, " or "), why),
+		Choices: []report.Action{{Command: "git fetch --no-tags " + address + " " + onto, Description: then}}}
 }
 
 // noUpstreamRemote fails closed when no remote is the policy's upstream:.

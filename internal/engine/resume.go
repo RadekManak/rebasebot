@@ -216,7 +216,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		before := r.Inputs
 		stale, settled := staleCount(r)
 		var joined []string
-		if r, joined, err = moveSession(g, r, o.Dest, o.Onto, name, seen); err != nil {
+		if r, joined, err = moveSession(g, ep, r, o.Dest, o.Onto, name, seen); err != nil {
 			return nil, err
 		}
 		n, gone := staleCount(r)
@@ -692,12 +692,15 @@ func settledLines(n int) []string {
 // overlap the changes, and acceptances whose evidence changed, go stale.
 // It also says what a local session on those inputs added. name is the PR or
 // branch, and seen are the local sessions old already took in.
-func moveSession(g git.Repo, old *report.Report, dest, onto, name string, seen map[string]bool) (*report.Report, []string, error) {
+func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, name string, seen map[string]bool) (*report.Report, []string, error) {
 	if dest == "" {
 		dest = old.Inputs.DestTip
 	}
 	if onto == "" {
 		onto = old.Inputs.Onto
+	}
+	if err := fetchOnto(g, head, dest, onto); err != nil {
+		return nil, nil, err
 	}
 	r, err := start(&g, "resume", dest, onto)
 	if err != nil {
