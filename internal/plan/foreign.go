@@ -74,12 +74,13 @@ func FindForeign(g git.Repo, p report.Plan) ([]Foreign, error) {
 			p.Carries = append(p.Carries, x.carry)
 		}
 	}
-	ids, err := identities(g, p.Carries)
+	carries := each(p.Carries)
+	ids, err := identities(g, carries)
 	if err != nil {
 		return nil, err
 	}
 	var all, fresh []report.Carry
-	for _, c := range p.Carries {
+	for _, c := range carries {
 		if id, ok := ids[c.SHA]; ok {
 			all = append(all, c)
 			if !old[id.dated()] {

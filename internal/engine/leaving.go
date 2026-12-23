@@ -72,9 +72,18 @@ func origins(g git.Repo, r *report.Report) (map[string][]report.Check, error) {
 	if err != nil {
 		return nil, fmt.Errorf("looking for carries that hold upstream's changes: %w", err)
 	}
+	in := map[string]string{}
+	for _, c := range r.Plan.Carries {
+		for _, x := range c.Folds {
+			in[x.SHA] = c.SHA
+		}
+	}
 	cs := map[string][]report.Check{}
 	for _, f := range found {
 		at, part := f.Carry.SHA, ""
+		if sha := in[at]; sha != "" {
+			at, part = sha, "this carry's replay"
+		}
 		if r.Plan.Merge() {
 			at, part = r.Plan.Carries[0].SHA, "the merge"
 		}

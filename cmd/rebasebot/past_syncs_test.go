@@ -180,29 +180,52 @@ func parallelCarries(t *testing.T) (r *repo, second string) {
 	return r, second
 }
 
-// The commits of the two branches cannot be picked one after the other, so
-// the plan does not rebuild the fork and the sync stops before replaying.
-func TestParallelCarriesThatConflictStopThePlan(t *testing.T) {
+// A fork synced from one release branch of upstream and then merged another
+// by hand. No one upstream has all of what the fork's tree holds, so nothing
+// tells which part of it is the fork's, and the sync stops before replaying.
+func TestAForkWithTwoReleaseBranchesStopsThePlan(t *testing.T) {
 	t.Parallel()
-	r, second := parallelCarries(t)
+	r := newRepo(t)
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
+	r.git("branch", "upstream")
+	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
+	r.git("checkout", "-q", "-b", "release-1", "upstream")
+	r.commit("release 1", map[string]string{"up.txt": numbered(9, map[int]string{2: "one"})})
+	r.git("checkout", "-q", "-b", "sync", r.botSync("main", "release-1"))
+	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
+	r.git("checkout", "-q", "main")
+	r.landTree("sync", "Merge pull request #1 from bot/sync")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: u1", map[string]string{"up.txt": numbered(9, map[int]string{8: "u1"})})
+	r.git("checkout", "-q", "main")
+	r.mergeNoFF("upstream", "Merge upstream")
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: u2", map[string]string{"new.txt": lines("u2")})
+	r.git("checkout", "-q", "main")
+
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver || rep.Head != "" || rep.Plan.Reproduction.Result != report.Fail {
 		t.Fatalf("exit %d outcome %s head %q %+v", code, rep.Outcome, rep.Head, rep.Plan.Reproduction)
 	}
-	if ev := rep.Plan.Reproduction.Evidence; !strings.Contains(ev, second[:12]) {
-		t.Fatalf("evidence %q does not name %s", ev, second[:12])
+	if last := rep.Plan.Explain[len(rep.Plan.Explain)-1]; !strings.Contains(strings.Join(rep.Plan.Explain, "\n"), "No folded plan either: the destination has commits of upstream after") {
+		t.Fatalf("explain ends with %q", last)
 	}
 }
 
+// The merge settled what cannot be picked in any order, so its commits are
+// one carry.
 func TestParallelCarriesThatConflictBecomeOneCarry(t *testing.T) {
 	t.Parallel()
-	t.Skip("operator decision: whether a merge whose commits cannot be picked in order becomes one carry (docs/remaining-work.md)")
-	r, _ := parallelCarries(t)
+	r, second := parallelCarries(t)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready {
 		t.Fatalf("exit %d outcome %s (%s)", code, rep.Outcome, rep.Reason)
 	}
 	if got, want := r.blob(rep.Head, "go.sum"), numbered(6, map[int]string{3: "second"}); got != want {
 		t.Fatalf("go.sum\n%s", got)
+	}
+	last := rep.Plan.Carries[len(rep.Plan.Carries)-1]
+	if folds := last.FoldedCommits(); last.Kind != report.KindFolded || len(folds) != 1 || folds[0].SHA != second {
+		t.Fatalf("the last carry is %+v, want one that folds %s", last, second)
 	}
 }

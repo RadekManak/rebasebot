@@ -107,6 +107,9 @@ func prNote(c report.Check, rv prReviews) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "  - %s: %s\n", lead, codeSpan(c.Evidence))
+	for _, l := range c.Shown() {
+		b.WriteString("    - " + codeSpan(l) + "\n")
+	}
 	for _, ct := range c.Cites {
 		where := codeSpan(ct.Where())
 		if rv.linesURL != nil {

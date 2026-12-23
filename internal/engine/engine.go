@@ -389,7 +389,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 			res.Conflicts = pick.Conflicts
 			res.Evidence = "plain Git conflicts replaying the original on the landed parent; the landed commit is a resolution"
 		}
-		orig, err := v.Original(c.SHA)
+		orig, err := originalOf(v, c)
 		if err != nil {
 			return nil, err
 		}
@@ -576,7 +576,7 @@ func buildPlan(g git.Repo, r *report.Report) error {
 	if err := plan.Classify(g, &p, r.Inputs.Policy); err != nil {
 		return err
 	}
-	r.Plan = p
+	r.Plan, r.Version = p, report.VersionOf(p)
 	if r.Inputs.ForceRebase {
 		if up, err := g.IsAncestor(r.Inputs.Onto, r.Inputs.DestTip); err != nil {
 			return err
@@ -597,6 +597,7 @@ func otherPlan(g git.Repo, usual report.Plan) (report.Plan, error) {
 	}{
 		{"bridge", func() (report.Plan, error) { return plan.Bridge(g, usual.DestTip, usual.SourceNew) }},
 		{"newer upstream", func() (report.Plan, error) { return plan.NewerUpstream(g, usual) }},
+		{"folded", func() (report.Plan, error) { return plan.Fold(g, usual) }},
 	} {
 		p, err := try.build()
 		if err != nil {
@@ -969,7 +970,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
-			if c.Name == "recovered-merge" || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
+			if c.Name == "recovered-merge" || c.Name == report.CheckFolded || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
 				c.Name == report.CheckAnalysis || c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
@@ -1001,7 +1002,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			switch {
 			case res.Outcome == report.Dropped:
 			case res.Outcome == report.Empty:
-				orig, err := original(v, r, res.Carry.SHA)
+				orig, err := original(v, r, carryOf(r, i))
 				if err != nil {
 					return err
 				}
@@ -1009,7 +1010,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					return err
 				}
 			case folded[i] != nil:
-				orig, err := original(v, r, res.Carry.SHA)
+				orig, err := original(v, r, carryOf(r, i))
 				if err != nil {
 					return err
 				}
@@ -1031,7 +1032,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				if err != nil {
 					return err
 				}
-				orig, err := original(v, r, res.Carry.SHA)
+				orig, err := original(v, r, carryOf(r, i))
 				if err != nil {
 					return err
 				}
@@ -1056,6 +1057,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				name = "classify"
 			}
 			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
+			if cs, err := foldChecks(g, c, true, nil); err != nil {
+				return err
+			} else {
+				res.Checks = append(res.Checks, cs...)
+			}
 			continue
 		}
 		if c.Tag == policy.TagUpstreamPR {
@@ -1074,6 +1080,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		if c.Kind == report.KindRecovered {
 			res.Checks = append(res.Checks, report.Check{Name: "recovered-merge", Result: report.Flag,
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
+		}
+		if cs, err := foldChecks(g, c, false, droppedBefore(r, c)); err != nil {
+			return err
+		} else {
+			res.Checks = append(res.Checks, cs...)
 		}
 		if res.Outcome != report.Empty {
 			res.Checks = append(res.Checks, foreign[c.SHA]...)
@@ -1110,13 +1121,13 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	return advise(g, r, mode, was)
 }
 
-// original is the change carry sha made: its commit's change, or under
+// original is the change carry c made: its commit's change, or under
 // strategy: merge the destination's whole delta since the merge base.
-func original(v *verify.Verifier, r *report.Report, sha string) (verify.Change, error) {
+func original(v *verify.Verifier, r *report.Report, c report.Carry) (verify.Change, error) {
 	if r.Plan.Merge() {
 		return v.Downstream(r.Inputs.DestTip, r.Inputs.Onto)
 	}
-	return v.Original(sha)
+	return originalOf(v, c)
 }
 
 // checkSquashed names the check that a commit folding several carries
@@ -1159,7 +1170,7 @@ func squashedChecks(g git.Repo, v *verify.Verifier, r *report.Report, ks []int, 
 	}
 	var origs []verify.Change
 	for _, k := range ks {
-		orig, err := original(v, r, r.Results[k].Carry.SHA)
+		orig, err := original(v, r, carryOf(r, k))
 		if err != nil {
 			return nil, err
 		}
@@ -1236,7 +1247,7 @@ func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change,
 			if slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped }) {
 				continue
 			}
-			orig, err := v.Original(c.SHA)
+			orig, err := originalOf(v, c)
 			if err != nil {
 				return nil, err
 			}

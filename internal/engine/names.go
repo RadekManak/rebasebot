@@ -53,5 +53,8 @@ func carryLabels(r *report.Report, c report.Carry, i int) replay.Labels {
 	if c.Kind == report.KindRecovered {
 		l.Base = "Git's merge of the parents of " + short(c.SHA)
 	}
+	if c.Kind == report.KindFolded {
+		l.Base = "the carries before " + short(c.SHA) + " on the old upstream"
+	}
 	return l
 }

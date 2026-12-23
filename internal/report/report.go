@@ -11,8 +11,25 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
-// Version is the JSON schema version.
-const Version = 1
+// Version is the JSON schema version. A report whose plan has a folded
+// carry has VersionFolded, since a build that does not know such a carry
+// would take it for a commit. That build refuses the saved session and the
+// published one by this number.
+const (
+	Version       = 1
+	VersionFolded = 2
+)
+
+// VersionOf is the schema version of a report with plan p.
+func VersionOf(p Plan) int {
+	if slices.ContainsFunc(p.Carries, func(c Carry) bool { return c.Kind == KindFolded }) {
+		return VersionFolded
+	}
+	return Version
+}
+
+// Reads reports whether this build reads a report of version v.
+func Reads(v int) bool { return v == Version || v == VersionFolded }
 
 // Outcome is the overall verdict of a command.
 type Outcome string
@@ -115,6 +132,9 @@ const CheckCarryOrigin = "carry-origin"
 // CheckForkChange names the finding on a change of the fork that the sync
 // takes out although no carry shows it.
 const CheckForkChange = "fork-change"
+
+// CheckFolded names what is said about a KindFolded carry.
+const CheckFolded = "folded-merge"
 
 // CheckInventory accounts for a commit an audit could not pair: an
 // original carry with no landed commit of its own, or a landed commit
@@ -325,6 +345,10 @@ type Focus struct {
 const (
 	KindCommit    = "commit"
 	KindRecovered = "recovered-merge"
+	// KindFolded is a merge as one carry, with those commits before it that
+	// cannot be picked one after the other. SHA is the merge, and BaseTree
+	// is what the carries before it give.
+	KindFolded = "folded-merge"
 	// KindMerge is the one carry of a strategy: merge plan: downstream's
 	// whole delta since the merge base, from BaseTree to the destination
 	// tip's Tree. Replaying it onto upstream is Git's 3-way merge.
@@ -358,7 +382,25 @@ type Carry struct {
 	// Reverted says which of an upstream-pr carry's PRs onto merged and
 	// then reverted, so that the carry stays.
 	Reverted string `json:"reverted,omitempty"`
+	// Folds are the changes a KindFolded carry stands for, each classified
+	// on its own: commits, and what merges among them changed themselves.
+	Folds []Carry `json:"folds,omitempty"`
 }
+
+// FoldedCommits are the commits a KindFolded carry stands for, without what
+// merges among them changed themselves.
+func (c Carry) FoldedCommits() []Carry {
+	var cs []Carry
+	for _, x := range c.Folds {
+		if x.Kind == KindCommit {
+			cs = append(cs, x)
+		}
+	}
+	return cs
+}
+
+// Omitted reports whether the policy leaves this carry out of the sync.
+func (c Carry) Omitted() bool { return c.Tag == policy.TagDrop || c.Absorbed() }
 
 // Absorbed reports whether upstream merged a PR this upstream-pr carry
 // adapts, so the sync omits it after the reproduction check.

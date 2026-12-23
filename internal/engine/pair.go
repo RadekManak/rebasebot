@@ -2,9 +2,11 @@ package engine
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
+	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -15,18 +17,27 @@ type signature struct{ email, date string }
 type landedCommit struct {
 	sha, tree, subject string
 	signature
+	// merge is the destination's merge that rebasebot wrote the commit for.
+	merge string
 }
 
+// writtenFor finds that merge in a commit's message.
+var writtenFor = regexp.MustCompile(`(?m)^(?:Recovered by rebasebot from merge ([0-9a-f]{40,64})\.|` + replay.FoldedFrom + `: ([0-9a-f]{40,64}))$`)
+
 func landedCommits(g git.Repo, m, tip string) ([]landedCommit, error) {
-	out, err := g.Run(nil, []string{"log", "-z", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%T%x1f%s%x1f%ae%x1f%at", tip, "^" + m})
+	out, err := g.Run(nil, []string{"log", "-z", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%T%x1f%s%x1f%ae%x1f%at%x1f%B", tip, "^" + m})
 	if err != nil {
 		return nil, err
 	}
 	var ls []landedCommit
 	for _, rec := range strings.Split(git.Text(out), "\x00") {
-		f := strings.Split(rec, "\x1f")
-		if len(f) == 5 {
-			ls = append(ls, landedCommit{f[0], f[1], f[2], signature{f[3], f[4]}})
+		f := strings.SplitN(rec, "\x1f", 6)
+		if len(f) == 6 {
+			l := landedCommit{sha: f[0], tree: f[1], subject: f[2], signature: signature{f[3], f[4]}}
+			if m := writtenFor.FindStringSubmatch(f[5]); m != nil {
+				l.merge = m[1] + m[2]
+			}
+			ls = append(ls, l)
 		}
 	}
 	return ls, nil
@@ -42,8 +53,8 @@ func pairCarries(g git.Repo, carries []report.Carry, landed []landedCommit) (map
 	var in strings.Builder
 	n := 0
 	for _, c := range carries {
-		if c.Kind == report.KindCommit {
-			in.WriteString(c.SHA + "\n")
+		if sha := signs(c); sha != "" {
+			in.WriteString(sha + "\n")
 			n++
 		}
 	}
@@ -65,8 +76,21 @@ func pairCarries(g git.Repo, carries []report.Carry, landed []landedCommit) (map
 	return pairs, rest, nil
 }
 
-// pair matches carries with landed commits in three passes: by author,
-// author date and subject; then by author and date alone, for a reworded
+// signs is the commit whose author and date carry c lands with, or nothing
+// for one that only its merge identifies.
+func signs(c report.Carry) string {
+	switch cs := c.FoldedCommits(); {
+	case c.Kind == report.KindCommit:
+		return c.SHA
+	case len(cs) == 1 && cs[0].Subject == c.Subject:
+		return cs[0].SHA
+	}
+	return ""
+}
+
+// pair matches carries with landed commits: first a carry that holds a merge
+// with the commit that names this merge; then in three passes by author,
+// author date and subject; by author and date alone, for a reworded
 // carry, when one carry and one landed commit are left with them; then by
 // author and subject, for a commit written again, such as the one that
 // vendors each sync's modules. Matches are taken in order.
@@ -75,7 +99,7 @@ func pair(carries []report.Carry, signed map[string]signature, landed []landedCo
 	pairs := map[int]landedCommit{}
 	open := func(i int) bool {
 		_, done := pairs[i]
-		return !done && carries[i].Kind == report.KindCommit
+		return !done && carries[i].Kind != report.KindMerge
 	}
 	pass := func(match func(c report.Carry, l landedCommit) bool) {
 		for i, c := range carries {
@@ -86,14 +110,16 @@ func pair(carries []report.Carry, signed map[string]signature, landed []landedCo
 			}
 		}
 	}
+	pass(func(c report.Carry, l landedCommit) bool { return l.merge == c.SHA })
+	of := func(c report.Carry) signature { return signed[signs(c)] }
 	pass(func(c report.Carry, l landedCommit) bool {
-		return signed[c.SHA] == l.signature && c.Subject == l.subject
+		return of(c) == l.signature && c.Subject == l.subject
 	})
 	left := map[signature][2]int{}
 	for i, c := range carries {
 		if open(i) {
-			n := left[signed[c.SHA]]
-			left[signed[c.SHA]] = [2]int{n[0] + 1, n[1]}
+			n := left[of(c)]
+			left[of(c)] = [2]int{n[0] + 1, n[1]}
 		}
 	}
 	for j, l := range landed {
@@ -103,10 +129,10 @@ func pair(carries []report.Carry, signed map[string]signature, landed []landedCo
 		}
 	}
 	pass(func(c report.Carry, l landedCommit) bool {
-		return signed[c.SHA] == l.signature && left[l.signature] == [2]int{1, 1}
+		return of(c) == l.signature && left[l.signature] == [2]int{1, 1}
 	})
 	pass(func(c report.Carry, l landedCommit) bool {
-		return signed[c.SHA].email == l.email && c.Subject == l.subject
+		return signs(c) != "" && of(c).email == l.email && c.Subject == l.subject
 	})
 	var rest []landedCommit
 	for j, l := range landed {

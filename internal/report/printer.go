@@ -63,6 +63,9 @@ func commitsOf(r *Report) []string {
 		r.Inputs.DestTip, r.Inputs.Onto, r.Plan.SourceOld, r.Plan.SourceNew, r.Plan.DestTip, r.Plan.PreviousSync, r.Plan.LandingMerge}
 	for _, c := range r.Plan.Carries {
 		xs = append(xs, c.SHA)
+		for _, x := range c.Folds {
+			xs = append(xs, x.SHA)
+		}
 	}
 	if l := r.Landing; l != nil {
 		xs = append(xs, l.Merge, l.Via, l.Tip, l.Base, l.NextSync)

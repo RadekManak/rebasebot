@@ -102,9 +102,9 @@ type history struct {
 	// landing is how the fork took upstream before, one of landings, or
 	// empty when it never did.
 	landing string
-	// fix is the carry that waits for upstream's pull request 7. fixed says
+	// fixes are the carries that wait for upstream's pull request 7. fixed says
 	// that upstream has it.
-	fix   *node
+	fixes []*node
 	fixed bool
 	// patched is the file, and the line of it, that the fork patched and
 	// that upstream then edits and moves into a generated directory.
@@ -604,6 +604,9 @@ func generate(seed uint64) *history {
 	default:
 		up, fork = h.previousSync(up, h.fork(up))
 	}
+	if seed%7 == 3 || h.policy == pullRequestPolicy && seed/10%2 == 1 {
+		fork = h.parallel(fork)
+	}
 	clash := h.rng.IntN(4) == 0
 	if clash {
 		fork, clash = h.repeats(fork)
@@ -611,7 +614,7 @@ func generate(seed uint64) *history {
 	if h.policy == pullRequestPolicy {
 		h.saw("classify-upstream-pr")
 		fork = h.commit("UPSTREAM: 7: fix\n", h.change("f", fork).tree, fork)
-		h.fix = fork
+		h.fixes = append(h.fixes, fork)
 	}
 	if seed%10 == 7 {
 		fork = h.patch(up, fork)
@@ -844,6 +847,46 @@ func (h *history) fork(tip *node) *node {
 	return tip
 }
 
+// parallel adds two branches that change the same line, so that their commits
+// cannot be picked one after the other, and the merge that settles it with
+// the version of one branch or its own. Half of these merges are made on the
+// second branch, and another merge brings that one in. One of the commits
+// can wait for upstream's pull request, so that the policy omits only a part.
+func (h *history) parallel(tip *node) *node {
+	h.saw("parallel-edits")
+	branch := func(waits bool) *node {
+		n := tip
+		for i := range 1 + h.rng.IntN(2) {
+			if h.rng.IntN(2) == 0 {
+				n = h.change("f", n)
+			}
+			t := maps.Clone(n.tree)
+			t.put("clash.txt", file{modeFile, h.body("f", 1)})
+			if waits && i == 0 {
+				n = h.commit("UPSTREAM: 7: clash\n", t, n)
+				h.fixes = append(h.fixes, n)
+				continue
+			}
+			n = h.commit(fmt.Sprintf("carry %d: clash\n", len(h.nodes)+1), t, n)
+		}
+		return n
+	}
+	wait := -1
+	if h.policy == pullRequestPolicy {
+		wait = h.rng.IntN(2)
+	}
+	a, b := branch(wait == 0), branch(wait == 1)
+	t := h.combine(tip.tree, a.tree, b.tree)
+	if h.rng.IntN(3) == 0 {
+		t.put("clash.txt", file{modeFile, h.body("f", 1)})
+	}
+	if h.rng.IntN(2) == 0 {
+		return h.commit("Merge branch b\n", t, a, b)
+	}
+	m := h.commit("Merge branch a into b\n", t, b, a)
+	return h.commit("Merge pull request #8 from dev/b\n", t, a, m)
+}
+
 // agree gives both sides the same change. The fork merges upstream, which
 // replaces nothing, and upstream then takes the change back.
 func (h *history) agree(up *node) (*node, *node) {
@@ -983,7 +1026,7 @@ func (h *history) upstream(up, first, fork *node) *node {
 	if h.policy == generatedPolicy && (h.patched != "" || h.rng.IntN(4) > 0) {
 		up = h.release(up, fork)
 	}
-	if h.fix != nil {
+	if len(h.fixes) > 0 {
 		up = h.pullRequest(up)
 	}
 	return up
@@ -993,8 +1036,11 @@ func (h *history) upstream(up, first, fork *node) *node {
 // good, reverted, and landed again under its own name or another.
 func (h *history) pullRequest(up *node) *node {
 	without := up.tree
-	up = h.commit("Fix (#7)\n", h.combine(h.fix.parents[0].tree, up.tree, h.fix.tree), up)
 	with := up.tree
+	for _, n := range h.fixes {
+		with = h.combine(n.parents[0].tree, with, n.tree)
+	}
+	up = h.commit("Fix (#7)\n", with, up)
 	switch h.seed / 10 % 3 {
 	case 0:
 		h.saw("reverted-pull-request")

@@ -510,8 +510,8 @@ func read(dir string) (*report.Report, error) {
 	if err := json.Unmarshal(b, &format); err != nil {
 		return nil, fmt.Errorf("session record %s is damaged: %w", dir, err)
 	}
-	if format.Version != report.Version {
-		return nil, fmt.Errorf("session record %s has version %d; this build reads version %d", dir, format.Version, report.Version)
+	if !report.Reads(format.Version) {
+		return nil, fmt.Errorf("session record %s has version %d; this build reads versions %d and %d", dir, format.Version, report.Version, report.VersionFolded)
 	}
 	var r report.Report
 	if err := json.Unmarshal(b, &r); err != nil {

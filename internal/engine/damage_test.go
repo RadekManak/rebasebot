@@ -89,7 +89,7 @@ func TestDamagedSessionIsRefused(t *testing.T) {
 			b := strings.Replace(readFile(t, record), `"version": 1,`, `"version": 99, "results": "in a shape this build does not know",`, 1)
 			writeFile(t, record, b)
 			writeFile(t, sum, sha256Hex(b))
-		}, "has version 99; this build reads version 1"},
+		}, "has version 99; this build reads versions 1 and 2"},
 		{"not JSON", func(t *testing.T, record, sum string) {
 			writeFile(t, record, "garbage\n")
 			writeFile(t, sum, sha256Hex("garbage\n"))

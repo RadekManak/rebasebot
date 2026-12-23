@@ -110,7 +110,7 @@ func newExplainer(g git.Repo, v *verify.Verifier, r *report.Report, landed []lan
 // original explains why carry c has no landed commit of its own.
 func (e *explainer) original(c report.Carry) (report.Check, error) {
 	k := report.Check{Name: report.CheckInventory, Result: report.Note}
-	orig, err := e.v.Original(c.SHA)
+	orig, err := originalOf(e.v, c)
 	if err != nil {
 		return k, err
 	}

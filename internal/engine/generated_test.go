@@ -172,6 +172,9 @@ func checkHistory(t *testing.T, seed uint64, tally *tally) {
 		return
 	}
 	c.outcome("sync", r)
+	if r.Plan.Reproduction.Result == report.Fail {
+		c.errorf("no plan gives the fork's tree: %s\n%s", r.Plan.Reproduction.Evidence, strings.Join(r.Plan.Explain, "\n"))
+	}
 	if r.Head == "" {
 		return
 	}
@@ -297,7 +300,8 @@ func known(err error) bool {
 // clean reports whether plain Git replayed every carry on its own.
 func clean(r *report.Report) bool {
 	for i, res := range r.Results {
-		if res.Outcome != report.Clean && res.Outcome != report.Empty || r.Plan.Carries[i].Kind == report.KindRecovered {
+		if res.Outcome != report.Clean && res.Outcome != report.Empty || r.Plan.Carries[i].Kind == report.KindRecovered ||
+			slices.ContainsFunc(res.Checks, func(k report.Check) bool { return k.Name == report.CheckFolded && k.Result == report.Flag }) {
 			return false
 		}
 	}
@@ -370,12 +374,21 @@ func (c *checker) planned(command string, r *report.Report) {
 	c.t.Helper()
 	if r.Outcome != report.UpToDate && !r.Plan.Merge() && r.Plan.Reproduction.Result == report.Pass {
 		var got []string
-		for _, k := range r.Plan.Carries {
+		for i, k := range r.Plan.Carries {
 			if k.Kind == report.KindCommit {
 				got = append(got, k.SHA)
 			}
-			if c.h.fix != nil && k.SHA == c.h.fix.sha && k.Absorbed() != c.h.fixed {
-				c.errorf("%s omits the fix: %v, and upstream has it: %v\n%s", command, k.Absorbed(), c.h.fixed, evidence(r))
+			for _, x := range k.FoldedCommits() {
+				got = append(got, x.SHA)
+			}
+			for _, x := range append(k.FoldedCommits(), k) {
+				if slices.ContainsFunc(c.h.fixes, func(n *node) bool { return n.sha == x.SHA }) && x.Absorbed() != c.h.fixed {
+					c.errorf("%s omits %s: %v, and upstream has it: %v\n%s", command, x.SHA, x.Absorbed(), c.h.fixed, evidence(r))
+				}
+			}
+			if k.Kind == report.KindFolded && command == "sync" {
+				c.saw("folded merge")
+				c.partly(r, i, k)
 			}
 		}
 		want, before := c.h.carries()
@@ -417,6 +430,23 @@ func (c *checker) planned(command string, r *report.Report) {
 		if note == nil || !slices.ContainsFunc(note.Lines, func(l string) bool { return strings.HasPrefix(l, c.h.left.sha[:12]) }) {
 			c.errorf("%s does not say that %s leaves:\n%s", command, c.h.left.sha, evidence(r))
 		}
+	}
+}
+
+// partly checks that folded carry i stays when the policy keeps one of its
+// commits, and that a person is told of those that it omits.
+func (c *checker) partly(r *report.Report, i int, k report.Carry) {
+	c.t.Helper()
+	cs := k.FoldedCommits()
+	omits := slices.ContainsFunc(cs, report.Carry.Omitted)
+	if !omits || !slices.ContainsFunc(cs, func(x report.Carry) bool { return !x.Omitted() }) {
+		return
+	}
+	c.saw("folded merge that the policy omits in part")
+	told := k.BaseTree == k.Tree || len(r.Results) == 0 ||
+		slices.ContainsFunc(r.Results[i].Checks, func(x report.Check) bool { return x.Name == report.CheckFolded && x.Kind == "policy" && x.Open() })
+	if k.Omitted() || !told {
+		c.errorf("the policy omits a part of %s; it omits the carry: %v, and a finding says so: %v\n%s", k.SHA, k.Omitted(), told, evidence(r))
 	}
 }
 
@@ -569,7 +599,7 @@ func (c *checker) losses(r *report.Report) []string {
 // the result does not have, or has again. See missing for steps.
 func (c *checker) differences(r *report.Report, base string, steps [][2]tree) []string {
 	c.t.Helper()
-	b, d := readTree(c.t, c.dir, base), c.h.dest.tree
+	b, d := readTree(c.t, c.dir, base), c.landedFixes(r)
 	o, f := c.h.onto.tree, readTree(c.t, c.dir, r.Head)
 	up, _ := c.renamed(base, r.Inputs.Onto, o)
 	down, _ := c.renamed(base, r.Inputs.DestTip, d)
@@ -578,6 +608,40 @@ func (c *checker) differences(r *report.Report, base string, steps [][2]tree) []
 		fresh[k] = max(fresh[k], n)
 	}
 	return missing(b, d, o, f, fresh, steps)
+}
+
+// landedFixes is the destination's tree without the last changes of the
+// fixes that r omits. Upstream may have merged them with a difference, and
+// its version is the one to keep.
+func (c *checker) landedFixes(r *report.Report) tree {
+	d := maps.Clone(c.h.dest.tree)
+	for _, n := range c.h.fixes {
+		if !slices.ContainsFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == n.sha && x.Outcome == report.Dropped }) {
+			continue
+		}
+		was := n.parents[0].tree
+		for p := range union(was, n.tree) {
+			if f, ok := was[p]; was[p] == n.tree[p] || d[p] != n.tree[p] {
+				continue
+			} else if ok {
+				d[p] = f
+			} else {
+				delete(d, p)
+			}
+		}
+	}
+	return d
+}
+
+// union has the paths of both trees.
+func union(a, b tree) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range []tree{a, b} {
+		for p := range t {
+			out[p] = true
+		}
+	}
+	return out
 }
 
 // renamed splits the files that commit b, whose tree is t, has and a lacks:
@@ -842,7 +906,7 @@ func (c *checker) independent(r *report.Report) {
 		}
 	}
 	for _, k := range r.Plan.Carries {
-		if k.Kind == report.KindRecovered {
+		if k.Kind == report.KindRecovered || k.Kind == report.KindFolded {
 			return
 		}
 	}

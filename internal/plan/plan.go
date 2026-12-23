@@ -182,9 +182,21 @@ func firstParent(g git.Repo, dest string, neg []string) ([]commit, error) {
 // the commits it brought in, in topological order, then its own changes
 // if Git's merge of its parents differs from its tree.
 func expand(g git.Repo, c commit, fpIndex int, neg []string) ([]report.Carry, error) {
+	steps, err := expandSteps(g, c, fpIndex, neg)
+	var out []report.Carry
+	for _, s := range steps {
+		if s.carry != nil {
+			out = append(out, *s.carry)
+		}
+	}
+	return out, err
+}
+
+// expandSteps is expand with the merges that changed nothing themselves.
+func expandSteps(g git.Repo, c commit, fpIndex int, neg []string) ([]step, error) {
 	if !c.merge() {
 		cr, err := carry(g, c, fpIndex, 0, fmt.Sprintf("first-parent commit %d", fpIndex+1))
-		return []report.Carry{cr}, err
+		return []step{{c, &cr}}, err
 	}
 	args := []string{"--topo-order", "--reverse"}
 	args = append(args, c.parents[1:]...)
@@ -193,9 +205,9 @@ func expand(g git.Repo, c commit, fpIndex int, neg []string) ([]report.Carry, er
 	if err != nil {
 		return nil, err
 	}
-	var out []report.Carry
+	var out []step
 	topo := 0
-	for _, s := range side {
+	for _, s := range append(side, c) {
 		var cr *report.Carry
 		if s.merge() {
 			cr, err = recovered(g, s, fpIndex, topo)
@@ -208,16 +220,9 @@ func expand(g git.Repo, c commit, fpIndex int, neg []string) ([]report.Carry, er
 			return nil, err
 		}
 		if cr != nil {
-			out = append(out, *cr)
 			topo++
 		}
-	}
-	cr, err := recovered(g, c, fpIndex, topo)
-	if err != nil {
-		return nil, err
-	}
-	if cr != nil {
-		out = append(out, *cr)
+		out = append(out, step{s, cr})
 	}
 	return out, nil
 }

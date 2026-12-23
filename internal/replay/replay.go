@@ -504,9 +504,40 @@ func groupMessage(g git.Repo, carries []report.Carry, results []report.Result, s
 	return author, msg, nil
 }
 
+// FoldedFrom is the trailer that names the merge of a folded carry.
+const FoldedFrom = "Folded-from-merge"
+
+// foldedMetadata is metadata for a folded carry. A carry with the subject of
+// its one commit is that commit, as its merge settled it, and keeps its
+// author and message. Another one lists its commits and has the merge's
+// author. Either way a trailer names the merge.
+func foldedMetadata(g git.Repo, c report.Carry) (string, string, error) {
+	cs := c.FoldedCommits()
+	from := report.Carry{SHA: c.SHA, Kind: report.KindCommit}
+	own := len(cs) == 1 && cs[0].Subject == c.Subject
+	if own {
+		from = cs[0]
+	}
+	author, msg, err := metadata(g, from)
+	if err != nil {
+		return "", "", err
+	}
+	if !own {
+		msg = fmt.Sprintf("%s\n\nThese changes conflict when they are picked one after the other. They are\none commit here, as merge %s settled them.\n\n", c.Subject, c.SHA[:12])
+		for _, x := range c.Folds {
+			msg += fmt.Sprintf("- %s %s (%s)\n", x.SHA[:12], x.Subject, x.Author)
+		}
+	}
+	out, err := g.Run([]byte(msg), []string{"interpret-trailers", "--if-exists", "addIfDifferent", "--trailer", FoldedFrom + ": " + c.SHA})
+	return author, string(out), err
+}
+
 // metadata returns the raw author line and message for a carry's commit,
 // in UTF-8 when the commit declares another encoding.
 func metadata(g git.Repo, c report.Carry) (string, string, error) {
+	if c.Kind == report.KindFolded {
+		return foldedMetadata(g, c)
+	}
 	raw, err := g.Run(nil, []string{"cat-file", "commit", c.SHA})
 	if err != nil {
 		return "", "", err

@@ -42,9 +42,6 @@ type PublishOptions struct {
 	GitHub github.Credentials
 }
 
-// manifestVersion is the version of the published session format.
-const manifestVersion = 1
-
 // manifest is the published session: what a fresh checkout needs to
 // resume the PR. It lives in manifest.json in a commit under
 // refs/rebasebot/sync/<sync-id>/rev-<n>.
@@ -211,8 +208,8 @@ func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest,
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("the session manifest %s is damaged: %w", short(sha), err)
 	}
-	if m.Version != manifestVersion {
-		return nil, fmt.Errorf("the session manifest %s has version %d; this build reads version %d", short(sha), m.Version, manifestVersion)
+	if !report.Reads(m.Version) {
+		return nil, fmt.Errorf("the session manifest %s has version %d; this build reads versions %d and %d", short(sha), m.Version, report.Version, report.VersionFolded)
 	}
 	if m.Session == nil || m.Session.Session == nil || m.Session.Session.ID != m.SyncID {
 		return nil, fmt.Errorf("the session manifest %s does not name its own session", short(sha))
@@ -238,7 +235,7 @@ func published(r *report.Report) *report.Report {
 // publishes nothing new.
 func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, head string, pushed map[string]string) (*manifest, string, error) {
 	id := r.Session.ID
-	m := &manifest{Version: manifestVersion, SyncID: id, Repo: repo, Branch: pub.Branch, Base: pub.Base, Shape: pub.Shape,
+	m := &manifest{Version: report.VersionOf(r.Plan), SyncID: id, Repo: repo, Branch: pub.Branch, Base: pub.Base, Shape: pub.Shape,
 		PublishedHead: head, Inputs: map[string]string{}, Mapping: []mapping{}, Session: published(r)}
 	pre := syncPrefix(id)
 	m.Inputs[pre+"inputs/dest"] = r.Inputs.DestTip

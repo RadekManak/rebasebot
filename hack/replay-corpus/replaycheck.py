@@ -604,7 +604,8 @@ def check_schema(v, rep, kind):
         if not isinstance(val, str) or not OID.match(val):
             v.fail("ids", f"{where} is not a full object ID: {val!r}")
 
-    if rep.get("version") != 1:
+    folded = any(isinstance(c, dict) and c.get("folds") for c in (rep.get("plan") or {}).get("carries") or [])
+    if rep.get("version") != 1 + folded:
         v.fail("schema", f"version is {rep.get('version')!r}")
     if rep.get("outcome") not in OUTCOMES:
         v.fail("schema", f"outcome {rep.get('outcome')!r}")

@@ -164,6 +164,9 @@ func (t *tracer) load() error {
 		if c.Kind != report.KindMerge {
 			k.carries[c.SHA] = []string{c.SHA}
 		}
+		for _, x := range c.Folds {
+			k.carries[x.SHA] = append(k.carries[x.SHA], c.SHA)
+		}
 	}
 	if !r.Plan.Merge() {
 		for _, s := range survivors(r) {

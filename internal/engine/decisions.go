@@ -489,7 +489,7 @@ func (d forkDelta) account(checks, excused []report.Check, advisory func(string)
 // tagged it drop, or tagged it upstream-pr and onto merged its PR,
 // rather than by a recorded decision.
 func classifiedDrop(r *report.Report, c report.Carry) bool {
-	return (c.Tag == policy.TagDrop || c.Absorbed()) && activeDrop(r, c.SHA) == nil
+	return c.Omitted() && activeDrop(r, c.SHA) == nil
 }
 
 // classifyOmitted explains a carry classify omitted and the one way to
@@ -610,6 +610,12 @@ func findCarry(carries []report.Carry, arg string) (report.Carry, error) {
 	case 1:
 		return ms[0], nil
 	case 0:
+		for _, c := range carries {
+			if slices.ContainsFunc(c.Folds, func(x report.Carry) bool { return strings.HasPrefix(x.SHA, arg) }) {
+				return report.Carry{}, &AmbiguousError{Msg: fmt.Sprintf("%q is folded into the carry of merge %s and cannot be taken on its own", arg, short(c.SHA)),
+					Choices: []report.Action{{Command: short(c.SHA), Description: c.Subject}}}
+			}
+		}
 		var as []report.Action
 		for _, c := range limitCarries(carries, 10) {
 			as = append(as, report.Action{Command: short(c.SHA), Description: c.Subject})

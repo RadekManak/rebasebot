@@ -165,6 +165,9 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	if err := checkSavedPolicy(g, r); err != nil {
 		return nil, err
 	}
+	if err := plannedTrees(g, r); err != nil {
+		return nil, err
+	}
 	root, err := sessionsDir(g)
 	if err != nil {
 		return nil, err

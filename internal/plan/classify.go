@@ -15,19 +15,46 @@ import (
 // explains the result. An upstream-pr carry is absorbed when onto's
 // history merged one of its PRs and has not reverted it. Classify removes
 // no carry: the plan's reproduction check replays the whole inventory, and
-// a drop or an absorbed carry is omitted only after it.
+// a drop or an absorbed carry is omitted only after it. The changes that a
+// folded carry stands for are classified each on their own, and settleFold
+// then decides about the carry.
 func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
+	var each []*report.Carry
+	for i := range p.Carries {
+		c := &p.Carries[i]
+		each = append(each, c)
+		for j := range c.Folds {
+			each = append(each, &c.Folds[j])
+		}
+	}
 	byTrailer := slices.ContainsFunc(pol.Classify, func(e policy.Classify) bool { return e.Trailer != "" })
 	var trailers map[string][]policy.Trailer
 	if byTrailer {
 		var err error
-		if trailers, err = commitTrailers(g, p.Carries); err != nil {
+		if trailers, err = commitTrailers(g, each); err != nil {
 			return err
 		}
 	}
-	for i := range p.Carries {
-		c := &p.Carries[i]
-		if c.Kind == report.KindRecovered {
+	own := map[string][]string{}
+	for _, c := range each {
+		var alone *report.Carry
+		if c.Kind == report.KindFolded {
+			paths, err := MergeOnly(g, *c)
+			if err != nil {
+				return err
+			}
+			own[c.SHA] = paths
+			// A carry that is one commit as the merge settled it keeps the
+			// name of that commit, so that the policy reads it the same way
+			// once it has landed.
+			if cs := c.FoldedCommits(); len(cs) == 1 && len(paths) == 0 {
+				alone = &cs[0]
+			}
+		}
+		switch {
+		case alone != nil:
+			c.Subject, c.Author = alone.Subject, alone.Author
+		case c.Kind == report.KindRecovered || c.Kind == report.KindFolded:
 			s, err := pol.RecoveredSubject(c.SHA, p.SourceNew, p.DestTip)
 			if err != nil {
 				return fmt.Errorf("subjects.recovered for merge %s: %w", short(c.SHA), err)
@@ -39,6 +66,8 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 		var trs []policy.Trailer
 		if c.Kind == report.KindCommit {
 			trs = trailers[c.SHA]
+		} else if alone != nil {
+			trs = trailers[alone.SHA]
 		}
 		t := pol.TagCommit(c.Subject, trs)
 		c.Tag, c.PRs = t.Tag, t.PRs
@@ -59,7 +88,7 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 		}
 	}
 	var prs []int
-	for _, c := range p.Carries {
+	for _, c := range each {
 		if c.Tag == policy.TagUpstreamPR {
 			for _, n := range c.PRs {
 				if !slices.Contains(prs, n) {
@@ -77,8 +106,7 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 		if len(found) > 0 {
 			p.Absorbed = found
 		}
-		for i := range p.Carries {
-			c := &p.Carries[i]
+		for _, c := range each {
 			if c.Tag != policy.TagUpstreamPR {
 				continue
 			}
@@ -91,6 +119,11 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 					c.Reverted = reverted[n]
 				}
 			}
+		}
+	}
+	for i := range p.Carries {
+		if c := &p.Carries[i]; c.Kind == report.KindFolded {
+			settleFold(c, own[c.SHA])
 		}
 	}
 	if len(pol.Classify) > 0 {
@@ -149,9 +182,62 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 	return nil
 }
 
+// settleFold decides about a folded carry from what the policy says of its
+// commits. own are the paths where the merge has changes of its own, which
+// no policy names. The carry goes when each commit goes and there are none
+// of those. When only some go, nothing can take them out of the carry: it
+// stays whatever its own subject says, and a check names them.
+func settleFold(c *report.Carry, own []string) {
+	cs := c.FoldedCommits()
+	gone := 0
+	for _, x := range cs {
+		if x.Omitted() {
+			gone++
+		}
+	}
+	switch all := gone > 0 && gone == len(cs) && len(own) == 0; {
+	case all && c.Omitted():
+	case all:
+		c.Tag, c.PRs, c.AbsorbedPR, c.AbsorbedBy = policy.TagDrop, nil, 0, ""
+		c.Classified = "the tags of all its commits (" + tagsOf(cs) + ")"
+	case c.Omitted() && len(cs) > 0:
+		c.Tag, c.PRs, c.AbsorbedPR, c.AbsorbedBy = policy.TagUntagged, nil, 0, ""
+		c.Classified = "the tags of its commits (" + tagsOf(cs) + "), of which the policy keeps some or the merge has changes of its own"
+	case len(cs) > 1 || len(cs) == 1 && len(own) > 0:
+		c.Classified += "; the tags of its commits are " + tagsOf(cs)
+	}
+}
+
+// tagsOf lists the tags of a few commits and counts those of many.
+func tagsOf(cs []report.Carry) string {
+	label := func(c report.Carry) string {
+		if c.Absorbed() {
+			return fmt.Sprintf("%s, with #%d merged upstream", c.Label(), c.AbsorbedPR)
+		}
+		return c.Label()
+	}
+	var tags []string
+	if len(cs) <= 3 {
+		for _, c := range cs {
+			tags = append(tags, short(c.SHA)+" "+label(c))
+		}
+		return strings.Join(tags, "; ")
+	}
+	n := map[string]int{}
+	for _, c := range cs {
+		if n[label(c)]++; n[label(c)] == 1 {
+			tags = append(tags, label(c))
+		}
+	}
+	for i, t := range tags {
+		tags[i] = fmt.Sprintf("%d %s", n[t], t)
+	}
+	return strings.Join(tags, "; ")
+}
+
 // commitTrailers reads the trailers of every commit carry in one git
 // call, keyed by commit.
-func commitTrailers(g git.Repo, carries []report.Carry) (map[string][]policy.Trailer, error) {
+func commitTrailers(g git.Repo, carries []*report.Carry) (map[string][]policy.Trailer, error) {
 	var in strings.Builder
 	for _, c := range carries {
 		if c.Kind == report.KindCommit {

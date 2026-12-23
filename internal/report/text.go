@@ -346,6 +346,9 @@ func (p *printer) reviewNotes() {
 				from += " " + c.Path
 			}
 			p.line("  %s: %s", from, c.Evidence)
+			for _, l := range c.Shown() {
+				p.line("    %s", l)
+			}
 		}
 		p.triage(groups...)
 		return true
@@ -487,6 +490,19 @@ func (p *printer) planLine() {
 	p.line("Planned %d carries from %s since %s, onto %s.", len(r.Plan.Carries), abbrev(r.Plan.DestTip), from, abbrev(r.Plan.SourceNew))
 }
 
+// planTag says how the policy tagged c, and how it is left out if it is.
+func planTag(c Carry, omitted string) string {
+	switch {
+	case c.Tag == policy.TagDrop:
+		return " [drop: " + omitted + "]"
+	case c.Absorbed():
+		return fmt.Sprintf(" [%s: merged in %s, %s]", c.Label(), abbrev(c.AbsorbedBy), omitted)
+	case c.Tag == policy.TagUpstreamPR:
+		return " [" + c.Label() + "]"
+	}
+	return ""
+}
+
 func (p *printer) plan() {
 	r := p.r
 	p.planLine()
@@ -500,17 +516,13 @@ func (p *printer) plan() {
 		if c.Kind == KindRecovered {
 			s += " [recovered]"
 		}
-		switch c.Tag {
-		case policy.TagDrop:
-			s += " [drop: omitted after reproduction]"
-		case policy.TagUpstreamPR:
-			if c.Absorbed() {
-				s += fmt.Sprintf(" [%s: merged in %s, omitted after reproduction]", c.Label(), abbrev(c.AbsorbedBy))
-			} else {
-				s += fmt.Sprintf(" [%s]", c.Label())
-			}
+		if c.Kind == KindFolded {
+			s += " [folds " + plural(len(c.Folds), "change", "changes") + "]"
 		}
-		p.line("%s", s)
+		p.line("%s%s", s, planTag(c, "omitted after reproduction"))
+		for _, x := range c.Folds {
+			p.line("       %s %s (%s)%s", abbrev(x.SHA), x.Subject, x.Author, planTag(x, "the policy omits it"))
+		}
 		if p.o.Explain {
 			p.line("     phase %d, first-parent %d, topo %d: %s", c.Phase, c.FirstParentIndex+1, c.TopoIndex+1, c.Reason)
 			if len(r.Inputs.Policy.Classify) > 0 {

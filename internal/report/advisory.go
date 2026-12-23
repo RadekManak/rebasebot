@@ -113,10 +113,24 @@ type Span struct {
 
 // Advisory reports whether c is a note to review: one the analyzer wrote, a
 // line-level finding that a rule or generated path makes advisory, a part of
-// a change that leaves the fork, or a carry that upstream has too and has
-// worked on since. Other notes record how the tool worked.
+// a change that leaves the fork, a carry that upstream has too and has worked
+// on since, or the commits that a carry folds. Other notes record how the
+// tool worked.
 func (c Check) Advisory() bool {
-	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, CheckForkChange, CheckCarryOrigin, "upstream-preserved", "intent-preserved"}, c.Name)
+	return c.Result == Note && c.Kind != "" && slices.Contains([]string{CheckAnalysis, CheckForkChange, CheckCarryOrigin, CheckFolded, "upstream-preserved", "intent-preserved"}, c.Name)
+}
+
+// Shown are the lines that a summary shows below the note: the commits
+// that a carry folds, or the first of them.
+func (c Check) Shown() []string {
+	const n = 10
+	switch {
+	case c.Name != CheckFolded:
+		return nil
+	case len(c.Lines) <= n+1:
+		return c.Lines
+	}
+	return append(slices.Clone(c.Lines[:n]), fmt.Sprintf("and %d more, which rebasebot show lists", len(c.Lines)-n))
 }
 
 // Source names the check that a note comes from. For a note the analyze

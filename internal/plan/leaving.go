@@ -72,7 +72,7 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 		l.Fork, err = left(g, p, pol, out, final)
 		return l, err
 	}
-	planned, err := identities(g, p.Carries)
+	planned, err := identities(g, each(p.Carries))
 	if err != nil {
 		return l, err
 	}

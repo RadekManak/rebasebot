@@ -94,8 +94,9 @@ func TestBridgePlanRecoversTheOlderSyncShape(t *testing.T) {
 }
 
 // A bridge that changed the tree, or a replay branch with a merge, is not
-// the shape. The plan keeps its failure and says why no bridge applied.
-func TestBridgeNearMissesKeepThePlanFailure(t *testing.T) {
+// the shape. The plan says why no bridge applied and folds what the bridge
+// settled, and a flag names what only that merge has.
+func TestBridgeNearMissesFold(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		evil, merged bool
@@ -108,11 +109,26 @@ func TestBridgeNearMissesKeepThePlanFailure(t *testing.T) {
 			t.Parallel()
 			f := newBridgeFork(t, c.evil, c.merged)
 			rep, code := f.json("plan", "--onto", f.u2)
-			if code == 0 || rep.Outcome != report.NeedsResolver || rep.Plan.Reproduction.Result != report.Fail || rep.Plan.Bridge != "" {
+			if code != 0 || rep.Plan.Reproduction.Result != report.Pass || rep.Plan.Bridge != "" {
 				t.Fatalf("exit %d outcome %s bridge %q reproduction %+v", code, rep.Outcome, rep.Plan.Bridge, rep.Plan.Reproduction)
 			}
 			if !slices.ContainsFunc(rep.Plan.Explain, func(s string) bool { return strings.Contains(s, c.why) }) {
-				t.Fatalf("explain %q, want %q", rep.Plan.Explain, c.why)
+				t.Errorf("explain %q, want %q", rep.Plan.Explain, c.why)
+			}
+			if !slices.ContainsFunc(rep.Plan.Carries, func(c report.Carry) bool { return c.SHA == f.bridge && c.Kind == report.KindFolded }) {
+				t.Errorf("bridge %s is not a folded carry: %+v", f.bridge, rep.Plan.Carries)
+			}
+			sync, _ := f.json("sync", "--onto", f.u2, "--no-publish")
+			i := slices.IndexFunc(sync.Results, func(r report.Result) bool { return r.Carry.SHA == f.bridge })
+			if i < 0 {
+				t.Fatalf("no result for bridge %s", f.bridge)
+			}
+			flags := slices.DeleteFunc(checksNamed(sync.Results[i].Checks, report.CheckFolded), func(k report.Check) bool { return !k.Open() })
+			if got := len(flags) == 1 && flags[0].Path == "extra.txt"; got != c.evil || !c.evil && sync.Outcome != report.Ready {
+				t.Errorf("%s (%s), flags %+v", sync.Outcome, sync.Reason, flags)
+			}
+			if want := numbered(10, map[int]string{2: "fork u1"}); f.blob(sync.Head, "up.txt") != want {
+				t.Errorf("up.txt:\n%s", f.blob(sync.Head, "up.txt"))
 			}
 		})
 	}
