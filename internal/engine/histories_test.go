@@ -1075,6 +1075,7 @@ func (h *history) upstream(up, first, fork *node) *node {
 		}
 	}
 	if h.landing == "rebased-sync" {
+		took := !maps.Equal(h.mixed.parents[0].tree, h.mixed.tree)
 		if was := h.base.parents[0].tree; up == h.base && !maps.Equal(was, up.tree) && h.seed/20%3 > 0 {
 			up = h.commit("Revert the change that the fork copied\n", was, up)
 			h.saw("copied-commit-reverted")
@@ -1084,6 +1085,8 @@ func (h *history) upstream(up, first, fork *node) *node {
 		if h.shapes["force-moved-upstream"] > 0 {
 			// Nothing shows that the fork's copies were upstream's.
 			h.base = nil
+		} else if !took {
+			h.base, h.mixed = h.oldUp, nil // The fork kept its own text instead.
 		}
 	}
 	for range 1 + h.rng.IntN(3) {
@@ -1137,7 +1140,8 @@ func (h *history) pullRequest(up *node) *node {
 // carries are the fork's commits that a sync has to replay, by ID, and those
 // that a plan can have besides: the ones that change nothing, and where a
 // replay branch landed what it replaced, since the plan is right from the
-// branch's start and from the old destination's. Merges are in neither.
+// branch's start and from the old destination's. It is also right from the
+// branch's end for what the new upstream has. Merges are in neither.
 func (h *history) carries() (want, spare []string) {
 	theirs := map[*node]bool{}
 	var walk func(n *node, do func(*node))
@@ -1154,7 +1158,7 @@ func (h *history) carries() (want, spare []string) {
 	list := func(ids *[]string) func(*node) {
 		return func(n *node) {
 			switch {
-			case len(n.parents) == 1 && maps.Equal(n.parents[0].tree, n.tree):
+			case len(n.parents) == 1 && (maps.Equal(n.parents[0].tree, n.tree) || h.landing == "replay-branch-landed" && n.from != nil && h.onto.has(n)):
 				same = append(same, n.sha)
 			case len(n.parents) < 2:
 				*ids = append(*ids, n.sha)

@@ -434,13 +434,20 @@ func (c *checker) planned(command string, r *report.Report) {
 			c.errorf("the plan of %s starts from %s and not from %s, and no finding says so:\n%s\n%s", command, r.Plan.SourceOld, h.base.sha, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
-	if left := c.h.left; left != nil && !r.Plan.Merge() && !slices.Contains(taken, left.sha) && !c.h.onto.has(left) {
+	if left := c.h.left; left != nil && !r.Plan.Merge() && !slices.Contains(taken, left.sha) && !c.noop(left, c.h.onto) {
 		c.saw("old upstream commit leaves")
 		note := r.OldUpstream()
 		if note == nil || !slices.ContainsFunc(note.Lines, func(l string) bool { return strings.HasPrefix(l, c.h.left.sha[:12]) }) {
 			c.errorf("%s does not say that %s leaves:\n%s", command, c.h.left.sha, evidence(r))
 		}
 	}
+}
+
+// noop reports whether a pick of n onto tip changes nothing there.
+func (c *checker) noop(n, tip *node) bool {
+	c.t.Helper()
+	out, err := try(c.dir, nil, "merge-tree", "--write-tree", "--merge-base="+n.parents[0].sha, tip.sha, n.sha)
+	return tip.has(n) || err == nil && out == run(c.t, c.dir, nil, "rev-parse", tip.sha+"^{tree}")
 }
 
 // taken are upstream's commits that the plan has as the fork's and that a
@@ -505,7 +512,7 @@ func (c *checker) reviewed(command string, r *report.Report) {
 			left := count(n.tree[p])
 			for k, m := range count(f) {
 				if m > left[k] && more(k) && r.Outcome != report.NeedsResolver && !slices.ContainsFunc(allChecks(r), func(x report.Check) bool {
-					return x.Open() && slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) })
+					return x.Open() && slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) || l == p+" as a whole" })
 				}) {
 					c.errorf("%s drops %s, which took out %s in %q, and no finding says that it is back:\n%s", command, n.sha, k, p, evidence(r))
 				}
@@ -529,9 +536,9 @@ func (c *checker) reviewed(command string, r *report.Report) {
 			}
 		}
 		for p, f := range n.tree {
-			old, now := count(n.parents[0].tree[p]), count(final[p])
+			old, up, now := count(n.parents[0].tree[p]), count(c.h.merged.tree[p]), count(final[p])
 			for k, m := range count(f) {
-				if m > old[k] && c.h.dest.tree[p] == f && theirs[k] <= was[k] && now[k] < m && !slices.Contains(note.Paths, p) {
+				if m > old[k] && c.h.dest.tree[p] == f && theirs[k] <= was[k] && up[k] < m && now[k] < m && !slices.Contains(note.Paths, p) {
 					c.errorf("%s drops %s, upstream's version lacks %s in %q, and no note says so:\n%s", command, n.sha, k, p, evidence(r))
 				}
 			}
@@ -1536,15 +1543,18 @@ func occurs(ls []string, l string) int {
 
 // named checks that an open finding names a planted line, or says that the
 // file differs from Git's clean merge or still has conflict markers. Only
-// the last will do for a planted conflict.
+// the last will do for a planted conflict. When the resolution also changed
+// the file's line endings, as upstream's attributes can make Git do, any
+// finding on the file will do.
 func (c *checker) named(p *plant, r *report.Report) {
 	c.t.Helper()
 	if p == nil {
 		return
 	}
 	line := strings.TrimRight(p.line, "\r\n")
+	converted := strings.HasSuffix(p.line, "\r\n") && !strings.Contains(readTree(c.t, c.dir, r.Head)[p.path].data, "\r\n")
 	names := func(k report.Check) bool {
-		return k.Open() && k.Path == p.path && (k.Name == "no-new-markers" || p.line != "" && (k.Kind == "differs-from-git" ||
+		return k.Open() && k.Path == p.path && (k.Name == "no-new-markers" || p.line != "" && (converted || k.Kind == "differs-from-git" ||
 			slices.ContainsFunc(k.Lines, func(l string) bool { return strings.TrimRight(l, "\r") == line })))
 	}
 	checks := slices.Clone(r.FinalChecks)
