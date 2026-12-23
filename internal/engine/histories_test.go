@@ -99,6 +99,8 @@ type history struct {
 	// changed: the last sync squashed, its revert, or its copy of a commit
 	// that upstream then reverted.
 	mixed *node
+	// crossed is the commit of the fork that upstream merged.
+	crossed *node
 	// landing is how the fork took upstream before, one of landings, or
 	// empty when it never did.
 	landing string
@@ -633,6 +635,10 @@ func generate(seed uint64) *history {
 		h.onto, fork = h.collide(shape, h.onto, fork)
 	}
 	h.dest = fork
+	if h.crossed != nil && h.base != nil {
+		// The fork is on upstream with that change.
+		h.base = h.merge("the upstream that the fork has\n", h.oldUp, h.base, h.crossed)
+	}
 	return h
 }
 
@@ -1014,9 +1020,8 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 	case "reverted-sync":
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
 		tip = h.commit("Revert \"Merge pull request #1 from bot/sync\"\n", fork.tree, tip)
-		h.base = up
 		if !maps.Equal(tip.parents[0].tree, tip.tree) {
-			h.mixed = tip
+			h.base, h.mixed = up, tip
 		}
 	}
 	for range h.rng.IntN(3) {
@@ -1043,6 +1048,9 @@ func (h *history) upstream(up, first, fork *node) *node {
 		if up != first {
 			up = first
 			h.saw("force-moved-upstream")
+			if h.landing == "reverted-sync" {
+				h.mixed = nil // Upstream does not have what the revert takes out.
+			}
 		}
 	case 1:
 		// Upstream took the fork's first change as its own commit.
@@ -1063,6 +1071,7 @@ func (h *history) upstream(up, first, fork *node) *node {
 		if n != fork && len(n.parents) == 1 {
 			up = h.merge("Merge the fork's change\n", shared, h.change("u", up), n)
 			h.saw("crossed-merge")
+			h.crossed = n
 		}
 	}
 	if h.landing == "rebased-sync" {
@@ -1090,6 +1099,9 @@ func (h *history) upstream(up, first, fork *node) *node {
 	}
 	if len(h.fixes) > 0 {
 		up = h.pullRequest(up)
+	}
+	if h.landing == "rebased-sync" && h.mixed != nil && up.hasAll(h.mixed.from) {
+		h.mixed = nil // With the fork's fix, upstream took its text back too.
 	}
 	return up
 }
@@ -1160,6 +1172,20 @@ func (h *history) carries() (want, spare []string) {
 	}
 	walk(h.dest, list(&want))
 	return want, append(before, same...)
+}
+
+// hasAll reports whether n has every token that o changed as often as o
+// left it.
+func (n *node) hasAll(o *node) bool {
+	was, is, now := tokens(o.parents[0].tree), tokens(o.tree), tokens(n.tree)
+	for _, m := range []map[string]int{was, is} {
+		for k := range m {
+			if was[k] != is[k] && now[k] != is[k] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // has reports whether n has every file that o changed as o left it.

@@ -323,7 +323,7 @@ func (c *checker) sound(command string, r *report.Report) {
 	}
 	c.planned(command, r)
 	if r.Outcome == report.VerificationFailed {
-		if lost := c.unnamed(r); len(lost) > 0 {
+		if lost := c.unnamed(r, c.losses(r)); len(lost) > 0 {
 			c.errorf("no open finding of %s names what is lost:\n%s\n%s", command, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
@@ -430,7 +430,7 @@ func (c *checker) planned(command string, r *report.Report) {
 		for _, k := range r.Plan.Carries {
 			steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
 		}
-		if lost := c.differences(r, h.base.sha, steps); len(lost) > 0 {
+		if lost := c.unnamed(r, c.differences(r, h.base.sha, steps)); len(lost) > 0 {
 			c.errorf("the plan of %s starts from %s and not from %s, and no finding says so:\n%s\n%s", command, r.Plan.SourceOld, h.base.sha, strings.Join(lost, "\n"), evidence(r))
 		}
 	}
@@ -484,9 +484,32 @@ func (c *checker) reviewed(command string, r *report.Report) {
 	}
 	all := func(t tree) map[string]int { return count(slices.Collect(maps.Values(t))...) }
 	was, theirs, final := all(c.h.merged.parents[0].tree), all(c.h.merged.tree), readTree(c.t, c.dir, r.Head)
-	for _, n := range c.h.fixes {
-		if !slices.ContainsFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == n.sha && x.Outcome == report.Dropped }) {
+	dest, onto, now := all(c.h.dest.tree), all(c.h.onto.tree), all(final)
+	more := func(k string) bool { return now[k] > max(dest[k], onto[k]) }
+	for _, k := range r.FinalChecks {
+		if k.Name != report.CheckForkChange || k.Kind != "restored" {
 			continue
+		}
+		c.saw("line back without a dropped fix")
+		for _, l := range k.Lines {
+			if ks := tokenRE.FindAllString(l, -1); len(ks) > 0 && !slices.ContainsFunc(ks, more) {
+				c.errorf("%s says that %s comes back:\n%s", command, l, evidence(r))
+			}
+		}
+	}
+	for _, n := range c.h.fixes {
+		if !omits(r, n) {
+			continue
+		}
+		for p, f := range n.parents[0].tree {
+			left := count(n.tree[p])
+			for k, m := range count(f) {
+				if m > left[k] && more(k) && r.Outcome != report.NeedsResolver && !slices.ContainsFunc(allChecks(r), func(x report.Check) bool {
+					return x.Open() && slices.ContainsFunc(x.Lines, func(l string) bool { return strings.Contains(l, k) })
+				}) {
+					c.errorf("%s drops %s, which took out %s in %q, and no finding says that it is back:\n%s", command, n.sha, k, p, evidence(r))
+				}
+			}
 		}
 		i := slices.IndexFunc(r.FinalChecks, func(k report.Check) bool {
 			return k.Name == report.CheckForkChange && k.Kind == "merged-differs" && k.Advisory() && strings.Contains(k.Evidence, n.sha[:12])
@@ -533,17 +556,13 @@ func (c *checker) partly(r *report.Report, i int, k report.Carry) {
 	}
 }
 
-// unnamed lists the losses that no open finding shows: by its lines, or by
+// unnamed lists those of lost that no open finding shows: by its lines, or by
 // the path of a file that has the text. The path is enough when the finding
 // has no lines, only a carry in between has the text, or a carry deleted,
 // added or moved the line itself.
-func (c *checker) unnamed(r *report.Report) []string {
+func (c *checker) unnamed(r *report.Report, lost []string) []string {
 	c.t.Helper()
-	var open []report.Check
-	for _, res := range r.Results {
-		open = append(open, res.Checks...)
-	}
-	open = slices.DeleteFunc(append(open, r.FinalChecks...), func(k report.Check) bool { return !k.Open() })
+	open := slices.DeleteFunc(allChecks(r), func(k report.Check) bool { return !k.Open() })
 	trees := []tree{readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree, c.h.onto.tree, readTree(c.t, c.dir, r.Head)}
 	var edits []string
 	for _, k := range r.Plan.Carries {
@@ -560,7 +579,7 @@ func (c *checker) unnamed(r *report.Report) []string {
 			}
 		}
 	}
-	return slices.DeleteFunc(c.losses(r), func(loss string) bool {
+	return slices.DeleteFunc(lost, func(loss string) bool {
 		k := tokenRE.FindString(strings.TrimPrefix(loss, "  the final tree has "))
 		pathIsEnough := !slices.ContainsFunc(trees[:3], func(t tree) bool { return tokens(t)[k]+tokens(t)[k+" with CRLF"] > 0 }) ||
 			slices.ContainsFunc(edits, func(l string) bool { return strings.Contains(l, k) })
@@ -643,6 +662,7 @@ func (c *checker) excused(r *report.Report) bool {
 	}
 	flagged := func(k report.Check) bool {
 		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
+			k.Name == report.CheckForkChange && k.Kind == "restored" || // See reviewed.
 			k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
 			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
 			return false
@@ -665,10 +685,7 @@ func (c *checker) excused(r *report.Report) bool {
 func (c *checker) repeats(r *report.Report) []string {
 	c.t.Helper()
 	b, d, o, f := readTree(c.t, c.dir, r.Plan.SourceOld), c.h.dest.tree, c.h.onto.tree, readTree(c.t, c.dir, r.Head)
-	checks := slices.Clone(r.FinalChecks)
-	for _, res := range r.Results {
-		checks = append(checks, res.Checks...)
-	}
+	checks := allChecks(r)
 	var out []string
 	for _, p := range f.paths(file.text) {
 		if !c.union(p) {
@@ -734,7 +751,7 @@ func (c *checker) differences(r *report.Report, base string, steps [][2]tree) []
 func (c *checker) landedFixes(r *report.Report) tree {
 	d := maps.Clone(c.h.dest.tree)
 	for _, n := range c.h.fixes {
-		if !slices.ContainsFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == n.sha && x.Outcome == report.Dropped }) {
+		if !omits(r, n) {
 			continue
 		}
 		was := n.parents[0].tree
@@ -749,6 +766,26 @@ func (c *checker) landedFixes(r *report.Report) tree {
 		}
 	}
 	return d
+}
+
+// omits reports whether r drops n, alone or folded into a carry.
+func omits(r *report.Report, n *node) bool {
+	for i, x := range r.Results {
+		if x.Outcome == report.Dropped && (x.Carry.SHA == n.sha || i < len(r.Plan.Carries) &&
+			slices.ContainsFunc(r.Plan.Carries[i].FoldedCommits(), func(k report.Carry) bool { return k.SHA == n.sha })) {
+			return true
+		}
+	}
+	return false
+}
+
+// allChecks are those of every carry and of the final tree.
+func allChecks(r *report.Report) []report.Check {
+	cs := slices.Clone(r.FinalChecks)
+	for _, res := range r.Results {
+		cs = append(cs, res.Checks...)
+	}
+	return cs
 }
 
 // union has the paths of both trees.
@@ -906,11 +943,20 @@ func inPlace(k string, b, d, o, f tree) bool {
 
 // beside reports whether the fork's own text is where token k is in the
 // trees of have and not in those of lack: within or next to the lines
-// around k that lack does not have, or in what lack has in their place. nb
-// and nd count the tokens of the old upstream and the destination.
+// around k that lack does not have, or in what lack has in their place. A
+// submodule's commit has another one in its place. nb and nd count the
+// tokens of the old upstream and the destination.
 func beside(k string, have, lack tree, nb, nd map[string]int) bool {
 	own := func(l string) bool {
 		return slices.ContainsFunc(tokenRE.FindAllString(l, -1), func(t string) bool { return nd[t] != nb[t] })
+	}
+	if sha, ok := strings.CutPrefix(k, "commit "); ok {
+		for p, f := range have {
+			if own := "commit " + lack[p].data; f.mode == modeSub && f.data == sha && lack[p].mode == modeSub && nd[own] != nb[own] {
+				return true
+			}
+		}
+		return false
 	}
 	name, _, _ := strings.Cut(k, " with CRLF")
 	other := tokens(lack)
@@ -1236,7 +1282,12 @@ func (c *checker) audited(r *report.Report) {
 	for _, k := range a.FinalChecks {
 		regenerated = regenerated && !k.Open()
 	}
-	if a.Outcome != r.Outcome && !regenerated {
+	// What a merge changed itself asks for a review before the landing.
+	reviewed := a.Outcome == report.Ready && r.Outcome == report.VerificationFailed
+	for _, k := range allChecks(r) {
+		reviewed = reviewed && (!k.Open() || k.Name == "recovered-merge" || k.Name == report.CheckFolded && k.Kind != "given-up")
+	}
+	if a.Outcome != r.Outcome && !regenerated && !reviewed {
 		c.errorf("audit is %s, the sync was %s\n--- audit\n%s--- sync\n%s", a.Outcome, r.Outcome, evidence(a), evidence(r))
 	}
 }
