@@ -35,11 +35,6 @@ func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 }
 
 func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
-	p, err := read(g, dest, onto, e)
-	return p, hidden(g, dest, onto, err)
-}
-
-func read(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
 	prev, sync, why, err := previousSync(g, dest, onto, e)
 	if err != nil {
@@ -54,7 +49,7 @@ func read(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	} else {
 		mb, err := g.Out("merge-base", dest, onto)
 		if git.ExitCode(err) == 1 {
-			return p, apart(g, dest, onto)
+			return p, Unplannable{fmt.Errorf("dest %s and onto %s share no history", short(dest), short(onto))}
 		} else if err != nil {
 			return p, err
 		}
@@ -125,7 +120,7 @@ func read(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 		p.Explain = append(p.Explain, fmt.Sprintf("%d carries: %d from the previous sync PR first, then %d merged since.", len(p.Carries), len(phase1), len(phase2)))
 	}
 	p.Explain = append(p.Explain, "Order: first-parent order of dest, then topological order within each merge.")
-	return p, Whole(g, p)
+	return p, nil
 }
 
 // NewerUpstream is usual with a later old upstream, for a destination that
@@ -151,7 +146,7 @@ func NewerUpstream(g git.Repo, usual report.Plan) (report.Plan, error) {
 	p := usual
 	p.SourceOld = base
 	p.Explain = append(slices.Clone(usual.Explain), fmt.Sprintf("The destination has taken newer upstream since: the carries replay from %s, its merge base with onto.", short(base)))
-	return p, Whole(g, p)
+	return p, nil
 }
 
 // firstParent lists dest's first-parent chain within dest and neg, oldest
@@ -312,8 +307,7 @@ type Sync struct {
 // unless all of that is back in dest.
 // The same goes for a merge that took upstream's side everywhere when what
 // that took out is not back in dest, unless its subject is this tool's: after
-// a sync come the carries. A shallow clone can hide what a merge took out,
-// and then only a subject can show a sync.
+// a sync come the carries.
 //
 // When upstream moved to another release line, or was force-moved, the
 // second parent, which this tool and the Python rebasebot use, is no
@@ -358,11 +352,6 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 				return "", Sync{}, "", err
 			} else if buried {
 				continue
-			}
-			if !c.titled {
-				if err := parted(g, c.sync); err != nil {
-					return "", Sync{}, "", err
-				}
 			}
 		}
 		switch {

@@ -206,13 +206,8 @@ func lastSync(g git.Repo, p report.Plan) (Sync, error) {
 // olderCommits lists the commits, newest first, that the destination before
 // s held and that neither onto nor the upstream of any sync up to s has. It
 // takes a sync subject at its word. That leaves out a branch of the fork
-// that landed under one, but not the commits which that branch replayed. In
-// a shallow clone upstream's commits can pass for the fork's this far back,
-// so it lists none.
+// that landed under one, but not the commits which that branch replayed.
 func olderCommits(g git.Repo, s Sync, onto string) ([]authoredCarry, error) {
-	if cut, err := g.Shallow(); err != nil || len(cut) > 0 {
-		return nil, err
-	}
 	revs, err := withoutSyncs(g, s.Dest, "^"+s.Upstream, "^"+onto)
 	if err != nil {
 		return nil, err

@@ -405,48 +405,6 @@ func TestConflictingCopyOfAnUpstreamCommitNamesIt(t *testing.T) {
 	}
 }
 
-// A shallow clone ends the history early, so upstream commits the fork
-// merged by hand can look like the fork's own. A plan made there must not
-// bring back what upstream has removed.
-func TestShallowClonePlansNoUpstreamCommitAsTheForks(t *testing.T) {
-	t.Parallel()
-	full := newRepo(t)
-	full.commit("base", map[string]string{"up.txt": lines("up")})
-	full.git("branch", "upstream")
-	full.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-	full.git("checkout", "-q", "upstream")
-	full.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
-	full.git("checkout", "-q", "main")
-	full.git("reset", "-q", "--hard", full.botSync("main", "upstream"))
-	full.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-	full.git("checkout", "-q", "upstream")
-	full.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
-	full.git("checkout", "-q", "main")
-	full.mergeNoFF("upstream", "Merge branch 'upstream'")
-	full.git("checkout", "-q", "upstream")
-	full.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
-	for _, u := range []string{"u4", "u5", "u6", "u7"} {
-		full.commit("upstream: "+u, map[string]string{u + ".txt": lines(u)})
-	}
-	full.git("checkout", "-q", "main")
-
-	for _, depth := range []string{"2", "3", "4", "5", "6"} {
-		r := &repo{t: t, dir: t.TempDir(), home: full.home, tick: full.tick}
-		r.git("clone", "-q", "--no-single-branch", "--depth", depth, "file://"+full.dir, ".")
-		r.git("branch", "-q", "upstream", "origin/upstream")
-		rep, quiet := r.quietSync()
-		if !quiet {
-			if as := rep.NextActions; rep.Outcome != report.Error || !strings.Contains(rep.Reason, "shallow") || len(as) != 1 || as[0].Command != "git fetch --unshallow origin" {
-				t.Errorf("depth %s: %s (%s) with %+v", depth, rep.Outcome, rep.Reason, as)
-			}
-			continue
-		}
-		if got := r.tree(rep.Head); slices.Contains(got, "gone.txt") {
-			t.Errorf("depth %s: %s (%s) with carries %q; the candidate has %v", depth, rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
-		}
-	}
-}
-
 // Upstream merged the pull request a carry names and then reverted it. The
 // new upstream lacks the change, so the carry is still live.
 func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
@@ -538,54 +496,43 @@ func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
 	}
 }
 
-// A CI clone need not hold the whole history. One that reaches back past
-// the last sync, or that leaves out file contents, plans what a full clone
-// does. A person who follows the refusal's advice gets there too.
-func TestCloneThatReachesTheLastSyncPlansLikeAFullOne(t *testing.T) {
+// Upstream commits can look like the fork's own in a clone that ends early, so
+// a sync refuses it. A person who follows the refusal's advice gets the plan of
+// a full clone, and so does a clone that only leaves out file contents.
+func TestShallowCloneIsRefusedUntilItIsWhole(t *testing.T) {
 	t.Parallel()
-	full := newRepo(t)
-	full.git("config", "uploadpack.allowFilter", "true")
-	full.commit("base", map[string]string{"up.txt": lines("up")})
-	full.git("branch", "upstream")
-	for _, n := range []string{"1", "2", "3", "4", "5"} {
-		full.git("checkout", "-q", "main")
-		full.commit("carry: old "+n, map[string]string{"old" + n + ".txt": lines(n)})
+	for _, strategy := range []string{"replay", "merge"} {
+		full := newRepo(t)
+		full.git("config", "uploadpack.allowFilter", "true")
+		full.commit("base", map[string]string{"up.txt": lines("up"), ".rebasebot.yaml": lines("strategy: " + strategy)})
+		full.git("branch", "upstream")
+		full.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
 		full.git("checkout", "-q", "upstream")
-		full.commit("upstream: old "+n, map[string]string{"u" + n + ".txt": lines(n)})
-	}
-	full.git("checkout", "-q", "main")
-	full.git("reset", "-q", "--hard", full.botSync("main", "upstream"))
-	full.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-	full.git("checkout", "-q", "upstream")
-	full.commit("upstream: new", map[string]string{"new.txt": lines("new")})
-	full.git("checkout", "-q", "main")
-	want, _ := full.quietSync()
-	if want.Outcome != report.Ready || len(want.Plan.Carries) != 1 {
-		t.Fatalf("%s (%s) with carries %q", want.Outcome, want.Reason, subjects(want.Plan.Carries))
-	}
-
-	for name, args := range map[string][]string{
-		"depth 4":              {"--depth", "4"},
-		"no blobs":             {"--filter=blob:none"},
-		"depth 1, unshallowed": {"--depth", "1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := &repo{t: t, dir: t.TempDir(), home: full.home, tick: full.tick}
-			r.git(append([]string{"clone", "-q", "--no-single-branch", "file://" + full.dir, "."}, args...)...)
-			r.git("branch", "-q", "upstream", "origin/upstream")
-			got, _ := r.quietSync()
-			if strings.HasSuffix(name, "unshallowed") {
-				if got.Outcome != report.Error || len(got.NextActions) != 1 {
-					t.Fatalf("%s (%s) with %+v", got.Outcome, got.Reason, got.NextActions)
+		full.commit("upstream: new", map[string]string{"new.txt": lines("new")})
+		full.git("checkout", "-q", "main")
+		want, _ := full.quietSync()
+		if want.Outcome != report.Ready {
+			t.Fatalf("%s (%s)", want.Outcome, want.Reason)
+		}
+		for name, arg := range map[string]string{"shallow": "--depth=1", "no blobs": "--filter=blob:none"} {
+			t.Run(strategy+", "+name, func(t *testing.T) {
+				t.Parallel()
+				r := &repo{t: t, dir: t.TempDir(), home: full.home, tick: full.tick}
+				r.git("clone", "-q", "--no-single-branch", arg, "file://"+full.dir, ".")
+				r.git("branch", "-q", "upstream", "origin/upstream")
+				got, _ := r.quietSync()
+				if name == "shallow" {
+					if as := got.NextActions; got.Outcome != report.Error || len(as) != 1 || as[0].Command != "git fetch --unshallow origin" {
+						t.Fatalf("%s (%s) with %+v", got.Outcome, got.Reason, as)
+					}
+					r.git(strings.Fields(got.NextActions[0].Command)[1:]...)
+					got, _ = r.quietSync()
 				}
-				r.git(strings.Fields(got.NextActions[0].Command)[1:]...)
-				got, _ = r.quietSync()
-			}
-			if got.Outcome != report.Ready || got.FinalTree != want.FinalTree || !slices.Equal(subjects(got.Plan.Carries), subjects(want.Plan.Carries)) {
-				t.Errorf("%s (%s) with carries %q", got.Outcome, got.Reason, subjects(got.Plan.Carries))
-			}
-		})
+				if got.Outcome != report.Ready || got.FinalTree != want.FinalTree || !slices.Equal(subjects(got.Plan.Carries), subjects(want.Plan.Carries)) {
+					t.Errorf("%s (%s) with carries %q", got.Outcome, got.Reason, subjects(got.Plan.Carries))
+				}
+			})
+		}
 	}
 }
 

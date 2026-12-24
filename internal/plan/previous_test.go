@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -153,46 +152,6 @@ func TestPreviousSyncOverADestinationWithoutAPlan(t *testing.T) {
 	}
 }
 
-// The fork merged upstream after its last sync, and a clone that ends before
-// the new upstream meets that merge shows upstream's own merge of three
-// branches as the fork's.
-func TestBuildRefusesAShallowCloneOverWhatItCannotRead(t *testing.T) {
-	t.Parallel()
-	_, run := scratch(t)
-	add := line(run)
-	add("base")
-	run("checkout", "-q", "-b", "release")
-	add("fix")
-	run("checkout", "-q", "-b", "upstream", "main")
-	run("checkout", "-q", "main")
-	add("carry 1")
-	run("merge", "-q", "--no-ff", "-m", "Merge upstream "+run("rev-parse", "release")+" into "+run("rev-parse", "main"), "release")
-	run("read-tree", "-u", "--reset", "release")
-	run("commit", "-q", "--amend", "--no-edit")
-	for _, b := range []string{"a", "b"} {
-		run("checkout", "-q", "-b", b, "upstream")
-		add("topic " + b)
-	}
-	run("checkout", "-q", "upstream")
-	add("work")
-	run("merge", "-q", "--no-ff", "-m", "Merge branches", "a", "b")
-	run("checkout", "-q", "main")
-	run("merge", "-q", "--no-ff", "-m", "Merge branch 'upstream'", "upstream")
-	add("carry 2")
-	run("checkout", "-q", "upstream")
-	for i := range 4 {
-		add(fmt.Sprintf("next %d", i))
-	}
-	for depth, refused := range map[string]bool{"4": true, "50": false} {
-		dir := t.TempDir()
-		run("clone", "-q", "--depth="+depth, "--no-single-branch", "file://"+run("rev-parse", "--show-toplevel"), dir)
-		_, err := Build(git.Repo{Dir: dir}, run("rev-parse", "main"), run("rev-parse", "upstream"))
-		if refused && !errors.As(err, new(*Shallow)) || !refused && err != nil {
-			t.Errorf("with %s commits of each branch: %v", depth, err)
-		}
-	}
-}
-
 // dated is the commit sha as it would be some seconds later.
 func dated(t *testing.T, g git.Repo, run func(...string) string, sha string, later int) string {
 	t.Helper()
@@ -202,39 +161,6 @@ func dated(t *testing.T, g git.Repo, run func(...string) string, sha string, lat
 		t.Fatal(err)
 	}
 	return run("hash-object", "-w", "-t", "commit", file)
-}
-
-// A person took upstream's side everywhere, and the fork then renamed a file
-// again as one of its commits had. A clone that ends before the two sides of
-// the merge meet shows every line of that file as one that came back.
-func TestPreviousSyncInAShallowCloneIsNoMergeItCannotRead(t *testing.T) {
-	t.Parallel()
-	g, run := scratch(t)
-	n := 0
-	add := func(files tree, parents ...string) string {
-		n++
-		return dated(t, g, run, commitTree(t, g, run, files, parents...), n)
-	}
-	up := add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x")})
-	fork := up
-	for i := range 4 {
-		up = add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x " + strconv.Itoa(i))}, up)
-	}
-	for i := range 4 {
-		fork = add(tree{"c": text("1 2 3 4 5 6 7 8"), "b": text("x fork " + strconv.Itoa(i))}, fork)
-	}
-	dest := add(tree{"a": text("1 2 3 4 5 6 7 8"), "b": text("x 3")}, fork, up)
-	dest = add(tree{"c": text("1 2 3 4 5 6 7 8"), "b": text("x 3")}, dest)
-	run("branch", "-f", "main", dest)
-	run("branch", "upstream", up)
-	for depth, refused := range map[string]bool{"4": true, "50": false} {
-		dir := t.TempDir()
-		run("clone", "-q", "--depth="+depth, "--no-single-branch", "file://"+run("rev-parse", "--show-toplevel"), dir)
-		p, err := Build(git.Repo{Dir: dir}, dest, up)
-		if refused && !errors.As(err, new(*Shallow)) || !refused && (err != nil || len(p.Carries) == 0) {
-			t.Errorf("with %s commits of each branch: %d carries, %v", depth, len(p.Carries), err)
-		}
-	}
 }
 
 // A person who merges upstream and takes its side in every conflict gets

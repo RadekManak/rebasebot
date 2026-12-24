@@ -604,12 +604,15 @@ func inputs(g git.Repo, dest, onto string) (report.Inputs, error) {
 // branch that replaced the destination and then a newer upstream someone
 // merged are tried, and used only if they reproduce exactly.
 func buildPlan(g git.Repo, r *report.Report) error {
+	if err := refuseShallow(g); err != nil {
+		return err
+	}
 	if r.Plan.Merge() {
 		return mergePlan(g, r)
 	}
 	p, err := plan.Build(g, r.Inputs.DestTip, r.Inputs.Onto)
 	if err != nil {
-		return deepen(g, err)
+		return err
 	}
 	if p.Reproduction, err = reproduce(g, p); err != nil {
 		return err
@@ -672,10 +675,7 @@ func mergePlan(g git.Repo, r *report.Report) error {
 	dest, onto := r.Inputs.DestTip, r.Inputs.Onto
 	base, err := g.MergeBase(dest, onto)
 	if err != nil {
-		if cut, serr := g.Shallow(); serr == nil && len(cut) > 0 {
-			err = &plan.Shallow{Why: err.Error() + " in it"}
-		}
-		return deepen(g, fmt.Errorf("strategy: merge needs one merge base of the destination and onto: %w", err))
+		return fmt.Errorf("strategy: merge needs one merge base of the destination and onto: %w", err)
 	}
 	baseTree, err := g.Tree(base)
 	if err != nil {
@@ -691,20 +691,21 @@ func mergePlan(g git.Repo, r *report.Report) error {
 		Reproduction: report.Check{Name: "plan-reproduces-dest", Result: report.Pass,
 			Evidence: "strategy: merge replays no carries; the merge takes the destination tree as it is"},
 		Explain: []string{fmt.Sprintf("strategy: merge merges onto %s into the destination %s in one merge commit, from merge base %s.", short(onto), short(dest), short(base))}}
-	return deepen(g, plan.Whole(g, r.Plan))
+	return nil
 }
 
-// deepen names the commands that fetch the rest of a shallow clone's
-// history, when that is what err is about.
-func deepen(g git.Repo, err error) error {
-	if !errors.As(err, new(*plan.Shallow)) {
+// refuseShallow refuses a shallow clone and names the commands that fetch the
+// rest of its history. Where history ends early, a commit that both sides
+// hold can look like the fork's own.
+func refuseShallow(g git.Repo) error {
+	if cut, err := g.Shallow(); err != nil || !cut {
 		return err
 	}
 	remotes, rerr := g.Lines("remote")
 	if rerr != nil || len(remotes) == 0 {
 		remotes = []string{"<remote>"}
 	}
-	amb := &AmbiguousError{Msg: err.Error()}
+	amb := &AmbiguousError{Msg: "this clone is shallow, so upstream's commits could count as the fork's"}
 	for _, r := range remotes {
 		amb.Choices = append(amb.Choices, report.Action{Command: "git fetch --unshallow " + quote(r), Description: "fetch the rest of the history from " + r + ", then run the command again"})
 	}

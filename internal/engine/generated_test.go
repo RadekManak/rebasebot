@@ -140,8 +140,7 @@ type checker struct {
 //   - text of the fork's own that looks like conflict markers fails no
 //     check, and a conflict left in does, also beside such text;
 //   - the plan starts from the upstream whose text the fork has, or a
-//     finding says what that costs, and a shallow clone either plans the
-//     same or refuses;
+//     finding says what that costs;
 //   - a second repository with other Git settings gives the same commits
 //     and flag IDs, verify agrees with the sync, and audit agrees with
 //     both once the result landed.
@@ -182,7 +181,6 @@ func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	}
 	c.sound("sync", r)
 	c.independent(r)
-	c.shallow(root, r)
 	c.repeated(root, r)
 	c.verified(r)
 	c.audited(r)
@@ -1373,36 +1371,6 @@ const otherSettings = `[merge]
 [merge "binary"]
 	driver = true
 `
-
-// shallow syncs a clone that holds only the newest commits. It plans the
-// carries of the full one, or says that it is shallow.
-func (c *checker) shallow(root string, r *report.Report) {
-	c.t.Helper()
-	other := &checker{t: c.t, h: c.h, rng: c.rng, events: c.events, dir: filepath.Join(root, "shallow")}
-	depth := 1 + c.rng.IntN(8)
-	run(c.t, root, nil, "clone", "-q", "--no-single-branch", "--depth", strconv.Itoa(depth), "file://"+c.dir, other.dir)
-	run(c.t, other.dir, nil, "branch", "-q", "upstream", "origin/upstream")
-	got, err := other.guard("a sync in a shallow clone", func() (*report.Report, error) {
-		return engine.Sync(other.dir, "upstream", "sync", engine.SyncOptions{})
-	})
-	if err != nil {
-		if !strings.Contains(err.Error(), "this clone is shallow") {
-			c.errorf("a sync at depth %d failed: %v", depth, err)
-		}
-		c.saw("shallow clone refused")
-		return
-	}
-	c.saw("shallow clone synced")
-	carries := func(r *report.Report) (out []string) {
-		for _, k := range r.Plan.Carries {
-			out = append(out, k.SHA+" "+string(k.Kind))
-		}
-		return out
-	}
-	if a, b := carries(r), carries(got); !slices.Equal(a, b) || r.FinalTree != got.FinalTree {
-		c.errorf("a sync at depth %d plans %v and gives %s, the full one %v and %s", depth, b, got.FinalTree, a, r.FinalTree)
-	}
-}
 
 // repeated syncs the same history in another repository, whose Git
 // settings differ, and again in this one.
