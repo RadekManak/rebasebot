@@ -464,9 +464,6 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	if err := groupFinal(g, v, r); err != nil {
 		return nil, err
 	}
-	if err := landedBy(g, s, r); err != nil {
-		return nil, err
-	}
 	r.Decide()
 	r.NextActions = auditActions(r)
 	return r, nil

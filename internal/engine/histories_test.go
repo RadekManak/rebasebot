@@ -1482,26 +1482,6 @@ func readTree(t *testing.T, dir, rev string) tree {
 	return got
 }
 
-// writeTree stores t as a tree object in dir.
-func writeTree(t *testing.T, dir, index string, tr tree) string {
-	t.Helper()
-	var s bytes.Buffer
-	fmt.Fprintf(&s, "commit refs/gen/tree\ncommitter Dev <dev@example.com> 1700000000 +0000\ndata 0\ndeleteall\n")
-	for _, p := range slices.Sorted(maps.Keys(tr)) {
-		f := tr[p]
-		if f.mode == modeSub {
-			fmt.Fprintf(&s, "M %s %s %s\n", f.mode, f.data, fastImportPath(p))
-			continue
-		}
-		fmt.Fprintf(&s, "M %s inline %s\ndata %d\n%s\n", f.mode, fastImportPath(p), len(f.data), f.data)
-	}
-	s.WriteString("done\n")
-	run(t, dir, s.Bytes(), "fast-import", "--quiet", "--done", "--force")
-	id := strings.TrimSpace(run(t, dir, nil, "rev-parse", "refs/gen/tree^{tree}"))
-	run(t, dir, nil, "update-ref", "-d", "refs/gen/tree")
-	return id
-}
-
 // TestMain gives every test in this package one Git identity and no
 // configuration from the machine.
 func TestMain(m *testing.M) {

@@ -442,3 +442,10 @@ func resolveWith(t *testing.T, r *repo, open []string, path, text string) {
 		t.Fatalf("continue: %s", res.stderr)
 	}
 }
+
+// landBy lands branch on main in a merge that holds files, whatever Git's
+// own merge would give, and returns it.
+func (r *repo) landBy(branch string, files map[string]string) string {
+	r.t.Helper()
+	return r.mergeTree("main", "Merge branch "+branch, files, "main", branch)
+}

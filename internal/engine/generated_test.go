@@ -144,9 +144,7 @@ type checker struct {
 //     same or refuses;
 //   - a second repository with other Git settings gives the same commits
 //     and flag IDs, verify agrees with the sync, and audit agrees with
-//     both once the result landed;
-//   - audit has nothing to say about a landing merge that Git made, and
-//     names what any other one lost.
+//     both once the result landed.
 func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	h := generate(seed)
 	c := &checker{t: t, h: h, rng: rand.New(rand.NewPCG(seed, 2)), leaves: rand.New(rand.NewPCG(seed, 11)), events: map[string]int{}}
@@ -188,7 +186,6 @@ func checkHistory(t *testing.T, seed uint64, tally *tally) {
 	c.repeated(root, r)
 	c.verified(r)
 	c.audited(r)
-	c.landed(r)
 	c.resolved(r)
 	c.dropped(r)
 }
