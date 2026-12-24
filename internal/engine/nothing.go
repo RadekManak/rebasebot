@@ -146,7 +146,7 @@ func (s *session) passedOver(cmd string, o PublishOptions) (*report.Report, erro
 		again = "rebasebot sync --onto " + quote(onto) + " --no-publish"
 	}
 	return nil, &AmbiguousError{Msg: fmt.Sprintf("session %s is from before the last sync, so it is left out; nothing pushed", id),
-		Choices: []report.Action{{Command: again, Description: "sync again, then publish"}, old}}
+		Choices: []report.Action{old, {Command: again, Description: "or start over with a new sync, which can lack what was decided in that session"}}}
 }
 
 // foundNothing records that r, of a sync in dir, has nothing to publish. The
