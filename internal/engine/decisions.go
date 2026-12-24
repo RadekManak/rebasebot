@@ -195,7 +195,8 @@ func flagID(c report.Check, scope ...string) string {
 // What a folded carry's merge decided depends on the merge alone, so its
 // acceptance holds when upstream moves. What upstream did not merge of a
 // dropped carry depends on the carry and the lines, and an acceptance also
-// covers fewer of them. Findings with no path depend on the whole trees.
+// covers fewer of them. A commit that upstream merged and took back depends on
+// it and on what took it back. Findings with no path depend on the whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
 	var ontoTree, destTree string
 	var err error
@@ -269,8 +270,11 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		if !named(*c) {
 			continue
 		}
-		if partlyMerged(*c) {
+		switch {
+		case partlyMerged(*c):
 			c.ID = partlyMergedID(*c)
+			fallthrough
+		case c.Kind == report.ForkChangeTakenBack: // It names itself.
 			byID[c.ID] = c
 			continue
 		}
@@ -352,9 +356,12 @@ func partlyMergedActions(r *report.Report) []report.Action {
 	var as []report.Action
 	for _, c := range r.FinalChecks {
 		switch {
-		case !partlyMerged(c) || !c.Open():
+		case !c.Open():
 		case c.Kind == report.ForkChangeMergedItself:
 			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what upstream's merge of a commit of the fork left out, before you let it go"})
+		case c.Kind == report.ForkChangeTakenBack:
+			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what goes of a commit of the fork that upstream merged and took back, before you let it go"})
+		case !partlyMerged(c):
 		default:
 			as = append(as, report.Action{Command: "rebasebot show " + short(c.Commit), Description: "see what upstream did not merge of a dropped carry, and let it go or keep it"})
 		}

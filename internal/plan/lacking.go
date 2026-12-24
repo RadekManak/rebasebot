@@ -250,6 +250,83 @@ func mergedItself(g git.Repo, p report.Plan) ([]report.Carry, error) {
 	return cs, nil
 }
 
+// mergedBefore are the commits of the fork that upstream had merged itself by
+// the upstream that p starts from, so that a sync has landed with them. They
+// are in both histories. Those of the fork's own commits that upstream lacks
+// lead to them, and to them alone of what upstream has, apart from the
+// commits of its own line of first parents that syncs and branches start from.
+func mergedBefore(g git.Repo, p report.Plan) ([]report.Carry, error) {
+	if cut, err := g.Shallow(); err != nil || len(cut) > 0 || p.SourceOld == "" {
+		return nil, err // The own line of a shallow clone can end too early.
+	}
+	revs, err := withoutSyncs(g, p.DestTip, "^"+p.SourceOld, "^"+p.SourceNew)
+	if err != nil {
+		return nil, err
+	}
+	ends, err := g.Lines(append([]string{"rev-list", "--boundary"}, revs...)...)
+	if err != nil {
+		return nil, err
+	}
+	var tips []string
+	for _, l := range ends {
+		if sha, ok := strings.CutPrefix(l, "-"); ok {
+			tips = append(tips, sha)
+		}
+	}
+	if len(tips) == 0 {
+		return nil, nil
+	}
+	line := []string{"rev-list", "--first-parent", p.SourceOld}
+	if base, err := g.Out(append([]string{"merge-base", "--octopus", p.SourceOld}, tips...)...); err == nil {
+		line = append(line, "^"+base+"^@")
+	} else if git.ExitCode(err) != 1 {
+		return nil, err
+	}
+	own, err := g.Lines(line...)
+	if err != nil {
+		return nil, err
+	}
+	planned, err := identities(g, each(p.Carries))
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, id := range planned {
+		seen[id.dated()] = true
+	}
+	var cs []report.Carry
+	for _, tip := range tips {
+		if slices.Contains(own, tip) {
+			continue
+		}
+		if had, err := g.IsAncestor(tip, p.SourceOld); err != nil {
+			return nil, err
+		} else if !had {
+			continue
+		}
+		// What tip has of upstream's own line, the fork took from there.
+		from, err := g.Lines("rev-list", "--first-parent", "--parents", "--reverse", p.SourceOld, "^"+tip)
+		if err != nil {
+			return nil, err
+		}
+		oldest := strings.Fields(from[0])
+		if len(oldest) < 2 {
+			continue
+		}
+		brought, err := authoredCarries(g, tip, "^"+oldest[1])
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range brought {
+			if !seen[x.id.dated()] {
+				seen[x.id.dated()] = true
+				cs = append(cs, x.carry)
+			}
+		}
+	}
+	return cs, nil
+}
+
 // versions is one file of a carry, with what the destination, upstream and
 // the result have there, and what the last two call it.
 type versions struct {

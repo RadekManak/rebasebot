@@ -47,12 +47,13 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		cs = append(cs, c)
 	}
 	for _, f := range l.Fork {
+		if f.Itself {
+			cs = append(cs, takenBackCheck(r, f))
+			continue
+		}
 		why := "an earlier sync left it out because upstream had the change, and the new upstream does not"
 		keep := "Cherry-pick it onto the destination after this sync to keep it"
 		switch {
-		case f.Itself:
-			why = fmt.Sprintf("upstream merged this commit itself in %s, so no carry has it, and upstream has taken the change back since", short(f.Now))
-			keep = "Cherry-pick it onto the destination after this sync, under a subject that names no pull request, to keep it"
 		case r.Plan.Merge():
 			why = "the last merged upstream had the change too, the new one does not, and Git's merge takes that for upstream removing it"
 		case f.Replayed:
@@ -148,45 +149,14 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 	var cs []report.Check
 	for _, l := range ls {
 		k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: report.ForkChangePartlyMerged, Commit: l.Carry.SHA}
-		add, del, modes, whole := 0, 0, 0, 0
-		for _, f := range l.Files {
-			k.Paths = append(k.Paths, f.Path)
-			for _, s := range f.Added {
-				k.Lines = append(k.Lines, f.Path+": +"+exactly(s))
-			}
-			for _, s := range f.Removed {
-				k.Lines = append(k.Lines, f.Path+": -"+exactly(s))
-			}
-			if f.Mode != "" {
-				modes++
-				k.Lines = append(k.Lines, f.Path+": mode "+f.Mode)
-			}
-			if f.Whole {
-				whole++
-				k.Lines = append(k.Lines, f.Path+" as a whole")
-			}
-			add, del = add+len(f.Added), del+len(f.Removed)
-		}
-		var what []string
-		if add > 0 {
-			what = append(what, "lacks "+plural(add, "line", "lines")+" that the carry adds")
-		}
-		if del > 0 {
-			what = append(what, "still has "+plural(del, "line", "lines")+" that it removes")
-		}
-		if modes > 0 {
-			what = append(what, "lacks the mode it gives "+plural(modes, "file", "files"))
-		}
-		if whole > 0 {
-			what = append(what, "has "+plural(whole, "file", "files")+" in another form")
-		}
+		what := lacks(&k, l.Files, "the carry")
 		why, itself := fmt.Sprintf("the sync drops %s %s because upstream merged #%d", short(l.Carry.SHA), l.Carry.Subject, l.Carry.AbsorbedPR), l.Carry.AbsorbedPR == 0
 		if itself {
 			why = fmt.Sprintf("the sync has no carry for %s %s because upstream merged this commit itself", short(l.Carry.SHA), l.Carry.Subject)
 			k.Kind = report.ForkChangeMergedItself
 		}
 		k.ID = partlyMergedID(k)
-		k.Evidence = fmt.Sprintf("%s in %s, but the result %s, in %s. ", why, short(l.Carry.AbsorbedBy), strings.Join(what, " and "), place(k, asWritten))
+		k.Evidence = fmt.Sprintf("%s in %s, but the result %s, in %s. ", why, short(l.Carry.AbsorbedBy), what, place(k, asWritten))
 		switch {
 		case r.Command == "plan":
 			k.Result = report.Note
@@ -196,7 +166,7 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 		default:
 			k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. "
 			if itself {
-				k.Evidence += "To keep it, accept it as well, and cherry-pick the commit onto the destination once this sync has landed, under a subject that names no pull request"
+				k.Evidence += keepItself
 				break
 			}
 			if into := keepIn(r, k.Paths, touched); into != "" {
@@ -207,6 +177,82 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 		cs = append(cs, k)
 	}
 	return cs, nil
+}
+
+// keepItself says how to keep a commit that upstream merged itself, which no
+// plan has a carry for.
+const keepItself = "To keep it, accept it as well, and cherry-pick the commit onto the destination once this sync has landed, under a subject that names no pull request"
+
+// lacks lists in k what files lack of a change, and says it in short.
+func lacks(k *report.Check, files []plan.LackingFile, change string) string {
+	add, del, modes, whole := 0, 0, 0, 0
+	for _, f := range files {
+		k.Paths = append(k.Paths, f.Path)
+		for _, s := range f.Added {
+			k.Lines = append(k.Lines, f.Path+": +"+exactly(s))
+		}
+		for _, s := range f.Removed {
+			k.Lines = append(k.Lines, f.Path+": -"+exactly(s))
+		}
+		if f.Mode != "" {
+			modes++
+			k.Lines = append(k.Lines, f.Path+": mode "+f.Mode)
+		}
+		if f.Whole {
+			whole++
+			k.Lines = append(k.Lines, f.Path+" as a whole")
+		}
+		add, del = add+len(f.Added), del+len(f.Removed)
+	}
+	var what []string
+	if add > 0 {
+		what = append(what, "lacks "+plural(add, "line", "lines")+" that "+change+" adds")
+	}
+	if del > 0 {
+		what = append(what, "still has "+plural(del, "line", "lines")+" that it removes")
+	}
+	if modes > 0 {
+		what = append(what, "lacks the mode it gives "+plural(modes, "file", "files"))
+	}
+	if whole > 0 {
+		what = append(what, "has "+plural(whole, "file", "files")+" in another form")
+	}
+	return strings.Join(what, " and ")
+}
+
+// takenBackCheck asks about a commit of the fork that upstream merged itself
+// and has taken back since. An acceptance holds for the commit and those of
+// upstream's that took it back, whatever else changes. When none did by
+// itself and upstream has worked on the rest, it only went on from the change.
+func takenBackCheck(r *report.Report, f plan.Left) report.Check {
+	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: report.ForkChangeTakenBack, Commit: f.Carry.SHA}
+	what := lacks(&k, f.Files, "it")
+	merged, back := "", "the new upstream "+short(r.Inputs.Onto)+" does not have it"
+	if f.Now != "" {
+		merged = " in " + short(f.Now)
+	}
+	id := []string{"final", f.Carry.SHA}
+	if len(f.By) > 0 {
+		var by []string
+		for _, c := range f.By {
+			by, id = append(by, short(c.SHA)+" "+c.Subject), append(id, c.SHA)
+		}
+		back = "upstream has taken the change back since, in " + strings.Join(by, " and ")
+	} else {
+		id = append(id, k.Lines...)
+	}
+	k.ID = flagID(report.Check{Name: k.Name, Kind: k.Kind}, id...)
+	k.Evidence = fmt.Sprintf("%s %s leaves the fork: upstream merged this commit itself%s, so no carry has it, and %s. The result %s, in %s. ", short(f.Carry.SHA), f.Carry.Subject, merged, back, what, place(k, asWritten))
+	switch {
+	case len(f.By) == 0 && (f.Partly || f.Reworked):
+		k.Result, k.ID = report.Note, ""
+		k.Evidence += "Upstream has worked on the rest of it since. Cherry-pick what the fork still needs onto the destination after this sync"
+	case r.Command == "audit" || r.Comparison != nil:
+		k.Evidence += "Put what the fork still needs in a commit of its own"
+	default:
+		k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. " + keepItself
+	}
+	return k
 }
 
 // keepIn is the carry to put into what upstream did not merge at paths of

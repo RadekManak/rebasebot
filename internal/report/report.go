@@ -100,7 +100,8 @@ type Check struct {
 	// Commit is the landed commit after a past merge sync that brought
 	// this finding in, when the merge itself did not have it. On an
 	// inventory check it is the landed commit that holds the original, and
-	// on a ForkChangePartlyMerged one the carry that the sync drops.
+	// on a ForkChangePartlyMerged one the carry that the sync drops. The
+	// other kinds of commits that upstream merged name the fork's.
 	Commit string `json:"commit,omitempty"`
 	// ID names a flag or failure by its exact evidence, carry, parent
 	// tree and result tree, so any change gives it a new ID.
@@ -142,6 +143,10 @@ const ForkChangePartlyMerged = "merged-differs"
 // ForkChangeMergedItself is the kind of the same finding on a commit of the
 // fork that upstream merged itself, so that the plan has no carry for it.
 const ForkChangeMergedItself = "merged-itself-differs"
+
+// ForkChangeTakenBack is the kind of the finding on such a commit that
+// upstream took back later. Commit is the fork's.
+const ForkChangeTakenBack = "merged-itself-reverted"
 
 // CheckFolded names what is said about a KindFolded carry.
 const CheckFolded = "folded-merge"

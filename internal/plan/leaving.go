@@ -1,9 +1,11 @@
 package plan
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -20,10 +22,15 @@ type Left struct {
 	// had its change. Merged says that by its commits the new upstream still
 	// has that one, and only its files show that the change is gone. Now is
 	// upstream's merge of it when p itself omits the carry. Itself says that
-	// p has none, because Now brought this very commit.
+	// p has none, because upstream merged this very commit, in Now or before
+	// an earlier sync.
 	PR             int
 	Merged, Itself bool
 	Now            string
+	// By are upstream's commits that took such a commit back, newest first,
+	// and Files what goes. By is empty when no single commit shows it.
+	By    []report.CarryRef
+	Files []LackingFile
 	// Paths are the files whose change goes. Partly says that the new
 	// upstream has worked since on something else the carry changed, and
 	// Reworked that it has worked on what goes.
@@ -72,7 +79,8 @@ type Leaving struct {
 // under a subject that does not say so.
 //
 // The same goes for a commit of the fork that upstream merged itself and took
-// back. It is in upstream's history, so p has no carry for it.
+// back. It is in upstream's history, so p has no carry for it, and once a sync
+// has landed with it neither has any earlier plan.
 //
 // A sync that merges replays no carry, and Git's merge takes a change out
 // when the old upstream had it and the new one does not. There every commit
@@ -84,6 +92,16 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	if err != nil {
 		return l, err
 	}
+	earlier, err := mergedBefore(g, p)
+	if err != nil {
+		return l, err
+	}
+	for _, c := range itself {
+		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy, itself: true})
+	}
+	for _, c := range earlier {
+		out = append(out, former{Carry: c, as: c, held: true, itself: true})
+	}
 	if p.Merge() {
 		own, err := authoredCarries(g, p.DestTip, "^"+p.SourceNew)
 		if err != nil {
@@ -91,9 +109,6 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 		}
 		for _, x := range own {
 			out = append(out, former{Carry: x.carry, as: x.carry})
-		}
-		for _, c := range itself {
-			out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy, itself: true})
 		}
 		if l.Fork, err = left(g, p, pol, out, final); err != nil {
 			return l, err
@@ -108,9 +123,6 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	}
 	for _, c := range absorbed(p, nil) {
 		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy})
-	}
-	for _, c := range itself {
-		out = append(out, former{Carry: c, as: c, now: c.AbsorbedBy, itself: true})
 	}
 	s, err := lastSync(g, p)
 	if err != nil {
@@ -280,6 +292,13 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 			x.PR, x.Merged = pr, true
 		}
 		undone := x.PR != 0 && !x.Merged
+		if x.Itself && !undone {
+			has, err := g.IsAncestor(c.SHA, p.SourceNew)
+			if err != nil {
+				return nil, err
+			}
+			undone = !has
+		}
 		live = append(live, part{x, of[i], at[i], out[i].held || undone, undone})
 	}
 	keep := func(rev string, as func(names) string, ok func(x part, e effect) bool) error {
@@ -301,9 +320,9 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	var split []part
 	if err := keep(p.SourceNew, ups, func(x part, e effect) bool {
 		// Upstream goes on working on a pull request that it has merged.
-		if e == conflicts && !x.undone && !x.Merged {
+		if e == conflicts && !x.undone && (!x.Merged || x.Itself) {
 			for n, f := range x.files {
-				split = append(split, part{Left{Carry: x.Carry, Now: x.Now, Itself: x.Itself, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], false, false})
+				split = append(split, part{Left{Carry: x.Carry, Now: x.Now, Itself: x.Itself, Partly: len(x.files) > 1, Replayed: x.Replayed}, []change{f}, x.at[n : n+1], x.Itself && x.known, false})
 			}
 		}
 		return e == changes || e == conflicts && x.undone
@@ -371,6 +390,9 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	if err := keep(final, func(n names) string { return n.final }, func(x part, e effect) bool { return e == changes || e == conflicts && !x.Replayed }); err != nil {
 		return nil, err
 	}
+	if live, err = takenBack(g, p, in, live); err != nil {
+		return nil, err
+	}
 	seen := map[string]int{}
 	var ls []Left
 	for _, x := range live {
@@ -394,6 +416,14 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 			seen[x.Carry.SHA], ls = i, append(ls, x.Left)
 		}
 		ls[i].Reworked = ls[i].Reworked || x.Reworked
+		if ok {
+			ls[i].Files = append(ls[i].Files, x.Files...)
+			for _, c := range x.By {
+				if !slices.Contains(ls[i].By, c) {
+					ls[i].By = append(ls[i].By, c)
+				}
+			}
+		}
 		for _, f := range x.files {
 			ls[i].Paths = append(ls[i].Paths, f.path)
 		}
@@ -401,10 +431,116 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 	return ls, nil
 }
 
+// takenBack fills in what goes of the commits that upstream merged itself, and
+// which of its commits took that back. A commit of which the destination has
+// nothing that the result lacks does not go: an earlier sync took it out.
+//
+// A commit of upstream's took a change back when the change applies cleanly
+// to what it left and does something there, and did not before. Then what the
+// change had replaced is there again, which no rework of the change does.
+func takenBack(g git.Repo, p report.Plan, in sides, live []part) ([]part, error) {
+	var out []part
+	for _, x := range live {
+		if !x.Itself {
+			out = append(out, x)
+			continue
+		}
+		var need, paths []string
+		for n, f := range x.files {
+			need = append(need, f.from, f.to, in.dest[x.at[n].dest], in.up[x.at[n].up], in.final[x.at[n].final])
+		}
+		lines, err := fileLines(g, need)
+		if err != nil {
+			return nil, err
+		}
+		var files []change
+		var at []names
+		for n, f := range x.files {
+			as := x.at[n]
+			if l := (versions{f, in.dest[as.dest], in.up[as.up], in.final[as.final], as}).lacking(lines); !l.empty() {
+				x.Files, files, at = append(x.Files, l), append(files, f), append(at, as)
+				paths = append(paths, f.path, as.old, as.up)
+			}
+		}
+		if len(files) == 0 {
+			continue
+		}
+		x.files, x.at = files, at
+		// Another line of upstream's that never had the commit took nothing back.
+		if has, err := g.IsAncestor(x.Carry.SHA, p.SourceNew); err != nil {
+			return nil, err
+		} else if !has {
+			out = append(out, x)
+			continue
+		}
+		if x.By, err = takers(g, cmp.Or(x.Now, p.SourceOld)+".."+p.SourceNew, files, at, paths); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// takers finds, for each of files, the newest commit of the range that took
+// its change back. at has their names there, and paths all of those.
+func takers(g git.Repo, revs string, files []change, at []names, paths []string) ([]report.CarryRef, error) {
+	made, err := g.Run([]byte(revs+"\n--\n"+strings.Join(paths, "\n")+"\n"), []string{"log", "--stdin", "--full-history", "--topo-order", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=%x01%H %s"})
+	if err != nil {
+		return nil, err
+	}
+	// Each version is a file of its own to try the change on.
+	type step struct{ commit, file int }
+	var commits []report.CarryRef
+	var steps []step
+	var of [][]change
+	versions := map[string]string{}
+	fields := strings.Split(string(made), "\x00")
+	for i := 0; i < len(fields); i++ {
+		if _, c, ok := strings.Cut(fields[i], "\x01"); ok {
+			sha, subject, _ := strings.Cut(git.Text([]byte(c)), " ")
+			commits = append(commits, report.CarryRef{SHA: sha, Subject: subject})
+			continue
+		}
+		f := strings.Fields(fields[i])
+		if len(f) != 5 || !strings.HasPrefix(f[0], ":") || i+1 == len(fields) {
+			continue
+		}
+		i++
+		for n, c := range files {
+			if as := at[n]; fields[i] != c.path && fields[i] != as.old && fields[i] != as.up {
+				continue
+			}
+			for _, e := range []string{entry(strings.TrimPrefix(f[0], ":"), f[2]), entry(f[1], f[3])} {
+				name := "v" + strconv.Itoa(len(of))
+				versions[name] = e
+				of = append(of, []change{{name, c.from, c.to}})
+			}
+			steps = append(steps, step{len(commits) - 1, n})
+		}
+	}
+	does, err := tryIn(g, of, versions)
+	if err != nil {
+		return nil, err
+	}
+	var by []report.CarryRef
+	done := map[int]bool{}
+	for i, s := range steps {
+		if done[s.file] || does[2*i] == changes || does[2*i+1] != changes {
+			continue
+		}
+		done[s.file] = true
+		if c := commits[s.commit]; !slices.Contains(by, c) {
+			by = append(by, c)
+		}
+	}
+	return by, nil
+}
+
 // part is a carry's change to some files: to all of them, or to one when
 // the whole conflicts with the new upstream. known says that the old
 // upstream took the change, though it may have worked on it since, and
-// undone that by its commits the new one has taken back the pull request.
+// undone that by its commits the new one has taken back the pull request, or
+// is on a line that never had the commit that upstream merged itself.
 type part struct {
 	Left
 	files         []change
@@ -605,7 +741,15 @@ func olderCommits(g git.Repo, s Sync, onto string) ([]authoredCarry, error) {
 	if cut, err := g.Shallow(); err != nil || len(cut) > 0 {
 		return nil, err
 	}
-	revs := []string{s.Dest, "^" + s.Upstream, "^" + onto}
+	revs, err := withoutSyncs(g, s.Dest, "^"+s.Upstream, "^"+onto)
+	if err != nil {
+		return nil, err
+	}
+	return authoredCarries(g, revs...)
+}
+
+// withoutSyncs adds to revs what leaves out the upstream of each sync in it.
+func withoutSyncs(g git.Repo, revs ...string) ([]string, error) {
 	cands, err := candidates(g, revs...)
 	if err != nil {
 		return nil, err
@@ -629,7 +773,7 @@ func olderCommits(g git.Repo, s Sync, onto string) ([]authoredCarry, error) {
 			revs = append(revs, "^"+c.sync.Upstream)
 		}
 	}
-	return authoredCarries(g, revs...)
+	return revs, nil
 }
 
 // onlyIn lists the commits of old, newest first, whose change onto lacks

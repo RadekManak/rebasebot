@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -512,7 +513,7 @@ func TestCommitThatUpstreamMergedItself(t *testing.T) {
 			t.Parallel()
 			r, sha := fork(t, policy, nil)
 			r.upstreamHas("Go back to the old way", map[string]string{"up.txt": numbered(9, nil), "guard.txt": ""})
-			once(t, r, asked(t, r, sha, "", "upstream has taken the change back since").ID)
+			once(t, r, asked(t, r, sha, report.ForkChangeTakenBack, "upstream has taken the change back since").ID)
 		})
 		t.Run(strategy+", all there", func(t *testing.T) {
 			t.Parallel()
@@ -536,6 +537,190 @@ func TestCommitThatUpstreamMergedItself(t *testing.T) {
 		rep, _ = r.json("sync", "--onto", "upstream", "--no-publish")
 		if rep.Outcome != report.Ready || r.blob(rep.Head, "guard.txt") != lines("guard") {
 			t.Errorf("the next sync is %s (%s) with %+v", rep.Outcome, rep.Reason, finalCheck(rep, report.CheckForkChange))
+		}
+	})
+}
+
+// takenFork is a fork whose fix upstream has merged itself. A sync has landed
+// with it, so the fork has it from both sides.
+type takenFork struct {
+	*publishFork
+	fix string
+}
+
+// newTakenFork lands as many syncs after upstream merged the fix.
+func newTakenFork(t *testing.T, policy string, syncs int) *takenFork {
+	t.Helper()
+	return newTakenForkOf(t, "UPSTREAM: 7: fix a crash", policy, syncs)
+}
+
+func newTakenForkOf(t *testing.T, subject, policy string, syncs int) *takenFork {
+	t.Helper()
+	r := newRepo(t)
+	f := &takenFork{publishFork: &publishFork{repairFork: &repairFork{repo: r}, remote: t.TempDir()}}
+	r.commit("base", map[string]string{"up.txt": numbered(9, nil), ".rebasebot.yaml": policy})
+	r.git("branch", "upstream")
+	f.fix = r.commit(subject, map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 8: "fix 8"}), "guard.txt": lines("guard")})
+	r.git("branch", "fix")
+	r.commit("own", map[string]string{"own.txt": lines("own")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: other", map[string]string{"other.txt": lines("other")})
+	r.git("merge", "-q", "--no-ff", "-m", "Merge pull request #7 from someone/fix", "fix")
+	r.git("checkout", "-q", "main")
+	for n := range syncs {
+		f.lands(f.syncs("upstream: later", map[string]string{"later.txt": numbered(n+1, nil)}))
+	}
+	return f
+}
+
+// syncs gives upstream a commit and syncs with it.
+func (f *takenFork) syncs(msg string, files map[string]string) report.Report {
+	f.t.Helper()
+	f.upstreamHas(msg, files)
+	rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+	return rep
+}
+
+// lands requires that rep is ready, with no question about the fix unless it
+// is accepted, and makes it the destination.
+func (f *takenFork) lands(rep report.Report) {
+	f.t.Helper()
+	if cs := finalCheck(rep, report.CheckForkChange); rep.Outcome != report.Ready || slices.ContainsFunc(cs, func(c report.Check) bool { return c.Accepted == nil }) {
+		f.t.Fatalf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
+	}
+	f.git("merge", "-q", "--ff-only", rep.Head)
+}
+
+// asks requires that the sync stops at one question, which names the fix,
+// the tip of upstream as what took it back, and these lines.
+func (f *takenFork) asks(rep report.Report, lines ...string) report.Check {
+	f.t.Helper()
+	back := f.git("log", "-1", "--format=%H %s", "upstream")
+	cs := finalCheck(rep, report.CheckForkChange)
+	if rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || cs[0].Commit != f.fix || !slices.Equal(cs[0].Lines, lines) ||
+		!strings.Contains(cs[0].Evidence, f.fix[:12]+" UPSTREAM: 7: fix a crash leaves the fork") || !strings.Contains(cs[0].Evidence, "in "+back[:12]+back[40:]+".") {
+		f.t.Fatalf("%s (%s) with files %q and %+v, want one question about %q of %s, which %s takes back", rep.Outcome, rep.Reason, f.git("ls-tree", "--name-only", rep.Head), cs, lines, f.fix[:12], back)
+	}
+	return cs[0]
+}
+
+// Upstream can take such a commit back after a sync has landed with it. The
+// fork then has it from both sides, and Git and the plan see only that
+// upstream removes something of its own.
+func TestCommitThatUpstreamMergedItselfAndRevertsLater(t *testing.T) {
+	t.Parallel()
+	fixed := func(more map[int]string) string {
+		all := map[int]string{2: "fix 2", 8: "fix 8"}
+		maps.Copy(all, more)
+		return numbered(9, all)
+	}
+	was := map[string]string{"up.txt": numbered(9, nil), "guard.txt": ""}
+	all := []string{"guard.txt: +guard", "up.txt: +fix 2", "up.txt: +fix 8", "up.txt: -line 2", "up.txt: -line 8"}
+	for strategy, policy := range map[string]string{"replay": partlyPolicy, "merge": "strategy: merge\n"} {
+		run := func(name string, do func(t *testing.T)) {
+			t.Run(strategy+", "+name, func(t *testing.T) {
+				t.Parallel()
+				do(t)
+			})
+		}
+		run("asked once", func(t *testing.T) {
+			f := newTakenFork(t, policy, 1)
+			k := f.asks(f.syncs("Go back to the old way", was), all...)
+			rep, _ := f.json("accept", "--flag", k.ID, "--reason", "not needed")
+			f.lands(rep)
+			f.lands(f.syncs("upstream: more", map[string]string{"more.txt": lines("more")}))
+		})
+		run("two syncs later", func(t *testing.T) {
+			f := newTakenFork(t, policy, 2)
+			f.asks(f.syncs("Go back to the old way", was), all...)
+		})
+		run("only a part, beside a rework", func(t *testing.T) {
+			f := newTakenFork(t, policy, 1)
+			f.upstreamHas("Fix it better", map[string]string{"up.txt": fixed(map[int]string{2: "fixed better"})})
+			f.asks(f.syncs("No guard", map[string]string{"guard.txt": ""}), "guard.txt: +guard")
+		})
+		run("with what upstream made of it", func(t *testing.T) {
+			f := newTakenFork(t, policy, 0)
+			f.lands(f.syncs("Fix it better", map[string]string{"up.txt": fixed(map[int]string{3: "and 3"})}))
+			f.asks(f.syncs("Go back to the old way", was), all...)
+		})
+		run("kept", func(t *testing.T) {
+			f := newTakenFork(t, policy, 1)
+			f.upstreamHas("upstream: beside it", map[string]string{"beside.txt": lines("beside")})
+			k := f.asks(f.syncs("Go back to the old way", was), all...)
+			if want := "To keep it, accept it as well, and cherry-pick the commit onto the destination once this sync has landed, under a subject that names no pull request"; !strings.Contains(k.Evidence, want) {
+				t.Errorf("it does not say how to keep it: %s", k.Evidence)
+			}
+			rep, _ := f.json("accept", "--flag", k.ID, "--reason", "it comes back in a commit of its own")
+			f.lands(rep)
+			f.git("cherry-pick", "--no-commit", f.fix)
+			f.git("commit", "-q", "-m", "fix a crash")
+			rep = f.syncs("upstream: more", map[string]string{"more.txt": lines("more")})
+			f.lands(rep)
+			if got := f.blob(rep.Head, "guard.txt"); got != lines("guard") || f.blob(rep.Head, "up.txt") != fixed(nil) {
+				t.Errorf("the next sync has guard.txt %q", got)
+			}
+		})
+		// The fork has all of this from upstream, or has given it up itself.
+		run("nothing of the fork's", func(t *testing.T) {
+			f := newTakenFork(t, policy, 0)
+			f.lands(f.syncs("Do more", map[string]string{"up.txt": fixed(map[int]string{5: "more 5"}), "more.txt": lines("more")}))
+			f.git("checkout", "-q", "-b", "topic", "upstream")
+			f.commit("side", map[string]string{"side.txt": lines("side")})
+			f.git("checkout", "-q", "upstream")
+			f.git("merge", "-q", "--no-ff", "-m", "Merge pull request #8 from other/topic", "topic")
+			f.git("checkout", "-q", "main")
+			f.lands(f.syncs("upstream: later", map[string]string{"later.txt": lines("later")}))
+			f.lands(f.syncs("Do less", map[string]string{"up.txt": fixed(nil), "more.txt": "", "side.txt": ""}))
+			f.commit("no guard here", map[string]string{"guard.txt": ""})
+			f.lands(f.syncs("No guard", map[string]string{"guard.txt": ""}))
+			f.lands(f.syncs("Fix it better", map[string]string{"up.txt": fixed(map[int]string{2: "fixed better", 8: "fixed well"})}))
+		})
+	}
+	for name, line := range map[string]int{"beside it": 3, "over it": 2} {
+		for _, subject := range []string{"UPSTREAM: 7: fix a crash", "Fix a crash"} {
+			t.Run("on a line of upstream's that wrote "+name+"/"+subject, func(t *testing.T) {
+				t.Parallel()
+				f := newTakenForkOf(t, subject, partlyPolicy, 1)
+				f.git("branch", "-f", "upstream", "upstream~1^1")
+				rep := f.syncs("upstream: "+name, map[string]string{"up.txt": numbered(9, map[int]string{line: "other"})})
+				want := slices.DeleteFunc(slices.Clone(all), func(l string) bool { return line == 2 && l == "up.txt: -line 2" })
+				cs := slices.DeleteFunc(finalCheck(rep, report.CheckForkChange), func(c report.Check) bool { return !c.Open() })
+				if rep.Outcome != report.VerificationFailed || len(cs) != 1 || cs[0].Commit != f.fix || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, "the new upstream "+f.git("rev-parse", "upstream")[:12]+" does not have it") {
+					t.Errorf("%s (%s) with %+v", rep.Outcome, rep.Reason, finalCheck(rep, report.CheckForkChange))
+				}
+			})
+		}
+	}
+	// The acceptance is about the commit and what took it back.
+	t.Run("on a newer upstream", func(t *testing.T) {
+		t.Parallel()
+		f := newTakenFork(t, partlyPolicy, 1)
+		f.git("init", "-q", "--bare", "-b", "main", f.remote)
+		f.git("remote", "add", "origin", f.remote)
+		f.upstreamHas("No guard", map[string]string{"guard.txt": ""})
+		f.git("push", "-q", "origin", "main", "upstream")
+		rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		k := f.asks(rep, "guard.txt: +guard")
+		url := rep.Publish.PR.URL
+		if body := f.pr(1).Body; !strings.Contains(body, k.ID) || !strings.Contains(body, "guard.txt: +guard") {
+			t.Errorf("the PR does not ask about it:\n%s", body)
+		}
+		f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.json("publish")
+		moves := func(msg string, files map[string]string) report.Report {
+			f.upstreamHas(msg, files)
+			f.git("push", "-q", "origin", "upstream")
+			rep, _ := f.json("resume", url, "--onto", "upstream")
+			return rep
+		}
+		rep = moves("upstream: more", map[string]string{"more.txt": lines("more"), "up.txt": fixed(map[int]string{5: "more 5"})})
+		if cs := finalCheck(rep, report.CheckForkChange); rep.Outcome != report.Ready || len(cs) != 1 || cs[0].ID != k.ID || cs[0].Accepted == nil {
+			t.Fatalf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
+		}
+		rep = moves("No fix either", map[string]string{"up.txt": numbered(9, map[int]string{5: "more 5"})})
+		if cs := finalCheck(rep, report.CheckForkChange); rep.Outcome != report.VerificationFailed || len(cs) != 1 || !cs[0].Open() || cs[0].ID == k.ID || !slices.Equal(cs[0].Lines, all) || !strings.Contains(cs[0].Evidence, " No fix either and ") || !strings.Contains(cs[0].Evidence, " No guard.") {
+			t.Errorf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
 		}
 	})
 }
