@@ -137,16 +137,23 @@ func TestApplyNeverReopens(t *testing.T) {
 	if _, same := l.ClosedUnchanged("h2"); same {
 		t.Fatal("new inputs count as unchanged")
 	}
+	link := "\n\nThis replaces " + m.prs[0].URL + ", which was closed with other inputs.\n\n"
 	ch, err := Apply(m, l, desired("h2", true), false)
-	if err != nil || ch.Action != "created" || ch.PR.Number != 2 || ch.Replaces.Number != 1 || !strings.Contains(ch.PR.Body, "replaces #1") {
+	if err != nil || ch.Action != "created" || ch.PR.Number != 2 || ch.Replaces.Number != 1 || !strings.Contains(ch.PR.Body, link) || strings.Contains(ch.PR.Body, "#1") {
 		t.Fatalf("replacement: %+v %v", ch, err)
 	}
 	l, _ = Find(m, "repo", "rebase", "main")
 	if ch, err := Apply(m, l, desired("h2", true), false); err != nil || ch.Action != "unchanged" {
 		t.Fatalf("rerun: %+v %v", ch, err)
 	}
-	if ch, err := Apply(m, l, desired("h3", true), false); err != nil || strings.Count(ch.PR.Body, "replaces #1") != 1 {
+	if ch, err := Apply(m, l, desired("h3", true), false); err != nil || strings.Count(ch.PR.Body, link) != 1 {
 		t.Fatalf("update: %+v %v", ch, err)
+	}
+	// An older rebasebot wrote the number too.
+	m.prs[1].Body = strings.Replace(m.prs[1].Body, link, "\n\nThis replaces #1 ("+m.prs[0].URL+"), which was closed with other inputs.\n\n", 1)
+	l, _ = Find(m, "repo", "rebase", "main")
+	if ch, err := Apply(m, l, desired("h4", true), false); err != nil || strings.Count(ch.PR.Body, link) != 1 || strings.Contains(ch.PR.Body, "#1") {
+		t.Fatalf("update of an older body: %+v %v", ch, err)
 	}
 	if m.prs[0].State != Closed {
 		t.Fatal("reopened")

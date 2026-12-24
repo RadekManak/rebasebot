@@ -1264,7 +1264,7 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 		r.Summary = append(r.Summary, fmt.Sprintf("Pushed revision %d at %s to %s with its session and review notes. No PR changed.", res.Revision, short(res.Head), res.Target))
 	}
 	if res.PR != nil && res.PR.Replaces != "" {
-		r.Summary = append(r.Summary, "It replaces "+res.PR.Replaces+", which stays closed.")
+		r.Summary = append(r.Summary, "It replaces "+res.PR.Replaces+".")
 	}
 	switch {
 	case res.DryRun && res.PR != nil && r.Command == "pr":

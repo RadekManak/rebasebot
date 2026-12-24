@@ -196,12 +196,14 @@ func Body(body, text string, rec Record) string {
 }
 
 // replacesText links the closed PR that a new one replaces. It ends the
-// text, right before the record, where a later update finds it again.
-func replacesText(pr *PR) string {
-	return fmt.Sprintf("\n\nThis replaces #%d (%s), which was %s with other inputs.", pr.Number, pr.URL, pr.State)
+// text, right before the record, where a later update finds it again. It
+// has no "#1", which some repositories refuse in the text of a PR.
+func replacesText(url, state string) string {
+	return fmt.Sprintf("\n\nThis replaces %s, which was %s with other inputs.", url, state)
 }
 
-var replacesRE = regexp.MustCompile(`(\n\nThis replaces #\d+ \(\S+\), which was [a-z]+ with other inputs\.)\n\n` + regexp.QuoteMeta(recordPrefix))
+// replacesRE also finds the "#1 (url)" of an older rebasebot.
+var replacesRE = regexp.MustCompile(`\n\nThis replaces (?:#\d+ \()?(\S+?)\)?, which was ([a-z]+) with other inputs\.\n\n` + regexp.QuoteMeta(recordPrefix))
 
 // Desired is what the publisher wants the PR to show.
 type Desired struct {
@@ -293,7 +295,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		var replaces *PR
 		if l.Last != nil {
 			replaces = l.Last
-			text += replacesText(l.Last)
+			text += replacesText(replaces.URL, string(replaces.State))
 		}
 		pr.Body = Body("", text, rec)
 		ch := Change{Action: "created", PR: &pr, Replaces: replaces}
@@ -308,7 +310,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		// The section names the PR's own URL, known only now.
 		text = d.Text(made.URL)
 		if replaces != nil {
-			text += replacesText(replaces)
+			text += replacesText(replaces.URL, string(replaces.State))
 		}
 		named := *made
 		named.Body = Body(made.Body, text, rec)
@@ -367,7 +369,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 	}
 	text := d.Text(cur.URL)
 	if m := replacesRE.FindStringSubmatch(cur.Body); m != nil {
-		text += m[1]
+		text += replacesText(m[1], m[2])
 	}
 	want.Body = Body(cur.Body, text, rec)
 	if want.Title != cur.Title {

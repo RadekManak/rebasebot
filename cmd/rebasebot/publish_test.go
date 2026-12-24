@@ -393,7 +393,7 @@ func TestSyncNeverReopensAClosedPR(t *testing.T) {
 	if code != 0 || next.Publish.PR == nil || next.Publish.PR.Number != 2 || next.Publish.PR.Replaces != f.url {
 		t.Fatalf("sync with new upstream: exit %d publish %+v", code, next.Publish)
 	}
-	if pr := f.pr(2); !strings.Contains(pr.Body, "replaces #1") || pr.HeadSHA != next.Head || f.pr(1).State != forge.Closed {
+	if pr := f.pr(2); !strings.Contains(pr.Body, "This replaces "+f.url+", ") || pr.HeadSHA != next.Head || f.pr(1).State != forge.Closed {
 		t.Fatalf("new PR %+v", pr)
 	}
 }
