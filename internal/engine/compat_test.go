@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,4 +178,49 @@ func TestSessionOfAnEarlierBuild(t *testing.T) {
 		}
 		finish(t, dir, edit, was)
 	})
+}
+
+// A session of build 6a7647d has an accepted answer to a question that this
+// build does not ask. Its resolution and its other answers hold, and the PR
+// keeps its commits.
+func TestSessionWithAnAnswerToAQuestionThatIsGone(t *testing.T) {
+	t.Parallel()
+	const build = "session-6a7647d"
+	for _, from := range []string{"saved", "published"} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			dir, was := earlier(t, build)
+			if from == "published" {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+				run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", "repo")
+				run(t, dir, nil, "branch", "-q", "upstream", "origin/upstream")
+			}
+			if len(was.Decisions) != 6 || was.Outcome != report.Ready {
+				t.Fatalf("the fixture is %s with %d decisions", was.Outcome, len(was.Decisions))
+			}
+			sameDecisions(t, "resume", was, must(t, dir, "resume"))
+			i := slices.IndexFunc(was.Decisions, func(d report.Decision) bool { return d.Flag != nil && d.Flag.Kind == "merged-itself-differs" })
+			was.Decisions[i].Status, was.Decisions[i].Note = report.DecisionStale, report.NotReported
+			holds := func(args ...string) *report.Report {
+				t.Helper()
+				r := must(t, dir, args...)
+				sameDecisions(t, strings.Join(args, " "), was, r)
+				if r.Outcome != report.Ready || r.FinalTree != was.FinalTree {
+					t.Errorf("%s: %s (%s) with tree %s, want %s ready", args, r.Outcome, r.Reason, r.FinalTree, was.FinalTree)
+				}
+				return r
+			}
+			holds("verify")
+			if r := holds("publish"); r.Head != was.Head || r.Publication.PublishedHead != was.Head || r.Publication.Number != 1 {
+				t.Errorf("published %s as PR #%d, want %s as PR #1", r.Publication.PublishedHead, r.Publication.Number, was.Head)
+			}
+			newerUpstream(t, dir)
+			holds("resume", "upstream")
+			if r := holds("publish"); r.Head == was.Head || r.Publication.PublishedHead != r.Head || r.Publication.Number != 1 {
+				t.Errorf("published %s as PR #%d, want %s as PR #1", r.Publication.PublishedHead, r.Publication.Number, r.Head)
+			}
+		})
+	}
 }
