@@ -187,7 +187,7 @@ func TestCompactReportGivesTheSameMessage(t *testing.T) {
 func TestPostsWorkWithoutAPR(t *testing.T) {
 	t.Parallel()
 	h := newHook(t)
-	left := `{"version":1,"command":"sync","outcome":"needs-resolver","reason":"decisions are saved on origin/sync, but no PR into main is open; run rebasebot resume origin/sync, then rebasebot publish","publish":{"dry_run":false,"action":"left-alone","target":"origin/sync"},"next_actions":[{"command":"rebasebot resume origin/sync","description":"continue the work on it"}]}`
+	left := `{"version":1,"command":"sync","outcome":"needs-resolver","reason":"decisions are saved on origin/sync, but no PR into main is open; run rebasebot resume origin/sync, then rebasebot publish, or delete the branch if nobody needs that work","publish":{"dry_run":false,"action":"left-alone","target":"origin/sync"},"next_actions":[{"command":"rebasebot resume origin/sync","description":"continue the work on it"}]}`
 	o := cli(left, "--webhook-file", h.file(t))
 	sent := h.sent()
 	if o.code != 0 || len(sent) != 1 {

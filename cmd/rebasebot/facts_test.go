@@ -79,7 +79,7 @@ func TestWorkOnAPRMovedToAnotherBranchNeedsAPerson(t *testing.T) {
 	if rep.Outcome != report.NeedsResolver || len(rep.NextActions) == 0 || f.remoteState() != before {
 		t.Fatalf("the job: %s: %s", rep.Outcome, rep.Reason)
 	}
-	for _, want := range []string{"no PR into main is open", rep.NextActions[0].Command} {
+	for _, want := range []string{"no PR into main is open", rep.NextActions[0].Command, "delete the branch if nobody needs that work"} {
 		if !strings.Contains(rep.Reason, want) {
 			t.Errorf("the reason does not say %q: %s", want, rep.Reason)
 		}

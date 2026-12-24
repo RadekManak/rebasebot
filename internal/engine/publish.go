@@ -1178,7 +1178,7 @@ func needsPerson(r *report.Report, pub *report.Publication, why, resume string) 
 		work = "someone pushed to " + target
 	}
 	r.Outcome = report.NeedsResolver
-	r.Reason = fmt.Sprintf("%s, but no PR into %s is open; run %s, then rebasebot publish", work, pub.Base, resume)
+	r.Reason = fmt.Sprintf("%s, but no PR into %s is open; run %s, then rebasebot publish, or delete the branch if nobody needs that work", work, pub.Base, resume)
 	r.Summary = append(r.Summary, fmt.Sprintf("No PR into %s is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.", pub.Base))
 	r.NextActions = append(r.NextActions, report.Action{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "or discard that work, so the next sync starts over"})
 }
