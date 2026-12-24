@@ -1991,7 +1991,7 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			d.Carry, d.Subject, d.ParentTree, d.Tree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
 		} else {
 			d.ParentTree, d.Tree = r.SyncMerge, r.FinalTree
-			if partlyMerged(p.c) {
+			if byLines(p.c) {
 				d.Subject = "final tree, without the rest of " + short(p.c.Commit) + " " + subjectOf(r.Plan, p.c.Commit)
 			}
 		}

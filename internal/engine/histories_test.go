@@ -99,9 +99,8 @@ type history struct {
 	// changed: the last sync squashed, its revert, or its copy of a commit
 	// that upstream then reverted.
 	mixed *node
-	// crossed is the commit of the fork that upstream merged, and crossing
-	// that merge. It can be in the last sync's upstream.
-	crossed, crossing *node
+	// crossed is the commit of the fork that upstream merged.
+	crossed *node
 	// landing is how the fork took upstream before, one of landings, or
 	// empty when it never did.
 	landing string
@@ -647,7 +646,7 @@ func generate(seed uint64) *history {
 		h.onto, fork = h.collide(shape, h.onto, fork)
 	}
 	h.dest = fork
-	if h.crossed != nil && h.base != nil && h.shapes["crossed-merge"] > 0 {
+	if h.crossed != nil && h.base != nil {
 		// The fork is on upstream with that change.
 		h.base = h.merge("the upstream that the fork has\n", h.oldUp, h.base, h.crossed)
 	}
@@ -1122,11 +1121,6 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 	for n := fork; n != up && len(n.parents) > 0; n = n.parents[0] {
 		chain = append([]*node{n}, chain...)
 	}
-	if ff := h.landing == "fast-forwarded-sync"; (ff || h.landing == "merged-sync") && h.seed%7 == 1 && !h.oneSided() && len(chain) > 0 && len(chain[0].parents) == 1 {
-		h.saw("crossed-merge-landed")
-		next = h.merge("Merge the fork's change\n", up, next, chain[0])
-		h.crossed, h.crossing, chain = chain[0], next, chain[1:]
-	}
 	h.base, h.oldUp, h.replaced = next, next, fork
 	tip := next
 	if h.landing != "replay-branch-landed" {
@@ -1190,10 +1184,6 @@ func (h *history) upstream(up, first, fork *node) *node {
 		up = h.commit(n.message, h.combine(n.parents[0].tree, up.tree, n.tree), up)
 		h.saw("absorbed-reverted-carry")
 	}
-	if h.shapes["crossed-merge-landed"] > 0 && h.seed/7%4 > 0 {
-		up = h.commit("Revert \"Merge the fork's change\"\n", h.combine(h.crossing.tree, up.tree, h.crossing.parents[0].tree), up)
-		h.saw("crossed-merge-reverted")
-	}
 	switch h.rng.IntN(14) {
 	case 0:
 		if up != first {
@@ -1219,14 +1209,10 @@ func (h *history) upstream(up, first, fork *node) *node {
 		for len(n.parents) > 0 && n.parents[0] != shared {
 			n = n.parents[0]
 		}
-		if n != fork && len(n.parents) == 1 && h.crossed == nil {
+		if n != fork && len(n.parents) == 1 {
 			up = h.merge("Merge the fork's change\n", shared, h.change("u", up), n)
 			h.saw("crossed-merge")
-			h.crossed, h.crossing = n, up
-			if h.seed%5 == 2 {
-				up = h.commit("Revert \"Merge the fork's change\"\n", up.parents[0].tree, up)
-				h.saw("crossed-merge-reverted")
-			}
+			h.crossed = n
 		}
 	}
 	if h.landing == "rebased-sync" {
@@ -1329,18 +1315,6 @@ func (h *history) carries(kept bool) (want, spare []string) {
 		}
 	}
 	walk(h.onto, func(*node) {})
-	if h.shapes["crossed-merge-landed"] > 0 && !theirs[h.crossed] {
-		// Upstream moved away from its merge, so the commit is the fork's again.
-		// A plan that starts after the last sync has no carry for it, and then
-		// the sync has to ask.
-		theirs[h.crossed] = true
-		same = append(same, h.crossed.sha)
-		if h.crossed == h.replaced {
-			// It was the only one, so the sync replaced nothing and does not
-			// show as one. What upstream moved away from stays as well.
-			walk(h.oldUp, list(&same))
-		}
-	}
 	if h.replaced != nil {
 		// Without a sync, the commits of an upstream that moved away stay.
 		walk(h.oldUp, list(&old))

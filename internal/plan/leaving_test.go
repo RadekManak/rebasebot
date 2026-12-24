@@ -103,31 +103,3 @@ func TestFindLeavingListsIgnoredSubmodulesOfTheOldUpstream(t *testing.T) {
 		})
 	}
 }
-
-// Upstream took the fork's move of a submodule, took it back, and moved the
-// submodule elsewhere since.
-func TestFindLeavingFollowsAnIgnoredSubmodule(t *testing.T) {
-	t.Parallel()
-	for _, ignore := range []string{"none", "all"} {
-		t.Run(ignore, func(t *testing.T) {
-			t.Parallel()
-			g, run, write, commit := modules(t, ignore)
-			commit("carry: move a", "a@2")
-			run("checkout", "-q", "upstream")
-			commit("upstream: move a", "a@2")
-			run("checkout", "-q", "main")
-			write("fork.txt", "fork\n")
-			commit("carry")
-			replace(run, "upstream")
-			write("fork.txt", "fork\n")
-			commit("carry")
-			run("checkout", "-q", "upstream")
-			commit("upstream: move a back", "a@1")
-			commit("upstream: move a elsewhere", "a@3")
-			_, got := leaving(t, g, run)
-			if want := []string{"carry: move a"}; !slices.Equal(got, want) {
-				t.Errorf("the fork loses %q, want %q", got, want)
-			}
-		})
-	}
-}

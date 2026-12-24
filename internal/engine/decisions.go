@@ -194,9 +194,8 @@ func flagID(c report.Check, scope ...string) string {
 // changes ID, so an acceptance of it holds, while other paths change.
 // What a folded carry's merge decided depends on the merge alone, so its
 // acceptance holds when upstream moves. What upstream did not merge of a
-// dropped carry, or took back since, depends on the carry and the lines, and
-// an acceptance also covers fewer of them. Findings with no path depend on the
-// whole trees.
+// dropped carry depends on the carry and the lines, and an acceptance also
+// covers fewer of them. Findings with no path depend on the whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
 	var ontoTree, destTree string
 	var err error
@@ -221,7 +220,7 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		}
 	}
 	for _, c := range r.FinalChecks {
-		if ps := about(c); named(c) && len(ps) > 0 && !partlyMerged(c) {
+		if ps := about(c); named(c) && len(ps) > 0 && !byLines(c) {
 			for _, t := range []string{ontoTree, destTree, r.FinalTree} {
 				want[t] = append(want[t], ps...)
 			}
@@ -270,8 +269,7 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		if !named(*c) {
 			continue
 		}
-		switch {
-		case byLines(*c):
+		if byLines(*c) {
 			c.ID = byLinesID(*c)
 			byID[c.ID] = c
 			continue
@@ -317,16 +315,10 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 	return nil
 }
 
-func partlyMerged(c report.Check) bool {
-	return c.Kind == report.ForkChangePartlyMerged || c.Kind == report.ForkChangeMergedItself
-}
-
-// byLines reports whether the flag c is about lines of one commit, which an
-// acceptance then covers whatever else changes: those that upstream did not
-// merge, or those that it took back.
-func byLines(c report.Check) bool {
-	return partlyMerged(c) || c.Kind == report.ForkChangeTakenBack || c.Kind == report.ForkChangePartTakenBack
-}
+// byLines reports whether the flag c is about the lines of a dropped carry
+// that upstream did not merge, which an acceptance then covers whatever else
+// changes.
+func byLines(c report.Check) bool { return c.Kind == report.ForkChangePartlyMerged }
 
 // byLinesID names such a flag by its commit and lines alone, so an
 // acceptance holds in later syncs.
@@ -337,7 +329,7 @@ func byLinesID(c report.Check) string {
 // partlyMergedFlag is the open flag about what upstream did not merge of the
 // dropped carry sha.
 func partlyMergedFlag(r *report.Report, sha string) (report.Check, bool) {
-	i := slices.IndexFunc(r.FinalChecks, func(c report.Check) bool { return partlyMerged(c) && c.Open() && c.Commit == sha })
+	i := slices.IndexFunc(r.FinalChecks, func(c report.Check) bool { return byLines(c) && c.Open() && c.Commit == sha })
 	if i < 0 {
 		return report.Check{}, false
 	}
@@ -360,14 +352,7 @@ func subjectOf(p report.Plan, sha string) string {
 func partlyMergedActions(r *report.Report) []report.Action {
 	var as []report.Action
 	for _, c := range r.FinalChecks {
-		switch {
-		case !c.Open():
-		case c.Kind == report.ForkChangeMergedItself:
-			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what upstream's merge of a commit of the fork left out, before you let it go"})
-		case c.Kind == report.ForkChangeTakenBack || c.Kind == report.ForkChangePartTakenBack:
-			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what goes of a commit of the fork that upstream merged and took back, before you let it go"})
-		case !partlyMerged(c):
-		default:
+		if c.Open() && byLines(c) {
 			as = append(as, report.Action{Command: "rebasebot show " + short(c.Commit), Description: "see what upstream did not merge of a dropped carry, and let it go or keep it"})
 		}
 	}
@@ -379,7 +364,7 @@ func partlyMergedActions(r *report.Report) []report.Action {
 func fewerLines(r *report.Report, was report.Check) (*report.Check, []string) {
 	for i := range r.FinalChecks {
 		c := &r.FinalChecks[i]
-		if !byLines(*c) || partlyMerged(*c) != partlyMerged(was) || c.Result != report.Flag || c.Commit != was.Commit {
+		if !byLines(*c) || c.Result != report.Flag || c.Commit != was.Commit {
 			continue
 		}
 		seen := map[string]int{}

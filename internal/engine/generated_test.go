@@ -325,7 +325,6 @@ func (c *checker) sound(command string, r *report.Report) {
 		}
 	}
 	c.planned(command, r)
-	c.crossed(command, r)
 	c.settled(command, r)
 	if r.Outcome == report.VerificationFailed {
 		if lost := c.unnamed(r, c.losses(r)); len(lost) > 0 {
@@ -344,37 +343,6 @@ func (c *checker) sound(command string, r *report.Report) {
 			return
 		}
 		c.errorf("a clean sync is %s:\n%s", r.Outcome, evidence(r))
-	}
-}
-
-// crossed checks that a sync names what goes of the fork's commit that upstream
-// merged itself, when that merge left it out or upstream has gone back on the
-// merge, also in a sync after the one that took it.
-// What upstream took and has worked on since is upstream's.
-func (c *checker) crossed(command string, r *report.Report) {
-	c.t.Helper()
-	h := c.h
-	if h.crossed == nil || command != "sync" || r.Outcome == report.NeedsResolver || r.Outcome == report.UpToDate {
-		return
-	}
-	was, is, merged := tokens(h.crossed.parents[0].tree), tokens(h.crossed.tree), tokens(h.crossing.tree)
-	landed := h.shapes["crossed-merge-landed"] > 0
-	back := h.shapes["crossed-merge-reverted"] > 0 || landed && h.shapes["force-moved-upstream"] > 0
-	dest, onto, final := tokens(h.dest.tree), tokens(h.onto.tree), tokens(readTree(c.t, c.dir, r.Head))
-	var lost []string
-	for _, k := range slices.Sorted(maps.Keys(is)) {
-		if was[k] > 0 || dest[k] == 0 || onto[k]+final[k] > 0 || merged[k] > 0 && !back || merged[k] == 0 && landed {
-			continue
-		}
-		c.saw("upstream has a commit of the fork without its change")
-		if !slices.ContainsFunc(allChecks(r), func(f report.Check) bool {
-			return (f.Open() || f.Advisory() && !landed) && (strings.Contains(f.Evidence, h.crossed.sha[:12]) || slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) }))
-		}) {
-			lost = append(lost, k)
-		}
-	}
-	if len(lost) > 0 {
-		c.errorf("%s loses %q of %s, which upstream merged itself, and no finding says so:\n%s", command, lost, h.crossed.sha, evidence(r))
 	}
 }
 
@@ -474,8 +442,9 @@ func (c *checker) planned(command string, r *report.Report) {
 		slices.ContainsFunc(r.Results, func(res report.Result) bool { return slices.ContainsFunc(res.Checks, about) })
 	careless := command != "sync" || slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Outcome == report.Rule })
 	told = told || careless && r.Outcome != report.Ready
-	// Git's merge keeps what the old upstream brought in.
-	if h := c.h; h.base != nil && !told && !(h.left != nil && r.Plan.Merge()) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
+	// Git's merge keeps what the old upstream brought in, and takes out what
+	// upstream took back of a change that both sides had made.
+	if h := c.h; h.base != nil && !told && !(r.Plan.Merge() && (h.left != nil || h.shapes["merge-replaces-nothing"] > 0)) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
 		var steps [][2]tree
 		for _, k := range r.Plan.Carries {
 			steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
@@ -872,33 +841,17 @@ func (c *checker) excused(r *report.Report) bool {
 	shaped := func(names ...string) bool {
 		return slices.ContainsFunc(names, func(s string) bool { return c.h.shapes[s] > 0 })
 	}
-	// takenBack: the fork and the last upstream it merged have the change of
-	// the commit that k names first, and upstream has worked on a file of it
-	// since. Git's merge then takes upstream's version.
-	takenBack := func(k report.Check) bool {
-		if k.Name != report.CheckForkChange || !r.Plan.Merge() {
-			return false
-		}
-		sha, _, _ := strings.Cut(k.Evidence, " ")
-		files := run(c.t, c.dir, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", sha)
-		return slices.ContainsFunc(strings.Split(files, "\x00"), func(p string) bool {
-			return p != "" && dest[p] == base[p] && up[p] != base[p] && final[p] == up[p]
-		})
-	}
 	flagged := func(k report.Check) bool {
 		if k.Name == report.CheckCarryOrigin && k.Kind == "upstream-merge" || // See taken.
-			k.Name == report.CheckForkChange && (k.Kind == "restored" || k.Kind == report.ForkChangeMergedItself || shaped("crossed-merge-reverted")) || // See reviewed and crossed.
-			k.Name == report.CheckForkChange && shaped("merge-replaces-nothing", "release-line", "force-moved-upstream") ||
-			// A squashed sync is a commit of the fork, and upstream can take
-			// back what it brought.
-			k.Name == report.CheckForkChange && r.Plan.Merge() && shaped("squashed-sync") ||
+			k.Name == report.CheckForkChange && k.Kind == "restored" || // See reviewed.
+			k.Name == report.CheckForkChange && shaped("release-line", "force-moved-upstream") ||
 			k.Name == report.CheckCarryOrigin && shaped("squashed-sync", "rebased-sync", "reverted-sync") {
 			return false
 		}
 		if (c.h.shapes["reverted-carry"] > 0 || undid(k)) && reverted(k) || c.h.shapes["moved-to-generated"] > 0 && rebuilt(k) {
 			return false
 		}
-		return k.Open() && !stays(k) && !both(k) && !repeated(k) && !takenBack(k)
+		return k.Open() && !stays(k) && !both(k) && !repeated(k)
 	}
 	for _, res := range r.Results {
 		if slices.ContainsFunc(res.Checks, flagged) {

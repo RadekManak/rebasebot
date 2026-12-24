@@ -342,12 +342,10 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		upstream map[int]string
-		renamed  string
 		flagged  bool
 	}{
-		"upstream left that line out": {map[int]string{7: "bot"}, "", true},
-		"and renamed the file":        {map[int]string{7: "bot"}, "b.txt", true},
-		"upstream has the line":       {map[int]string{3: "main", 7: "bot"}, "", false},
+		"upstream left that line out": {map[int]string{7: "bot"}, true},
+		"upstream has the line":       {map[int]string{3: "main", 7: "bot"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -355,12 +353,6 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 				[]edit{{"UPSTREAM: 7: bot", map[int]string{3: "bot", 7: "bot"}}}, map[int]string{3: "bot", 7: "bot"})
 			f.git("checkout", "-q", "upstream")
 			f.commit("bot (#7)", map[string]string{"a.txt": numbered(9, c.upstream)})
-			file := "a.txt"
-			if c.renamed != "" {
-				file = c.renamed
-				f.git("mv", "a.txt", file)
-				f.commit("upstream: rename", nil)
-			}
 			f.git("checkout", "-q", "main")
 			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 			var flags []report.Check
@@ -369,8 +361,8 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 					flags = append(flags, k)
 				}
 			}
-			if got, want := f.blob(rep.Head, file), numbered(9, map[int]string{3: "main", 7: "bot"}); got != want {
-				t.Errorf("%s\n%swant\n%s", file, got, want)
+			if got, want := f.blob(rep.Head, "a.txt"), numbered(9, map[int]string{3: "main", 7: "bot"}); got != want {
+				t.Errorf("a.txt\n%swant\n%s", got, want)
 			}
 			if rep.Outcome != report.VerificationFailed || (len(flags) == 1) != c.flagged || rep.OpenChecks() != len(flags)+1 {
 				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, openChecks(rep.FinalChecks))
@@ -378,7 +370,7 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 			if ks := partlyMerged(rep); len(ks) != 1 || !ks[0].Open() || !slices.Equal(ks[0].Lines, []string{"a.txt: +bot"}) {
 				t.Errorf("what upstream left out: %+v", ks)
 			}
-			if c.flagged && (!flags[0].Open() || !slices.Equal(flags[0].Paths, []string{file}) || !slices.Equal(flags[0].Lines, []string{file + ": main"})) {
+			if c.flagged && (!flags[0].Open() || !slices.Equal(flags[0].Paths, []string{"a.txt"}) || !slices.Equal(flags[0].Lines, []string{"a.txt: main"})) {
 				t.Errorf("%+v", flags[0])
 			}
 		})
