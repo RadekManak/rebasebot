@@ -348,7 +348,8 @@ func (c *checker) sound(command string, r *report.Report) {
 }
 
 // crossed checks that a sync names what goes of the fork's commit that upstream
-// merged itself, when that merge left it out or upstream has reverted the merge.
+// merged itself, when that merge left it out or upstream has gone back on the
+// merge, also in a sync after the one that took it.
 // What upstream took and has worked on since is upstream's.
 func (c *checker) crossed(command string, r *report.Report) {
 	c.t.Helper()
@@ -357,15 +358,17 @@ func (c *checker) crossed(command string, r *report.Report) {
 		return
 	}
 	was, is, merged := tokens(h.crossed.parents[0].tree), tokens(h.crossed.tree), tokens(h.crossing.tree)
+	landed := h.shapes["crossed-merge-landed"] > 0
+	back := h.shapes["crossed-merge-reverted"] > 0 || landed && h.shapes["force-moved-upstream"] > 0
 	dest, onto, final := tokens(h.dest.tree), tokens(h.onto.tree), tokens(readTree(c.t, c.dir, r.Head))
 	var lost []string
 	for _, k := range slices.Sorted(maps.Keys(is)) {
-		if was[k] > 0 || dest[k] == 0 || onto[k]+final[k] > 0 || merged[k] > 0 && h.shapes["crossed-merge-reverted"] == 0 {
+		if was[k] > 0 || dest[k] == 0 || onto[k]+final[k] > 0 || merged[k] > 0 && !back || merged[k] == 0 && landed {
 			continue
 		}
 		c.saw("upstream has a commit of the fork without its change")
 		if !slices.ContainsFunc(allChecks(r), func(f report.Check) bool {
-			return f.Result != report.Pass && (strings.Contains(f.Evidence, h.crossed.sha[:12]) || slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) }))
+			return (f.Open() || f.Advisory() && !landed) && (strings.Contains(f.Evidence, h.crossed.sha[:12]) || slices.ContainsFunc(f.Lines, func(l string) bool { return strings.Contains(l, k) }))
 		}) {
 			lost = append(lost, k)
 		}
