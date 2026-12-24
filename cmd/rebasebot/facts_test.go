@@ -94,6 +94,73 @@ func TestWorkOnAPRMovedToAnotherBranchNeedsAPerson(t *testing.T) {
 	}
 }
 
+// The push is done, so an open PR shows an unresolved head under its old text.
+// A job can only act on that when the report of the failure names both.
+func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		t.Run(map[bool]string{true: "with an open PR", false: "before there is a PR"}[open], func(t *testing.T) {
+			t.Parallel()
+			f := prFork(t, true)
+			if open {
+				f.sync()
+				f.advanceUpstream()
+			}
+			before := f.bare("for-each-ref", "refs/heads/rebase-main", "--format=%(objectname)")
+			// The second run finds the branch as the first one left it.
+			for _, action := range []string{"pushed", "unchanged"} {
+				var res result
+				f.withoutForge(func() (report.Report, int) { res = rawJob(f); return report.Report{}, res.code })
+				head := f.bare("rev-parse", "rebase-main")
+				if res.code != 1 || head == before {
+					t.Fatalf("exit %d, head %q before and %s after; want a failure after the push\n%s", res.code, before, head, res.stderr)
+				}
+				var rep report.Report
+				decodeOne(t, []string{"sync"}, res, &rep)
+				if rep.Outcome != report.Error || rep.Publish == nil || rep.Publish.Action != action || rep.Publish.Head != head || rep.Publish.Target != "origin/rebase-main" {
+					t.Fatalf("outcome %s, publish %+v; want an error that says that origin/rebase-main is %s at %s", rep.Outcome, rep.Publish, action, head)
+				}
+				if pr := rep.Publish.PR; (pr != nil) != open || open && (pr.Number != 1 || pr.URL != f.url || pr.Action != "failed") {
+					t.Errorf("the report says of the PR: %+v", pr)
+				}
+				if !strings.Contains(res.stderr, "This run left origin/rebase-main at "+head) || strings.Contains(res.stderr, "; its PR is #1 ("+f.url+")") != open {
+					t.Errorf("the message says\n%s", res.stderr)
+				}
+			}
+		})
+	}
+	t.Run("somebody pushes right after it", func(t *testing.T) {
+		t.Parallel()
+		f := prFork(t, true)
+		f.sync()
+		f.advanceUpstream()
+		f.git("push", "-q", "origin", "main:late")
+		late := f.bare("rev-parse", "late")
+		hook := "#!/bin/sh\nwhile read old new ref; do\n[ $ref != refs/heads/rebase-main ] || { git update-ref refs/ours $new; git update-ref $ref refs/heads/late; }\ndone\n"
+		if err := os.WriteFile(filepath.Join(f.remote, "hooks", "post-receive"), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := rawJob(f)
+		head := f.bare("rev-parse", "refs/ours")
+		if got := f.bare("rev-parse", "rebase-main"); res.code != 1 || got != late || head == late {
+			t.Fatalf("exit %d, the branch is at %s; want the push %s to stay\n%s", res.code, got, late, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "This run left origin/rebase-main at "+head) || strings.Contains(res.stderr, "is at "+head) {
+			t.Errorf("the message says\n%s", res.stderr)
+		}
+	})
+	t.Run("nothing was pushed", func(t *testing.T) {
+		t.Parallel()
+		f := prFork(t, true)
+		if err := os.WriteFile(filepath.Join(f.remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if res := rawJob(f); res.code != 1 || strings.Contains(res.stdout, `"publish"`) {
+			t.Errorf("exit %d\n%s", res.code, res.stdout)
+		}
+	})
+}
+
 // Somebody opens a PR of their own from the sync branch into another branch.
 // The PR into main still belongs to rebasebot and still needs its syncs.
 func TestAPRIntoAnotherBranchDoesNotHideTheOneIntoMain(t *testing.T) {

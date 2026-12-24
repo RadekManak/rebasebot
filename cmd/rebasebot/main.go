@@ -532,6 +532,15 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 		fmt.Fprintln(stdout, string(b))
 	}
 	say(stderr, "rebasebot %s: %v\n", cmd, err)
+	var pushed *engine.PushedError
+	if errors.As(err, &pushed) {
+		// Somebody may have pushed since, so this says what the run did.
+		line := fmt.Sprintf("This run left %s at %s", pushed.Publish.Target, pushed.Publish.Head)
+		if pr := pushed.Publish.PR; pr != nil {
+			line += fmt.Sprintf("; its PR is #%d (%s)", pr.Number, pr.URL)
+		}
+		say(stderr, "  %s\n", line)
+	}
 	if amb != nil {
 		for _, a := range amb.Choices {
 			say(stderr, "  %s\n    %s\n", capitalize(report.OneLine(a.Description)), report.CommandLine(a.Command))
@@ -552,6 +561,10 @@ func errorReport(cmd string, err error) map[string]any {
 	var amb *engine.AmbiguousError
 	if errors.As(err, &amb) {
 		out["next_actions"] = amb.Choices
+	}
+	var pushed *engine.PushedError
+	if errors.As(err, &pushed) {
+		out["publish"] = pushed.Publish
 	}
 	return out
 }

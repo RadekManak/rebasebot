@@ -157,7 +157,7 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 		return nil, fmt.Errorf("the checks ran, but posting the %s check failed; rerun the same command: %w", forge.CheckName, err)
 	}
 	r.Publish = &report.PublishResult{DryRun: o.DryRun, Action: "verified", Target: remote + "/" + branch, Head: observed, Shape: m.Shape, Revision: m.Revision, Manifest: recSHA,
-		PR:    &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title},
+		PR:    prState(pr, "unchanged"),
 		Check: &report.CheckState{Name: cr.Name, HeadSHA: cr.HeadSHA, Conclusion: string(cr.Conclusion), Posted: posted}}
 	verifySummary(r, pr, cr, posted, o.DryRun)
 	return r, nil

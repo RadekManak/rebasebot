@@ -693,7 +693,7 @@ func foreignError(pub *report.Publication, observed string) error {
 // stage1 is sync --to. What the branch holds is replaced only by the rule
 // of branchState. The session is saved after the push and again after the
 // PR update, never on a dry run.
-func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error {
+func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) (err error) {
 	if r.Head == "" {
 		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; nothing to publish; run rebasebot plan --onto %s --explain", r.Session.ID, quote(r.Inputs.Onto))
 	}
@@ -773,7 +773,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		// Work published after that PR was closed did not end with it.
 		if closed, same := look.ClosedUnchanged(id); same && at.touched() == "" {
 			res.Action = "up-to-date"
-			res.PR = &report.PRState{URL: closed.URL, Number: closed.Number, Action: "unchanged", State: string(closed.State), Draft: closed.Draft, Title: closed.Title}
+			res.PR = prState(closed, "unchanged")
 			r.Outcome = report.UpToDate
 			r.Reason = fmt.Sprintf("PR #%d was %s with these inputs; rebasebot does not reopen it", closed.Number, closed.State)
 			r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) was %s with these same inputs. Nothing pushed; it stays %s.", closed.Number, closed.URL, closed.State, closed.State))
@@ -950,6 +950,15 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		pub.Revision, pub.Manifest, pub.PublishedHead, pub.ExpectedHead, pub.SyncID, pub.Content = rev, mc, head, head, id, content
 		pub.Unmapped = nil
 	}
+	defer func() {
+		if err == nil || o.DryRun {
+			return
+		}
+		if res.PR == nil && look.Open != nil {
+			res.PR = prState(look.Open, "failed")
+		}
+		err = &PushedError{Publish: res, Err: err}
+	}()
 	// The review refs follow the branch: a rerun after a partial push
 	// rebuilds them, and refs for carries no longer reviewed go.
 	rvUpdates, rvSpecs := reviewUpdates(refs, pub.Base, rv)
@@ -989,9 +998,11 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	}
 	if look.Open != nil && !o.DryRun {
 		// People may have changed it while this ran.
-		if look.Open, err = f.Get(look.Open.URL); err != nil {
+		now, err := f.Get(look.Open.URL)
+		if err != nil {
 			return fmt.Errorf("the branch is pushed, but reading the PR failed; rerun rebasebot publish to reconcile it: %w", err)
 		}
+		look.Open = now
 	}
 	d, err := desiredPR(r, pub, repo, head, res.Revision, prReviewsFor(ep, repo, pub.Base, rv))
 	if err != nil {
@@ -1005,9 +1016,13 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if o.DryRun {
 			return fmt.Errorf("previewing the PR update failed; nothing was pushed or changed: %w", err)
 		}
+		if ch.PR != nil && ch.PR.Number > 0 {
+			look.Open = ch.PR
+		}
 		return fmt.Errorf("the branch is pushed, but updating the PR failed; rerun rebasebot publish to reconcile it: %w", err)
 	}
-	res.PR = &report.PRState{URL: ch.PR.URL, Number: ch.PR.Number, Action: ch.Action, State: string(ch.PR.State), Draft: ch.PR.Draft, Title: ch.PR.Title, Fields: ch.Fields, Kept: ch.Kept}
+	res.PR = prState(ch.PR, ch.Action)
+	res.PR.Fields, res.PR.Kept = ch.Fields, ch.Kept
 	if ch.Replaces != nil {
 		res.PR.Replaces = ch.Replaces.URL
 	}
@@ -1051,6 +1066,22 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 	return nil
 }
 
+func prState(pr *forge.PR, action string) *report.PRState {
+	return &report.PRState{URL: pr.URL, Number: pr.Number, Action: action, State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+}
+
+// PushedError is a publication that failed when the branch already held its
+// head. Publish says what the run left on the remote, and names the PR if the
+// branch has one.
+type PushedError struct {
+	Publish *report.PublishResult
+	Err     error
+}
+
+func (e *PushedError) Error() string { return e.Err.Error() }
+
+func (e *PushedError) Unwrap() error { return e.Err }
+
 // notPushed is pr meeting a branch that does not hold this session.
 func notPushed(pub *report.Publication, observed, head string) error {
 	why := fmt.Sprintf("%s/%s holds another revision of this session or another session", pub.Remote, pub.Branch)
@@ -1077,7 +1108,7 @@ func pushChoices(pub *report.Publication) []report.Action {
 func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label string) error {
 	res := r.Publish
 	res.Action = "paused"
-	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	res.PR = prState(pr, "unchanged")
 	r.Outcome = report.Paused
 	r.Reason = fmt.Sprintf("PR #%d carries the pause label %s", pr.Number, label)
 	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so rebasebot left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
@@ -1100,7 +1131,7 @@ func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label strin
 func waitForUpstream(r *report.Report, pr *forge.PR, dest, resume string) error {
 	res := r.Publish
 	res.Action = "left-alone"
-	res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+	res.PR = prState(pr, "unchanged")
 	r.Summary = append(r.Summary, fmt.Sprintf("Only the destination moved, from %s to %s, since PR #%d (%s) was published. pr.rebuild-when-dest-moves is false, so the PR waits for upstream or refresh changes. Nothing pushed.",
 		short(dest), short(r.Inputs.DestTip), pr.Number, pr.URL))
 	r.NextActions = []report.Action{{Command: resume, Description: "move the PR onto the new destination anyway, then publish"}}
@@ -1116,7 +1147,7 @@ func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, why, de
 	res.Action = "left-alone"
 	what := "The branch " + res.Target
 	if pr != nil {
-		res.PR = &report.PRState{URL: pr.URL, Number: pr.Number, Action: "unchanged", State: string(pr.State), Draft: pr.Draft, Title: pr.Title}
+		res.PR = prState(pr, "unchanged")
 		what = fmt.Sprintf("PR #%d (%s)", pr.Number, pr.URL)
 	}
 	line := fmt.Sprintf("%s was left as is because %s. Nothing pushed.", what, why)

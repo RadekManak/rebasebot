@@ -126,7 +126,7 @@ rebasebot sync --onto "$actual" --to rebase/main --json
 
 | Outcome | Exit | Where it shows |
 | --- | --- | --- |
-| `error`: auth, a failed push or PR update, a required command or merge driver that cannot run | 1 | The CI job goes red, and the notify commands get the reason. Someone fixes the job. |
+| `error`: auth, a failed push or PR update, a required command or merge driver that cannot run | 1 | The CI job goes red, and the notify commands get the reason. If the branch was pushed before the failure, `publish` in the JSON report has the new `head`, and the PR if there is one. Someone fixes the job. |
 | `needs-resolver` or `verification-failed` | 0 | A PR marked as needing a resolver, a failing `rebasebot` check, and the notify commands. For [work on the branch that no open PR shows](design.md#what-a-publication-may-replace), only the notify commands |
 | `ready` or `up-to-date` | 0 | A ready PR, or nothing to do |
 
@@ -145,8 +145,10 @@ Rebasebot never merges a PR and never turns on auto-merge. A job that does can d
 | `outcome` | `ready` when every carry replayed and every check passed |
 | `publish.action` | `pushed` or `unchanged` when the PR shows this run's result. With any other value it shows something else, such as a person's repair |
 | `publish.kept` | [Commits that people pushed](design.md#kept-commits) to the branch and that neither the PR nor its base branch has. An empty list means that there are none |
-| `publish.pr` | The PR after the run, with its `number` and whether it is a `draft` |
+| `publish.pr` | The PR into the destination branch after the run, with its `number` and whether it is a `draft` |
 | `publish.head` | The commit that was published. Name it in the merge, for example with `gh pr merge --match-head-commit`, so that nothing pushed since is merged |
+
+People can move the PR to another branch or pause it after rebasebot read it, so read its base and its labels right before you turn on auto-merge. Turn it off again whenever a run does not end with a yes. That includes a sync that fails: it may have pushed a head that is not verified. Its report has `outcome: error`, and has `publish` only when the run left the new head on the branch.
 
 ### A human going through one carry at a time
 

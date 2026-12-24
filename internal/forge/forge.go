@@ -304,6 +304,7 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		if err != nil {
 			return ch, err
 		}
+		ch.PR = made
 		// The section names the PR's own URL, known only now.
 		text = d.Text(made.URL)
 		if replaces != nil {

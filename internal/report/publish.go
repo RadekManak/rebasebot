@@ -109,8 +109,10 @@ type RefUpdate struct {
 
 // PRState is what publication did or would do to the PR.
 type PRState struct {
-	URL    string   `json:"url,omitempty"`
-	Number int      `json:"number,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Number int    `json:"number,omitempty"`
+	// Action is created, updated or unchanged, and failed when an error came
+	// before the PR was brought up to date.
 	Action string   `json:"action"`
 	State  string   `json:"state,omitempty"`
 	Draft  bool     `json:"draft"`

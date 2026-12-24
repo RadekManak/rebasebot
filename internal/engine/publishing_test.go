@@ -982,6 +982,13 @@ func (s *story) jobOnce(mend func(), failing bool) {
 		return
 	}
 	if err != nil {
+		var pushed *engine.PushedError
+		if errors.As(err, &pushed) {
+			s.seen.add("job failed after its push")
+		}
+		if after.head != before.head && (pushed == nil || pushed.Publish.Head != after.head || (pushed.Publish.PR != nil) != (before.pr != nil && before.pr.State == forge.Open)) {
+			s.errorf("the job failed after it pushed %s, which its error does not say: %+v", after.head, pushed)
+		}
 		// A publish of its own refuses a PR that rebasebot did not open.
 		if !failing && !(two && read.foreign()) {
 			s.errorf("the job failed: %v", err)
