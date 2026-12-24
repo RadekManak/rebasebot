@@ -485,7 +485,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 			if len(tagged(r, size).beyond(t.parent)) > 0 {
 				own = append(own, c.Path)
 				if s.ofCarry {
-					notes = append(notes, s.wholeConflicts(c.Path, r, t)...)
+					notes = append(notes, s.conflicts(c.Path, r, t)...)
 				}
 			}
 			continue
@@ -517,13 +517,12 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 	return append(orPass(found, CheckMarkers, passEvidence), notes...), marked, nil
 }
 
-// wholeConflicts notes the blocks of r that the parent lacks and that read as
-// a conflict in full, with text around the separator. The original writes
-// them, so they pass as its own text. A person who committed a conflict by
-// mistake leaves the same.
-func (s *scope) wholeConflicts(path string, r []string, t *markerText) []report.Check {
-	read := func(ls []string) (at [][2]int, count bag) {
-		count = bag{}
+// conflicts notes what the parent lacks and what reads as a conflict: whole
+// blocks, with text around the separator, and markers without the rest of
+// theirs. The original writes them, so they pass as its own text. A person who
+// committed a conflict by mistake, or settled a part of one, leaves the same.
+func (s *scope) conflicts(path string, r []string, t *markerText) []report.Check {
+	whole := func(ls []string) (at [][2]int) {
 		for _, b := range blocks(ls, t.size) {
 			middle, text := false, false
 			for _, l := range ls[b[0]+1 : b[1]-1] {
@@ -532,46 +531,78 @@ func (s *scope) wholeConflicts(path string, r []string, t *markerText) []report.
 			}
 			if middle && text {
 				at = append(at, b)
-				count[strings.Join(ls[b[0]:b[1]], "\n")]++
 			}
 		}
-		return at, count
+		return at
 	}
-	var by []string
-	from := map[string][][2]int{}
-	_, had := read(t.has)
-	at, _ := read(r)
-	for _, b := range at {
-		text := strings.Join(r[b[0]:b[1]], "\n")
-		if had.take(text) {
-			continue
-		}
-		who := s.orig.Name
-		for _, x := range t.by {
-			_, old := read(x.old)
-			if _, now := read(x.now); now[text] > old[text] && x.name != "" {
-				who = x.name
+	// Markers one after the other, with nothing between them, are a list of
+	// markers. A separator alone reads like the line under a heading.
+	part := func(ls []string) (at [][2]int) {
+		in := map[int]bool{}
+		for _, b := range blocks(ls, t.size) {
+			middle := slices.ContainsFunc(ls[b[0]:b[1]], func(l string) bool { return marker(l, t.size) == '=' })
+			for i := b[0]; i < b[1] && middle; i++ {
+				in[i] = true
 			}
 		}
-		if from[who] == nil {
-			by = append(by, who)
+		for _, i := range markerLines(ls, t.size) {
+			if !in[i] && ls[i][0] != '=' {
+				at = append(at, [2]int{i, i + 1})
+			}
 		}
-		from[who] = append(from[who], b)
+		return at
 	}
 	var out []report.Check
-	for _, who := range by {
-		at := from[who]
-		c := report.Check{Name: CheckMarkers, Result: report.Note, Kind: "whole-conflict", Path: path, Line: at[0][0] + 1}
-		if who == "" {
-			who = "the fork"
+	note := func(kind string, read func([]string) [][2]int, what func(at [][2]int) string) {
+		texts := func(ls []string) bag {
+			m := bag{}
+			for _, b := range read(ls) {
+				m[strings.Join(ls[b[0]:b[1]], "\n")]++
+			}
+			return m
 		}
+		var by []string
+		from := map[string][][2]int{}
+		had := texts(t.has)
+		for _, b := range read(r) {
+			text := strings.Join(r[b[0]:b[1]], "\n")
+			if had.take(text) {
+				continue
+			}
+			who := s.orig.Name
+			for _, x := range t.by {
+				if x.name != "" && texts(x.now)[text] > texts(x.old)[text] {
+					who = x.name
+				}
+			}
+			if from[who] == nil {
+				by = append(by, who)
+			}
+			from[who] = append(from[who], b)
+		}
+		for _, who := range by {
+			at := from[who]
+			c := report.Check{Name: CheckMarkers, Result: report.Note, Kind: kind, Path: path, Line: at[0][0] + 1}
+			if who == "" {
+				who = "the fork"
+			}
+			c.Evidence = fmt.Sprintf("%s, which %s adds. It stays, as text that the fork keeps on purpose. If that commit left a conflict by mistake, resolve it in the carry", what(at), who)
+			out = append(out, c)
+		}
+	}
+	note("whole-conflict", whole, func(at [][2]int) string {
 		what := "read as a whole conflict"
 		if n := len(at) - 1; n > 0 {
 			what = fmt.Sprintf("and %s below read as whole conflicts", count(n, "block"))
 		}
-		c.Evidence = fmt.Sprintf("lines %d to %d %s, which %s adds. It stays, as text that the fork keeps on purpose. If that commit left a conflict by mistake, resolve it in the carry", at[0][0]+1, at[0][1], what, who)
-		out = append(out, c)
-	}
+		return fmt.Sprintf("lines %d to %d %s", at[0][0]+1, at[0][1], what)
+	})
+	note("part-conflict", part, func(at [][2]int) string {
+		if n := len(at) - 1; n > 0 {
+			return fmt.Sprintf("line %d and %s below read as markers of a conflict that is not there in full", at[0][0]+1, count(n, "line"))
+		}
+		return fmt.Sprintf("line %d reads as a marker of a conflict that is not there in full", at[0][0]+1)
+	})
 	return out
 }
 

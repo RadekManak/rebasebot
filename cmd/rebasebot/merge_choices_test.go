@@ -271,20 +271,30 @@ func TestAConflictThatALaterCommitSettledIsEditedOnce(t *testing.T) {
 	}
 }
 
-// A commit that holds a whole conflict may be a test fixture or a merge that
-// somebody squashed without settling it. It stays, and a note names it.
-func TestAWholeConflictInACommitIsNamed(t *testing.T) {
+// A commit that holds a conflict may be a test fixture, a merge that somebody
+// squashed without settling it, or one where they missed a marker. It stays,
+// and a note names it.
+func TestAConflictInACommitIsNamed(t *testing.T) {
 	t.Parallel()
+	const whole, part = "whole-conflict", "part-conflict"
 	for name, c := range map[string]struct {
 		policy string
 		text   string
-		noted  bool
+		kind   string
+		line   int
+		says   string
 	}{
-		"rebase":              {foldedPolicy, fixture, true},
-		"merge":               {"strategy: merge\n", fixture, true},
-		"with a diff3 middle": {foldedPolicy, "<<<<<<< HEAD\nours\n||||||| base\nwas\n=======\ntheirs\n>>>>>>> upstream\n", true},
-		"only an opening":     {foldedPolicy, "<<<<<<< HEAD\n", false},
-		"no middle":           {foldedPolicy, "<<<<<<< HEAD\nours\n>>>>>>> upstream\n", false},
+		"rebase":              {foldedPolicy, fixture, whole, 4, "a whole conflict"},
+		"merge":               {"strategy: merge\n", fixture, whole, 4, "a whole conflict"},
+		"with a diff3 middle": {foldedPolicy, "<<<<<<< HEAD\nours\n||||||| base\nwas\n=======\ntheirs\n>>>>>>> upstream\n", whole, 4, "a whole conflict"},
+		"no opening":          {foldedPolicy, "ours\n=======\ntheirs\n>>>>>>> upstream\n", part, 7, "line 7 reads as a marker"},
+		"no opening, merge":   {"strategy: merge\n", "ours\n=======\ntheirs\n>>>>>>> upstream\n", part, 7, "line 7 reads as a marker"},
+		"no closing":          {foldedPolicy, "<<<<<<< HEAD\nours\n=======\ntheirs\n", part, 4, "line 4 reads as a marker"},
+		"no middle":           {foldedPolicy, "<<<<<<< HEAD\nours\n>>>>>>> upstream\n", part, 4, "line 4 and 1 line below read as markers"},
+		"only an opening":     {foldedPolicy, "<<<<<<< HEAD\n", part, 4, "line 4 reads as a marker"},
+		"only a closing":      {foldedPolicy, "ours\n>>>>>>> upstream\n", part, 5, "line 5 reads as a marker"},
+		"a list of markers":   {foldedPolicy, "<<<<<<< HEAD\n=======\n>>>>>>> upstream\n", "", 0, ""},
+		"a heading":           {foldedPolicy, "Heading\n=======\n", "", 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -302,17 +312,17 @@ func TestAWholeConflictInACommitIsNamed(t *testing.T) {
 			for _, res := range rep.Results {
 				cs = append(cs, res.Checks...)
 			}
-			cs = slices.DeleteFunc(cs, func(k report.Check) bool { return k.Kind != "whole-conflict" })
-			if !c.noted {
+			cs = slices.DeleteFunc(cs, func(k report.Check) bool { return k.Kind != whole && k.Kind != part })
+			if c.kind == "" {
 				if len(cs) > 0 {
 					t.Errorf("noted %+v", cs)
 				}
 				return
 			}
-			if len(cs) != 1 || cs[0].Result != report.Note || cs[0].Path != "a.txt" || cs[0].Line != 4 || !strings.Contains(cs[0].Evidence, sha[:12]+" UPSTREAM: <carry>: some data") {
+			if len(cs) != 1 || cs[0].Result != report.Note || cs[0].Kind != c.kind || cs[0].Path != "a.txt" || cs[0].Line != c.line || !strings.Contains(cs[0].Evidence, c.says) || !strings.Contains(cs[0].Evidence, sha[:12]+" UPSTREAM: <carry>: some data") {
 				t.Fatalf("notes %+v, want one that names %s", cs, sha[:12])
 			}
-			if out := r.cli("report").stdout; !strings.Contains(out, sha[:7]) || !strings.Contains(out, "whole conflict") {
+			if out := r.cli("report").stdout; !strings.Contains(out, sha[:7]) || !strings.Contains(out, c.says) {
 				t.Errorf("report does not show it:\n%s", out)
 			}
 		})
