@@ -66,14 +66,14 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 	if l.Commits, err = onlyIn(g, s.Upstream, p.SourceNew, seen); err != nil {
 		return l, err
 	}
-	last, err := (&earlier{}).plan(g, s)
+	last, err := Build(g, s.Dest, s.Upstream)
 	if errors.As(err, new(Unplannable)) {
 		l.Unknown = err
 		return l, nil
 	} else if err != nil {
 		return l, err
 	}
-	ids, err := identities(g, last.carries)
+	ids, err := identities(g, last.Carries)
 	if err != nil {
 		return l, err
 	}
@@ -92,7 +92,7 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 			had.Carries = append(had.Carries, c)
 		}
 	}
-	for _, c := range last.carries {
+	for _, c := range last.Carries {
 		if id, ok := ids[c.SHA]; ok {
 			add(c, id)
 		} else {

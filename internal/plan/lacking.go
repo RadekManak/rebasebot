@@ -219,29 +219,21 @@ type Restored struct {
 	Carry report.Carry
 	// Files have those lines in Removed, or are Whole.
 	Files []LackingFile
-	// Merge says that upstream has no pull request of the carry, and that
-	// the lines are those that its merge had decided against.
-	Merge bool
 }
 
 // FindRestored looks for what comes back when p drops a carry. An earlier
-// carry can have written lines that the dropped one replaced, and a folded
-// carry can hold a merge that decided against them. The replay of the earlier
-// carry then writes them again, or a file that the dropped one had moved. A
+// carry can have written lines that the dropped one replaced. The replay of
+// the earlier carry then writes them again, or a file that the dropped one had moved. A
 // line counts when final has it and neither the destination nor the new
 // upstream does, and so does a file.
 //
 // That goes for each carry whose pull request upstream merged. The policy or
-// a person, by a decision in decided, can also drop one to undo it, and then
-// what it had replaced is to come back. Only a folded carry holds more than
-// that: what its merge had taken out without any of its commits.
-func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string, decided map[string]bool) ([]Restored, error) {
-	merged := func(c report.Carry) bool {
-		return c.Omitted() && (c.Absorbed() || slices.ContainsFunc(c.FoldedCommits(), report.Carry.Absorbed))
-	}
+// a person can also drop one to undo it, and then what it had replaced is to
+// come back.
+func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string) ([]Restored, error) {
 	var cs []report.Carry
 	for _, c := range p.Carries {
-		if merged(c) || c.Kind == report.KindFolded && (c.Omitted() || decided[c.SHA]) {
+		if c.Omitted() && (c.Absorbed() || slices.ContainsFunc(c.FoldedCommits(), report.Carry.Absorbed)) {
 			cs = append(cs, c)
 		}
 	}
@@ -268,23 +260,13 @@ func FindRestored(g git.Repo, p report.Plan, pol policy.Policy, final string, de
 	}
 	var out []Restored
 	for i, c := range cs {
-		x := Restored{Carry: c, Merge: !merged(c)}
-		var settled []Settled
-		if x.Merge {
-			if settled, _, err = FindSettled(g, c, pol); err != nil {
-				return nil, err
-			}
-		}
+		x := Restored{Carry: c}
 		for _, f := range of[i] {
 			v := versions{f, in.dest[f.path], in.up[f.path], in.final[f.path]}
 			if v.from == "" || v.is == "" || v.is == v.dest || v.is == v.up || pol.CoversGenerated(f.path) {
 				continue
 			}
-			y := v.restored(lines)
-			if x.Merge {
-				y.byMerge(f.path, settled)
-			}
-			if y.Whole || len(y.Removed) > 0 {
+			if y := v.restored(lines); y.Whole || len(y.Removed) > 0 {
 				x.Files = append(x.Files, y)
 			}
 		}
@@ -313,20 +295,6 @@ func (f versions) restored(lines map[string]map[string]int) LackingFile {
 	}
 	slices.Sort(x.Removed)
 	return x
-}
-
-// byMerge leaves in x what a merge took out itself, as settled says of its
-// file path. Where the merge took the side of the commits that go, the lines
-// of the other side come back, as they should. That is no longer so for a
-// line that was in no conflict, nor when the merge did not keep the side of
-// the commits that go either.
-func (x *LackingFile) byMerge(path string, settled []Settled) {
-	settled = slices.DeleteFunc(slices.Clone(settled), func(s Settled) bool { return s.Path != path })
-	neither := slices.ContainsFunc(settled, func(s Settled) bool { return !slices.Equal(s.Parents, settled[0].Parents) || len(s.Parents) != 1 })
-	x.Whole = x.Whole && slices.ContainsFunc(settled, func(s Settled) bool { return neither || s.Clean })
-	x.Removed = slices.DeleteFunc(x.Removed, func(l string) bool {
-		return !slices.ContainsFunc(settled, func(s Settled) bool { return !s.Back && s.Line == l && (neither || s.Clean) })
-	})
 }
 
 // elsewhere takes out the lines that upstream's merge adds or removes in
@@ -402,6 +370,11 @@ func words(lines map[string]int) map[string]int {
 		}
 	}
 	return out
+}
+
+func mode(entry string) string {
+	m, _, _ := strings.Cut(entry, " ")
+	return m
 }
 
 func squeeze(l string) string { return strings.Join(strings.Fields(l), " ") }

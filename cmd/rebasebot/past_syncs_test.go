@@ -228,5 +228,5 @@ func TestParallelCarriesThatConflictBecomeOneCarry(t *testing.T) {
 	if folds := last.FoldedCommits(); last.Kind != report.KindFolded || len(folds) != 1 || folds[0].SHA != second {
 		t.Fatalf("the last carry is %+v, want one that folds %s", last, second)
 	}
-	r.acceptMerge(rep, last.SHA, "go.sum: lost from "+r.git("rev-parse", last.SHA+"^2")[:12]+": +first")
+	r.acceptMerge(rep, last.SHA, "go.sum")
 }

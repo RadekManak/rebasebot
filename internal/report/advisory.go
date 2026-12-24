@@ -18,7 +18,7 @@ func (c Check) Advisory() bool {
 func (c Check) OfMerge() bool { return c.Name == CheckFolded || c.Name == CheckRecovered }
 
 // Shown are the lines that a summary shows below the finding: the commits
-// that a carry folds, what a merge gave up, or what upstream's version of a
+// that a carry folds, the files that a merge settled, or what upstream's version of a
 // carry does not contain. It has the first of many.
 func (c Check) Shown() []string {
 	const n = 10

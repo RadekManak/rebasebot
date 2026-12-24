@@ -612,8 +612,6 @@ func generate(seed uint64) *history {
 		fork = h.fork(up)
 	case "upstream-by-hand":
 		up, fork = h.byHand(up, h.fork(up))
-	case "merge-replaces-nothing":
-		up, fork = h.agree(up)
 	default:
 		up, fork = h.previousSync(up, h.fork(up))
 	}
@@ -631,9 +629,6 @@ func generate(seed uint64) *history {
 	}
 	if seed%10 == 7 {
 		fork = h.patch(up, fork)
-	}
-	if h.policy == dropPolicy {
-		fork = h.settledDrop(fork)
 	}
 	h.onto = h.upstream(up, first, fork)
 	if clash && h.onto.tree["clash.txt"].mode != "" {
@@ -687,12 +682,7 @@ func (h *history) baseTree() tree {
 	case 7:
 		policy = 6
 	}
-	if h.seed%20 == 15 {
-		policy = -2
-	}
 	switch policy {
-	case -2:
-		h.policy = dropPolicy
 	case -1:
 		h.policy = pullRequestPolicy
 	case 0, 1, 2:
@@ -717,11 +707,6 @@ func (h *history) baseTree() tree {
 // pullRequestPolicy drops a carry once upstream has merged its pull request.
 const pullRequestPolicy = `classify:
   - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}
-`
-
-// dropPolicy leaves out a commit of the fork by its subject.
-const dropPolicy = `classify:
-  - {subject: '^UPSTREAM: <drop>:', as: drop}
 `
 
 // generatedPolicy writes gen/ from the releases in released/, whose lines
@@ -947,60 +932,18 @@ func (h *history) take(message string, base, onto, side *node, p string) *node {
 }
 
 // byHand has a person merge a newer upstream into fork, with one side of a
-// file that both changed, or with upstream's side of everything. The merge can
-// then have the title of a sync, but no carry follows it.
+// file that both changed.
 func (h *history) byHand(up, fork *node) (*node, *node) {
 	h.saw("upstream-by-hand")
 	next := h.change("u", up)
 	p, i := h.contested(up, fork, next)
 	next, fork = h.contest("u", next, p, i), h.contest("f", fork, p, i)
 	h.base, h.oldUp = next, next
-	var tip *node
-	if h.seed/20%4 == 0 {
-		h.saw("merge-took-upstream-whole")
-		tip = h.commit([]string{"Merge branch 'upstream'\n", "merge upstream/main into main\n"}[h.seed/80%2], next.tree, fork, next)
-	} else {
-		tip = h.take("Merge branch 'upstream'\n", up, fork, next, p)
-	}
+	tip := h.take("Merge branch 'upstream'\n", up, fork, next, p)
 	for range h.rng.IntN(3) {
 		tip = h.change("f", tip)
 	}
 	return next, tip
-}
-
-// settledDrop adds a carry, and from before it a branch with a commit that
-// the policy drops and that changes the same line. The merge takes the line
-// out, or writes its own. Without the merge, the line of the carry is back.
-func (h *history) settledDrop(tip *node) *node {
-	p, i := h.contested(tip)
-	if p == "" {
-		return tip
-	}
-	h.saw("settled-drop")
-	edit := func(with ...string) tree {
-		t := maps.Clone(tip.tree)
-		f := t[p]
-		f.data = strings.Join(slices.Replace(strings.Split(f.data, "\n"), i, i+1, with...), "\n")
-		t.put(p, f)
-		return t
-	}
-	fork := h.commit(fmt.Sprintf("carry %d: contest\n", len(h.nodes)+1), edit(h.line("f")), tip)
-	side := h.commit("UPSTREAM: <drop>: contest\n", edit(h.line("f")), tip)
-	var own []string
-	if h.rng.IntN(4) == 0 {
-		own = append(own, h.line("f"))
-	}
-	return h.commit("Merge pull request #8 from dev/drop\n", edit(own...), fork, side)
-}
-
-// agree gives both sides the same change. The fork merges upstream, which
-// replaces nothing, and upstream then takes the change back.
-func (h *history) agree(up *node) (*node, *node) {
-	h.saw("merge-replaces-nothing")
-	fork := h.change("f", up)
-	same := h.commit("take the fork's change\n", fork.tree, up)
-	h.oldUp, h.base = same, up
-	return h.commit("take it back\n", up.tree, same), h.commit("Merge branch 'upstream'\n", same.tree, fork, same)
 }
 
 // copy commits what n changed on tip, as a cherry-pick does.
@@ -1013,14 +956,11 @@ func (h *history) copy(n, tip *node) *node {
 // landings are the ways the fork took upstream before. Every second seed
 // takes the next, so the ordinary run covers each of them several times.
 var landings = []string{
-	"merged-sync",            // This tool's branch, by a landing merge.
-	"replay-branch-landed",   // The carries' copies alone, under a sync's title.
-	"squashed-sync",          // One commit, sometimes with upstream then merged by hand.
-	"release-line",           // Upstream then moves to a line without that upstream.
-	"reverted-sync",          // The landing merge, reverted.
-	"merge-replaces-nothing", // Both sides had made the same change (see agree).
-	"rebased-sync",           // Upstream's commits, copied.
-	"replay-branch-landed",
+	"merged-sync",         // This tool's branch, by a landing merge.
+	"squashed-sync",       // One commit, sometimes with upstream then merged by hand.
+	"release-line",        // Upstream then moves to a line without that upstream.
+	"reverted-sync",       // The landing merge, reverted.
+	"rebased-sync",        // Upstream's commits, copied.
 	"fast-forwarded-sync", // This tool's branch as it is.
 	"release-line",
 }
@@ -1041,11 +981,8 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 		chain = append([]*node{n}, chain...)
 	}
 	h.base, h.oldUp, h.replaced = next, next, fork
-	tip := next
-	if h.landing != "replay-branch-landed" {
-		tip = h.commit("merge upstream/main into main\n", next.tree, fork, next)
-		h.copied = tip
-	}
+	tip := h.commit("merge upstream/main into main\n", next.tree, fork, next)
+	h.copied = tip
 	for _, c := range chain {
 		tip = h.copy(c, tip)
 	}
@@ -1057,9 +994,6 @@ func (h *history) previousSync(up, fork *node) (*node, *node) {
 			break
 		}
 		tip = h.commit("Merge pull request #1 from bot/sync\n", tip.tree, fork, tip)
-	case "replay-branch-landed":
-		tip = h.commit("Merge upstream/main into main (#1)\n", tip.tree, fork, tip)
-		h.copied = tip
 	case "squashed-sync":
 		// The squash holds upstream's changes as the fork's, and only a
 		// merge that a person makes next says which upstream the fork is on.
@@ -1204,13 +1138,11 @@ func (h *history) pullRequest(up *node) *node {
 }
 
 // carries are the fork's commits that a sync has to replay, by ID, and those
-// that a plan can have besides: the ones that change nothing, and where a
-// replay branch landed what it replaced, since the plan is right from the
-// branch's start and from the old destination's. It is also right from the
-// branch's end for what the new upstream has. kept says that the last sync's
-// merge is what Git makes of its parents. It replaced nothing then, and the
-// plan is right from before it too. Merges are in neither.
-func (h *history) carries(kept bool) (want, spare []string) {
+// that a plan can have besides: the ones that change nothing. The last sync
+// replaced a tip with copies on up, and kept says that its merge is what Git
+// makes of the two. It replaced nothing then, and the plan is right from
+// before it too. Merges are in neither.
+func (h *history) carries(replaced, up *node, kept bool) (want, spare []string) {
 	theirs := map[*node]bool{}
 	var walk func(n *node, do func(*node))
 	walk = func(n *node, do func(*node)) {
@@ -1222,11 +1154,11 @@ func (h *history) carries(kept bool) (want, spare []string) {
 			}
 		}
 	}
-	var before, old, same []string
+	var before, same []string
 	list := func(ids *[]string) func(*node) {
 		return func(n *node) {
 			switch {
-			case len(n.parents) == 1 && (maps.Equal(n.parents[0].tree, n.tree) || h.landing == "replay-branch-landed" && n.from != nil && h.onto.has(n)):
+			case len(n.parents) == 1 && maps.Equal(n.parents[0].tree, n.tree):
 				same = append(same, n.sha)
 			case len(n.parents) < 2:
 				*ids = append(*ids, n.sha)
@@ -1234,15 +1166,11 @@ func (h *history) carries(kept bool) (want, spare []string) {
 		}
 	}
 	walk(h.onto, func(*node) {})
-	if h.replaced != nil {
-		// Without a sync, the commits of an upstream that moved away stay.
-		walk(h.oldUp, list(&old))
-		walk(h.replaced, list(&before))
+	if replaced != nil {
+		walk(up, func(*node) {})
+		walk(replaced, list(&before))
 	}
-	switch {
-	case h.landing == "replay-branch-landed":
-		before = append(before, old...)
-	case !kept:
+	if !kept {
 		before = nil
 	}
 	walk(h.dest, list(&want))

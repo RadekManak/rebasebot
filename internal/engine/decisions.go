@@ -184,6 +184,25 @@ func flagID(c report.Check, scope ...string) string {
 	return "f" + hex.EncodeToString(h.Sum(nil))[:10]
 }
 
+// ofFold reports whether c asks about what the merge of a folded carry
+// decided.
+func ofFold(c report.Check) bool { return c.Name == report.CheckFolded && c.Kind == "merge" }
+
+// foldID names that flag by the carry alone. The carry goes by its merge, and
+// that settles all the flag is about, whatever its words are.
+func foldID(sha string) string {
+	return flagID(report.Check{Name: report.CheckFolded, Kind: "merge"}, sha)
+}
+
+// answered is the ID of the flag that acceptance d is for. Older builds named
+// the flag of a fold by its words too.
+func answered(d report.Decision) string {
+	if ofFold(*d.Flag) {
+		return foldID(d.Carry)
+	}
+	return d.Flag.ID
+}
+
 // applyAcceptances names every flag and failure, then marks each flag an
 // active acceptance names. An acceptance whose flag is gone is stale.
 // Failures are never accepted.
@@ -248,10 +267,12 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 				continue
 			}
 			switch {
+			case ofFold(*c):
+				c.ID = foldID(res.Carry.SHA)
 			case c.Name == report.CheckFolded:
 				c.ID = flagID(*c, res.Carry.SHA)
 			case c.Name == report.CheckRecovered:
-				// The merge has the lines, and older sessions did not list them.
+				// The merge has the files, and older sessions list other lines.
 				k := *c
 				k.Lines = nil
 				c.ID = flagID(k, res.Carry.SHA, res.ParentTree, res.FinalTree)
@@ -289,7 +310,7 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		if d.Kind != report.DecisionAccept || d.Status == report.DecisionUndone || d.Flag == nil {
 			continue
 		}
-		c := byID[d.Flag.ID]
+		c := byID[answered(*d)]
 		if c == nil && byLines(*d.Flag) {
 			var more []string
 			if c, more = fewerLines(r, *d.Flag); len(more) > 0 {

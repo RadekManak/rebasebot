@@ -31,12 +31,8 @@ func (u Unplannable) Unwrap() error { return u.error }
 
 // Build plans a replay of dest's carries onto onto. Both are full commit IDs.
 func Build(g git.Repo, dest, onto string) (report.Plan, error) {
-	return build(g, dest, onto, &earlier{})
-}
-
-func build(g git.Repo, dest, onto string, e *earlier) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}
-	prev, sync, why, err := previousSync(g, dest, onto, e)
+	prev, sync, why, err := PreviousSync(g, dest, onto)
 	if err != nil {
 		return p, err
 	}
@@ -299,33 +295,17 @@ type Sync struct {
 // contain the other: it replaced dest's content with that parent's rather
 // than landing a branch built on dest. That parent must also be upstream.
 //
-// An ancestor of onto is upstream. The merge must then also differ from
-// Git's own merge of its parents where that has no conflict, or have a sync
-// subject. An ordinary merge gets upstream's tree as well, when upstream has
-// the branch's changes too, or when a person took upstream's side in every
-// conflict. It replaces nothing, and the plan has to show what they gave up,
-// unless all of that is back in dest.
-// The same goes for a merge that took upstream's side everywhere when what
-// that took out is not back in dest, unless its subject is this tool's: after
-// a sync come the carries.
-//
-// When upstream moved to another release line, or was force-moved, the
-// second parent, which this tool and the Python rebasebot use, is no
-// ancestor of onto. A sync subject shows it then, unless what the merge took
-// out never came back, or the commits show a branch of the fork (forkBranch):
-// a person can land a replay of the carries under such a subject. This tool's subject names both parents, so
-// it counts as it is, also when the fork had no commit of its own and that
-// parent contains the other.
+// An ancestor of onto is upstream. When upstream moved to another release
+// line, or was force-moved, the second parent, which this tool and the Python
+// rebasebot use, is no ancestor of onto, and a sync subject shows it. This
+// tool's subject names both parents, so it counts also when the fork had no
+// commit of its own and that parent contains the other.
 //
 // A person who merges the fork into upstream with -s ours keeps the first
 // parent, and only an ancestor of onto counts there. A PR that lands a sync
 // is no candidate that counts: its second parent holds downstream commits,
 // and its subject is the PR's.
 func PreviousSync(g git.Repo, dest, onto string) (string, Sync, string, error) {
-	return previousSync(g, dest, onto, &earlier{})
-}
-
-func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, string, error) {
 	cands, err := candidates(g, dest, "^"+onto)
 	if err != nil {
 		return "", Sync{}, "", err
@@ -339,35 +319,14 @@ func previousSync(g git.Repo, dest, onto string, e *earlier) (string, Sync, stri
 		if err != nil {
 			return "", Sync{}, "", err
 		}
-		if landed && (up || !c.named) {
-			continue
-		}
 		why := ""
-		if (up || c.titled) && !c.named {
-			t, err := readThreeWay(g, c.sha)
-			if err != nil {
-				return "", Sync{}, "", err
-			}
-			if buried, err := t.buries(g, slices.Index(t.parents[:], c.sync.Dest), dest, c.titled); err != nil {
-				return "", Sync{}, "", err
-			} else if buried {
-				continue
-			}
-		}
 		switch {
+		case landed && (up || !c.named):
+			continue
 		case c.named && !up:
 			why = "its subject names both parents, as this tool writes it"
-		case c.titled && up:
-			why = "its subject is a sync subject"
 		case c.titled:
-			fork, err := forkBranch(g, c.sync, onto, e)
-			if err != nil {
-				return "", Sync{}, "", err
-			}
-			if fork {
-				continue
-			}
-			why = "its subject is a sync subject, and its second parent does not hold the fork's own changes"
+			why = "its subject is a sync subject"
 		case up:
 			why = "its " + c.sync.kept + " parent is an ancestor of onto"
 		default:

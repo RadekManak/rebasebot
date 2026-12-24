@@ -49,56 +49,6 @@ func (r *repo) botSync(dest, upstream string) string {
 	return r.git("commit-tree", u+"^{tree}", "-p", d, "-p", u, "-m", "Merge upstream "+u+" into "+d)
 }
 
-// A person replays the carries on newer upstream and lands the branch under
-// a "Merge upstream/..." subject. The merge's second parent is their branch
-// and not upstream, so the carries on it are still the fork's.
-func TestReplayBranchLandedAsMergeUpstreamKeepsItsCarries(t *testing.T) {
-	t.Parallel()
-	r := newRepo(t)
-	r.commit("base", map[string]string{"up.txt": lines("up")})
-	r.git("branch", "upstream")
-	carry := map[string]string{"fork.txt": lines("fork")}
-	r.commit("carry: fork file", carry)
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
-	r.git("checkout", "-q", "-b", "hand")
-	r.commit("carry: fork file", carry)
-	r.git("checkout", "-q", "main")
-	r.landTree("hand", "Merge upstream/v1.1 into main (#2)")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u2", map[string]string{"u2.txt": lines("u2")})
-
-	rep, quiet := r.quietSync()
-	if got := r.tree(rep.Head); quiet && !slices.Contains(got, "fork.txt") {
-		t.Errorf("%s (%s) with carries %q; the candidate has only %v", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
-	}
-}
-
-// The same, where the replays needed a person's edits. The branch does not
-// hold the carries as they were, but it has their authors and subjects.
-func TestResolvedReplayBranchLandedAsMergeUpstreamKeepsItsCarries(t *testing.T) {
-	t.Parallel()
-	r := newRepo(t)
-	r.commit("base", map[string]string{"up.txt": numbered(20, nil)})
-	r.git("branch", "upstream")
-	r.commit("carry: edit 5", map[string]string{"up.txt": numbered(20, map[int]string{5: "fork"})})
-	r.commit("carry: edit 15", map[string]string{"up.txt": numbered(20, map[int]string{5: "fork", 15: "fork"})})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u1", map[string]string{"up.txt": numbered(20, map[int]string{5: "u1", 15: "u1"})})
-	r.git("checkout", "-q", "-b", "hand")
-	r.commit("carry: edit 5", map[string]string{"up.txt": numbered(20, map[int]string{5: "u1 fork", 15: "u1"})})
-	r.commit("carry: edit 15", map[string]string{"up.txt": numbered(20, map[int]string{5: "u1 fork", 15: "u1 fork"})})
-	r.git("checkout", "-q", "main")
-	r.landTree("hand", "Merge upstream/v1.1 into main (#2)")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u2", map[string]string{"u2.txt": lines("u2")})
-
-	rep, quiet := r.quietSync()
-	if got := r.blob(rep.Head, "up.txt"); !quiet || !strings.Contains(got, "u1 fork") {
-		t.Errorf("%s (%s) with carries %q; the candidate has %q", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
-	}
-}
-
 // A release line that took one of the fork's changes is upstream all the
 // same. The new line lacks its commits, so only the subject shows the sync.
 func TestReleaseLineWithABackportOfTheForksIsUpstream(t *testing.T) {
@@ -151,46 +101,6 @@ func TestOlderReleaseLineThatHoldsACarryIsUpstream(t *testing.T) {
 	rep, _ := r.json("plan", "--onto", "upstream")
 	if got := subjects(rep.Plan.Carries); rep.Plan.PreviousSync != sync || !slices.Equal(got, []string{"carry: a"}) {
 		t.Errorf("previous sync %s with carries %q, want %s", rep.Plan.PreviousSync, got, sync)
-	}
-}
-
-// A merge that leaves Git's own merge of its parents alone replaces
-// nothing, so it is no sync even when its tree equals one parent's. When
-// upstream takes back a change the fork had made too, the fork's commit is
-// still a carry.
-func TestMergeThatReplacesNothingIsNotASync(t *testing.T) {
-	t.Parallel()
-	fix := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
-	for name, land := range map[string]func(r *repo) string{
-		// main is upstream's commit, and a pull request brings the same fix.
-		"a pull request upstream already has": func(r *repo) string {
-			r.git("checkout", "-q", "main")
-			r.git("merge", "-q", "--ff-only", "upstream")
-			return r.mergeNoFF("fork", "Merge pull request #1 from person/fork")
-		},
-		// main has the fix first, and a person merges upstream.
-		"upstream has all the fork has": func(r *repo) string {
-			r.git("checkout", "-q", "-B", "main", "fork")
-			return r.mergeNoFF("upstream", "Merge branch 'upstream'")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRepo(t)
-			r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
-			r.git("branch", "upstream")
-			r.git("checkout", "-q", "-b", "fork")
-			carry := r.commit("carry: fix", fix)
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: fix", fix)
-			merge := land(r)
-			r.git("checkout", "-q", "upstream")
-			r.commit("Revert \"upstream: fix\"", map[string]string{"up.txt": numbered(9, nil)})
-
-			if rep, quiet := r.quietSync(carry[:7]); quiet {
-				t.Errorf("%s (%s) with carries %q; previous sync %s, the merge is %s", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), rep.Plan.PreviousSync, merge)
-			}
-		})
 	}
 }
 

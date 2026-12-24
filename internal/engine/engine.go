@@ -458,9 +458,6 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		r.Results = append(r.Results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
 			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{k}})
 	}
-	if err := gaveUp(g, r, pairs); err != nil {
-		return nil, err
-	}
 	holdPreparation(r, "audits never run repository commands")
 	if r.FinalChecks, err = finalChecks(g, v, r, historical); err != nil {
 		return nil, err
@@ -476,27 +473,6 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	r.Decide()
 	r.NextActions = auditActions(r)
 	return r, nil
-}
-
-// gaveUp flags the folded carries whose merge gave something up for a commit
-// that the policy then left out. The other flags on what a merge made itself
-// ask for a review before a sync lands, and no landed commit loses anything
-// by them.
-func gaveUp(g git.Repo, r *report.Report, pairs map[int]landedCommit) error {
-	var out []report.Carry
-	for i, c := range r.Plan.Carries {
-		if _, ok := pairs[i]; !ok && c.Omitted() {
-			out = append(out, c)
-			continue
-		}
-		cs, err := givenUpCheck(g, c, out)
-		if err != nil {
-			return err
-		}
-		n := slices.IndexFunc(r.Results, func(x report.Result) bool { return x.Carry.SHA == c.SHA })
-		r.Results[n].Checks = append(r.Results[n].Checks, cs...)
-	}
-	return nil
 }
 
 // forkRange names the commits that are the fork's own in a past sync.
@@ -1110,7 +1086,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				name = "classify"
 			}
 			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
-			if cs, err := foldChecks(g, c, r.Inputs.Policy, true, nil); err != nil {
+			if cs, err := foldChecks(g, c, true); err != nil {
 				return err
 			} else {
 				res.Checks = append(res.Checks, cs...)
@@ -1131,14 +1107,14 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			}
 		}
 		if c.Kind == report.KindRecovered {
-			found, _, err := plan.FindSettled(g, c, r.Inputs.Policy)
+			paths, err := plan.Settled(g, c)
 			if err != nil {
 				return fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err)
 			}
-			res.Checks = append(res.Checks, report.Check{Name: report.CheckRecovered, Result: report.Flag, Lines: sideLines(found),
+			res.Checks = append(res.Checks, report.Check{Name: report.CheckRecovered, Result: report.Flag, Lines: paths,
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
 		}
-		if cs, err := foldChecks(g, c, r.Inputs.Policy, false, droppedBefore(r, c)); err != nil {
+		if cs, err := foldChecks(g, c, false); err != nil {
 			return err
 		} else {
 			res.Checks = append(res.Checks, cs...)

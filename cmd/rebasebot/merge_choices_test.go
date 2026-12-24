@@ -42,93 +42,64 @@ func without(n int, over map[int]string) string {
 // A person settles a conflict by taking one side of the whole file. What the
 // other side had away from the conflict goes with it, and the merge becomes a
 // folded carry under the name of the fork's commit. A person is asked about it
-// once, with the lines that went or came back.
+// once, with the files to look at.
 func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 	t.Parallel()
 	const tls = "TLS min 1.2"
 	fork4 := map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4"})}
 	for name, c := range map[string]struct {
-		// history returns the commit that lost the lines.
-		history func(*repo) string
-		lines   []string
+		history func(*repo)
 		has     string // The file at the end.
 	}{
-		"a landed sync lost upstream's line": {func(r *repo) string {
+		"a landed sync lost upstream's line": {func(r *repo) {
 			r.upstreamHas("upstream: fix", map[string]string{"a.txt": numbered(14, map[int]string{7: "upstream 7", 11: tls})})
 			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 			r.git("branch", "rebase", rep.Head)
 			both := map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4", 7: "fork 7"})}
 			r.commit("UPSTREAM: <carry>: fork 7", both)
 			r.landBy("rebase", both)
-			return rep.Head
-		}, []string{"+" + tls, "-line 11", "+upstream 7"}, numbered(14, map[int]string{4: "fork 4", 7: "fork 7"})},
-		"a merge of upstream lost upstream's line": {func(r *repo) string {
+		}, numbered(14, map[int]string{4: "fork 4", 7: "fork 7"})},
+		"a merge of upstream lost upstream's line": {func(r *repo) {
 			r.upstreamHas("upstream: fix", map[string]string{"a.txt": numbered(14, map[int]string{4: "upstream 4", 11: tls})})
 			r.landBy("upstream", fork4)
-			return r.git("rev-parse", "upstream")
-		}, []string{"+" + tls, "-line 11", "+upstream 4"}, fork4["a.txt"]},
-		"a merge of upstream kept a line that upstream deleted": {func(r *repo) string {
+		}, fork4["a.txt"]},
+		"a merge of upstream kept a line that upstream deleted": {func(r *repo) {
 			r.upstreamHas("upstream: fix", map[string]string{"a.txt": without(11, map[int]string{4: "upstream 4"})})
 			r.landBy("upstream", fork4)
-			return r.git("rev-parse", "upstream")
-		}, []string{"-line 11", "+upstream 4"}, fork4["a.txt"]},
-		"a merge of two branches lost a carry's line": {func(r *repo) string {
+		}, fork4["a.txt"]},
+		"a merge of two branches lost a carry's line": {func(r *repo) {
 			r.git("branch", "feature", "upstream")
-			lost := r.commit("UPSTREAM: <carry>: fork 11", map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4", 11: tls})})
+			r.commit("UPSTREAM: <carry>: fork 11", map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4", 11: tls})})
 			r.git("checkout", "-q", "feature")
 			side := map[string]string{"a.txt": numbered(14, map[int]string{4: "feature 4"})}
 			r.commit("UPSTREAM: <carry>: feature", side)
 			r.git("checkout", "-q", "main")
 			r.landBy("feature", side)
-			return lost
-		}, []string{"+" + tls, "-line 11", "+fork 4"}, numbered(14, map[int]string{4: "feature 4"})},
-		"a merge of upstream took upstream's file": {func(r *repo) string {
+		}, numbered(14, map[int]string{4: "feature 4"})},
+		"a merge of upstream took upstream's file": {func(r *repo) {
 			up := map[string]string{"a.txt": numbered(14, map[int]string{4: "upstream 4"})}
 			r.upstreamHas("upstream: fix", up)
 			r.commit("UPSTREAM: <carry>: other", map[string]string{"other.txt": lines("other")})
-			lost := r.commit("UPSTREAM: <carry>: fork 11", map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4", 11: tls})})
+			r.commit("UPSTREAM: <carry>: fork 11", map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4", 11: tls})})
 			r.landBy("upstream", up)
-			return lost
-		}, []string{"+" + tls, "-line 11", "+fork 4"}, numbered(14, map[int]string{4: "upstream 4"})},
-		// Such a merge has upstream's tree, as one that starts the fork again has.
-		"a merge of upstream took upstream's side of the only conflict": {func(r *repo) string {
-			up := map[string]string{"a.txt": numbered(14, map[int]string{4: "upstream 4"})}
-			r.upstreamHas("upstream: fix", up)
-			lost := r.git("rev-parse", "main")
-			r.landBy("upstream", up)
-			return lost
-		}, []string{"+fork 4"}, numbered(14, map[int]string{4: "upstream 4"})},
-		"a merge of upstream took back a file that the fork had deleted": {func(r *repo) string {
-			up := map[string]string{"a.txt": numbered(14, map[int]string{9: "upstream 9"})}
-			r.upstreamHas("upstream: fix", up)
-			lost := r.commit("UPSTREAM: <carry>: no a.txt", map[string]string{"a.txt": ""})
-			r.landBy("upstream", up)
-			return lost
-		}, []string{"the removal of the file"}, numbered(14, map[int]string{9: "upstream 9"})},
-		"a merge of two branches took one of two versions": {func(r *repo) string {
+		}, numbered(14, map[int]string{4: "upstream 4"})},
+		"a merge of two branches took one of two versions": {func(r *repo) {
 			r.git("branch", "feature", "upstream")
 			r.git("checkout", "-q", "feature")
 			side := map[string]string{"a.txt": numbered(14, map[int]string{4: "feature 4"})}
 			r.commit("UPSTREAM: <carry>: feature", side)
 			r.git("checkout", "-q", "main")
-			lost := r.git("rev-parse", "main")
 			r.landBy("feature", side)
-			return lost
-		}, []string{"+fork 4"}, numbered(14, map[int]string{4: "feature 4"})},
-		"a merge that kept both sides": {func(r *repo) string {
+		}, numbered(14, map[int]string{4: "feature 4"})},
+		"a merge that kept both sides": {func(r *repo) {
 			r.upstreamHas("upstream: fix", map[string]string{"a.txt": numbered(14, map[int]string{4: "upstream 4", 11: tls})})
 			r.landBy("upstream", map[string]string{"a.txt": numbered(14, map[int]string{4: "fork 4\nupstream 4", 11: tls})})
-			return r.git("rev-parse", "upstream")
-		}, nil, numbered(14, map[int]string{4: "fork 4\nupstream 4", 11: tls})},
+		}, numbered(14, map[int]string{4: "fork 4\nupstream 4", 11: tls})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := settledFork(t, map[int]string{4: "fork 4"})
-			sha := c.history(r)
-			var want []string
-			for _, l := range c.lines {
-				want = append(want, lost(sha, l))
-			}
+			c.history(r)
 			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
 			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 			i := slices.IndexFunc(rep.Plan.Carries, func(c report.Carry) bool { return c.Kind == report.KindFolded })
@@ -136,25 +107,7 @@ func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 				t.Fatalf("%s (%s) with carries %+v", rep.Outcome, rep.Reason, rep.Plan.Carries)
 			}
 			fold := rep.Plan.Carries[i].SHA
-			out := r.cli("report").stdout
-			for _, l := range want {
-				if !strings.Contains(out, l) {
-					t.Errorf("the report lacks %q:\n%s", l, out)
-				}
-			}
-			// It says whether nothing is lost, and which lines the other side
-			// can have replaced.
-			says := "of them where Git had no conflict. Both sides had changed the same place at the others"
-			switch len(want) {
-			case 0:
-				says = "The merge has every change of both sides"
-			case 1:
-				says = "not in the merge. Both sides had changed the same place there"
-			}
-			if ev := openChecks(resultFor(t, rep, fold).Checks)[0].Evidence; !strings.Contains(ev, says) {
-				t.Errorf("lacks %q: %s", says, ev)
-			}
-			if rep = r.acceptMerge(rep, fold, want...); r.blob(rep.Head, "a.txt") != c.has {
+			if rep = r.acceptMerge(rep, fold, "a.txt"); r.blob(rep.Head, "a.txt") != c.has {
 				t.Fatalf("a.txt\n%swant\n%s", r.blob(rep.Head, "a.txt"), c.has)
 			}
 			r.git("branch", "sync2", rep.Head)
@@ -170,24 +123,6 @@ func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A merge that nobody folded asks about its own change, and says with it what
-// its sides lost there.
-func TestARecoveredMergeNamesWhatItsSidesLost(t *testing.T) {
-	t.Parallel()
-	r := settledFork(t, map[int]string{4: "fork 4"})
-	r.upstreamHas("upstream: fix", map[string]string{"b.txt": lines("fix")})
-	m := r.landBy("upstream", map[string]string{"b.txt": lines("own")})
-	r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
-	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-	up := r.git("rev-parse", "upstream~1")[:12]
-	want := []string{"b.txt: lost from " + up + ": +fix", "b.txt: only in merge " + m[:12] + ": +own"}
-	open := openChecks(resultFor(t, rep, m).Checks)
-	i := slices.IndexFunc(open, func(c report.Check) bool { return c.Name == report.CheckRecovered })
-	if i < 0 || !slices.Equal(open[i].Lines, want) {
-		t.Errorf("%s (%s) %+v, want lines %q", rep.Outcome, rep.Reason, open, want)
 	}
 }
 
@@ -326,55 +261,6 @@ func TestAConflictInACommitIsNamed(t *testing.T) {
 			}
 			if out := r.cli("report").stdout; !strings.Contains(out, sha[:7]) || !strings.Contains(out, c.says) {
 				t.Errorf("report does not show it:\n%s", out)
-			}
-		})
-	}
-}
-
-// The merge took out the line that both a carry and a <drop> commit had
-// changed. Leaving the folded carry out undoes that, so the carry's line
-// comes back although the fork had decided against it.
-func TestADroppedFoldNamesTheLinesThatItsMergeTookOut(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct {
-		subject string
-		merged  map[string]string
-		result  report.Level
-		lines   []string
-	}{
-		"the policy drops it":   {"UPSTREAM: <drop>: regenerate", map[string]string{"a.txt": without(7, nil)}, report.Flag, []string{"a.txt: fork 7"}},
-		"a person drops it":     {"UPSTREAM: <carry>: regenerate", map[string]string{"a.txt": without(7, nil)}, report.Note, []string{"a.txt: fork 7"}},
-		"its merge took a side": {"UPSTREAM: <drop>: regenerate", map[string]string{"a.txt": numbered(14, map[int]string{7: "generated 7"})}, "", nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := settledFork(t, map[int]string{7: "fork 7"})
-			r.git("checkout", "-q", "-b", "bot", "main~1")
-			r.commit(c.subject, map[string]string{"a.txt": numbered(14, map[int]string{7: "generated 7"})})
-			r.git("checkout", "-q", "main")
-			m := r.landBy("bot", c.merged)
-			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})
-			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-			if name == "a person drops it" {
-				rep, _ = r.json("drop", m[:12], "--reason", "not needed")
-			}
-			if got := r.blob(rep.Head, "a.txt"); got != numbered(14, map[int]string{7: "fork 7"}) {
-				t.Fatalf("%s (%s), a.txt\n%s", rep.Outcome, rep.Reason, got)
-			}
-			var got []report.Check
-			for _, k := range finalCheck(rep, report.CheckForkChange) {
-				if k.Kind == "restored" {
-					got = append(got, k)
-				}
-			}
-			if c.lines == nil {
-				if len(got) > 0 || rep.Outcome != report.Ready {
-					t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, got)
-				}
-				return
-			}
-			if len(got) != 1 || got[0].Result != c.result || !slices.Equal(got[0].Lines, c.lines) || (rep.Outcome == report.Ready) != (c.result == report.Note) {
-				t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, got)
 			}
 		})
 	}

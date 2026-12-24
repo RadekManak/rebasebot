@@ -233,7 +233,7 @@ func sameDecision(a, b report.Decision) bool {
 		if d.Flag == nil {
 			return ""
 		}
-		return d.Flag.ID
+		return answered(d)
 	}
 	aa, _ := json.Marshal(a.Arrangement)
 	ab, _ := json.Marshal(b.Arrangement)

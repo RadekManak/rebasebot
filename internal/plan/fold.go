@@ -522,8 +522,7 @@ func some(paths []string) string {
 // alone: the file is not as any folded commit left it, and has more of a line
 // than the commits before it, the folded ones and their versions account for,
 // or fewer than any of those versions. Otherwise the merge took a side, and
-// the carry is that side's commit by name. What the other side lost by it is
-// for FindSettled to say.
+// the carry is that side's commit by name.
 func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 	cs := c.FoldedCommits()
 	of, err := changed(g, append([]report.Carry{c}, cs...))
@@ -581,68 +580,56 @@ func MergeOnly(g git.Repo, c report.Carry) ([]string, error) {
 	return own, nil
 }
 
-// GivenUp lists the paths where the merge of folded carry c gave up lines of
-// commits that the policy keeps although a carry in out changed the same
-// path, and those carries. Without them the fork can have neither change.
-func GivenUp(g git.Repo, c report.Carry, out []report.Carry) (paths []string, by []report.Carry, err error) {
-	keeps := slices.DeleteFunc(c.FoldedCommits(), report.Carry.Omitted)
-	if len(keeps) == 0 || len(out) == 0 {
-		return nil, nil, nil
-	}
-	of, err := changed(g, append(slices.Clone(keeps), out...))
-	if err != nil {
-		return nil, nil, err
-	}
-	touched := map[string][]int{}
-	for i, changes := range of[len(keeps):] {
-		for _, x := range changes {
-			touched[x.path] = append(touched[x.path], i)
+// Settled lists the files that the merge of c, or a merge among its folds,
+// does not have as Git merges its two sides, and those where that conflicts.
+// The carry holds what somebody made of them under the name of the commits
+// that it folds. Where Git made all of it, they are the files of the carry.
+func Settled(g git.Repo, c report.Carry) ([]string, error) {
+	merges := []report.Carry{c}
+	for _, x := range c.Folds {
+		if x.Kind != report.KindCommit && x.SHA != c.SHA {
+			merges = append(merges, x)
 		}
 	}
-	has, err := files(g, c.Tree)
-	if err != nil {
-		return nil, nil, err
-	}
-	var open []change
-	var need []string
-	for _, changes := range of[:len(keeps)] {
-		for _, x := range changes {
-			if touched[x.path] != nil && has[x.path] != x.to {
-				open = append(open, x)
-				need = append(need, x.from, x.to, has[x.path])
+	at, sided := map[string]bool{}, map[string]string{}
+	for i, x := range merges {
+		sides, err := g.Lines("rev-parse", x.SHA+"^1", x.SHA+"^2", x.SHA+"^{tree}")
+		if err != nil {
+			return nil, err
+		}
+		auto, conflicts, err := autoMerge(g, sides[0], sides[1])
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range conflicts {
+			at[p] = true
+			// Git's name for a file where the other side has a directory.
+			for _, side := range sides[:2] {
+				if of, ok := strings.CutSuffix(p, "~"+side); ok {
+					sided[p] = of
+				}
 			}
 		}
+		merges[i].BaseTree, merges[i].Tree = auto, sides[2]
 	}
-	lines, err := fileLines(g, need)
+	touched, err := Touched(g, merges)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	in := map[int]bool{}
-	for _, x := range open {
-		lost := lines[x.from] == nil || lines[x.to] == nil || lines[has[x.path]] == nil
-		from, to, now := words(lines[x.from]), words(lines[x.to]), words(lines[has[x.path]])
-		if maps.Equal(from, to) {
-			from, to, now = lines[x.from], lines[x.to], lines[has[x.path]]
-		}
-		for l, n := range to {
-			lost = lost || n > from[l] && now[l] < n
-		}
-		for l, n := range from {
-			lost = lost || n > to[l] && now[l] >= n
-		}
-		if lost && !slices.Contains(paths, x.path) {
-			paths = append(paths, x.path)
-			for _, i := range touched[x.path] {
-				in[i] = true
-			}
+	for _, ps := range touched {
+		for _, p := range ps {
+			at[p] = true
 		}
 	}
-	for i, x := range out {
-		if in[i] {
-			by = append(by, x)
-		}
+	for p, of := range sided {
+		delete(at, p)
+		at[of] = true
 	}
-	return paths, by, nil
+	if len(at) == 0 {
+		own, err := Touched(g, []report.Carry{c})
+		return slices.Concat(own...), err
+	}
+	return slices.Sorted(maps.Keys(at)), nil
 }
 
 // fileLines counts the lines of files, each named by its mode and object. A

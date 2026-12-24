@@ -134,8 +134,8 @@ type checker struct {
 //     and is ready with no flags;
 //   - a ready result holds every line, mode, link and submodule that either
 //     side changed, also after careless resolutions and planted losses;
-//   - a finding names each line that one side of a merge in the fork had
-//     added or taken out, and that the merge does not have so;
+//   - a finding names each file with a line that one side of a merge in the
+//     fork had added or taken out, and that the merge does not have so;
 //   - text of the fork's own that looks like conflict markers fails no
 //     check, and a conflict left in does, also beside such text;
 //   - the plan starts from the upstream whose text the fork has, or a
@@ -392,7 +392,8 @@ func (c *checker) planned(command string, r *report.Report) {
 				c.partly(r, i, k)
 			}
 		}
-		want, spare := c.h.carries(c.replacedNothing())
+		replaced, up := c.lastSync(r)
+		want, spare := c.h.carries(replaced, up, c.replacedNothing(replaced, up))
 		spare = append(spare, taken...)
 		got = slices.DeleteFunc(got, func(sha string) bool { return slices.Contains(spare, sha) })
 		want = slices.DeleteFunc(want, func(sha string) bool { return slices.Contains(taken, sha) })
@@ -433,7 +434,7 @@ func (c *checker) planned(command string, r *report.Report) {
 	told = told || careless && r.Outcome != report.Ready
 	// Git's merge keeps what the old upstream brought in, and takes out what
 	// upstream took back of a change that both sides had made.
-	if h := c.h; h.base != nil && !told && !(r.Plan.Merge() && (h.left != nil || h.shapes["merge-replaces-nothing"] > 0)) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
+	if h := c.h; h.base != nil && !told && !(r.Plan.Merge() && h.left != nil) && !maps.Equal(h.base.tree, readTree(c.t, c.dir, r.Plan.SourceOld)) {
 		var steps [][2]tree
 		for _, k := range r.Plan.Carries {
 			steps = append(steps, [2]tree{readTree(c.t, c.dir, k.BaseTree), readTree(c.t, c.dir, k.Tree)})
@@ -454,9 +455,10 @@ func (c *checker) planned(command string, r *report.Report) {
 // settled checks each merge of the fork that the plan replays against its two
 // sides, since the plan takes a merge's own result for the fork's change, and
 // so losses does too. What a side had added and the merge lacks, or a side had
-// taken out and the merge has, an open finding on that merge has to name,
-// unless a later commit of the fork settled it. The last sync's own merge
-// leaves the fork's side to the copies of its carries.
+// taken out and the merge has, is in a file that an open finding on that merge
+// has to list, unless a later commit of the fork settled it. The last sync's own
+// merge leaves the fork's side to the copies of its carries, and one that took
+// all of upstream's side has none.
 func (c *checker) settled(command string, r *report.Report) {
 	c.t.Helper()
 	if command != "sync" || r.Outcome == report.UpToDate || r.Plan.Merge() || r.Plan.Reproduction.Result != report.Pass {
@@ -473,7 +475,8 @@ func (c *checker) settled(command string, r *report.Report) {
 			}
 		}
 	}
-	for _, n := range []*node{c.h.onto, c.h.oldUp, c.h.replaced} {
+	replaced, up := c.lastSync(r)
+	for _, n := range []*node{c.h.onto, up, replaced} {
 		walk(n, func(*node) {})
 	}
 	written := func(t tree) tree { // without what regenerate writes
@@ -485,7 +488,7 @@ func (c *checker) settled(command string, r *report.Report) {
 	}
 	dest := written(c.h.dest.tree)
 	walk(c.h.dest, func(n *node) {
-		if len(n.parents) != 2 || n == c.h.copied || omits(r, n) {
+		if len(n.parents) != 2 || n == c.h.copied || omits(r, n) || replaced != c.h.replaced && n.sha == r.Plan.PreviousSync {
 			return
 		}
 		bases, _ := try(c.dir, nil, "merge-base", "--all", n.parents[0].sha, n.parents[1].sha)
@@ -498,21 +501,17 @@ func (c *checker) settled(command string, r *report.Report) {
 			was = written(readTree(c.t, c.dir, strings.TrimSpace(bases)))
 		}
 		a, b, is := written(n.parents[0].tree), written(n.parents[1].tree), written(n.tree)
-		// A finding names a line, or a file as a whole.
-		named := func(k string) func(l string) bool {
-			return func(l string) bool {
-				p, what, _ := strings.Cut(l, ": ")
-				_, what, _ = strings.Cut(what, ": ")
-				whole := what != "" && !strings.ContainsAny(what[:1], "+-")
-				return strings.Contains(what, strings.TrimSuffix(k, " with CRLF")) ||
-					whole && slices.ContainsFunc([]tree{was, a, b, is}, func(t tree) bool {
-						for q, f := range t { // The shapes rename directories, and a side can have the old name.
-							if path.Base(q) == path.Base(p) && tokens(tree{q: f})[k] > 0 {
-								return true
-							}
+		named := func(k string) func(p string) bool {
+			return func(p string) bool {
+				return slices.ContainsFunc([]tree{was, a, b, is}, func(t tree) bool {
+					for q, f := range t { // The merge can have the file under another name.
+						in := tokens(tree{q: f})
+						if in[k] > 0 && (strings.EqualFold(path.Base(q), path.Base(p)) || slices.ContainsFunc(slices.Collect(maps.Keys(tokens(tree{p: is[p]}))), func(o string) bool { return in[o] > 0 })) {
+							return true
 						}
-						return false
-					})
+					}
+					return false
+				})
 			}
 		}
 		nw, na, nb, ni, nd := tokens(was), tokens(a), tokens(b), tokens(is), tokens(dest)
@@ -542,15 +541,47 @@ func (c *checker) noop(n, tip *node) bool {
 	return tip.has(n) || err == nil && out == run(c.t, c.dir, nil, "rev-parse", tip.sha+"^{tree}")
 }
 
-// replacedNothing reports whether the merge of the last sync is what Git
-// makes of its parents, though it has upstream's tree.
-func (c *checker) replacedNothing() bool {
+// lastSync returns the tip that the last sync replaced, and its upstream. That
+// is the sync which the history made, or a later merge which the plan starts
+// from and which has the whole tree of a commit of upstream.
+func (c *checker) lastSync(r *report.Report) (replaced, up *node) {
+	theirs, ours := ancestors(c.h.onto), ancestors(c.h.dest)
+	for n := range ours {
+		if n.sha != r.Plan.PreviousSync || len(n.parents) != 2 {
+			continue
+		}
+		for i, p := range n.parents {
+			other := n.parents[1-i]
+			if theirs[p] && maps.Equal(p.tree, n.tree) && !ancestors(p)[other] && (c.h.replaced == nil || ancestors(other)[c.h.replaced]) {
+				return other, p
+			}
+		}
+	}
+	return c.h.replaced, c.h.oldUp
+}
+
+// ancestors are n and all commits before it.
+func ancestors(n *node) map[*node]bool {
+	seen := map[*node]bool{}
+	for next := []*node{n}; len(next) > 0; {
+		n, next = next[0], next[1:]
+		if n != nil && !seen[n] {
+			seen[n] = true
+			next = append(next, n.parents...)
+		}
+	}
+	return seen
+}
+
+// replacedNothing reports whether the merge that replaced a tip with up is
+// what Git makes of the two, though it has upstream's tree.
+func (c *checker) replacedNothing(replaced, up *node) bool {
 	c.t.Helper()
-	if c.h.replaced == nil {
+	if replaced == nil {
 		return false
 	}
-	out, err := try(c.dir, nil, "merge-tree", "--write-tree", c.h.replaced.sha, c.h.oldUp.sha)
-	return err == nil && out == run(c.t, c.dir, nil, "rev-parse", c.h.oldUp.sha+"^{tree}")
+	out, err := try(c.dir, nil, "merge-tree", "--write-tree", replaced.sha, up.sha)
+	return err == nil && out == run(c.t, c.dir, nil, "rev-parse", up.sha+"^{tree}")
 }
 
 // taken are upstream's commits that the plan has as the fork's and that a
@@ -1389,7 +1420,7 @@ func (c *checker) audited(r *report.Report) {
 	// What a merge changed itself asks for a review before the landing.
 	reviewed := a.Outcome == report.Ready && r.Outcome == report.VerificationFailed
 	for _, k := range allChecks(r) {
-		reviewed = reviewed && (!k.Open() || k.Name == "recovered-merge" || k.Name == report.CheckFolded && k.Kind != "given-up")
+		reviewed = reviewed && (!k.Open() || k.OfMerge())
 	}
 	if a.Outcome != r.Outcome && !regenerated && !reviewed {
 		c.errorf("audit is %s, the sync was %s\n--- audit\n%s--- sync\n%s", a.Outcome, r.Outcome, evidence(a), evidence(r))
