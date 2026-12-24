@@ -26,8 +26,8 @@ type branchState struct {
 	// over is set when nobody waits any more for what was last published on
 	// the branch: it landed, or a PR that showed it was merged or closed.
 	over bool
-	// prEnded is set when the branch had a PR and none is open, whatever
-	// that PR showed.
+	// prEnded is set when the branch had a PR into its base and none is open,
+	// whatever that PR showed.
 	prEnded bool
 	// last is the PR that over or prEnded goes by.
 	last *forge.PR
@@ -59,6 +59,9 @@ func readBranch(g git.Repo, ep *endpoint, r *report.Report, pub *report.Publicat
 	s.last, s.prEnded = look.Last, look.Last != nil
 	for i := len(look.All) - 1; i >= 0 && !s.over; i-- {
 		pr := &look.All[i]
+		if pr.BaseBranch != pub.Base {
+			continue
+		}
 		// What was published after the PR was closed is not what a person
 		// closed.
 		old, err := forge.ParseRecord(pr.Body)

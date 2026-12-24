@@ -46,7 +46,8 @@ const publishingSeeds = 10
 //   - what people did to a PR stays;
 //   - the job replaces its own untouched output and the branch of a PR that is
 //     over, and changes nothing else. When it leaves work alone that no open PR
-//     shows, it says that a person is needed.
+//     into main shows, it says that a person is needed. A PR from the branch
+//     into another base changes none of this.
 //
 // At the end, each person gets their work published by following the
 // commands that refusals print. The ordinary run covers seeds 1 to
@@ -228,7 +229,8 @@ type remoteState struct {
 	inputs       report.Inputs
 	outcome      report.Outcome
 	decisions    []report.Decision
-	// pr is the newest open PR, or else the newest, and prs are all.
+	// pr is the newest open PR into main, or else the newest into main, and prs
+	// are all of the branch.
 	pr    *forge.PR
 	prs   []forge.PR
 	pulls string
@@ -272,6 +274,9 @@ func (s *story) state() remoteState {
 		s.t.Fatal(err)
 	}
 	for i := range prs {
+		if prs[i].BaseBranch != "main" {
+			continue
+		}
 		// Two commands at the same time can each open one. While one is open,
 		// people wait for the branch.
 		if st.pr == nil || st.pr.State != forge.Open || prs[i].State == forge.Open {
@@ -526,8 +531,11 @@ func (s *story) world() {
 	case 4:
 		if st := s.state(); st.head != "" && s.chance(40) {
 			s.git("update-ref", "-d", "refs/heads/sync")
-			if st.pr != nil && st.pr.State == forge.Open {
-				if err := s.forge.SetState(st.pr.Number, forge.Closed); err != nil {
+			for _, pr := range st.prs {
+				if pr.State != forge.Open {
+					continue
+				}
+				if err := s.forge.SetState(pr.Number, forge.Closed); err != nil {
 					s.t.Fatal(err)
 				}
 			}
@@ -590,9 +598,14 @@ func (s *story) change(n int, do func(pr *forge.PR)) {
 }
 
 // markPR lets a person make the open PR a draft, pause it or move it to
-// another base, or undo that. Or they open a second PR from its branch.
+// another base, or undo that. Or they open a second PR from its branch, into
+// main or the other base. One into the other base may also end there.
 func (s *story) markPR() {
 	st := s.state()
+	if i := slices.IndexFunc(st.prs, func(pr forge.PR) bool { return pr.State == forge.Open && pr.BaseBranch != "main" }); i >= 0 && s.chance(50) {
+		s.endMove(st.prs[i].Number)
+		return
+	}
 	if st.pr == nil || st.pr.State != forge.Open {
 		return
 	}
@@ -626,33 +639,60 @@ func (s *story) markPR() {
 		})
 		did = map[bool]string{true: "paused", false: "no longer paused"}[m.paused]
 	case 2:
-		m.moved = !m.moved
-		s.change(n, func(pr *forge.PR) { pr.BaseBranch = map[bool]string{true: "other", false: "main"}[m.moved] })
-		did = map[bool]string{true: "moved to another base", false: "moved back to main"}[m.moved]
+		m.moved = true
+		s.change(n, func(pr *forge.PR) { pr.BaseBranch = "other" })
+		did = "moved to another base"
 	case 3:
 		pr := forge.PR{HeadRepo: st.pr.HeadRepo, HeadBranch: "sync", BaseBranch: "main", Title: "Mine"}
 		if s.chance(50) {
 			// As when two jobs ran at the same time.
 			pr.Title, pr.Body, pr.Draft = st.pr.Title, st.pr.Body, st.pr.Draft
-			s.marks[n+1] = &mark{draft: m.draft}
+			s.marks[len(st.prs)+1] = &mark{draft: m.draft}
+		}
+		did = "joined by another PR from the branch"
+		if s.chance(50) {
+			pr.BaseBranch = "other"
+			s.marks[len(st.prs)+1] = &mark{draft: pr.Draft, moved: true}
+			did += " into another base"
 		}
 		if _, err := s.forge.Create(pr); err != nil {
 			s.t.Fatal(err)
 		}
-		did = "joined by another PR from the branch"
 	}
 	s.say("PR #%d is %s", n, did)
 	s.seen.add("PR " + did)
 }
 
-// unmark undoes what people did to PRs, and closes all open ones but the first.
+// endMove moves PR n back to main, or closes or merges it where it is, which
+// says nothing about main.
+func (s *story) endMove(n int) {
+	did := "moved back to main"
+	switch s.rnd.IntN(3) {
+	case 0:
+		s.marks[n].moved = false
+		s.change(n, func(pr *forge.PR) { pr.BaseBranch = "main" })
+	case 1:
+		did = "closed in another base"
+		s.change(n, func(pr *forge.PR) { pr.State = forge.Closed })
+	case 2:
+		did = "merged into another base"
+		s.change(n, func(pr *forge.PR) { pr.State = forge.Merged })
+	}
+	s.say("PR #%d is %s", n, did)
+	s.seen.add("PR " + did)
+}
+
+// unmark undoes what people did to PRs into main, and closes all open ones but
+// the first.
 func (s *story) unmark() {
 	open := 0
 	for _, pr := range s.state().prs {
+		if pr.BaseBranch != "main" {
+			continue
+		}
 		if m := s.marks[pr.Number]; m != nil && *m != (mark{}) {
 			s.change(pr.Number, func(pr *forge.PR) {
 				pr.Labels = slices.DeleteFunc(pr.Labels, func(l string) bool { return l == "hold" })
-				pr.BaseBranch = "main"
 				if m.draft {
 					pr.Draft = false
 				}
@@ -711,14 +751,14 @@ func (s *story) setOver(st remoteState, how forge.State) {
 // A person can merge one whose findings are open.
 func (s *story) mergePR() {
 	st := s.state()
-	if st.pr == nil || st.pr.State != forge.Open || st.pr.BaseBranch != "main" || st.outcome == report.NeedsResolver {
+	if st.pr == nil || st.pr.State != forge.Open || st.outcome == report.NeedsResolver {
 		return
 	}
 	s.git("update-ref", "refs/heads/main", st.head)
 	s.mains = append(s.mains, st.head)
 	s.setOver(st, forge.Merged)
 	for _, pr := range st.prs {
-		if pr.State == forge.Open && pr.Number != st.pr.Number {
+		if pr.State == forge.Open && pr.Number != st.pr.Number && pr.BaseBranch == "main" {
 			// The forge sees that its commits are in main.
 			if err := s.forge.SetState(pr.Number, forge.Merged); err != nil {
 				s.t.Fatal(err)
@@ -962,7 +1002,7 @@ func (s *story) jobOnce(mend func(), failing bool) {
 			s.errorf("the job left work alone without a next step: %q", r.Summary)
 		}
 		// Somebody hears of it when no PR shows it.
-		hidden, says := read.pr == nil || read.pr.State != forge.Open, strings.Contains(r.Reason, "but no PR is open; run rebasebot resume origin/sync")
+		hidden, says := read.pr == nil || read.pr.State != forge.Open, strings.Contains(r.Reason, "but no PR into main is open; run rebasebot resume origin/sync")
 		if hidden != says || hidden && (r.Publish.Action != "left-alone" || r.Outcome != report.NeedsResolver) {
 			s.errorf("the job left work alone, which an open PR shows: %v; it says %s, %s (%s)", !hidden, r.Publish.Action, r.Outcome, r.Reason)
 		}
@@ -1508,8 +1548,11 @@ func (s *story) publish(p *person) {
 // commit, merges a side branch, main or upstream, or removes the last commit.
 func (s *story) pushByHand(p *person) {
 	st := s.state()
-	if st.head == "" || st.pr == nil {
+	if st.head == "" || len(st.prs) == 0 {
 		return
+	}
+	if st.pr == nil {
+		defer s.seen.add("(pushed while the only PR goes into another base)")
 	}
 	if st.prOver() {
 		defer s.seen.add("(pushed to a PR that is " + string(st.pr.State) + ")")
@@ -1645,9 +1688,8 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		m := resumes.FindStringSubmatch(cmd)
 		r, err := engine.Resume(p.dir, m[1], engine.ResumeOptions{Dest: m[2], Onto: m[3]})
 		s.command(p, "follows "+cmd, before, r, err)
-		if err != nil && (before.foreign() && strings.Contains(err.Error(), "has no rebasebot record") ||
-			before.pr != nil && before.pr.BaseBranch != "main" && strings.Contains(err.Error(), "session targets sync into main, but")) {
-			s.seen.add("(resume refused a PR that a person opened or moved)")
+		if err != nil && before.foreign() && strings.Contains(err.Error(), "has no rebasebot record") {
+			s.seen.add("(resume refused a PR that a person opened)")
 			return false
 		}
 		if err != nil {

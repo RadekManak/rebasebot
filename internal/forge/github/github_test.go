@@ -128,7 +128,7 @@ func TestApplyReconcilesAPullRequest(t *testing.T) {
 	text := func(url string) string { return "rebasebot text for " + url }
 	d := forge.Desired{HeadRepo: "acme/fork", HeadBranch: "rebase-main", BaseBranch: "main", Title: "Sync upstream", Text: text,
 		Draft: true, Labels: []string{"rebase/agent"}, Record: forge.Record{SyncID: "s1", InputsHash: "s1", PublishedHead: "aaa111"}}
-	l, err := forge.Find(f, "acme/fork", "rebase-main")
+	l, err := forge.Find(f, "acme/fork", "rebase-main", "main")
 	if err != nil || l.Open != nil {
 		t.Fatal(l, err)
 	}
@@ -140,13 +140,13 @@ func TestApplyReconcilesAPullRequest(t *testing.T) {
 	s.Edit(1, func(p *githubtest.PR) { p.Labels = append(p.Labels, "do-not-merge/hold") })
 
 	writes := s.Writes()
-	l, _ = forge.Find(f, "acme/fork", "rebase-main")
+	l, _ = forge.Find(f, "acme/fork", "rebase-main", "main")
 	if ch, err = forge.Apply(f, l, d, false); err != nil || ch.Action != "unchanged" || s.Writes() != writes {
 		t.Fatalf("repeat: %+v %v, %d writes", ch, err, s.Writes()-writes)
 	}
 
 	d.Draft, d.Labels = false, nil
-	l, _ = forge.Find(f, "acme/fork", "rebase-main")
+	l, _ = forge.Find(f, "acme/fork", "rebase-main", "main")
 	ch, err = forge.Apply(f, l, d, false)
 	pr := s.PRs()[0]
 	if err != nil || ch.Action != "updated" || pr.Draft || !slices.Equal(pr.Labels, []string{"do-not-merge/hold"}) {
@@ -246,7 +246,7 @@ func TestHeadRepositoryWithTheBaseOwner(t *testing.T) {
 		Record: forge.Record{SyncID: "s1", InputsHash: "s1", PublishedHead: "ccc333"}}
 	apply := func() forge.Change {
 		t.Helper()
-		l, err := forge.Find(f, d.HeadRepo, d.HeadBranch)
+		l, err := forge.Find(f, d.HeadRepo, d.HeadBranch, d.BaseBranch)
 		if err != nil {
 			t.Fatal(err)
 		}

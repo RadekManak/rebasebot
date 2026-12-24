@@ -129,7 +129,8 @@ type publishedBranch struct {
 }
 
 // openTarget finds what resume was asked for: the PR a URL names, or the
-// branch <remote>/<branch> with its open PR if it has one.
+// branch <remote>/<branch> with its open PR into the base it was published for,
+// if it has one.
 func openTarget(g git.Repo, target string, o ResumeOptions) (*publishedBranch, error) {
 	remote, branch, ok := strings.Cut(target, "/")
 	names, err := g.Lines("remote")
@@ -170,13 +171,11 @@ func openTarget(g git.Repo, target string, o ResumeOptions) (*publishedBranch, e
 	if err != nil {
 		return nil, err
 	}
-	look, err := forge.Find(f, ep.repo, branch)
+	look, err := forge.Find(f, ep.repo, branch, b.base)
 	if err != nil {
 		return nil, err
 	}
-	if look.Open != nil {
-		b.pr, b.base = look.Open, look.Open.BaseBranch
-	}
+	b.pr = look.Open
 	return b, nil
 }
 

@@ -97,7 +97,7 @@ func TestDecisionsThatNoPRShowsNeedAPerson(t *testing.T) {
 			if len(rep.NextActions) == 0 || !strings.HasPrefix(rep.NextActions[0].Command, "rebasebot resume origin/rebase-main") {
 				t.Fatalf("next: %+v", rep.NextActions)
 			}
-			for _, want := range []string{"decisions are saved on origin/rebase-main", "no PR is open", rep.NextActions[0].Command} {
+			for _, want := range []string{"decisions are saved on origin/rebase-main", "no PR into main is open", rep.NextActions[0].Command} {
 				if !strings.Contains(rep.Reason, want) {
 					t.Errorf("the reason %q does not say %q", rep.Reason, want)
 				}
@@ -189,7 +189,7 @@ func TestCommitsPushedToABranchWithoutAPRNeedAPerson(t *testing.T) {
 	f.pushWork("Fix the notes", "fix")
 	before := f.remoteState()
 	rep, code := f.clone().json("sync", "--onto", "origin/upstream", "--to", "origin/rebase-main", "--exit-code")
-	if code != 2 || rep.Outcome != report.NeedsResolver || !strings.Contains(rep.Reason, "someone pushed to origin/rebase-main") || !strings.Contains(rep.Reason, "no PR is open") || f.remoteState() != before {
+	if code != 2 || rep.Outcome != report.NeedsResolver || !strings.Contains(rep.Reason, "someone pushed to origin/rebase-main") || !strings.Contains(rep.Reason, "no PR into main is open") || f.remoteState() != before {
 		t.Errorf("exit %d %s (%s)", code, rep.Outcome, rep.Reason)
 	}
 	// push reads no PR, so it cannot say that none is open.

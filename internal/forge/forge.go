@@ -216,13 +216,13 @@ type Desired struct {
 	Record Record
 }
 
-// Lookup is what a forge holds for one head branch.
+// Lookup is what a forge holds for one head branch and the base it goes into.
 type Lookup struct {
-	// Open is the open PR for the branch, if any.
+	// Open is the open PR of the branch into the base, if any.
 	Open *PR
-	// Last is the newest PR for the branch, open or not.
+	// Last is the newest PR of the branch into the base, open or not.
 	Last *PR
-	// All are the PRs for the branch, oldest first.
+	// All are the PRs of the branch into any base, oldest first.
 	All []PR
 }
 
@@ -231,8 +231,10 @@ func Added(a, b []string) []string {
 	return slices.DeleteFunc(slices.Clone(b), func(l string) bool { return slices.Contains(a, l) })
 }
 
-// Find looks up the PRs for a head branch.
-func Find(f Forge, repo, branch string) (Lookup, error) {
+// Find looks up the PRs of a head branch. People can open one from it into
+// another branch than base, or move one there. That one says nothing about the
+// PR into base.
+func Find(f Forge, repo, branch, base string) (Lookup, error) {
 	prs, err := f.PRs(repo, branch)
 	if err != nil {
 		return Lookup{}, err
@@ -240,6 +242,9 @@ func Find(f Forge, repo, branch string) (Lookup, error) {
 	l := Lookup{All: prs}
 	for i := range prs {
 		pr := prs[i]
+		if pr.BaseBranch != base {
+			continue
+		}
 		l.Last = &pr
 		if pr.State == Open {
 			l.Open = &pr

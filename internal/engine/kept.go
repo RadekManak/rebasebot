@@ -571,7 +571,7 @@ func (k *keeper) keep(s branchState) (*report.RefUpdate, *report.KeptCommits, er
 	}
 	entry := report.KeptCommits{Ref: keptPrefix(pub.Branch) + s.head, New: true}
 	pr := s.last
-	if i := slices.IndexFunc(k.prs, func(pr forge.PR) bool { return pr.State == forge.Open }); i >= 0 {
+	if i := slices.IndexFunc(k.prs, func(pr forge.PR) bool { return pr.State == forge.Open && pr.BaseBranch == pub.Base }); i >= 0 {
 		pr = &k.prs[i]
 	}
 	if pr != nil {

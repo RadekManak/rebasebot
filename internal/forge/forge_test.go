@@ -92,19 +92,19 @@ func TestBodyKeepsTextOutsideTheSection(t *testing.T) {
 // person's title and hold label stay. An unchanged PR is not written.
 func TestApplyReconcilesOnlyToolFields(t *testing.T) {
 	m := &memory{}
-	l, _ := Find(m, "repo", "rebase")
+	l, _ := Find(m, "repo", "rebase", "main")
 	ch, err := Apply(m, l, desired("h1", true, "needs-resolver"), false)
 	if err != nil || ch.Action != "created" || ch.PR.Number != 1 || !strings.Contains(ch.PR.Body, "rebasebot resume mem://pull/1") {
 		t.Fatalf("create: %+v %v", ch, err)
 	}
-	l, _ = Find(m, "repo", "rebase")
+	l, _ = Find(m, "repo", "rebase", "main")
 	if ch, _ := Apply(m, l, desired("h1", true, "needs-resolver"), false); ch.Action != "unchanged" {
 		t.Fatalf("second apply: %+v", ch)
 	}
 	m.prs[0].Title = "ABC-1: Sync h1"
 	m.prs[0].Labels = append(m.prs[0].Labels, "do-not-merge/hold")
 	writes := m.writes
-	l, _ = Find(m, "repo", "rebase")
+	l, _ = Find(m, "repo", "rebase", "main")
 	ch, err = Apply(m, l, desired("h2", false), false)
 	if err != nil || ch.Action != "updated" || m.writes != writes+1 {
 		t.Fatalf("update: %+v %v", ch, err)
@@ -117,7 +117,7 @@ func TestApplyReconcilesOnlyToolFields(t *testing.T) {
 		t.Fatalf("kept %v", ch.Kept)
 	}
 	// The person's title survives the next run too.
-	l, _ = Find(m, "repo", "rebase")
+	l, _ = Find(m, "repo", "rebase", "main")
 	if ch, _ := Apply(m, l, desired("h3", false), false); m.prs[0].Title != "ABC-1: Sync h1" || ch.Action != "updated" {
 		t.Fatalf("third: %+v %+v", ch, m.prs[0])
 	}
@@ -127,10 +127,10 @@ func TestApplyReconcilesOnlyToolFields(t *testing.T) {
 // date; new inputs open a new PR that links the closed one.
 func TestApplyNeverReopens(t *testing.T) {
 	m := &memory{}
-	l, _ := Find(m, "repo", "rebase")
+	l, _ := Find(m, "repo", "rebase", "main")
 	Apply(m, l, desired("h1", true), false)
 	m.prs[0].State = Closed
-	l, _ = Find(m, "repo", "rebase")
+	l, _ = Find(m, "repo", "rebase", "main")
 	if pr, same := l.ClosedUnchanged("h1"); !same || pr.Number != 1 {
 		t.Fatalf("closed unchanged: %v %v", pr, same)
 	}
@@ -141,7 +141,7 @@ func TestApplyNeverReopens(t *testing.T) {
 	if err != nil || ch.Action != "created" || ch.PR.Number != 2 || ch.Replaces.Number != 1 || !strings.Contains(ch.PR.Body, "replaces #1") {
 		t.Fatalf("replacement: %+v %v", ch, err)
 	}
-	l, _ = Find(m, "repo", "rebase")
+	l, _ = Find(m, "repo", "rebase", "main")
 	if ch, err := Apply(m, l, desired("h2", true), false); err != nil || ch.Action != "unchanged" {
 		t.Fatalf("rerun: %+v %v", ch, err)
 	}

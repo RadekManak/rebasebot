@@ -733,7 +733,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) error 
 		if f, err = ep.open(pub.BaseRepo, pub.ForgeDir, o.GitHub); err != nil {
 			return err
 		}
-		if look, err = forge.Find(f, repo, pub.Branch); err != nil {
+		if look, err = forge.Find(f, repo, pub.Branch, pub.Base); err != nil {
 			return err
 		}
 	}
@@ -1137,9 +1137,9 @@ func leaveAlone(r *report.Report, pub *report.Publication, pr *forge.PR, why, de
 	return nil
 }
 
-// needsPerson makes that the outcome of r when no PR shows the work that kept
-// it off the branch. Nobody is asked to look at that work then, and it stops
-// every later sync as well.
+// needsPerson makes that the outcome of r when no PR into the base shows the
+// work that kept it off the branch. Nobody is asked to look at that work then,
+// and it stops every later sync as well.
 func needsPerson(r *report.Report, pub *report.Publication, why, resume string) {
 	target := pub.Remote + "/" + pub.Branch
 	work := "decisions are saved on " + target
@@ -1147,8 +1147,8 @@ func needsPerson(r *report.Report, pub *report.Publication, why, resume string) 
 		work = "someone pushed to " + target
 	}
 	r.Outcome = report.NeedsResolver
-	r.Reason = fmt.Sprintf("%s, but no PR is open; run %s, then rebasebot publish", work, resume)
-	r.Summary = append(r.Summary, "No PR is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.")
+	r.Reason = fmt.Sprintf("%s, but no PR into %s is open; run %s, then rebasebot publish", work, pub.Base, resume)
+	r.Summary = append(r.Summary, fmt.Sprintf("No PR into %s is open for it. Resume and publish it to open one, or delete the branch if nobody needs that work.", pub.Base))
 	r.NextActions = append(r.NextActions, report.Action{Command: "git push " + quote(pub.Remote) + " --delete " + quote(pub.Branch), Description: "or discard that work, so the next sync starts over"})
 }
 
