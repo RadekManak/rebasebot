@@ -348,6 +348,8 @@ Gerrit is out of scope. It reviews one change per commit, so the PR-as-state des
 
 Build the suite before the engine. Exercise small histories with the pinned Git binary and compare them with the [bounded model](research/language-choice.md#2b-corpus-spike-gix-against-batch-git). Each case has an observable outcome.
 
+A new check needs a recorded sync whose result it changes. A generated history may test a check, but it does not justify one.
+
 - *Upstream preserved.* Check missing and resurrected lines, known misses and the [clean Git counterexample](research/engine-measurements.md#exhaustive-check-of-the-counting-rule). Record where the model and Git differ. Add a carry, revert it, let upstream add the same text, and require the text to stay or a flag to name it. Move a patched file into a generated directory and require a flag for the patch.
 - *Intent preserved.* Keep a live carry after upstream applied and reverted it. Flag an edit moved from one function to another despite an equal patch ID. Flag a rule that empties a nonempty carry. Under `strategy: merge`, check downstream's delta per hunk.
 - *Clean replay, broken behavior.* Plant an early return that skips a carry, a change to the meaning of a field it reads and a new list missing a fork entry. Require a clean Git replay in each case. Run a focused test that passes before the change, fails on the broken result and passes after repair. The failing test blocks readiness.
