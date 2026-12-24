@@ -623,9 +623,9 @@ func generate(seed uint64) *history {
 	if seed%7 == 3 || h.policy == pullRequestPolicy && seed/10%2 == 1 {
 		fork = h.parallel(fork)
 	}
-	clash := h.rng.IntN(4) == 0
+	clash := h.rng.IntN(4) == 0 && fork.tree["clash.txt"].mode != ""
 	if clash {
-		fork, clash = h.repeats(fork)
+		fork = h.clash("f", fork, fork.tree)
 	}
 	if h.policy == pullRequestPolicy {
 		h.saw("classify-upstream-pr")
@@ -688,35 +688,6 @@ func (h *history) collide(shape string, up, fork *node) (*node, *node) {
 	default:
 		return put("u", up, "asset.own", "\x00up"+h.token("u")), put("f", fork, "asset.own", "\x00fork"+h.token("f"))
 	}
-}
-
-// repeats adds a carry that will conflict in one file and that adds or
-// deletes lines in another whose text repeats. The person who settles the
-// conflict may then miscount the lines in the second file.
-func (h *history) repeats(tip *node) (*node, bool) {
-	t := maps.Clone(tip.tree)
-	f := t["repeat.txt"]
-	ls := strings.SplitAfter(f.data, "\n")
-	if !f.text() || len(ls) < 12 || t["clash.txt"].mode == "" {
-		return tip, false
-	}
-	i := h.rng.IntN(len(ls) - 4)
-	if h.rng.IntN(2) == 0 {
-		ls = slices.Insert(ls, i, h.line("f")+"\n", "common line\n", "}\n")
-		h.saw("added-copies")
-	} else {
-		// A line of its own and a copy, where there are such neighbours.
-		for j := 1; j < len(ls)-1; j++ {
-			if occurs(ls, ls[j]) > 1 && strings.TrimSpace(ls[j]) != "" && occurs(ls, ls[j-1]) == 1 {
-				i = j - 1
-			}
-		}
-		ls = slices.Delete(ls, i, i+2)
-		h.saw("deleted-copies")
-	}
-	f.data = strings.Join(ls, "")
-	t["repeat.txt"] = f
-	return h.clash("f", tip, t), true
 }
 
 // clash commits t on parent with clash.txt as side writes it. By turns the

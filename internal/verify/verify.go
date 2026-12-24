@@ -1197,9 +1197,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, func(path string, q *quad) []report.Check {
-		return s.counted(path, CheckUpstream, q)
-	})
+	found, later, err := s.judge(cs, marked, s.preserved)
 	if err != nil {
 		return nil, err
 	}
@@ -1217,9 +1215,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.prepare(cs); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, func(path string, q *quad) []report.Check {
-		return s.counted(path, CheckIntent, q)
-	})
+	found, later, err := s.judge(cs, marked, editsPresent)
 	if err != nil {
 		return nil, err
 	}
@@ -1230,31 +1226,16 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }
 
-// counted runs a line check on a path, and adds what the line checks missed
-// where a resolution or Git's union driver decided.
-func (s *scope) counted(path, check string, q *quad) []report.Check {
-	whole := s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path)
-	upstream := func() []report.Check {
-		found := upstreamPreserved(path, q, whole)
-		// A file that upstream only moved is unchanged to both of those.
-		if names := s.names[path]; len(found) == 0 && len(names) > 1 && !s.wrote[path] && s.byUpstream != nil && s.byUpstream.from[path] == names[0] &&
-			q.e[1].oid != "" && q.e[2].oid != "" && q.e[3].oid == "" {
-			found = append(found, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
-				Evidence: "upstream has " + names[0] + " here, and the result has nothing here, though the original carry kept the file"})
-		}
-		return found
+// preserved is upstreamPreserved with what the names of a file tell.
+func (s *scope) preserved(path string, q *quad) []report.Check {
+	found := upstreamPreserved(path, q, s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path))
+	// A file that upstream only moved is unchanged to both sides' lines.
+	if names := s.names[path]; len(found) == 0 && len(names) > 1 && !s.wrote[path] && s.byUpstream != nil && s.byUpstream.from[path] == names[0] &&
+		q.e[1].oid != "" && q.e[2].oid != "" && q.e[3].oid == "" {
+		found = append(found, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
+			Evidence: "upstream has " + names[0] + " here, and the result has nothing here, though the original carry kept the file"})
 	}
-	edits := func() []report.Check { return editsPresent(path, q) }
-	run, other := upstream, edits
-	if check == CheckIntent {
-		run, other = edits, upstream
-	}
-	found := run()
-	decided := s.ofCarry && s.union[path] || s.byHand[path] || slices.ContainsFunc(s.names[path], func(p string) bool { return s.byHand[p] })
-	if q.same || !decided || woven(q) {
-		return found
-	}
-	return append(found, miscounted(path, check, q, slices.Concat(found, other()), s.union[path])...)
+	return found
 }
 
 // skipped adds to a pass's evidence the paths the line checks left out:

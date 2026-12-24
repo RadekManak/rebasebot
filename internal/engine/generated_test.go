@@ -1577,7 +1577,7 @@ func (c *checker) dropped(r *report.Report) {
 
 // edit settles every conflicted path in a repair worktree by picking a
 // side, and sometimes leaves a conflict in or damages one more path. It
-// returns what unsettled or miscount planted.
+// returns what unsettled or alter planted.
 func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 	c.t.Helper()
 	wt := rep.Worktree
@@ -1612,7 +1612,7 @@ func (c *checker) edit(rep *report.Repair, plan report.Plan) *plant {
 	}
 	planted := c.unsettled(rep, stages, set)
 	if planted == nil && (len(stages["clash.txt"][2].mode) > 0 || c.rng.IntN(2) == 0) {
-		planted = c.miscount(rep, plan, stages, set)
+		planted = c.alter(rep, plan, stages, set)
 	}
 	if planted == nil && (len(stages) == 0 || c.rng.IntN(4) == 0) {
 		c.damage(wt, stages, set)
@@ -1651,20 +1651,14 @@ func (c *checker) unsettled(rep *report.Repair, conflicted map[string][4]file, s
 	return nil
 }
 
-// plant is one line that a resolution got wrong. It is hard when the file
-// has a copy of the line that could stand in for it.
-type plant struct {
-	what, carry, path, line string
-	hard                    bool
-}
+// plant is one line that a resolution got wrong.
+type plant struct{ what, carry, path, line string }
 
-// miscount changes how often a line stands in a file that Git merged and
-// that at most one side had changed: it drops one of several copies, or
-// puts back a line that the side deleted. Nothing excuses either. The
-// lines hardest to place come first: a copy beside one that the side
-// added, and a deleted line of which the file still has another, or that
-// comes back in another place.
-func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[string][4]file, set func(string, file)) *plant {
+// alter drops a line from a file that Git merged and that at most one side
+// had changed, or puts back a line that the side deleted. Nothing excuses
+// either. The line stands nowhere else in the file: where text repeats, the
+// line checks can take one copy for another.
+func (c *checker) alter(rep *report.Repair, plan report.Plan, conflicted map[string][4]file, set func(string, file)) *plant {
 	c.t.Helper()
 	i := slices.IndexFunc(plan.Carries, func(k report.Carry) bool { return k.SHA == rep.Carry })
 	if i < 0 {
@@ -1686,9 +1680,14 @@ func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[
 			data = p[name].data
 		}
 		was, is := strings.SplitAfter(b[name].data, "\n"), strings.SplitAfter(data, "\n")
+		add := func(what, l string, with []string) {
+			if strings.TrimSpace(l) != "" && strings.HasSuffix(l, "\n") {
+				all = append(all, change{plant{what, rep.Carry, name, l}, strings.Join(with, "")})
+			}
+		}
 		for i, l := range is {
-			if strings.TrimSpace(l) != "" && occurs(is, l) > 1 {
-				all = append(all, change{plant{"dropped a copy of", rep.Carry, name, l, occurs(was, l) > 0 && occurs(is, l) > occurs(was, l)}, strings.Join(slices.Delete(slices.Clone(is), i, i+1), "")})
+			if occurs(is, l) == 1 && occurs(was, l) < 2 {
+				add("dropped", l, slices.Delete(slices.Clone(is), i, i+1))
 			}
 		}
 		// The block that changed, when none of its lines stayed.
@@ -1699,27 +1698,17 @@ func (c *checker) miscount(rep *report.Repair, plan report.Plan, conflicted map[
 		for hi < min(len(was), len(is))-lo && was[len(was)-1-hi] == is[len(is)-1-hi] {
 			hi++
 		}
-		gone, now := was[lo:len(was)-hi], is[lo:len(is)-hi]
-		for _, l := range gone {
-			if strings.TrimSpace(l) != "" && strings.HasSuffix(l, "\n") && !slices.ContainsFunc(now, func(n string) bool { return occurs(gone, n) > 0 }) {
-				all = append(all, change{plant{"put back", rep.Carry, name, l, occurs(is, l) > 0}, strings.Join(slices.Insert(slices.Clone(is), lo, l), "")})
-				if occurs(was, l) == 1 && occurs(is, l) == 0 {
-					// What SplitAfter leaves last has no line ending.
-					at := c.rng.IntN(len(is))
-					all = append(all, change{plant{"put back elsewhere", rep.Carry, name, l, true}, strings.Join(slices.Insert(slices.Clone(is), at, l), "")})
-				}
+		for _, l := range was[lo : len(was)-hi] {
+			if occurs(was, l) == 1 && occurs(is, l) == 0 {
+				add("put back", l, slices.Insert(slices.Clone(is), lo, l))
 			}
 		}
 	}
 	if len(all) == 0 {
 		return nil
 	}
-	c.rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
-	m := all[0]
-	if i := slices.IndexFunc(all, func(m change) bool { return m.hard }); i >= 0 {
-		m = all[i]
-	}
-	c.saw(fmt.Sprintf("planted: %s a line (hard %t)", m.what, m.hard))
+	m := all[c.rng.IntN(len(all))]
+	c.saw("planted: " + m.what + " a line")
 	set(m.path, file{p[m.path].mode, strings.TrimSpace(run(c.t, c.dir, []byte(m.data), "hash-object", "-w", "--stdin"))})
 	return &m.plant
 }
