@@ -224,18 +224,3 @@ func TestShowAndNextPrintAdvisoryNotes(t *testing.T) {
 		t.Errorf("status should stay concise and omit advisory notes:\n%s", out)
 	}
 }
-
-// Each review note names the check it comes from, so a note the analyzer
-// wrote cannot pass for one of the tool's own.
-func TestReviewNotesNameTheirSource(t *testing.T) {
-	r := &Report{Command: "report", Results: []Result{{Carry: CarryRef{SHA: carrySHA, Subject: "Retry slow requests"}, Checks: []Check{
-		{Name: "upstream-preserved", Result: Note, Kind: "lost", Path: "i18n/en.json", Evidence: "a rule settled this path"},
-		{Name: CheckAnalysis, Result: Note, Kind: "upstream-preserved", Evidence: "every upstream line is still here"},
-	}}}}
-	out := render(r, TextOptions{})
-	for _, want := range []string{"\n  upstream-preserved i18n/en.json: a rule settled this path\n", "\n  analysis (upstream-preserved): every upstream line is still here\n"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in\n%s", want, out)
-		}
-	}
-}

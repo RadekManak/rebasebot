@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # try-image.sh <image>: sync a small Go fork inside the image, the way a
 # locked-down cluster runs it: a random user, no capabilities, a read-only
-# root and no network. The fork's regenerate and verify commands use make
-# and Go, its analyze command Python, and the PR goes to a local forge.
+# root and no network. The fork's regenerate and verify commands use
+# make, Go and Python, and the PR goes to a local forge.
 set -euo pipefail
 [ $# = 1 ] || { echo "usage: hack/try-image.sh <image>" >&2; exit 2; }
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 exec "${CONTAINER_TOOL:-podman}" run --rm -i --network none --read-only \
     --user "$((10000 + RANDOM)):0" --cap-drop all --security-opt no-new-privileges \
     --tmpfs /tmp:mode=1777,exec --tmpfs /working:mode=1777,exec --tmpfs /home/rebasebot:mode=1777,exec \
-    -e ANALYZER="$(<docs/examples/shared-files)" --entrypoint bash "$1" -euo pipefail -s <<'INSIDE'
+    --entrypoint bash "$1" -euo pipefail -s <<'INSIDE'
 echo "Running as $(id) with $(git version) and $(go version)"
 rebasebot version
 git config --global user.name "Example CI"
@@ -77,8 +77,6 @@ git add .
 git commit -qm 'List the kinds'
 git branch upstream
 
-printf '%s\n' "$ANALYZER" > hack/shared-files
-chmod +x hack/shared-files
 cat > .rebasebot.yaml <<'YAML'
 rules:
   - {paths: [kinds/zz_generated.go], as: generated}
@@ -87,7 +85,7 @@ regenerate:
   outputs: [kinds/zz_generated.go]
 verify:
   - make test
-analyze: ./hack/shared-files
+  - python3 -c "assert open('kinds/kinds.txt').read()"
 YAML
 git add .
 git commit -qm 'UPSTREAM: <carry>: configure rebasebot'

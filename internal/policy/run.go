@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -54,8 +53,6 @@ const (
 	Blocked Status = "blocked"
 	// Broken means the command could not run at all.
 	Broken Status = "error"
-	// Oversized means the command wrote more to stdout than Ask allows.
-	Oversized Status = "oversized"
 )
 
 // Result is one command's run.
@@ -258,17 +255,12 @@ func (b sandbox) remove() {
 // run runs one step in the sandbox, unless a script it names no longer
 // matches its pinned chain on disk.
 func (b sandbox) run(g git.Repo, st Step, timeout time.Duration) (Result, error) {
-	return b.ask(g, st, nil, timeout)
-}
-
-// ask is run for a step that reads t on stdin and answers on stdout.
-func (b sandbox) ask(g git.Repo, st Step, t *talk, timeout time.Duration) (Result, error) {
 	if why, err := onDisk(g, b.src, st.Scripts); err != nil {
 		return Result{}, err
 	} else if why != "" {
 		return Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why}, nil
 	}
-	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, b.extra, t, timeout)
+	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, b.extra, timeout)
 }
 
 // snapshot writes the checkout's files as a tree into g's own object
@@ -474,9 +466,7 @@ func checkout(g git.Repo, commit, dst string, in Inputs) error {
 }
 
 // run runs command with sh -c in dir and keeps its output in outPath.
-// With a talk, the command reads it on stdin, and only its stderr goes to
-// outPath.
-func run(command, dir, outPath, tmp string, extra []string, t *talk, timeout time.Duration) (Result, error) {
+func run(command, dir, outPath, tmp string, extra []string, timeout time.Duration) (Result, error) {
 	res := Result{Command: command, ExitCode: -1}
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -491,10 +481,6 @@ func run(command, dir, outPath, tmp string, extra []string, t *talk, timeout tim
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = out, out
-	if t != nil {
-		t.stop = cancel
-		cmd.Stdin, cmd.Stdout = bytes.NewReader(t.in), t
-	}
 	cmd.Env = []string{"TMPDIR=" + tmp, "GIT_TERMINAL_PROMPT=0"}
 	for _, k := range env {
 		if v, ok := os.LookupEnv(k); ok {
@@ -520,8 +506,6 @@ func run(command, dir, outPath, tmp string, extra []string, t *talk, timeout tim
 	switch {
 	case sigCtx.Err() != nil:
 		return res, ErrInterrupted
-	case t != nil && t.over:
-		res.Status, res.Detail = Oversized, fmt.Sprintf("wrote more than %d bytes to stdout; its process group was killed", t.max)
 	case ctx.Err() == context.DeadlineExceeded:
 		res.Status, res.Detail = TimedOut, fmt.Sprintf("ran past the %s limit; its process group was killed", timeout)
 	case err == nil:
@@ -530,8 +514,6 @@ func run(command, dir, outPath, tmp string, extra []string, t *talk, timeout tim
 		res.Status, res.ExitCode = Failed, ee.ExitCode()
 	case errors.As(err, &ee):
 		res.Status, res.Detail = Failed, "stopped by "+ee.String()
-	case errors.Is(err, exec.ErrWaitDelay):
-		res.Status, res.Detail = Broken, "it exited, but a process it started kept its stdout or stdin open"
 	default:
 		res.Status, res.Detail = Broken, err.Error()
 	}

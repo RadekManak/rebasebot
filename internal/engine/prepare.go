@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
@@ -482,4 +484,35 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	c.Evidence = fmt.Sprintf("rerunning regenerate from %s in a fresh checkout differs from %s in %s: %s",
 		short(pr.Parent), saved, plural(len(paths), "path", "paths"), strings.Join(limit(paths, 10), ", "))
 	return c, nil
+}
+
+// fullID matches a whole object ID.
+var fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// plain keeps text that the tool did not write on one line of ordinary
+// characters. It drops control and formatting characters, which could move
+// a terminal's cursor or reorder a line, and folds white space.
+func plain(s string) string {
+	s = strings.Map(func(c rune) rune {
+		switch {
+		case unicode.IsSpace(c):
+			return ' '
+		case unicode.IsControl(c), unicode.Is(unicode.Cf, c):
+			return -1
+		}
+		return c
+	}, strings.ToValidUTF8(s, "\uFFFD"))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// quoted names a value in a reason, cut short.
+func quoted(s string) string {
+	s = plain(s)
+	if rs := []rune(s); len(rs) > 100 {
+		s = string(rs[:100]) + "..."
+	}
+	if s == "" {
+		return "(empty)"
+	}
+	return s
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -422,5 +424,21 @@ func TestAnEmptyCarryOfAUnionFile(t *testing.T) {
 				t.Errorf("accept: exit %d, %s (%s)", code, rep.Outcome, rep.Reason)
 			}
 		})
+	}
+}
+
+// resolveWith opens a carry with a command, writes its file in the repair
+// worktree and continues.
+func resolveWith(t *testing.T, r *repo, open []string, path, text string) {
+	t.Helper()
+	rep, _ := r.json(open...)
+	if rep.Focus == nil || rep.Focus.Worktree == "" {
+		t.Fatalf("%v opened nothing: %+v", open, rep)
+	}
+	if err := os.WriteFile(filepath.Join(rep.Focus.Worktree, path), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.cli("continue"); res.code == 1 {
+		t.Fatalf("continue: %s", res.stderr)
 	}
 }

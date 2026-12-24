@@ -16,7 +16,7 @@ The repository builds a container image for jobs and release archives for people
 
 ## The image
 
-Repositories' `regenerate`, `refresh`, `verify`, `analyze` and `triage` commands run in the image, so it carries what they usually call. The base is UBI 9 minimal, pinned by digest. The [survey of consumers](design/research/consumers-and-needs.md) and the programs their hooks call decide the rest.
+Repositories' `regenerate`, `refresh` and `verify` commands run in the image, so it carries what they usually call. The base is UBI 9 minimal, pinned by digest. The [survey of consumers](design/research/consumers-and-needs.md) and the programs their hooks call decide the rest.
 
 | Content | Why |
 |---|---|
@@ -24,7 +24,7 @@ Repositories' `regenerate`, `refresh`, `verify`, `analyze` and `triage` commands
 | Go, pinned by version and checksum | Most hooks run `go mod tidy` or generators. A repository that asks for a newer Go gets it through Go's own toolchain download, if the job has network access. |
 | gcc, gpgme headers, pkg-config | Go packages that use C, such as `containers/image`, fail `go vet` without them. `go test -race` needs gcc too. |
 | make, jq, curl, tar, gzip, unzip, diff, patch, which | Makefiles and hook scripts call them. |
-| Python 3 | One OADP hook in most of its configurations and the [example analyzer](examples/shared-files) use it. |
+| Python 3 | One OADP hook in most of its configurations uses it. |
 
 **podman and docker are left out.** podman cannot unpack an ordinary image as an arbitrary user in an unprivileged container, which is how most jobs run. None of the surveyed hooks and make targets calls it. The one surveyed job with nested podman already builds its own image on a base prepared for that, and can add the release binaries to it.
 

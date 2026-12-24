@@ -1,7 +1,7 @@
 # The rebasebot image: rebasebot, its Slack sender, and the tools that
-# repositories' regenerate, refresh, verify, analyze and triage commands
-# rely on. docs/packaging.md says why each is here and how to add others.
-# Build it from a clone, whose commit the programs report:
+# repositories' regenerate, refresh and verify commands rely on.
+# docs/packaging.md says why each is here and how to add others. Build it from
+# a clone, whose commit the programs report:
 #
 #   podman build -t localhost/rebasebot -f packaging/Containerfile .
 

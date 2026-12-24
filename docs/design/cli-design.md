@@ -255,19 +255,15 @@ Next
 
 Optional review notes
 cdc0df2 · Show models and cost in the sidebar
-  analysis (sibling-set): Do the cost and models slots survive the new outline layout?
-  Triage:
-    | The new outline renders both slots.
+  upstream-preserved i18n/en.json: lines upstream added are gone; a driver rule settled this path
   Inspect the evidence with rebasebot show cdc0df2
 ```
 
-`show <carry>` works even for a clean commit. It leaves the active repair unchanged. It lists each cited range with the commit its line numbers belong to, its [origin](design.md#advisory-checks-on-clean-picks) and its place in the head, if it has one. `report --json --full` includes every note with the same details. `show` and `next` display advisory notes grouped by carry with what `triage` said, and `next --json` includes the findings and cited ranges for the carry it opens. Compact JSON counts the notes as `review_notes`.
+`show <carry>` works even for a clean commit. It leaves the active repair unchanged. `report --json --full` includes every note. `show` and `next` display advisory notes grouped by carry. Compact JSON counts the notes as `review_notes`.
 
-Advisory notes include analyzer notes, line-level `upstream-preserved` and `intent-preserved` findings on files that a `driver` rule settled or `regenerate` rebuilds under every path they had, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
+Advisory notes include line-level `upstream-preserved` and `intent-preserved` findings on files that a `driver` rule settled or `regenerate` rebuilds under every path they had, and `upstream-preserved` findings on `owned` paths; `no-new-markers` on driver output remains a failure, and format-aware checks belong in `verify`. A note alone never schedules a repair. `accept` applies only to flags.
 
-Each note starts with the check it comes from. A note from the analyzer starts with `analysis` and its own name in parentheses, here, in the PR and in annotations.
-
-A line under the outcome says `Analysis deferred` or `Analysis unavailable` with the reason. The PR body and the check summary say so too.
+Each note starts with the check it comes from, here and in the PR.
 
 ### What `continue` accepts
 
@@ -411,7 +407,7 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 
 ## 4. Repo configuration
 
-Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate`, `refresh`, `analyze` and `triage` commands run as the job's user in an isolated checkout without copied refs or tags and without credentials in their environment, [which does not keep them from the credentials](design.md#credentials-and-repository-commands). They commit under the job's Git name and email, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
+Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run as the job's user in an isolated checkout without copied refs or tags and without credentials in their environment, [which does not keep them from the credentials](design.md#credentials-and-repository-commands). They commit under the job's Git name and email, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
 
 A preparation command's commit holds what it wrote, taken from the files it left, not from its own commits. A file that `.gitignore` matches is in it if `outputs` names it: `vendor/**` takes an ignored `vendor/x/bin/`, as hooks that run `git add --force vendor/` expect. A pattern of wildcards alone, such as `**`, names nothing, so it allows any change without committing build caches. Keep directories that hold caches out of `outputs`. An ignored file that no pattern names stays out. The report and the PR name those that look meant for the repository: files the command added to Git itself, and files in a directory with tracked ones. Whole ignored directories, such as `bin/` or `node_modules/`, are not mentioned.
 
@@ -444,8 +440,6 @@ regenerate:
 verify:
   - make verify
   - go build ./... && go test ./pkg/...
-# analyze: ./hack/shared-files         # optional notes for reviewers
-# triage: ./hack/triage                # optional explanations beside findings
 subjects:                              # commits the tool writes
   regenerate: 'UPSTREAM: <drop>: regenerate'
   refresh: 'UPSTREAM: <drop>: refresh'
@@ -457,52 +451,3 @@ pr:
   needs-resolver-labels: [do-not-merge/hold, rebase/agent]
   rebuild-when-dest-moves: true        # default
 ```
-
-### Analyzer input and output
-
-`analyze` receives one JSON object on stdin. Version 1 supplies `version`, `strategy`, `source_old`, `source_new`, `dest_tip`, `head`, `final_tree`, `carries` (pairs of `original_sha` and `replayed_sha` for surviving carries), `regen_commit` and `refresh_commit`. It uses full object IDs and `null` for absent commits. Under merge strategy `carries` holds one pair, the destination tip and the merge. Carries folded into one commit share its `replayed_sha`. The command can read those objects from the local repo. It runs with the same pinned scripts, time limit and environment as `verify`.
-
-Return a JSON object on stdout. Each note names an original carry SHA, or `merge` under merge strategy, and a `check` of up to 40 letters, digits, dots, dashes and underscores. A `check` cannot be a name rebasebot gives its own checks, such as `upstream-preserved`. `evidence` can be empty. Give each location a commit the head contains, a repo-relative path and a one-based line number. An optional `end_line` is inclusive. This example groups two observations from the [sidebar case](research/corpus-replay.md#checking-clean-picks-in-t3code) into one question.
-
-```json
-{
-  "version": 1,
-  "notes": [{
-    "target": "cdc0df22bdb5945cd8e322f5cf0284dfe4bcd85c",
-    "check": "sibling-set",
-    "message": "Do the cost and models slots survive the new outline layout?",
-    "evidence": [
-      {
-        "commit": "98a435d242584e85c1053ce7996f6e0e6ed9f9c8",
-        "path": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
-        "line": 1702
-      },
-      {
-        "commit": "e780f7aaa78c188814bcdba297561ed80ba39f9f",
-        "path": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
-        "line": 1618,
-        "end_line": 1619
-      }
-    ]
-  }]
-}
-```
-
-Exit zero with `{"version":1,"notes":[]}` for a completed run with no findings. The core assigns finding IDs and checks targets, revisions and locations against the pinned inputs and result. Line breaks, control characters and formatting characters in a message become spaces or are dropped.
-
-The core discards the whole response and reports `Analysis unavailable` with the reason on:
-
-- a timeout, a nonzero exit, or a process that keeps the command's output open after it exits;
-- more than 1 MiB of output, 100 notes, 10 locations in a note, 100 lines in a location or 2,000 characters in a message;
-- anything other than one JSON object of this shape, including unknown fields and text around it;
-- another version, a check name of rebasebot's own, a target that is not a surviving carry, or a commit, path or line that does not exist. Symlinks, binary files and files over 16 MiB have no lines to cite.
-
-Nothing that either advisory command returns changes the sync outcome or exit code. Required checks run even when analysis is unavailable. Like every repository command, both [run as the job's user](design.md#credentials-and-repository-commands), so a hostile one can still damage the clone.
-
-[`docs/examples/shared-files`](../examples/shared-files) is a small analyzer to copy. It notes each carry that edits a file upstream also changed in the range, for either strategy.
-
-### Triage input and output
-
-`triage` receives one JSON object on stdin for each group with findings. Version 1 supplies `version`, `strategy`, `head`, `final_tree`, `group`, `subject` and `findings`. The group is an original carry SHA, `merge`, `regenerate`, `refresh` or `final`. Each finding has `level` (`fail`, `flag` or `note`), `check` and `message`, and where they apply `id`, `kind`, `command`, `path`, `paths`, `line`, `lines`, and `evidence` with the location, `origins` and `head` of each cited range.
-
-Print plain text on stdout, up to 8 KiB. An empty answer adds nothing. All groups of a candidate share one time limit. A timeout, nonzero exit or oversized answer shows `Triage unavailable` with the reason beside that group's findings, which stay as they are.

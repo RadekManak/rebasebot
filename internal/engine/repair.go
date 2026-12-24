@@ -1253,7 +1253,7 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 // focus collects the evidence about carry i.
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
-	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Triage: r.TriageOf(r.GroupOf(res)), Rules: res.Rules}
+	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}
 	if c.Kind == report.KindCommit {
 		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
 		if err != nil {

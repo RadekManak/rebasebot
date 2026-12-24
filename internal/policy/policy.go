@@ -1,6 +1,6 @@
 // Package policy reads the repository policy, .rebasebot.yaml, from a
-// pinned destination commit and runs its verify, regenerate, refresh,
-// analyze and triage commands on a candidate, and its merge drivers during
+// pinned destination commit and runs its verify, regenerate and
+// refresh commands on a candidate, and its merge drivers during
 // replay.
 //
 // Trust boundary. The policy and every local script a command names
@@ -66,10 +66,6 @@ type Policy struct {
 	Refresh    *Command `json:"refresh,omitempty"`
 	// PR titles and marks the PR the tool publishes.
 	PR *PR `json:"pr,omitempty"`
-	// Analyze writes advisory notes on a complete candidate, and Triage
-	// explains a group of findings. Neither changes the outcome.
-	Analyze string `json:"analyze,omitempty"`
-	Triage  string `json:"triage,omitempty"`
 }
 
 // Script is a local file one of the policy's commands runs directly, with
@@ -106,7 +102,7 @@ func (e *Error) Error() string {
 
 // supported is every setting. The list is closed: anything else is
 // unknown.
-var supported = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr", "analyze", "triage"}
+var supported = []string{"verify", "strategy", "upstream", "onto", "classify", "rules", "subjects", "regenerate", "refresh", "pr"}
 
 // Parse reads a policy strictly. Unknown keys, duplicate keys, aliases
 // and values of the wrong type are errors, so no requirement is silently
@@ -173,10 +169,6 @@ func Parse(data []byte) (Policy, error) {
 			p.Refresh, err = commandEntry(k.Value, k, v)
 		case "pr":
 			p.PR, err = prEntries(v)
-		case "analyze":
-			p.Analyze, err = command(k.Value, v)
-		case "triage":
-			p.Triage, err = command(k.Value, v)
 		default:
 			err = &Error{Line: k.Line, Msg: fmt.Sprintf("unknown setting %s; this build reads %s", k.Value, strings.Join(supported, ", "))}
 		}
@@ -298,17 +290,11 @@ func Load(g git.Repo, commit string) (Policy, error) {
 }
 
 // Commands lists every command the policy runs on a candidate: verify,
-// regenerate, refresh, analyze and triage. Each script they name is pinned
-// the same way.
+// regenerate and refresh. Each script they name is pinned the same way.
 func (p Policy) Commands() []string {
 	cmds := slices.Clone(p.Verify)
 	for _, c := range p.Preparation() {
 		cmds = append(cmds, c.Run)
-	}
-	for _, c := range []string{p.Analyze, p.Triage} {
-		if c != "" {
-			cmds = append(cmds, c)
-		}
 	}
 	return cmds
 }

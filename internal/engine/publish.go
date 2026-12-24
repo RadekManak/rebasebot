@@ -285,26 +285,14 @@ func buildManifest(g git.Repo, r *report.Report, pub *report.Publication, repo, 
 
 // contentHash identifies what publishing r to pub records. Everything
 // else in a manifest derives from these, so equal hashes mean nothing
-// new to publish. Advice decides nothing, so other advice on the same
-// candidate is not new work.
+// new to publish.
 func contentHash(r *report.Report, pub *report.Publication, repo string) string {
 	b, _ := json.Marshal(struct {
 		Session                   *report.Report
 		Repo, Branch, Base, Shape string
-	}{withoutAdvice(published(r)), repo, pub.Branch, pub.Base, pub.Shape})
+	}{published(r), repo, pub.Branch, pub.Base, pub.Shape})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-// withoutAdvice is r as it would be had no advisory command run.
-func withoutAdvice(r *report.Report) *report.Report {
-	c := *r
-	c.Analysis, c.Triage = nil, nil
-	c.Results = slices.Clone(r.Results)
-	for i := range c.Results {
-		c.Results[i].Checks = slices.DeleteFunc(slices.Clone(c.Results[i].Checks), func(ck report.Check) bool { return ck.Name == report.CheckAnalysis })
-	}
-	return &c
 }
 
 // writeManifest writes m as a commit with no parents. The pinned
@@ -1388,8 +1376,6 @@ type prReviews struct {
 	// commitURL links a commit of the head repository on the forge's web
 	// pages, or is nil on a forge without them.
 	commitURL func(sha string) string
-	// linesURL links lines of a file at one commit there, or is nil too.
-	linesURL func(ct report.Cite) string
 }
 
 // prReviewsFor indexes the review commits for the PR body. On GitHub each
@@ -1402,7 +1388,6 @@ func prReviewsFor(ep *endpoint, repo, base string, rv []review) prReviews {
 	if ep != nil && ep.gh != nil {
 		web := "https://" + ep.gh.Host + "/" + repo
 		p.commitURL = func(sha string) string { return web + "/commit/" + sha }
-		p.linesURL = func(ct report.Cite) string { return linesURL(web, ct) }
 	}
 	return p
 }
@@ -1553,7 +1538,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 			break
 		}
 	}
-	if notes := prNotes(r, rv); notes != "" {
+	if notes := prNotes(r); notes != "" {
 		add(notes, func() string {
 			return plural(r.ReviewNotes(), "optional review note is", "optional review notes are")
 		})
@@ -1712,18 +1697,11 @@ func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
 	for _, ck := range r.FinalChecks {
 		add(nil, ck)
 	}
-	// Notes come last, so they never take the place of a required finding.
-	if pub := r.Publication; pub == nil || pub.PublishedHead == pub.ExpectedHead {
-		c.Annotations = append(c.Annotations, noteAnnotations(r)...)
-	}
 	for _, name := range report.SortedKeys(byActor) {
 		fmt.Fprintf(&b, " %s accepted by %s.", plural(byActor[name], "flag", "flags"), codeSpan(name))
 	}
 	if n := len(us); n > 0 {
 		fmt.Fprintf(&b, " %s to no carry.", plural(n, "commit on the branch belongs", "commits on the branch belong"))
-	}
-	if s := strings.TrimSpace(noAnalysis(r)); s != "" {
-		b.WriteString("\n\n" + s)
 	}
 	if s := strings.TrimSpace(openFindings(r)); s != "" {
 		b.WriteString("\n\n" + s)

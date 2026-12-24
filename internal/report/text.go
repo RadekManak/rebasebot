@@ -276,19 +276,6 @@ func (p *printer) advisory() {
 	if n := r.ReviewNotes(); n > 0 {
 		p.line("%s.", plural(n, "optional review note", "optional review notes"))
 	}
-	a := r.Analysis
-	if a == nil {
-		return
-	}
-	switch a.Status {
-	case AdvisoryDeferred:
-		p.line("Analysis deferred: %s.", a.Reason)
-	case AdvisoryUnavailable:
-		p.line("Analysis unavailable: %s.", a.Reason)
-		for _, l := range a.Output[max(0, len(a.Output)-5):] {
-			p.raw("  | " + l)
-		}
-	}
 }
 
 // First is the few of lines that a summary shows, and how many it leaves out.
@@ -314,15 +301,14 @@ func (r *Report) leaves() string {
 	return s
 }
 
-// reviewNotes lists the advisory notes by carry, after the next action,
-// each with what triage said unless its findings already show that.
+// reviewNotes lists the advisory notes by carry, after the next action.
 func (p *printer) reviewNotes() {
 	r := p.r
 	if r.Command == "audit" || r.Comparison != nil || r.ReviewNotes() == 0 {
 		return
 	}
 	p.heading("Optional review notes")
-	group := func(name string, cs []Check, groups ...string) bool {
+	group := func(name string, cs []Check) bool {
 		n, total := 0, 0
 		for _, c := range cs {
 			if c.Advisory() {
@@ -341,7 +327,7 @@ func (p *printer) reviewNotes() {
 				p.line("  ... and %d more; --json --full lists every note", total-8)
 				break
 			}
-			from := c.Source()
+			from := c.Name
 			if c.Path != "" {
 				from += " " + c.Path
 			}
@@ -350,11 +336,10 @@ func (p *printer) reviewNotes() {
 				p.line("    %s", l)
 			}
 		}
-		p.triage(groups...)
 		return true
 	}
 	for _, res := range r.Results {
-		if group(abbrev(res.Carry.SHA)+" · "+res.Carry.Subject, res.Checks, r.GroupOf(res)) {
+		if group(abbrev(res.Carry.SHA)+" · "+res.Carry.Subject, res.Checks) {
 			p.line("  Inspect the evidence with rebasebot show %s", abbrev(res.Carry.SHA))
 		}
 	}
@@ -362,32 +347,7 @@ func (p *printer) reviewNotes() {
 	if r.FinalTree == "" {
 		final = "Plan"
 	}
-	group(final, r.FinalChecks, GroupRegenerate, GroupRefresh, GroupFinal)
-}
-
-// triage writes what triage said about each group, once per report. Its
-// lines keep a mark, so none reads as the tool's own.
-func (p *printer) triage(groups ...string) {
-	for _, g := range groups {
-		t := p.r.TriageOf(g)
-		if t == nil || p.triaged[g] {
-			continue
-		}
-		p.triaged[g] = true
-		about := "Triage"
-		if len(groups) > 1 && g != GroupFinal {
-			about += " of " + g
-		}
-		switch {
-		case t.Status == AdvisoryUnavailable:
-			p.line("  %s unavailable: %s.", about, t.Reason)
-		case t.Text != "":
-			p.line("  %s:", about)
-			for _, l := range strings.Split(t.Text, "\n") {
-				p.raw("    | " + l)
-			}
-		}
-	}
+	group(final, r.FinalChecks)
 }
 
 // next writes the recommended command and then the others. A finished
@@ -618,9 +578,6 @@ func (p *printer) findings() {
 			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
 		p.checks(res.Checks)
-		if w := Worst(res.Checks); w == Flag || w == Fail {
-			p.triage(r.GroupOf(res))
-		}
 	}
 	p.finalChecks()
 }
@@ -652,7 +609,6 @@ func (p *printer) finalChecks() {
 		p.line("Final tree %s", abbrev(r.FinalTree))
 	}
 	p.checks(r.FinalChecks)
-	p.triage(GroupRegenerate, GroupRefresh, GroupFinal)
 }
 
 func (p *printer) checks(cs []Check) {
@@ -775,13 +731,6 @@ func (p *printer) notes(cs []Check) {
 			loc = " " + loc
 		}
 		p.write("  " + p.paint("note", dim) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
-		for _, ct := range c.Cites {
-			at := fmt.Sprintf("    %s at %s, %s", ct.Where(), abbrev(ct.Commit), ct.Origin(abbrev))
-			if h := ct.Head; h != nil && ct.Commit != p.r.Head {
-				at += "; " + h.Where() + " in the head"
-			}
-			p.line("%s", at)
-		}
 		p.excerpt(c)
 	}
 }
@@ -934,9 +883,6 @@ func (p *printer) focus(f *Focus) {
 	if r.Command != "status" && hasNotes(f.Checks) {
 		p.line("Advisory notes on %s:", abbrev(f.Carry))
 		p.notes(f.Checks)
-	}
-	if t := f.Triage; t != nil && r.Command != "status" {
-		p.triage(t.Group)
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return

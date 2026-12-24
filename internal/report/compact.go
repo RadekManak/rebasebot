@@ -34,7 +34,6 @@ type CompactReport struct {
 	Leaving string `json:"leaving,omitempty"`
 	// ReviewNotes counts the advisory notes, which need no action.
 	ReviewNotes   int            `json:"review_notes,omitempty"`
-	Analysis      *Analysis      `json:"analysis,omitempty"`
 	SyncMerge     string         `json:"sync_merge,omitempty"`
 	Head          string         `json:"head"`
 	FinalTree     string         `json:"final_tree,omitempty"`
@@ -72,7 +71,6 @@ func Compact(r *Report) CompactReport {
 		OpenChecks:    r.OpenChecks(),
 		Leaving:       r.leaves(),
 		ReviewNotes:   r.ReviewNotes(),
-		Analysis:      r.Analysis,
 		SyncMerge:     r.SyncMerge,
 		Head:          r.Head,
 		FinalTree:     r.FinalTree,

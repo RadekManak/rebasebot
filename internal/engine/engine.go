@@ -786,7 +786,6 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	}
 	if old != nil {
 		r.Decisions, r.Repair, prev = old.Decisions, old.Repair, old.Results
-		r.Analysis, r.Triage = old.Analysis, old.Triage
 	}
 	if len(excluded) > 0 {
 		who, err := actor(g)
@@ -991,17 +990,15 @@ func compareURL(upstream, from, to string) string {
 // checkAll reruns the checks from the written commits, reusing a check
 // list from prev only for an identical carry, outcome, parent and tree.
 // Once the candidate is complete it runs regenerate and refresh, then the
-// final checks on the prepared head. It then names each flag, applies
-// recorded acceptances and asks the advisory commands. The staging ref
-// holds any commit it writes until save moves the session ref; on an error
-// it drops that ref.
+// final checks on the prepared head. It then names each flag and
+// applies recorded acceptances. The staging ref holds any commit it writes until
+// save moves the session ref; on an error it drops that ref.
 func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	defer func() {
 		if err != nil {
 			dropStaging(g, r)
 		}
 	}()
-	was := savedAdvice(r, prev)
 	v, err := verify.Open(g)
 	if err != nil {
 		return err
@@ -1020,7 +1017,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		var keep []report.Check
 		for _, c := range res.Checks {
 			if c.Name == report.CheckRecovered || c.Name == report.CheckFolded || c.Name == "dependencies-resolved" || c.Name == "decision" || c.Name == "classify" || c.Name == "regeneration-required" || c.Name == report.CheckCarryOrigin ||
-				c.Name == report.CheckAnalysis || c.Name == checkSquashed || c.Kind == checkSquashed {
+				c.Name == checkSquashed || c.Kind == checkSquashed {
 				continue
 			}
 			c.ID, c.Accepted = "", nil
@@ -1168,10 +1165,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if err := unnamed(r); err != nil {
 		return err
 	}
-	if err := applyAcceptances(g, r); err != nil {
-		return err
-	}
-	return advise(g, r, mode, was)
+	return applyAcceptances(g, r)
 }
 
 // original is the change carry c made: its commit's change, or under
