@@ -234,12 +234,9 @@ def audit(sync):
         results = [r for r in results if r["carry"]["sha"] != unlanded[-1]]
     results += [{"carry": {"sha": c, "subject": out("show", "-s", "--format=%s", c)}, "outcome": "Dropped",
                  "conflicts": [], "blocked_by": [], "checks": []} for c in unlanded]
-    # Explain an original that is missing as one whose changes are elsewhere.
-    if MUTATION in ("audit-false-folded", "audit-false-upstream", "audit-false-superseded"):
-        why = {"audit-false-folded": {"kind": "folded", "commit": landed[-1]},
-               "audit-false-upstream": {"kind": "already-upstream"},
-               "audit-false-superseded": {"kind": "superseded"}}[MUTATION]
-        results[-1]["checks"] = [{"name": "inventory", "result": "note", "evidence": "its changes are accounted for", **why}]
+    # Note an original that is missing instead of asking about it.
+    if MUTATION == "audit-unlanded-note":
+        results[-1]["checks"] = [{"name": "inventory", "result": "note", "evidence": "its changes are accounted for"}]
     flagged = any(c["result"] != "note" for r in results for c in r["checks"])
     if MUTATION == "audit-carry-swap":
         cs = [cs[1], cs[0], *cs[2:]]

@@ -363,10 +363,6 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := explainUnpaired(g, v, r, pairs, landed, tip)
-	if err != nil {
-		return nil, err
-	}
 	byLanded := map[string]int{}
 	for i, l := range pairs {
 		byLanded[l.sha] = i
@@ -390,7 +386,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		if !ok {
 			res.Carry = report.CarryRef{SHA: l.sha, Subject: l.subject}
 			res.Outcome = report.Proposed
-			res.Checks = []report.Check{u.landed[l.sha]}
+			res.Checks = []report.Check{{Name: report.CheckInventory, Result: report.Flag, Evidence: "no original carry pairs with this landed commit, so its changes are unverified"}}
 			r.Results = append(r.Results, res)
 			continue
 		}
@@ -423,9 +419,6 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 			verify.Side{Name: "the original's parent", Tree: orig.Base}, verify.Side{Name: "the landed commit's parent", Tree: parent}); err != nil {
 			return nil, err
 		}
-		if k, ok := u.landed[l.sha]; ok {
-			res.Checks = append(res.Checks, k)
-		}
 		if parent != l.tree {
 			res.Checks = append(res.Checks, foreign[c.SHA]...)
 		}
@@ -434,22 +427,38 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		}
 		r.Results = append(r.Results, res)
 	}
-	for i, c := range r.Plan.Carries {
-		if _, ok := pairs[i]; ok {
-			continue
-		}
-		res := report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
-			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{u.originals[i]}}
-		if !res.Checks[0].Open() {
-			res.Evidence = res.Checks[0].Evidence
-		}
-		r.Results = append(r.Results, res)
-	}
-	if err := gaveUp(g, r, pairs); err != nil {
-		return nil, err
-	}
 	r.Head = tip
 	if r.FinalTree, err = g.Tree(tip); err != nil {
+		return nil, err
+	}
+	// at is the landed tree at the place that a carry has in the plan.
+	at, err := g.Tree(m)
+	if err != nil {
+		return nil, err
+	}
+	for i, c := range r.Plan.Carries {
+		if l, ok := pairs[i]; ok {
+			at = l.tree
+			continue
+		}
+		k := report.Check{Name: report.CheckInventory, Result: report.Flag, Evidence: "the original carry has no landed counterpart, so its omission is unexplained"}
+		if c.Omitted() {
+			k.Result, k.Evidence = report.Note, "the policy omits it: "+c.Classified+", which tags it "+c.Label()
+		} else {
+			for _, onto := range []string{at, r.FinalTree} {
+				pick, err := merger.Try(c.BaseTree, onto, c.Tree)
+				if err != nil {
+					return nil, err
+				}
+				if pick.Clean && pick.Tree == onto {
+					k.Result, k.Kind, k.Evidence = report.Note, report.InventoryPresent, "no landed commit replays it, and picking it onto what landed changes nothing"
+				}
+			}
+		}
+		r.Results = append(r.Results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
+			Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{k}})
+	}
+	if err := gaveUp(g, r, pairs); err != nil {
 		return nil, err
 	}
 	holdPreparation(r, "audits never run repository commands")
@@ -1289,9 +1298,9 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 
 // carriedSteps returns the original changes of the carries r keeps, for
 // the final checks to explain a carry that rewrote what upstream took
-// from an earlier one. An audit reports a carry as dropped too when it finds
-// that nothing of it is missing, and that one still counts. A merge sync has
-// one change and no steps.
+// from an earlier one. An audit reports a carry as dropped too when the landed
+// result has its change, and that one still counts. A merge sync has one
+// change and no steps.
 func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change, error) {
 	if r.Plan.Merge() {
 		return nil
@@ -1300,9 +1309,8 @@ func carriedSteps(v *verify.Verifier, r *report.Report) func() ([]verify.Change,
 		var steps []verify.Change
 		for _, c := range r.Plan.Carries {
 			if slices.ContainsFunc(r.Results, func(res report.Result) bool {
-				return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped && !slices.ContainsFunc(res.Checks, func(k report.Check) bool {
-					return k.Name == report.CheckInventory && k.Result == report.Note && k.Kind != report.InventoryDrop
-				})
+				return res.Carry.SHA == c.SHA && res.Outcome == report.Dropped &&
+					!slices.ContainsFunc(res.Checks, func(k report.Check) bool { return k.Kind == report.InventoryPresent })
 			}) {
 				continue
 			}

@@ -857,32 +857,18 @@ def check_judged_text(v, g, row, checks):
         v.counts["judged_REAL_LOSS_text_verified"] += 1
 
 
-def check_explained(v, g, f, r):
-    """An original the audit says is not missing: check by its lines that the tree the audit cites bears it out."""
-    sha = r["carry"]["sha"]
+def check_unlanded(v, g, r, landed):
+    """An original that did not land was compared with nothing, so the audit has to ask about it,
+    unless Git's pick of it changes nothing on some landed commit, or on the parent of the first."""
     for c in r.get("checks") or []:
-        if c.get("name") != "inventory":
-            continue
-        kind = c.get("kind")
-        v.counts[f"unlanded_{kind}"] += 1
-        if c.get("result") != "note":
-            continue
-        base, tree = f"{sha}^", sha
-        holds = {"already-upstream": f["onto"], "folded": c.get("commit") or f["landed"][-1]}.get(kind)
-        if kind == "undone":
-            base, tree, holds = sha, f"{sha}^", f["dest"]
-        if not holds and kind != "superseded" or kind == "folded" and holds not in f["landed"]:
-            v.fail("inventory", f"original {sha[:12]} did not land, and the audit gives {kind!r} as proof, "
-                                f"which these runs cannot bear out")
-            continue
-        for p in sorted(g.changed(base, tree)):
-            was, now = (collections.Counter(text_lines(g.blob(t, p))) for t in (base, tree))
-            there = set(text_lines(g.blob(holds or f["dest"], p)))
-            wrong = [l for l in now - was if (l in there) == (kind == "superseded")]
-            if wrong:
-                v.fail("inventory", f"original {sha[:12]} is reported {kind}, but {(holds or f['dest'])[:12]}:{p} "
-                                    f"{'has' if kind == 'superseded' else 'lacks'} {wrong[0].decode(errors='replace').strip()[:70]!r}")
-                break
+        if c.get("name") == "inventory":
+            v.counts["unlanded"] += 1
+            if c.get("result") == "note":
+                sha = r["carry"]["sha"]
+                nothing = lambda at: g.merge_tree(f"{sha}^", at, sha, at)[:2] == (True, g.tree(at))
+                if landed and any(nothing(at) for at in [landed[0] + "^", *landed]):
+                    continue
+                v.fail("inventory", f"original {r['carry']['sha'][:12]} did not land, and the audit only notes it")
 
 
 def check_audit(v, g, f, rep, judged):
@@ -931,7 +917,7 @@ def check_audit(v, g, f, rep, judged):
     for c in f["carries"]:
         originals.setdefault(who(c), []).append(c)
     for r in notes:
-        check_explained(v, g, f, r)
+        check_unlanded(v, g, r, f["landed"])
     used = {}  # landed commit -> (original the loss check used, whether the report named it)
     for L in f["landed"]:
         r = by_sha.get(L)
@@ -1324,9 +1310,7 @@ CONTROLS = [
     ("unpaired-audit", "none", set()),
     ("unpaired-audit", "audit-original-form", set()),
     ("unpaired-audit", "audit-wrong-twin", {"pairing"}),
-    ("unpaired-audit", "audit-false-folded", {"inventory"}),
-    ("unpaired-audit", "audit-false-upstream", {"inventory"}),
-    ("unpaired-audit", "audit-false-superseded", {"inventory"}),
+    ("unpaired-audit", "audit-unlanded-note", {"inventory"}),
 ]
 
 

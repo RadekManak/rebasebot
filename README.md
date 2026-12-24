@@ -132,7 +132,7 @@ rebasebot replay --sync f69bf03ad
 rebasebot audit --sync f69bf03ad
 ```
 
-`replay` builds a new candidate and compares it with what landed. `audit` checks the landed commits on their actual parents. If Git history does not identify the landing, add `--landed <last-commit-of-the-sync-branch>`. A matching tree alone cannot prove a resolution preserved upstream code. `audit` also lists each carry that did not land and each landed commit that replays none, with the reason when Git shows one.
+`replay` builds a new candidate and compares it with what landed. `audit` checks the landed commits on their actual parents. If Git history does not identify the landing, add `--landed <last-commit-of-the-sync-branch>`. A matching tree alone cannot prove a resolution preserved upstream code. `audit` also lists each carry that did not land and each landed commit that replays none.
 
 ## Convert a Python configuration
 

@@ -313,22 +313,7 @@ It audits every merge sync and the newest 3 replay syncs, since a replay sync ta
 
 `audit --sync <merge>` on a replay sync pairs each landed commit with the carry it replays and runs a live sync's checks on the pair. Author email and author date pair them, since a replay, an amended commit and a new subject all keep both. A squash keeps its first commit's. Commits written again for the sync have a new date, so the ones left over pair by subject and author email, in order. The flags that ask a person to review what a merge of the fork changed itself are left out, because they are for the time before the sync lands and say nothing of a loss.
 
-A commit with no partner gets an `inventory` check whose `kind` says why. The audit gives a reason only when Git proves it, and a wrong pair would hide a loss, so what it cannot prove stays a flag.
-
-| Kind | The commit | Result |
-|---|---|---|
-| `classified-drop` | an original the destination's own policy drops | note |
-| `already-upstream` | an original whose change the new upstream already has, unless the landed tree has a line again that it deletes | note |
-| `folded` | an original whose change another landed commit brings in, which `commit` names | note |
-| `undone` | an original whose change the destination had already reversed | note |
-| `superseded` | an original of which the destination had nothing left | note |
-| `unexplained` | an original whose change is missing, with the files that lack it in `paths` and the lines that are back in `lines`, or a landed commit with nothing to go on | flag |
-| `squash` | a landed commit that holds the whole change of other originals, which it names | note when it is paired, else flag |
-| `upstream-pick` | a landed commit whose subject names an upstream PR | flag |
-| `modules` | a landed commit that changes only `go.mod`, `go.sum` and vendored files | flag |
-| `new` | a landed commit written after the destination's last commit | flag |
-
-A landed commit with no partner stays a flag even when its kind is known, because its content was compared with nothing.
+A commit with no partner gets an `inventory` check: an original that did not land, or a landed commit that replays no original. It is a flag, because its content was compared with nothing, and a note on an original that the destination's own policy drops, or that changes nothing when Git picks it at its place among the landed commits or onto the last of them (`kind` is `present`): a squash or upstream brought its change. For the others a person looks up whether the change was squashed, taken from upstream or lost.
 
 ### Findings on vendored files
 

@@ -239,3 +239,12 @@ func plannedTrees(g git.Repo, r *report.Report) error {
 	}
 	return nil
 }
+
+// some names a few of paths and counts the rest.
+func some(paths []string) string {
+	const n = 3
+	if len(paths) <= n {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(paths[:n], ", "), len(paths)-n)
+}
