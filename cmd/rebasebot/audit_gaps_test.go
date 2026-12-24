@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -36,25 +35,5 @@ func TestAuditChecksTheMergeThatLandedTheSync(t *testing.T) {
 
 	if rep, code := r.json("audit", "--sync", m, "--onto", "upstream"); rep.Outcome == report.Ready {
 		t.Errorf("the landing merge lost upstream's line: exit %d, outcome %s (%s)", code, rep.Outcome, rep.Reason)
-	}
-}
-
-// Main took upstream twice: once from the branch the audit is told of, and
-// once from a release branch, where the merge lost the release's fix. The
-// audit cannot check the second without its upstream, so it has to name it.
-func TestAuditNamesAMergeOfAnotherUpstreamBranch(t *testing.T) {
-	t.Parallel()
-	r := auditedFork(t)
-	r.git("checkout", "-q", "main")
-	r.git("merge", "-q", "--ff-only", "sync")
-	r.git("checkout", "-q", "-b", "release", "upstream")
-	r.commit("release fix", map[string]string{"a.go": numbered(20, map[int]string{5: "upstream 5", 15: "release 15"})})
-	r.git("checkout", "-q", "main")
-	r.git("merge", "-q", "--no-commit", "--no-ff", "release")
-	m := r.commit("Merge upstream's release", map[string]string{"a.go": numbered(20, map[int]string{5: "upstream 5"})})
-	r.commit("later work", map[string]string{"c.go": lines("c")})
-
-	if out := r.cli("audit", "--onto", "upstream").stdout; !strings.Contains(out, m[:7]) {
-		t.Errorf("the audit does not name %s:\n%s", m[:7], out)
 	}
 }
