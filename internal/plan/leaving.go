@@ -31,15 +31,27 @@ type Left struct {
 	// and Files what goes. By is empty when no single commit shows it.
 	By    []report.CarryRef
 	Files []LackingFile
-	// Paths are the files whose change goes. Partly says that the new
-	// upstream has worked since on something else the carry changed, and
+	// Paths are the files whose change goes. Partly says that upstream still
+	// has something else the carry changed, or has worked on it since, and
 	// Reworked that it has worked on what goes.
 	Paths            []string
 	Partly, Reworked bool
+	// Rest says that Files are single lines and files of a change, and with
+	// Partly that upstream had all of it until now.
+	Rest bool
 	// Replayed says that p has the carry. Its replay did not last: something
 	// after it, such as regenerate, wrote the files again. No check compares
 	// them, since the change is no difference from the old upstream.
 	Replayed bool
+}
+
+// Asks reports whether a person has to say that the change may go. Where
+// upstream mostly went on from it, it does not.
+func (x Left) Asks() bool {
+	if x.Rest {
+		return !x.Partly
+	}
+	return len(x.By) > 0 || !x.Partly && !x.Reworked
 }
 
 // Leaving is what a plan takes out of the fork that its carries do not
@@ -428,7 +440,27 @@ func left(g git.Repo, p report.Plan, pol policy.Policy, out []former, final stri
 			ls[i].Paths = append(ls[i].Paths, f.path)
 		}
 	}
-	return ls, nil
+	more, err := rest(g, p, pol, out, tagged.Carries, of, at, in, func(c report.Carry) int { return cmp.Or(merged(is, c), merged(was, c)) }, ls)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range more {
+		// A commit that upstream merged itself has one question about its lines.
+		if i, ok := seen[x.Carry.SHA]; ok && x.Itself && ls[i].Asks() {
+			ls[i].Files, ls[i].Paths = append(ls[i].Files, x.Files...), append(ls[i].Paths, x.Paths...)
+			for _, c := range x.By {
+				if !slices.Contains(ls[i].By, c) {
+					ls[i].By = append(ls[i].By, c)
+				}
+			}
+			continue
+		} else if ok {
+			ls[i].Files = slices.DeleteFunc(ls[i].Files, func(f LackingFile) bool { return slices.Contains(x.Paths, f.Path) })
+			ls[i].Paths = slices.DeleteFunc(ls[i].Paths, func(f string) bool { return slices.Contains(x.Paths, f) })
+		}
+		ls = append(ls, x)
+	}
+	return slices.DeleteFunc(ls, func(x Left) bool { return len(x.Paths) == 0 }), nil
 }
 
 // takenBack fills in what goes of the commits that upstream merged itself, and
@@ -484,38 +516,29 @@ func takenBack(g git.Repo, p report.Plan, in sides, live []part) ([]part, error)
 // takers finds, for each of files, the newest commit of the range that took
 // its change back. at has their names there, and paths all of those.
 func takers(g git.Repo, revs string, files []change, at []names, paths []string) ([]report.CarryRef, error) {
-	made, err := g.Run([]byte(revs+"\n--\n"+strings.Join(paths, "\n")+"\n"), []string{"log", "--stdin", "--full-history", "--topo-order", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=%x01%H %s"})
+	all, err := rewrites(g, revs, paths)
 	if err != nil {
 		return nil, err
 	}
 	// Each version is a file of its own to try the change on.
-	type step struct{ commit, file int }
-	var commits []report.CarryRef
-	var steps []step
+	type try struct {
+		commit report.CarryRef
+		file   int
+	}
+	var tries []try
 	var of [][]change
 	versions := map[string]string{}
-	fields := strings.Split(string(made), "\x00")
-	for i := 0; i < len(fields); i++ {
-		if _, c, ok := strings.Cut(fields[i], "\x01"); ok {
-			sha, subject, _ := strings.Cut(git.Text([]byte(c)), " ")
-			commits = append(commits, report.CarryRef{SHA: sha, Subject: subject})
-			continue
-		}
-		f := strings.Fields(fields[i])
-		if len(f) != 5 || !strings.HasPrefix(f[0], ":") || i+1 == len(fields) {
-			continue
-		}
-		i++
+	for _, s := range all {
 		for n, c := range files {
-			if as := at[n]; fields[i] != c.path && fields[i] != as.old && fields[i] != as.up {
+			if as := at[n]; s.path != c.path && s.path != as.old && s.path != as.up {
 				continue
 			}
-			for _, e := range []string{entry(strings.TrimPrefix(f[0], ":"), f[2]), entry(f[1], f[3])} {
+			for _, e := range []string{s.from, s.to} {
 				name := "v" + strconv.Itoa(len(of))
 				versions[name] = e
 				of = append(of, []change{{name, c.from, c.to}})
 			}
-			steps = append(steps, step{len(commits) - 1, n})
+			tries = append(tries, try{s.commit, n})
 		}
 	}
 	does, err := tryIn(g, of, versions)
@@ -524,16 +547,46 @@ func takers(g git.Repo, revs string, files []change, at []names, paths []string)
 	}
 	var by []report.CarryRef
 	done := map[int]bool{}
-	for i, s := range steps {
-		if done[s.file] || does[2*i] == changes || does[2*i+1] != changes {
+	for i, t := range tries {
+		if done[t.file] || does[2*i] == changes || does[2*i+1] != changes {
 			continue
 		}
-		done[s.file] = true
-		if c := commits[s.commit]; !slices.Contains(by, c) {
-			by = append(by, c)
+		done[t.file] = true
+		if !slices.Contains(by, t.commit) {
+			by = append(by, t.commit)
 		}
 	}
 	return by, nil
+}
+
+// rewrite is what a commit made of a file.
+type rewrite struct {
+	commit report.CarryRef
+	change
+}
+
+// rewrites lists what a range made of the files at paths, newest first.
+func rewrites(g git.Repo, revs string, paths []string) ([]rewrite, error) {
+	out, err := g.Run([]byte(revs+"\n--\n"+strings.Join(paths, "\n")+"\n"), []string{"log", "--stdin", "--full-history", "--topo-order", "--no-merges", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=%x01%H %s"})
+	if err != nil {
+		return nil, err
+	}
+	var made []rewrite
+	var commit report.CarryRef
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i < len(fields); i++ {
+		if _, c, ok := strings.Cut(fields[i], "\x01"); ok {
+			commit.SHA, commit.Subject, _ = strings.Cut(git.Text([]byte(c)), " ")
+			continue
+		}
+		f := strings.Fields(fields[i])
+		if len(f) != 5 || !strings.HasPrefix(f[0], ":") || i+1 == len(fields) {
+			continue
+		}
+		i++
+		made = append(made, rewrite{commit, change{fields[i], entry(strings.TrimPrefix(f[0], ":"), f[2]), entry(f[1], f[3])}})
+	}
+	return made, nil
 }
 
 // part is a carry's change to some files: to all of them, or to one when

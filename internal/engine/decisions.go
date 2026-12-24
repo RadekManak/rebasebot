@@ -194,9 +194,9 @@ func flagID(c report.Check, scope ...string) string {
 // changes ID, so an acceptance of it holds, while other paths change.
 // What a folded carry's merge decided depends on the merge alone, so its
 // acceptance holds when upstream moves. What upstream did not merge of a
-// dropped carry depends on the carry and the lines, and an acceptance also
-// covers fewer of them. A commit that upstream merged and took back depends on
-// it and on what took it back. Findings with no path depend on the whole trees.
+// dropped carry, or took back since, depends on the carry and the lines, and
+// an acceptance also covers fewer of them. Findings with no path depend on the
+// whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
 	var ontoTree, destTree string
 	var err error
@@ -271,10 +271,8 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 			continue
 		}
 		switch {
-		case partlyMerged(*c):
-			c.ID = partlyMergedID(*c)
-			fallthrough
-		case c.Kind == report.ForkChangeTakenBack: // It names itself.
+		case byLines(*c):
+			c.ID = byLinesID(*c)
 			byID[c.ID] = c
 			continue
 		}
@@ -294,9 +292,9 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 			continue
 		}
 		c := byID[d.Flag.ID]
-		if c == nil && partlyMerged(*d.Flag) {
+		if c == nil && byLines(*d.Flag) {
 			var more []string
-			if c, more = stillPartlyMerged(r, *d.Flag); len(more) > 0 {
+			if c, more = fewerLines(r, *d.Flag); len(more) > 0 {
 				d.Status, d.Note = report.DecisionStale, "the flag now also names "+strings.Join(limit(more, 3), ", ")+map[bool]string{true: " and more"}[len(more) > 3]+", which this acceptance did not see"
 				continue
 			}
@@ -323,9 +321,16 @@ func partlyMerged(c report.Check) bool {
 	return c.Kind == report.ForkChangePartlyMerged || c.Kind == report.ForkChangeMergedItself
 }
 
-// partlyMergedID names such a flag by its carry and lines alone, so an
+// byLines reports whether the flag c is about lines of one commit, which an
+// acceptance then covers whatever else changes: those that upstream did not
+// merge, or those that it took back.
+func byLines(c report.Check) bool {
+	return partlyMerged(c) || c.Kind == report.ForkChangeTakenBack || c.Kind == report.ForkChangePartTakenBack
+}
+
+// byLinesID names such a flag by its commit and lines alone, so an
 // acceptance holds in later syncs.
-func partlyMergedID(c report.Check) string {
+func byLinesID(c report.Check) string {
 	return flagID(report.Check{Name: c.Name, Kind: c.Kind, Lines: c.Lines}, "final", c.Commit)
 }
 
@@ -359,7 +364,7 @@ func partlyMergedActions(r *report.Report) []report.Action {
 		case !c.Open():
 		case c.Kind == report.ForkChangeMergedItself:
 			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what upstream's merge of a commit of the fork left out, before you let it go"})
-		case c.Kind == report.ForkChangeTakenBack:
+		case c.Kind == report.ForkChangeTakenBack || c.Kind == report.ForkChangePartTakenBack:
 			as = append(as, report.Action{Command: "rebasebot accept --flag " + c.ID + " --dry-run", Description: "see what goes of a commit of the fork that upstream merged and took back, before you let it go"})
 		case !partlyMerged(c):
 		default:
@@ -369,12 +374,12 @@ func partlyMergedActions(r *report.Report) []report.Action {
 	return limit(as, 3)
 }
 
-// stillPartlyMerged finds the flag on the carry that was is about, and
+// fewerLines finds the flag that asks the same as was about its commit, and
 // returns it when it has no line that was did not have, or else those lines.
-func stillPartlyMerged(r *report.Report, was report.Check) (*report.Check, []string) {
+func fewerLines(r *report.Report, was report.Check) (*report.Check, []string) {
 	for i := range r.FinalChecks {
 		c := &r.FinalChecks[i]
-		if !partlyMerged(*c) || c.Result != report.Flag || c.Commit != was.Commit {
+		if !byLines(*c) || partlyMerged(*c) != partlyMerged(was) || c.Result != report.Flag || c.Commit != was.Commit {
 			continue
 		}
 		seen := map[string]int{}

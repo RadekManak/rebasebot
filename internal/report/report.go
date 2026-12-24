@@ -148,6 +148,10 @@ const ForkChangeMergedItself = "merged-itself-differs"
 // upstream took back later. Commit is the fork's.
 const ForkChangeTakenBack = "merged-itself-reverted"
 
+// ForkChangePartTakenBack is the kind of the finding on a part of a change
+// of the fork that upstream had and took back later. Commit is the fork's.
+const ForkChangePartTakenBack = "merged-part-reverted"
+
 // CheckFolded names what is said about a KindFolded carry.
 const CheckFolded = "folded-merge"
 

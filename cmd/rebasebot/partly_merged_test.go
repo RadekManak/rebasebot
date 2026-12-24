@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -416,7 +417,7 @@ func TestNoQuestionAboutOtherDroppedCarries(t *testing.T) {
 	t.Run("upstream merged all of it", func(t *testing.T) {
 		t.Parallel()
 		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", map[string]string{"up.txt": numbered(9, map[int]string{1: "new 1", 2: "fix 2", 5: "fix 5", 8: "fix 8"}), "guard.txt": lines("guard")})
-		f.upstreamHas("upstream: work on it", map[string]string{"up.txt": numbered(9, map[int]string{5: "fixed better", 8: "fix 8"}), "guard.txt": ""})
+		f.upstreamHas("upstream: work on it", map[string]string{"up.txt": numbered(9, map[int]string{5: "fixed better", 8: "fix 8"})})
 		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 		quiet(f, rep)
 	})
@@ -692,7 +693,28 @@ func TestCommitThatUpstreamMergedItselfAndRevertsLater(t *testing.T) {
 			})
 		}
 	}
-	// The acceptance is about the commit and what took it back.
+	// What upstream takes out of the same file next is a loss that the
+	// acceptance did not see.
+	t.Run("more of the same file on a newer upstream", func(t *testing.T) {
+		t.Parallel()
+		f := newTakenFork(t, partlyPolicy, 1)
+		f.git("init", "-q", "--bare", "-b", "main", f.remote)
+		f.git("remote", "add", "origin", f.remote)
+		f.upstreamHas("No fix 2", map[string]string{"up.txt": fixed(map[int]string{2: "line 2"})})
+		f.git("push", "-q", "origin", "main", "upstream")
+		rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		k := f.asks(rep, "up.txt: +fix 2", "up.txt: -line 2")
+		url := rep.Publish.PR.URL
+		f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.json("publish")
+		f.upstreamHas("No fix 8", map[string]string{"up.txt": numbered(9, nil)})
+		f.git("push", "-q", "origin", "upstream")
+		rep, _ = f.json("resume", url, "--onto", "upstream")
+		if cs := finalCheck(rep, report.CheckForkChange); rep.Outcome != report.VerificationFailed || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, all[1:]) {
+			t.Errorf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
+		}
+	})
+	// The acceptance is about the commit and the lines that go.
 	t.Run("on a newer upstream", func(t *testing.T) {
 		t.Parallel()
 		f := newTakenFork(t, partlyPolicy, 1)
@@ -723,4 +745,226 @@ func TestCommitThatUpstreamMergedItselfAndRevertsLater(t *testing.T) {
 			t.Errorf("%s (%s) with %+v", rep.Outcome, rep.Reason, cs)
 		}
 	})
+}
+
+// Once a part of a merged change is gone or reworked, no comparison of the
+// whole change shows what upstream takes out of the rest. An answer about the
+// one part is none about another.
+func TestRestOfAMergedChangeIsTakenOut(t *testing.T) {
+	t.Parallel()
+	fixed := func(more map[int]string) string {
+		all := map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"}
+		maps.Copy(all, more)
+		return numbered(9, all)
+	}
+	no5 := fixed(map[int]string{5: "line 5"})
+	was := map[string]string{"up.txt": numbered(9, nil), "guard.txt": ""}
+	all := map[string]string{"up.txt": fixed(nil), "guard.txt": lines("guard")}
+	part := map[string]string{"up.txt": no5, "guard.txt": lines("guard")}
+	rest := []string{"guard.txt: +guard", "up.txt: +fix 2", "up.txt: +fix 8", "up.txt: -line 2", "up.txt: -line 8"}
+	other := map[string]string{"other.txt": lines("other")}
+	step := func(f *partlyFork, msg string, files map[string]string) report.Report {
+		f.t.Helper()
+		f.upstreamHas(msg, files)
+		rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
+		return rep
+	}
+	// land accepts what the sync asks and makes it the destination.
+	land := func(f *partlyFork, rep report.Report, asked int) {
+		f.t.Helper()
+		open := openChecks(rep.FinalChecks)
+		for _, c := range open {
+			rep, _ = f.json("accept", "--flag", c.ID, "--reason", "not needed")
+		}
+		if rep.Outcome != report.Ready || len(open) != asked {
+			f.t.Fatalf("%s (%s) with %d questions, want %d: %+v", rep.Outcome, rep.Reason, len(open), asked, rep.FinalChecks)
+		}
+		f.git("merge", "-q", "--ff-only", rep.Head)
+	}
+	// asks requires one open question about these lines, which the tip of
+	// upstream took out.
+	asks := func(f *partlyFork, rep report.Report, lines ...string) report.Check {
+		f.t.Helper()
+		back := f.git("log", "-1", "--format=%H %s", "upstream")
+		var found []report.Check
+		for _, c := range openChecks(rep.FinalChecks) {
+			if c.Kind == report.ForkChangePartTakenBack {
+				found = append(found, c)
+			}
+		}
+		if rep.Outcome != report.VerificationFailed || len(found) != 1 || found[0].Commit != f.carry || !slices.Equal(found[0].Lines, lines) || !strings.Contains(found[0].Evidence, " "+back[:12]+back[40:]+". ") {
+			f.t.Fatalf("%s (%s) with %+v, want one question about %q, which %s takes out", rep.Outcome, rep.Reason, rep.FinalChecks, lines, back)
+		}
+		return found[0]
+	}
+	// notes requires a note about these lines, and no question.
+	notes := func(f *partlyFork, rep report.Report, lines ...string) {
+		f.t.Helper()
+		cs := finalCheck(rep, report.CheckForkChange)
+		if rep.Outcome != report.Ready || len(cs) != 1 || cs[0].Result != report.Note || cs[0].Commit != f.carry || !slices.Equal(cs[0].Lines, lines) {
+			f.t.Errorf("%s (%s) with %+v, want one note about %q", rep.Outcome, rep.Reason, cs, lines)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		merged map[string]string
+		// The fork that merges keeps its own copy until a sync has landed.
+		merges bool
+		do     func(f *partlyFork, asked int)
+	}{
+		{"in the first sync", part, false, func(f *partlyFork, _ int) {
+			rep := step(f, "Go back to the old way", was)
+			asks(f, rep, rest...)
+			if cs := partlyMerged(rep); len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, []string{"up.txt: +fix 5", "up.txt: -line 5"}) {
+				f.t.Errorf("it does not ask about what upstream did not merge: %+v", cs)
+			}
+		}},
+		{"in the first sync, of a change that upstream had merged whole", all, false, func(f *partlyFork, _ int) {
+			rep := step(f, "Work on it", map[string]string{"up.txt": numbered(9, map[int]string{5: "fixed better", 8: "fix 8"}), "guard.txt": ""})
+			asks(f, rep, "guard.txt: +guard", "up.txt: +fix 2", "up.txt: -line 2")
+			if cs := partlyMerged(rep); len(cs) > 0 {
+				f.t.Errorf("it asks about what upstream did not merge: %+v", cs)
+			}
+		}},
+		{"after a sync landed without a part", part, true, func(f *partlyFork, asked int) {
+			land(f, step(f, "upstream: other", other), asked)
+			land(f, step(f, "Go back to the old way", was), 1)
+			land(f, step(f, "upstream: more", map[string]string{"more.txt": lines("more")}), 0)
+		}},
+		{"after a part that was taken back", all, true, func(f *partlyFork, _ int) {
+			land(f, step(f, "upstream: other", other), 0)
+			land(f, step(f, "No fix 5", map[string]string{"up.txt": no5}), 1)
+			rep := step(f, "No fix 8", map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2"})})
+			asks(f, rep, "up.txt: +fix 8", "up.txt: -line 8")
+			land(f, rep, 1)
+			asks(f, step(f, "Go back to the old way", was), "guard.txt: +guard", "up.txt: +fix 2", "up.txt: -line 2")
+		}},
+		{"beside a rework", all, true, func(f *partlyFork, _ int) {
+			land(f, step(f, "upstream: other", other), 0)
+			f.upstreamHas("Fix it better", map[string]string{"up.txt": fixed(map[int]string{5: "fixed better"})})
+			asks(f, step(f, "No guard", map[string]string{"guard.txt": ""}), "guard.txt: +guard")
+		}},
+		{"beside a rework in the same file", all, true, func(f *partlyFork, _ int) {
+			land(f, step(f, "upstream: other", other), 0)
+			f.upstreamHas("Fix it better", map[string]string{"up.txt": fixed(map[int]string{5: "fixed better"})})
+			notes(f, step(f, "No fix 8", map[string]string{"up.txt": fixed(map[int]string{5: "fixed better", 8: "line 8"})}), "up.txt: +fix 8", "up.txt: -line 8")
+		}},
+		{"nothing but reworks", all, true, func(f *partlyFork, _ int) {
+			land(f, step(f, "upstream: other", other), 0)
+			land(f, step(f, "Fix it better", map[string]string{"up.txt": fixed(map[int]string{2: "better 2", 5: "better 5", 8: "better 8"}), "guard.txt": lines("better guard")}), 0)
+			land(f, step(f, "No fix after all", map[string]string{"up.txt": numbered(9, map[int]string{2: "none 2", 5: "none 5", 8: "none 8"})}), 0)
+		}},
+		{"of which the fork has given up the rest", all, true, func(f *partlyFork, _ int) {
+			land(f, step(f, "upstream: other", other), 0)
+			f.commit("not here", map[string]string{"guard.txt": "", "up.txt": fixed(map[int]string{8: "line 8"})})
+			f.upstreamHas("Fix it better", map[string]string{"up.txt": fixed(map[int]string{5: "fixed better"})})
+			land(f, step(f, "Less", map[string]string{"guard.txt": "", "up.txt": fixed(map[int]string{5: "fixed better", 8: "line 8"})}), 0)
+		}},
+	} {
+		for _, strategy := range []string{"replay", "merge"} {
+			if strategy == "merge" && !c.merges {
+				continue
+			}
+			t.Run(c.name+"/"+strategy, func(t *testing.T) {
+				t.Parallel()
+				f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", maps.Clone(c.merged))
+				asked := 1
+				if strategy == "merge" {
+					f.commit("policy", map[string]string{".rebasebot.yaml": "strategy: merge\n"})
+					asked = 0
+				}
+				c.do(f, asked)
+			})
+		}
+	}
+	t.Run("while the sync is open", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", maps.Clone(part))
+		rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+		k := f.asks(rep, "up.txt: +fix 5", "up.txt: -line 5")
+		url := rep.Publish.PR.URL
+		f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.json("publish")
+		rep = f.moves(url, "No guard", map[string]string{"guard.txt": ""})
+		guard := asks(f, rep, "guard.txt: +guard")
+		if cs := partlyMerged(rep); len(cs) != 1 || cs[0].ID != k.ID || cs[0].Accepted == nil {
+			t.Errorf("the first answer does not hold: %+v", cs)
+		}
+		f.json("accept", "--flag", guard.ID, "--reason", "not needed")
+		f.json("publish")
+		// That is no answer about what goes next.
+		again := asks(f, f.moves(url, "Go back to the old way", was), rest...)
+		if again.ID == guard.ID {
+			t.Errorf("the question about more lines is still %s", guard.ID)
+		}
+		f.json("accept", "--flag", again.ID, "--reason", "not needed")
+		f.json("publish")
+		// Upstream takes some of it in again.
+		if rep = f.moves(url, "Guard it again", map[string]string{"guard.txt": lines("guard")}); rep.Outcome != report.Ready {
+			t.Errorf("%s (%s) with %+v, want the answer to cover fewer lines", rep.Outcome, rep.Reason, rep.FinalChecks)
+		}
+	})
+	// What goes stands next to what stays.
+	t.Run("one of two lines after each other", func(t *testing.T) {
+		t.Parallel()
+		both := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 3: "fix 3"}), "guard.txt": lines("guard", "and more", "and some")}
+		r := newRepo(t)
+		f := &partlyFork{publishFork: &publishFork{repairFork: &repairFork{repo: r}}}
+		r.commit("base", map[string]string{"up.txt": numbered(9, nil), ".rebasebot.yaml": partlyPolicy})
+		r.git("branch", "upstream")
+		f.carry = r.commit("UPSTREAM: 7: fix a crash", maps.Clone(both))
+		r.upstreamHas("Fix a crash (#7)", both)
+		land(f, step(f, "upstream: other", other), 0)
+		notes(f, step(f, "Less of it", map[string]string{"up.txt": numbered(9, map[int]string{3: "fix 3"}), "guard.txt": lines("guard", "and some")}),
+			"guard.txt: +and more", "up.txt: +fix 2", "up.txt: -line 2")
+	})
+	// The answer about what the review had reworded is none about the rest.
+	t.Run("of a change that a review reworded", func(t *testing.T) {
+		t.Parallel()
+		f := newPartlyFork(t, "UPSTREAM: 7: fix a crash", map[string]string{"up.txt": fixed(map[int]string{5: "fixed better"}), "guard.txt": lines("guard")})
+		rep := step(f, "Less of it", map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 5: "fixed better"})})
+		asks(f, rep, "up.txt: +fix 8", "up.txt: -line 8")
+		if cs := partlyMerged(rep); len(cs) != 1 || !slices.Equal(cs[0].Lines, []string{"up.txt: +fix 5"}) {
+			t.Errorf("it does not ask about what upstream merged in other words: %+v", cs)
+		}
+	})
+	// Upstream merged the fork's commit under its own SHA.
+	t.Run("of a commit that upstream merged itself", func(t *testing.T) {
+		t.Parallel()
+		f := newTakenFork(t, partlyPolicy, 1)
+		no2 := map[int]string{8: "fix 8"}
+		k := f.asks(f.syncs("No fix 2", map[string]string{"up.txt": numbered(9, no2)}), "up.txt: +fix 2", "up.txt: -line 2")
+		rep, _ := f.json("accept", "--flag", k.ID, "--reason", "not needed")
+		f.lands(rep)
+		back := f.syncs("Go back to the old way", was)
+		if cs := finalCheck(back, report.CheckForkChange); back.Outcome != report.VerificationFailed || len(cs) != 1 || !cs[0].Open() || cs[0].Kind != report.ForkChangeTakenBack || !slices.Equal(cs[0].Lines, []string{"guard.txt: +guard", "up.txt: +fix 8", "up.txt: -line 8"}) {
+			t.Errorf("%s (%s) with %+v", back.Outcome, back.Reason, cs)
+		}
+	})
+	// Nothing of these is gone.
+	block := func(line int, last string) string {
+		return "line " + strconv.Itoa(line) + "\none\ntwo\nthree\nfour\n" + last
+	}
+	for _, c := range []struct {
+		name       string
+		made, then map[int]string
+	}{
+		// Git puts it in again beside upstream's version of it.
+		{"moved within its file", map[int]string{3: block(3, "five")}, map[int]string{17: block(17, "and five")}},
+		{"one of two equal lines", map[int]string{3: "line 3\nreturn err", 17: "line 17\nreturn err"}, map[int]string{3: "line 3\nreturn err"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			f := &partlyFork{publishFork: &publishFork{repairFork: &repairFork{repo: r}}}
+			r.commit("base", map[string]string{"up.txt": numbered(20, nil), ".rebasebot.yaml": partlyPolicy})
+			r.git("branch", "upstream")
+			all := map[int]string{10: "fix 10"}
+			maps.Copy(all, c.made)
+			f.carry = r.commit("UPSTREAM: 7: fix a crash", map[string]string{"up.txt": numbered(20, all)})
+			r.upstreamHas("Fix a crash (#7)", map[string]string{"up.txt": numbered(20, c.made)})
+			land(f, step(f, "upstream: other", other), 1)
+			land(f, step(f, "Work on it", map[string]string{"up.txt": numbered(20, c.then)}), 0)
+		})
+	}
 }

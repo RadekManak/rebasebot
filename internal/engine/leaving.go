@@ -47,7 +47,7 @@ func leaving(g git.Repo, r *report.Report) ([]report.Check, error) {
 		cs = append(cs, c)
 	}
 	for _, f := range l.Fork {
-		if f.Itself {
+		if len(f.Files) > 0 {
 			cs = append(cs, takenBackCheck(r, f))
 			continue
 		}
@@ -155,7 +155,7 @@ func mergedDiffers(g git.Repo, r *report.Report, final string) ([]report.Check, 
 			why = fmt.Sprintf("the sync has no carry for %s %s because upstream merged this commit itself", short(l.Carry.SHA), l.Carry.Subject)
 			k.Kind = report.ForkChangeMergedItself
 		}
-		k.ID = partlyMergedID(k)
+		k.ID = byLinesID(k)
 		k.Evidence = fmt.Sprintf("%s in %s, but the result %s, in %s. ", why, short(l.Carry.AbsorbedBy), what, place(k, asWritten))
 		switch {
 		case r.Command == "plan":
@@ -220,40 +220,50 @@ func lacks(k *report.Check, files []plan.LackingFile, change string) string {
 	return strings.Join(what, " and ")
 }
 
-// takenBackCheck asks about a commit of the fork that upstream merged itself
-// and has taken back since. An acceptance holds for the commit and those of
-// upstream's that took it back, whatever else changes. When none did by
-// itself and upstream has worked on the rest, it only went on from the change.
+// takenBackCheck asks about a change of the fork that upstream had and has
+// taken back since: a commit that it merged itself, or a part of a pull
+// request.
 func takenBackCheck(r *report.Report, f plan.Left) report.Check {
-	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: report.ForkChangeTakenBack, Commit: f.Carry.SHA}
+	k := report.Check{Name: report.CheckForkChange, Result: report.Flag, Kind: report.ForkChangePartTakenBack, Commit: f.Carry.SHA}
 	what := lacks(&k, f.Files, "it")
-	merged, back := "", "the new upstream "+short(r.Inputs.Onto)+" does not have it"
-	if f.Now != "" {
-		merged = " in " + short(f.Now)
+	had, keep := "the previous upstream had this part of it", keepPart
+	switch {
+	case f.Itself:
+		k.Kind, had, keep = report.ForkChangeTakenBack, "upstream merged this commit itself", keepItself
+	case f.PR != 0:
+		had = fmt.Sprintf("upstream merged this part of it with #%d", f.PR)
 	}
-	id := []string{"final", f.Carry.SHA}
+	if f.Now != "" {
+		had += " in " + short(f.Now)
+	}
+	back := "the new upstream " + short(r.Inputs.Onto) + " does not have it"
 	if len(f.By) > 0 {
 		var by []string
 		for _, c := range f.By {
-			by, id = append(by, short(c.SHA)+" "+c.Subject), append(id, c.SHA)
+			by = append(by, short(c.SHA)+" "+c.Subject)
 		}
 		back = "upstream has taken the change back since, in " + strings.Join(by, " and ")
-	} else {
-		id = append(id, k.Lines...)
 	}
-	k.ID = flagID(report.Check{Name: k.Name, Kind: k.Kind}, id...)
-	k.Evidence = fmt.Sprintf("%s %s leaves the fork: upstream merged this commit itself%s, so no carry has it, and %s. The result %s, in %s. ", short(f.Carry.SHA), f.Carry.Subject, merged, back, what, place(k, asWritten))
+	k.ID = byLinesID(k)
+	leaves := "leaves the fork"
+	if f.Rest {
+		leaves = "leaves the fork in part"
+	}
+	k.Evidence = fmt.Sprintf("%s %s %s: %s, so no carry has it, and %s. The result %s, in %s. ", short(f.Carry.SHA), f.Carry.Subject, leaves, had, back, what, place(k, asWritten))
 	switch {
-	case len(f.By) == 0 && (f.Partly || f.Reworked):
+	case !f.Asks():
 		k.Result, k.ID = report.Note, ""
-		k.Evidence += "Upstream has worked on the rest of it since. Cherry-pick what the fork still needs onto the destination after this sync"
+		k.Evidence += "Upstream still has the rest of it, or has worked on it since. Cherry-pick what the fork still needs onto the destination after this sync"
 	case r.Command == "audit" || r.Comparison != nil:
 		k.Evidence += "Put what the fork still needs in a commit of its own"
 	default:
-		k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. " + keepItself
+		k.Evidence += "To let that go, run rebasebot accept --flag " + k.ID + " --reason <why>. " + keep
 	}
 	return k
 }
+
+// keepPart says how to keep a part of a change that upstream took back.
+const keepPart = "To keep it, accept it as well, and commit it to the destination once this sync has landed, under a subject that names no pull request"
 
 // keepIn is the carry to put into what upstream did not merge at paths of
 // a dropped one: the first that stays and changes one of them, or else the
