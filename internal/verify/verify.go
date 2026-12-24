@@ -211,7 +211,7 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 	if !clean || tree != parent {
 		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Evidence: "the carry is reported empty, but plain Git's replay of the original on the same parent changes the tree"}}, nil
 	}
-	absent, union, err := v.absent(orig, parent)
+	absent, err := v.absent(orig, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -219,34 +219,25 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Lines: absent,
 			Evidence: fmt.Sprintf("the carry is reported empty, but merging each changed file on its own shows %s of the original missing from the parent", count(len(absent), "path"))}}, nil
 	}
-	if len(union) > 0 {
-		return union, nil
-	}
 	return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged, and each file the original changed already has that change on the parent"}}, nil
 }
 
 // absent lists the paths whose original change is not already on parent.
 // It merges each file with git merge-file, which reads no attributes and
 // runs no merge driver, so it does not share the tree merge's settings.
-//
-// Where Git merges with its union driver, a conflict there is none here: the
-// parent can have the original's lines beside its own. Such a file is
-// compared by line, and what it lacks is a finding in union.
-func (v *Verifier) absent(orig Change, parent string) (out []string, union []report.Check, err error) {
+func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 	cs, err := changes(v.g, orig.Base, orig.Tree)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	paths := make([]string, len(cs))
 	for i, c := range cs {
 		paths[i] = c.Path
 	}
-	if err := v.attributes(paths); err != nil {
-		return nil, nil, err
-	}
+	var out []string
 	s := v.scope(orig, parent, parent, cs, nil)
 	if err := s.list(paths); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, c := range cs {
 		e := s.listed[c.Path].e
@@ -254,11 +245,10 @@ func (v *Verifier) absent(orig Change, parent string) (out []string, union []rep
 		if have == want {
 			continue
 		}
-		path := c.Path
 		if m, err := s.moved(c.Path, nil); err != nil {
-			return nil, nil, err
+			return nil, err
 		} else if m != nil {
-			path, b, want, have = m.to, m.e[0], m.e[1], m.e[2]
+			b, want, have = m.e[0], m.e[1], m.e[2]
 		}
 		if have == want {
 			continue
@@ -269,42 +259,13 @@ func (v *Verifier) absent(orig Change, parent string) (out []string, union []rep
 		}
 		ok, err := v.mergesTo(b, have, want, have)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if ok {
-			continue
-		}
-		if !v.attrs[c.Path].union && !v.attrs[path].union {
+		if !ok {
 			out = append(out, c.Path)
-			continue
-		}
-		q, err := v.quad([4]entry{b, want, have, have})
-		if err != nil {
-			return nil, nil, err
-		}
-		if ls := unionLacks(counts(q.b), counts(q.c), counts(q.p)); len(ls) > 0 {
-			union = append(union, report.Check{Name: CheckEmpty, Result: report.Flag, Kind: "union", Path: path, Lines: ls,
-				Evidence: "the carry replays to nothing only because merge=union makes Git keep both sides of a conflict, and the parent lacks a part of the original: + is a line that it adds, and - one that it deletes and the parent still has. Edit the carry to make the change, or accept that it goes"})
 		}
 	}
-	return out, union, nil
-}
-
-// unionLacks lists the lines that a change from b to c adds and p lacks, and
-// those that it deletes and p has.
-func unionLacks(b, c, p bag) []string {
-	var out []string
-	for _, l := range slices.Sorted(maps.Keys(c)) {
-		if c[l] > b[l] && p[l] < c[l] && !blank(l) {
-			out = append(out, "+"+l)
-		}
-	}
-	for _, l := range slices.Sorted(maps.Keys(b)) {
-		if b[l] > c[l] && p[l] > c[l] && !blank(l) {
-			out = append(out, "-"+l)
-		}
-	}
-	return out
+	return out, nil
 }
 
 // mergesTo reports whether merging base→theirs into ours with Git's file
@@ -401,34 +362,17 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 	if err != nil {
 		return nil, err
 	}
-	union, err := s.byUnion(slices.Concat(origCh, rep))
-	if err != nil {
-		return nil, err
-	}
-	if clean && gitTree == s.result && len(union) == 0 {
+	if clean && gitTree == s.result {
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent"}}, nil
 	}
-	diffs, err := changes(v.g, gitTree, s.result)
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range diffs {
-		s.byHand[d.Path] = true
-	}
 	if clean {
-		var cs []report.Check
-		if len(union) > 0 {
-			if cs, err = s.edits(union, marked, "plain Git replays the original cleanly on the same parent, but only because merge=union makes it keep both sides of a conflict in "+names(union)+"; every original addition and deletion is present there, and the rest equals Git's replay"); err != nil {
-				return nil, err
-			}
-			for i := range cs {
-				if cs[i].Result != report.Pass {
-					cs[i].Evidence += "; Git's merge is clean here because merge=union makes it keep both sides of a conflict"
-				}
-			}
+		diffs, err := changes(v.g, gitTree, s.result)
+		if err != nil {
+			return nil, err
 		}
+		var cs []report.Check
 		for _, d := range diffs {
-			if s.deferred(d.Path) || s.union[d.Path] {
+			if s.deferred(d.Path) {
 				continue
 			}
 			cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: d.Path, Kind: "differs-from-git",
@@ -470,59 +414,6 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		}
 	}
 	return dropPassIfFound(v.regenerated(cs, s.names)), nil
-}
-
-// byUnion returns the files in cs that Git merged with its union driver
-// where the two sides conflict. The driver keeps both sides' lines and Git
-// calls the merge clean, so a line that the original replaced can come back
-// with nobody asked. What it made of such a file is checked like a person's
-// resolution.
-func (s *scope) byUnion(cs []change) ([]change, error) {
-	paths := make([]string, len(cs))
-	for i, c := range cs {
-		paths[i] = c.Path
-	}
-	if err := s.v.attributes(paths); err != nil {
-		return nil, err
-	}
-	cs = slices.DeleteFunc(cs, func(c change) bool { return !s.v.attrs[c.Path].union })
-	if err := s.prepare(cs); err != nil {
-		return nil, err
-	}
-	var out []change
-	for _, c := range cs {
-		path, e := c.Path, s.listed[c.Path].e
-		if m, err := s.moved(c.Path, nil); err != nil {
-			return nil, err
-		} else if m != nil {
-			path, e = m.to, m.e
-		}
-		if s.union[path] || !e[1].file() || !e[2].file() || e[0].oid != "" && !e[0].file() || e[0].oid == e[1].oid || e[0].oid == e[2].oid {
-			continue
-		}
-		_, clean, err := s.v.mergeFile(e[0], e[2], e[1])
-		if err != nil {
-			return nil, err
-		}
-		if !clean {
-			s.union[path] = true
-			out = append(out, c)
-		}
-	}
-	return out, nil
-}
-
-// names lists the first paths of cs.
-func names(cs []change) string {
-	var ps []string
-	for _, c := range cs[:min(3, len(cs))] {
-		ps = append(ps, c.Path)
-	}
-	s := strings.Join(ps, ", ")
-	if n := len(cs) - len(ps); n > 0 {
-		s = fmt.Sprintf("%s and %d more", s, n)
-	}
-	return s
 }
 
 // allRegenerated reports whether regeneration rebuilds every path in cs.
@@ -570,9 +461,6 @@ func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, 
 	}
 	up, err := s.upstream(out, marked, "every line upstream changed in this range survives in the final tree, except the fork's own deletions")
 	if err != nil {
-		return nil, err
-	}
-	if _, err := s.byUnion(slices.Concat(forkCh, out)); err != nil {
 		return nil, err
 	}
 	in, err := s.edits(forkCh, marked, "every addition and deletion of the fork's delta is present in the final tree")
@@ -749,11 +637,6 @@ type scope struct {
 	// names holds every path of each file that judge followed through a
 	// rename, by its path in the result.
 	names map[string][]string
-	// byHand holds the paths at which a carry's replay differs from Git's
-	// own merge, and so what a resolution decided.
-	byHand map[string]bool
-	// union holds the paths that Git's union driver decided (see byUnion).
-	union map[string]bool
 }
 
 // move is one file that a rename took to another path: its path in the
@@ -1138,7 +1021,7 @@ type listing struct {
 }
 
 func (v *Verifier) scope(orig Change, parent, result string, origCh, rep []change) *scope {
-	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, names: map[string][]string{}, byHand: map[string]bool{}, union: map[string]bool{}}
+	s := &scope{v: v, orig: orig, parent: parent, result: result, listed: map[string]*listing{}, names: map[string][]string{}}
 	for pair, cs := range [2][]change{origCh, rep} {
 		for _, c := range cs {
 			l := s.listed[c.Path]
@@ -1219,9 +1102,6 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err != nil {
 		return nil, err
 	}
-	// The union driver writes one side's lines and then the other's, so lines
-	// that both have stand with only one of them.
-	found = slices.DeleteFunc(found, func(c report.Check) bool { return c.Kind == "moved-edit" && s.union[c.Path] && !s.byHand[c.Path] })
 	found = s.v.driverSettled(s.v.regenerated(found, s.names), s.names)
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }

@@ -620,8 +620,6 @@ func (v *Verifier) mergedMarkers(e [3]entry, r entry) (bool, error) {
 type attributes struct {
 	// size is conflict-marker-size. Git takes 7 for an unset or invalid one.
 	size int
-	// union is set where Git merges with its union driver.
-	union bool
 }
 
 // attributes looks up every path not yet known, in one git check-attr run.
@@ -637,17 +635,16 @@ func (v *Verifier) attributes(paths []string) error {
 	if in.Len() == 0 {
 		return nil
 	}
-	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size", "merge"})
+	out, err := v.g.Run(in.Bytes(), []string{"check-attr", "--stdin", "-z", "conflict-marker-size"})
 	if err != nil {
 		return err
 	}
 	f := strings.Split(string(out), "\x00")
 	for i := 0; i+2 < len(f); i += 3 {
 		a := v.attrs[f[i]]
-		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 && f[i+1] == "conflict-marker-size" {
+		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 {
 			a.size = n
 		}
-		a.union = a.union || f[i+1] == "merge" && f[i+2] == "union"
 		v.attrs[f[i]] = a
 	}
 	return nil

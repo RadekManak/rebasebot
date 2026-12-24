@@ -434,7 +434,7 @@ func (h *history) target(t tree, keep func(file) bool) string {
 	}
 	ps := t.paths(func(f file) bool { return keep(f) })
 	ps = slices.DeleteFunc(ps, func(p string) bool {
-		return slices.Contains([]string{".gitattributes", ".rebasebot.yaml", "change.log", "asset.own"}, p)
+		return slices.Contains([]string{".gitattributes", ".rebasebot.yaml"}, p)
 	})
 	if len(ps) == 0 {
 		return ""
@@ -592,9 +592,6 @@ func generate(seed uint64) *history {
 	default:
 		h.ops = ops
 	}
-	if _, ok := h.united(); ok && seed/44%2 == 0 {
-		h.ops = []op{opNamed("add-file")} // Nothing else conflicts.
-	}
 	if seed%2 == 0 {
 		h.landing = landings[seed/2%uint64(len(landings))]
 	} else {
@@ -642,52 +639,12 @@ func generate(seed uint64) *history {
 	if clash && h.onto.tree["clash.txt"].mode != "" {
 		h.onto = h.clash("u", h.onto, h.onto.tree)
 	}
-	if shape, ok := h.united(); ok {
-		h.onto, fork = h.collide(shape, h.onto, fork)
-	}
 	h.dest = fork
 	if h.crossed != nil && h.base != nil {
 		// The fork is on upstream with that change.
 		h.base = h.merge("the upstream that the fork has\n", h.oldUp, h.base, h.crossed)
 	}
 	return h
-}
-
-// united says how collide has both sides edit, and whether they do.
-func (h *history) united() (string, bool) {
-	return []string{"union-both-add", "union-replaced-line", "union-line-between", "driver-on-binary"}[h.seed/11%4], h.seed%11 == 5
-}
-
-// collide has the edits of both sides meet in a file that Git merges with its
-// union driver, or in one whose driver only another repository configures:
-// both add the same file with a line of their own, the fork writes a line
-// twice, both write around a line that they keep, or both write a binary file.
-func (h *history) collide(shape string, up, fork *node) (*node, *node) {
-	h.saw(shape)
-	put := func(side string, n *node, p, data string) *node {
-		t := maps.Clone(n.tree)
-		t.put(p, file{modeFile, data})
-		return h.commit(fmt.Sprintf("%s: write %s\n", side, p), t, n)
-	}
-	was := strings.Split(h.nodes[0].tree["change.log"].data, "\n")[2+h.rng.IntN(2):][:3]
-	text := func(ls []string) string { return strings.Join(ls, "\n") + "\n" }
-	edit := func(side string, n *node, was, is []string) *node {
-		return put(side, n, "change.log", strings.Replace(n.tree["change.log"].data, text(was), text(is), 1))
-	}
-	switch shape {
-	case "union-both-add":
-		same := h.lines("b", 4)
-		added := func(side string) string { return text(slices.Insert(slices.Clone(same), h.rng.IntN(5), h.line(side))) }
-		return put("u", up, "added.log", added("u")), put("f", fork, "added.log", added("f"))
-	case "union-replaced-line":
-		first := []string{h.line("f"), was[1], was[2]}
-		fork = edit("f", edit("f", fork, was, first), first, []string{h.line("f"), was[1], was[2]})
-		return edit("u", up, was, []string{h.line("u"), was[1], was[2]}), fork
-	case "union-line-between":
-		return edit("u", up, was, []string{h.line("u"), was[1], h.line("u")}), edit("f", fork, was, []string{h.line("f"), was[1], h.line("f")})
-	default:
-		return put("u", up, "asset.own", "\x00up"+h.token("u")), put("f", fork, "asset.own", "\x00fork"+h.token("f"))
-	}
 }
 
 // clash commits t on parent with clash.txt as side writes it. By turns the
@@ -722,17 +679,8 @@ func (h *history) baseTree() tree {
 	if h.rng.IntN(3) == 0 {
 		t.put(h.pick(oddPaths), file{modeFile, h.body("b", 8)})
 	}
-	shape, united := h.united()
-	if united {
-		t.put(".gitattributes", file{modeFile, "*.log merge=union\n*.own merge=ours\n"})
-		t.put("change.log", file{modeFile, h.body("b", 8)})
-		t.put("asset.own", file{modeFile, "\x00base" + h.token("b")})
-	}
 	h.hot = h.pick([]string{"a.txt", "dir/b.txt", "run.sh", "repeat.txt", "crlf.txt", "noeol.txt", "link", "mods/0", "data.bin"})
 	policy := h.rng.IntN(11)
-	if united && shape == "union-replaced-line" {
-		policy = 3 // One merge replays no carry that could bring the line back.
-	}
 	switch h.seed % 10 {
 	case 1:
 		policy = -1

@@ -337,7 +337,7 @@ func TestAbsentListsChangesTheParentLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	got, _, err := v.absent(Change{Base: ts[0], Tree: ts[1]}, ts[2])
+	got, err := v.absent(Change{Base: ts[0], Tree: ts[1]}, ts[2])
 	if err != nil {
 		t.Fatal(err)
 	}

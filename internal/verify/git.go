@@ -179,8 +179,7 @@ func renames(g git.Repo, a, b string) (*renamed, error) {
 
 // gitMerge applies base→theirs onto ours with plain Git, no rules or
 // drivers. It returns the tree, whether Git merged cleanly and the
-// conflicted paths. Git's default conflict style stands: under diff3 its
-// union driver writes lines that both sides have twice.
+// conflicted paths.
 func gitMerge(g git.Repo, base, ours, theirs string) (string, bool, []string, error) {
 	out, err := g.Run(nil, []string{"merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--merge-base=" + base, ours, theirs}, 1)
 	if err != nil && git.ExitCode(err) != 1 {

@@ -15,10 +15,7 @@ func (v *Verifier) Held(orig Change, tree string) (bool, []string, error) {
 		return false, nil, err
 	}
 	if clean && merged == tree {
-		absent, union, err := v.absent(orig, tree)
-		for _, c := range union {
-			absent = append(absent, c.Path)
-		}
+		absent, err := v.absent(orig, tree)
 		return err == nil && len(absent) == 0, absent, err
 	}
 	cs, err := changes(v.g, tree, merged)

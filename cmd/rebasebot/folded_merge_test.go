@@ -156,25 +156,23 @@ func TestAFoldTakesTheFewestCommits(t *testing.T) {
 	}
 }
 
-// Git's union driver never conflicts. The commits then pick to a file with
-// the lines of both sides, which is not what a person made of them. Only the
-// change that the merge itself made has to be folded.
+// Each side made two changes and took one back, which the other kept. Git's
+// merge has both changes, and the commits pick to a file without one of them,
+// whichever side goes first. The last of them is folded, and since the merge settled
+// nothing by hand, the carry's own files are the ones to look at.
 func TestAFoldTakesCommitsThatPickToAnotherTree(t *testing.T) {
 	t.Parallel()
-	twice := func(name string) []edit {
-		return []edit{{name + " 1", map[int]string{3: name + " 1"}}, {name + " 2", map[int]string{3: name + " 2"}}}
-	}
-	f := newFoldedFork(t, twice("ours"), twice("theirs"), map[int]string{3: "both"})
-	f.commit("fork: keep both sides", map[string]string{".gitattributes": lines("a.txt merge=union")})
+	f := newFoldedFork(t, []edit{{"ours", map[int]string{3: "both", 7: "both"}}, {"ours: back", map[int]string{7: "line 7"}}},
+		[]edit{{"theirs", map[int]string{3: "both", 7: "both"}}, {"theirs: back", map[int]string{3: "line 3"}}}, map[int]string{3: "both", 7: "both"})
 	rep, code := f.json("sync", "--onto", "upstream", "--no-publish")
 	if code != 0 || rep.Plan.Reproduction.Result != report.Pass {
 		t.Fatalf("exit %d %+v\n%s", code, rep.Plan.Reproduction, strings.Join(rep.Plan.Explain, "\n"))
 	}
 	carry, _ := f.folded(rep)
-	if want := "the change that is only in merge " + f.merge[:12] + " picks cleanly after the commits before it, but not to what that merge has, so it is one carry, as that merge settled it"; carry.Reason != want {
+	if want := "commit " + f.theirs[1][:12] + " picks cleanly after the commits before it, but not to what merge " + f.merge[:12] + " has, so it is one carry, as merge " + f.merge[:12] + " settled it"; carry.Reason != want {
 		t.Errorf("reason %q", carry.Reason)
 	}
-	if got := f.git("show", rep.Head+":a.txt") + "\n"; got != numbered(9, map[int]string{3: "both"}) {
+	if got := f.git("show", rep.Head+":a.txt") + "\n"; got != numbered(9, map[int]string{3: "both", 7: "both"}) {
 		t.Errorf("a.txt is\n%s", got)
 	}
 }

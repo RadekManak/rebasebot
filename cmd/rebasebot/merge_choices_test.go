@@ -380,53 +380,6 @@ func TestADroppedFoldNamesTheLinesThatItsMergeTookOut(t *testing.T) {
 	}
 }
 
-// The union driver keeps what both sides have. Upstream took the fork's entry
-// and added one of its own, so the carry is empty and nothing is lost. An
-// entry that the fork had taken out is back when upstream changed the line
-// next to it, and a person has to say whether that is right.
-func TestAnEmptyCarryOfAUnionFile(t *testing.T) {
-	t.Parallel()
-	const base = "a v1\nb v1\n"
-	for name, c := range map[string]struct {
-		fork, up string
-		lines    []string
-	}{
-		"upstream has the entry":      {base + "c v1\n", base + "c v1\nd v1\n", nil},
-		"upstream keeps a taken line": {"a v1\nc v1\n", base + "c v1\n", []string{"-b v1"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRepo(t)
-			r.commit("base", map[string]string{"go.sum": base, ".gitattributes": "go.sum merge=union\n"})
-			r.git("branch", "upstream")
-			sha := r.commit("carry: use c", map[string]string{"go.sum": c.fork})
-			r.upstreamHas("upstream: use c", map[string]string{"go.sum": c.up})
-			rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-			if got := r.blob(rep.Head, "go.sum"); got != c.up {
-				t.Fatalf("go.sum is\n%swant\n%s", got, c.up)
-			}
-			open := openChecks(resultFor(t, rep, sha).Checks)
-			if c.lines == nil {
-				if rep.Outcome != report.Ready || len(open) > 0 {
-					t.Errorf("%s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
-				}
-				return
-			}
-			if len(open) != 1 || open[0].Name != "empty-replay" || open[0].Kind != "union" || open[0].Path != "go.sum" || !slices.Equal(open[0].Lines, c.lines) {
-				t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, open)
-			}
-			// The final tree asks about the line as well.
-			args := []string{"accept", "--reason", "keep it"}
-			for _, k := range failing(rep) {
-				args = append(args, "--flag", k.ID)
-			}
-			if rep, code := r.json(args...); code != 0 || rep.Outcome != report.Ready {
-				t.Errorf("accept: exit %d, %s (%s)", code, rep.Outcome, rep.Reason)
-			}
-		})
-	}
-}
-
 // resolveWith opens a carry with a command, writes its file in the repair
 // worktree and continues.
 func resolveWith(t *testing.T, r *repo, open []string, path, text string) {

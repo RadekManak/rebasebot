@@ -39,12 +39,8 @@ func init() {
 const plainDriver = "git merge-file --diff-algorithm=histogram --marker-size=%L -L %X -L %S -L %Y %A %O %B || exit 1"
 
 // builtinDrivers stand in for a configured driver that has the name of one
-// of Git's own, which it would replace. Where only punctuation stands between
-// two conflicts, merge-file joins them and Git's union driver does not.
-var builtinDrivers = map[string]string{
-	"merge.union.driver":  "git -c merge.conflictStyle=merge merge-file --diff-algorithm=histogram --union %A %O %B || exit 1",
-	"merge.binary.driver": "exit 1",
-}
+// of Git's own, which it would replace.
+var builtinDrivers = map[string]string{"merge.binary.driver": "exit 1"}
 
 var (
 	plainMu    sync.Mutex
@@ -124,7 +120,10 @@ func (r Repo) plain() ([]string, error) {
 	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
 		return nil, fmt.Errorf("git config: reading merge drivers: %w", err)
 	}
-	seen := map[string]bool{}
+	// Git's union driver keeps both sides of a conflict and calls the merge
+	// clean, and nobody would look at what it made.
+	seen := map[string]bool{"merge.union.driver": true}
+	opts = append(opts, "-c", "merge.union.driver="+plainDriver)
 	for _, rec := range strings.Split(string(out), "\x00") {
 		key, _, _ := strings.Cut(rec, "\n")
 		if key != "" && !seen[key] {
