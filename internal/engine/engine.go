@@ -756,12 +756,9 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	if err := resolveStop(r); err != nil {
 		return err
 	}
-	r.Session = sessionFor(r, syncMerge)
-	root, err := sessionsDir(g)
-	if err != nil {
+	if r.Session, err = sessionFor(g, r.Inputs, syncMerge); err != nil {
 		return err
 	}
-	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	var prev []report.Result
 	old, err := savedSession(r.Session.Dir)
 	if err != nil {
@@ -1464,14 +1461,41 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 	return r, save(g, r)
 }
 
-func sessionFor(r *report.Report, syncMerge string) *report.Session {
+// sessionFor names the session of these inputs and its directory. Earlier
+// builds had the Git version in the ID, so without a session of that ID it
+// takes one that was saved for the same inputs.
+func sessionFor(g git.Repo, in report.Inputs, syncMerge string) (*report.Session, error) {
+	root, err := sessionsDir(g)
+	if err != nil {
+		return nil, err
+	}
+	id := sessionID(in, syncMerge)
+	if syncMerge == "" && !hasRecord(filepath.Join(root, id)) {
+		dirs, err := sessionDirs(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range dirs {
+			// A damaged session stays as it is, and its own commands report it.
+			if s, err := read(d); err == nil && s.Comparison == nil && sessionID(s.Inputs, "") == id {
+				id = s.Session.ID
+				break
+			}
+		}
+	}
+	return &report.Session{ID: id, Ref: "refs/rebasebot/sessions/" + id, Dir: filepath.Join(root, id)}, nil
+}
+
+// sessionID names what is synced. The Git version is not a part of it: a
+// newer Git replays the carries again and keeps the decisions.
+func sessionID(in report.Inputs, syncMerge string) string {
+	in.GitVersion = ""
 	b, _ := json.Marshal(struct {
 		Inputs report.Inputs
 		Sync   string
-	}{r.Inputs, syncMerge})
+	}{in, syncMerge})
 	sum := sha256.Sum256(b)
-	id := hex.EncodeToString(sum[:])[:12]
-	return &report.Session{ID: id, Ref: "refs/rebasebot/sessions/" + id}
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 // landingTip finds the head of the sync PR that landed m: the second

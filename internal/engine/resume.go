@@ -717,12 +717,9 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 	if err := buildPlan(g, r); err != nil {
 		return nil, nil, err
 	}
-	r.Session = sessionFor(r, "")
-	root, err := sessionsDir(g)
-	if err != nil {
+	if r.Session, err = sessionFor(g, r.Inputs, ""); err != nil {
 		return nil, nil, err
 	}
-	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	r.Decisions = slices.Clone(old.Decisions)
 	r.Publication = old.Publication
 	prev, err := localWork(g, r, seen)

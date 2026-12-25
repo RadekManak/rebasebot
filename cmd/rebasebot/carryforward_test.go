@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -262,6 +264,30 @@ func TestAcceptanceOnTheCarriesCoversTheFinalTree(t *testing.T) {
 	rep = resolve(b, "t=a", "m1", "m2", "m4", "b=b")
 	if len(failing(rep)) == 0 || rep.Outcome == report.Ready {
 		t.Fatalf("outcome %s with a line lost that nobody accepted", rep.Outcome)
+	}
+}
+
+// A newer Git replays the same session with its decisions.
+func TestSessionOutlivesAGitUpdate(t *testing.T) {
+	t.Parallel()
+	r, a, _ := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
+	was, _ := r.json("continue")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	program(t, filepath.Join(bin, "git"), "#!/bin/sh\nfor a; do [ \"$a\" = version ] && echo 'git version 9.9.9' && exit; done\nexec '"+real+"' \"$@\"\n")
+	setenv(t, "PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	now, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	if now.Inputs.GitVersion != "git version 9.9.9" || now.Inputs.GitVersion == was.Inputs.GitVersion {
+		t.Fatalf("synced with %q", now.Inputs.GitVersion)
+	}
+	if d := decisionFor(now, report.DecisionResolve, a); now.Session.ID != was.Session.ID || d == nil || d.Status != report.DecisionActive {
+		t.Fatalf("session %s became %s with decision %+v", was.Session.ID, now.Session.ID, d)
 	}
 }
 

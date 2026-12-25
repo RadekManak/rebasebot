@@ -336,12 +336,10 @@ func prepTag(pr report.Prep) string { return "(" + pr.Name + " commit " + short(
 // refresh commit on the destination, verified and ready for the caller to
 // save or publish.
 func refreshOnly(g git.Repo, r *report.Report) error {
-	r.Session = sessionFor(r, "")
-	root, err := sessionsDir(g)
-	if err != nil {
+	var err error
+	if r.Session, err = sessionFor(g, r.Inputs, ""); err != nil {
 		return err
 	}
-	r.Session.Dir = filepath.Join(root, r.Session.ID)
 	// A retry keeps the decisions saved for the same inputs.
 	old, err := savedSession(r.Session.Dir)
 	if err != nil {
