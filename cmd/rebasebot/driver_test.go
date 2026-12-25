@@ -232,13 +232,15 @@ func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 }
 
 // A driver that cannot run or finish is a tool error, never a conflict
-// left for a resolver, and its checkout is removed.
+// left for a resolver, and its checkout is removed. A shell that waits for
+// the killed program reports it by its own exit status.
 func TestDriverThatCannotRunIsAToolError(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, driver, script, want string }{
 		{"missing", "./hack/absent %O %A %B", "", "exited 127, so its command was not found or not executable"},
-		{"killed", "sh hack/crash.sh %A", "kill -9 $$\n", "stopped by signal: killed"},
-		{"hung", "sh hack/hang.sh %A", "sleep 60\n", "ran past the 1s limit"},
+		{"killed", "exec sh hack/driver.sh %A", "kill -9 $$\n", "stopped by signal: killed"},
+		{"killed below a shell", "sh hack/driver.sh %A || exit", "kill -9 $$\n", "exited 137, as a process killed by a signal does"},
+		{"hung", "sh hack/driver.sh %A", "sleep 60\n", "ran past the 1s limit"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -246,7 +248,7 @@ func TestDriverThatCannotRunIsAToolError(t *testing.T) {
 			setenv(t, "REBASEBOT_VERIFY_TIMEOUT", "1s")
 			extra := map[string]string{}
 			if c.script != "" {
-				extra["hack/"+strings.Fields(c.driver)[1][len("hack/"):]] = c.script
+				extra["hack/driver.sh"] = c.script
 			}
 			r, _ := driverFork(t, lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: '"+c.driver+"'}"), extra,
 				"i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
