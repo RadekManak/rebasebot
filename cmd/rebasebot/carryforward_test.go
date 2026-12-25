@@ -208,6 +208,63 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 	}
 }
 
+// The final tree repeats what the carries lost. Once those flags are
+// accepted, its flag needs no answer of its own, unless it also names a line
+// that nobody accepted.
+func TestAcceptanceOnTheCarriesCoversTheFinalTree(t *testing.T) {
+	t.Parallel()
+	r, a, b := sameFile(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	resolve := func(carry string, text ...string) report.Report {
+		t.Helper()
+		opened, _ := r.json("next", carry[:8])
+		r.write(filepath.Join(opened.Repair.Worktree, "f"), lines(text...))
+		rep, _ := r.json("continue")
+		return rep
+	}
+	final := func(rep report.Report) *report.Check {
+		t.Helper()
+		i := slices.IndexFunc(rep.FinalChecks, func(c report.Check) bool { return c.Kind == "lost" && c.Path == "f" })
+		if i < 0 {
+			t.Fatalf("no final flag for the lost upstream lines: %+v", rep.FinalChecks)
+		}
+		return &rep.FinalChecks[i]
+	}
+	accept := func(carry, reason string) (report.Report, int) {
+		t.Helper()
+		rep, _ := r.json("report")
+		ids, _ := flagsOn(rep, carry, "f")
+		if len(ids) == 0 {
+			t.Fatalf("no flag on %s", carry)
+		}
+		args := []string{"accept", "--reason", reason}
+		for _, id := range ids {
+			args = append(args, "--flag", id)
+		}
+		return r.json(args...)
+	}
+	resolve(a, "t=a", "m1", "m2", "m3", "m4", "b=up")
+	resolve(b, "t=a", "m1", "m2", "m3", "m4", "b=b")
+	rep, _ := accept(a, "The fork sets t")
+	if c := final(rep); len(c.Lines) != 2 || !c.Open() {
+		t.Fatalf("with one of its two lines accepted, the final flag is %+v", c)
+	}
+	rep, code := accept(b, "The fork sets b")
+	want := "on " + b[:12] + ": The fork sets b; on " + a[:12] + ": The fork sets t"
+	if c := final(rep); c.Open() || c.Accepted.Reason != want {
+		t.Fatalf("the final flag is %+v, want it accepted for %q", c, want)
+	}
+	if code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	}
+
+	// b now loses another line, so its acceptance and the final one go.
+	rep = resolve(b, "t=a", "m1", "m2", "m4", "b=b")
+	if len(failing(rep)) == 0 || rep.Outcome == report.Ready {
+		t.Fatalf("outcome %s with a line lost that nobody accepted", rep.Outcome)
+	}
+}
+
 // An acceptance whose finding is gone asks for nothing, and the report says
 // so in one line for all of them. While the carry has conflicts, nobody
 // knows yet whether the finding comes back.

@@ -378,18 +378,23 @@ func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
 	if res := f.cli("accept", "--flag", ids[0], "--flag", ids[1], "--flag", ids[2], "--flag", ids[3]); res.code != 0 || f.savedRecord(wrong) != record || !strings.Contains(res.stdout, "--reason") {
 		t.Fatalf("preview exit %d changed the session:\n%s", res.code, res.stdout)
 	}
-	part, code := f.json("accept", "--flag", ids[0], "--flag", ids[1], "--reason", "This fork keeps the short timeout")
-	if code != 3 || part.Repair != nil || !slices.ContainsFunc(part.NextActions, func(a report.Action) bool {
-		return strings.HasPrefix(a.Command, "rebasebot accept --flag "+ids[2]+" --flag "+ids[3]+" ")
-	}) {
-		t.Fatalf("partial accept exit %d, want the final tree's flags offered next: %+v", code, part.NextActions)
+	// Accepting the carry's lost line settles the final tree's flag about it.
+	part, code := f.json("accept", "--flag", ids[0], "--reason", "This fork keeps the short timeout")
+	var left []string
+	for _, c := range append(part.Results[0].Checks, part.FinalChecks...) {
+		if c.Open() {
+			left = append(left, c.ID)
+		}
 	}
-	got, code := f.json("accept", "--flag", ids[2], "--flag", ids[3], "--reason", "This fork keeps the short timeout")
-	if code != 0 || got.Outcome != report.Ready {
-		t.Fatalf("accept exit %d outcome %s (%s)", code, got.Outcome, got.Reason)
+	if code != 3 || !slices.Equal(left, []string{ids[1], ids[3]}) {
+		t.Fatalf("partial accept exit %d leaves %v open, want the resurrected line's flags %s and %s", code, left, ids[1], ids[3])
+	}
+	got, code := f.json("accept", "--flag", ids[1], "--reason", "This fork keeps the short timeout")
+	if code != 0 || got.Outcome != report.Ready || got.Repair != nil {
+		t.Fatalf("accept exit %d outcome %s (%s) repair %+v", code, got.Outcome, got.Reason, got.Repair)
 	}
 	for _, c := range append(got.Results[0].Checks, got.FinalChecks...) {
-		if c.Result == report.Flag && (c.Accepted == nil || c.Accepted.Reason != "This fork keeps the short timeout" || c.Accepted.Actor.Kind != "person") {
+		if c.Result == report.Flag && (c.Accepted == nil || !strings.HasSuffix(c.Accepted.Reason, "This fork keeps the short timeout") || c.Accepted.Actor.Kind != "person") {
 			t.Fatalf("flag %s not accepted with actor and reason: %+v", c.ID, c.Accepted)
 		}
 	}

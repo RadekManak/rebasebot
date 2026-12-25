@@ -232,6 +232,8 @@ For a one-run exclusion before replay, `sync --exclude-commits d280039db 7366cf5
 
 `accept --check <name> --reason <text>` applies to a single matching flag on the active carry. When several match, list them with their IDs and show how to preview a selection. Use repeated `--flag` arguments to accept related findings with one reason. Each ID identifies the exact evidence and proposal, including for findings on preparation commits. A finding on a path is scoped by that path's entries: on a carry, in its replayed parent and result; on the final tree, in upstream, the destination and the final tree. Changes to other paths keep the ID, so an acceptance survives an edit to an unrelated earlier carry. A finding with no path is scoped by the whole trees. The one about what upstream did not merge of a dropped carry is scoped by the carry and the missing lines, and its acceptance also holds when fewer of them are missing.
 
+The final tree mostly repeats what the carries' flags already say. A flag on the final tree needs no answer when accepted flags of the same check on the same path name all of its lines. It then shows the reason given on each of those carries. With one line that nobody accepted, the whole flag stays open.
+
 ```sh
 rebasebot accept --flag f12 --flag f13 --dry-run
 rebasebot accept --flag f12 --flag f13 --reason "Both paths use the downstream API"

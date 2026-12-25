@@ -333,7 +333,57 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		c.Accepted = &report.Acceptance{Decision: d.ID, Reason: d.Reason, Actor: d.Actor}
 		d.Status, d.Note = report.DecisionActive, ""
 	}
+	for i := range r.FinalChecks {
+		if c := &r.FinalChecks[i]; c.Result == report.Flag && c.Accepted == nil {
+			c.Accepted = acceptedOnCarries(r.Results, *c)
+		}
+	}
 	return nil
+}
+
+// acceptedOnCarries is the acceptance of a flag of the final tree that only
+// repeats what was accepted on the carries: every line it names is in an
+// accepted flag of the same check on the same path. Otherwise it is nil. It
+// gives the reason of each carry it takes a line from, and names an agent's
+// decision before a person's, who saw only a part of the lines.
+func acceptedOnCarries(results []report.Result, final report.Check) *report.Acceptance {
+	if final.Path == "" || len(final.Lines) == 0 {
+		return nil
+	}
+	left := map[string]int{}
+	for _, l := range final.Lines {
+		left[l]++
+	}
+	var out *report.Acceptance
+	var reasons []string
+	for _, res := range slices.Backward(results) {
+		for _, c := range res.Checks {
+			if c.Accepted == nil || c.Name != final.Name || c.Kind != final.Kind || c.Path != final.Path {
+				continue
+			}
+			took := false
+			for _, l := range c.Lines {
+				if left[l] > 0 {
+					left[l]--
+					took = true
+				}
+			}
+			if !took {
+				continue
+			}
+			if out == nil || out.Actor.Kind != "agent" && c.Accepted.Actor.Kind == "agent" {
+				out = &report.Acceptance{Decision: c.Accepted.Decision, Actor: c.Accepted.Actor}
+			}
+			reasons = append(reasons, "on "+short(res.Carry.SHA)+": "+c.Accepted.Reason)
+		}
+	}
+	for _, n := range left {
+		if n > 0 {
+			return nil
+		}
+	}
+	out.Reason = strings.Join(reasons, "; ")
+	return out
 }
 
 // byLines reports whether the flag c is about the lines of a dropped carry
