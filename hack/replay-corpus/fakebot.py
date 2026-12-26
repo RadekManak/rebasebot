@@ -169,7 +169,10 @@ def audit(sync):
     results = []
     for L in landed:
         checks = []
+        # Like the real CLI, flag a commit with no partner: a landed one here, an original below.
         orig = (originals.get(key(L)) or [None]).pop(0) if originals.get(key(L)) else None
+        if not orig and MUTATION != "audit-new-silent":
+            checks.append({"name": "inventory", "result": "flag", "evidence": "replays no original"})
         for p in lines("diff-tree", "-r", "--no-renames", "--name-only", f"{L}^", L):
             deleted = (textset(f"{orig}^:{p}") - textset(f"{orig}:{p}")) if orig else set()
             lost = textset(f"{L}^:{p}") - textset(f"{L}:{p}") - deleted
@@ -202,7 +205,7 @@ def audit(sync):
             named = cs[0] if MUTATION == "audit-bad-pairing" and orig != cs[0] else orig
             r["carry"]["sha"], r["replayed_sha"] = named, L
         results.append(r)
-    # Like the real CLI, list originals that did not land as Dropped.
+    # List originals that did not land as Dropped.
     unlanded = [c for c in cs if c not in landed and c in sum(originals.values(), [])]
     if MUTATION == "audit-dropped-and-paired":
         r = next(r for r in results if r.get("replayed_sha"))
@@ -230,10 +233,15 @@ def audit(sync):
         unlanded.append(next(r for r in results if r.get("replayed_sha"))["carry"]["sha"])
         results = [r for r in results if r["carry"]["sha"] != unlanded[-1]]
     results += [{"carry": {"sha": c, "subject": out("show", "-s", "--format=%s", c)}, "outcome": "Dropped",
-                 "conflicts": [], "blocked_by": [], "checks": []} for c in unlanded]
+                 "conflicts": [], "blocked_by": [],
+                 "checks": [{"name": "inventory", "result": "flag", "evidence": "did not land"}]} for c in unlanded]
     # Note an original that is missing instead of asking about it.
     if MUTATION == "audit-unlanded-note":
         results[-1]["checks"] = [{"name": "inventory", "result": "note", "evidence": "its changes are accounted for"}]
+    if MUTATION == "audit-unlanded-silent":
+        results[-1]["checks"] = []
+    if MUTATION == "audit-unlanded-unlisted":
+        results.pop()
     flagged = any(c["result"] != "note" for r in results for c in r["checks"])
     if MUTATION == "audit-carry-swap":
         cs = [cs[1], cs[0], *cs[2:]]

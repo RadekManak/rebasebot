@@ -835,18 +835,26 @@ def check_judged_text(v, g, row, checks):
         v.counts["judged_REAL_LOSS_text_verified"] += 1
 
 
-def check_unlanded(v, g, r, landed):
+def check_unlanded(v, g, f, results, paired):
     """An original that did not land was compared with nothing, so the audit has to ask about it,
     unless Git's pick of it changes nothing on some landed commit, or on the parent of the first."""
-    for c in r.get("checks") or []:
-        if c.get("name") == "inventory":
+    listed = set()
+    for r in results:
+        sha = r["carry"]["sha"]
+        for c in r.get("checks") or []:
+            if c.get("name") != "inventory" or c.get("result") == "pass":
+                continue
+            listed.add(sha)
             v.counts["unlanded"] += 1
             if c.get("result") == "note":
-                sha = r["carry"]["sha"]
                 nothing = lambda at: g.merge_tree(f"{sha}^", at, sha, at)[:2] == (True, g.tree(at))
-                if landed and any(nothing(at) for at in [landed[0] + "^", *landed]):
+                if f["landed"] and any(nothing(at) for at in [f["landed"][0] + "^", *f["landed"]]):
                     continue
-                v.fail("inventory", f"original {r['carry']['sha'][:12]} did not land, and the audit only notes it")
+                v.fail("inventory", f"original {sha[:12]} did not land, and the audit only notes it")
+    # Carries that do not rebuild dest are not known to be the originals.
+    for sha in f["carries"] if f["plan_reproduces_dest"] else []:
+        if sha not in paired and sha not in listed:
+            v.fail("inventory", f"original {sha[:12]} did not land, and the audit has no inventory finding on it")
 
 
 def check_audit(v, g, f, rep, judged):
@@ -894,8 +902,6 @@ def check_audit(v, g, f, rep, judged):
     originals = {}
     for c in f["carries"]:
         originals.setdefault(who(c), []).append(c)
-    for r in notes:
-        check_unlanded(v, g, r, f["landed"])
     used = {}  # landed commit -> (original the loss check used, whether the report named it)
     for L in f["landed"]:
         r = by_sha.get(L)
@@ -926,11 +932,14 @@ def check_audit(v, g, f, rep, judged):
             used[L] = (orig, False)
         else:
             v.counts["landed_unpaired"] += 1
+            if not any(c.get("name") == "inventory" and c.get("result") in ("flag", "fail") for c in r.get("checks") or []):
+                v.fail("inventory", f"landed {L[:12]} replays no original, and the audit has no inventory flag on it")
             continue
         counted = line_counts(g, f"{L}^", L, orig, g.changed(f"{L}^", L))
         grouped = check_grouped(v, g, f"landed {L[:12]}", r.get("checks"), [L, orig, f"{orig}^", f"{L}^"])
         check_losses(v, f"landed {L[:12]}", counted, r.get("checks"), grouped)
         v.counts["landed_checked"] += 1
+    check_unlanded(v, g, f, notes, {orig for orig, _ in used.values()})
     if head:
         old = plan.get("source_old") or f["onto"]
         check_grouped(v, g, "the final tree", rep.get("final_checks"), [head, f["onto"], f["dest"], old])
@@ -1318,6 +1327,8 @@ CONTROLS = [
     ("unpaired-audit", "audit-original-form", set()),
     ("unpaired-audit", "audit-wrong-twin", {"pairing"}),
     ("unpaired-audit", "audit-unlanded-note", {"inventory"}),
+    ("unpaired-audit", "audit-unlanded-silent", {"inventory"}),
+    ("unpaired-audit", "audit-unlanded-unlisted", {"inventory"}),
 ]
 
 
@@ -1534,7 +1545,8 @@ def attribution_controls():
 
 
 def throwaway_fork(src):
-    """A fork whose last sync landed one of its two carries and lost the other. Returns its audit case."""
+    """A fork whose last sync landed one of its two carries, lost the other and brought a new commit.
+    Returns its audit case."""
     env = dict(BASE_ENV, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid", GIT_AUTHOR_DATE="1000000000 +0000",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@invalid", GIT_COMMITTER_DATE="1000000000 +0000")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", src], check=True, env=env, capture_output=True)
@@ -1556,7 +1568,9 @@ def throwaway_fork(src):
     kept = commit("carry kept", "kept up0 up1", first)
     dest = commit("Merge pull request 1", "kept lost up0 up1", fork, commit("carry lost", "kept lost up0 up1", kept))
     sync = commit("merge upstream/main into main", "up0 up1 up2", dest, new)
-    tip = commit("Merge pull request 2", "kept up0 up1 up2", dest, commit("carry kept", "kept up0 up1 up2", sync))
+    kept = commit("carry kept", "kept up0 up1 up2", sync)
+    new_carry = commit("carry new", "kept new up0 up1 up2", kept)
+    tip = commit("Merge pull request 2", "kept new up0 up1 up2", dest, new_carry)
     g.run("update-ref", "refs/heads/main", tip)
     return {"id": "fork-audit", "repo": "fork", "mode": "audit", "sync": sync, "tip": tip}
 
@@ -1583,6 +1597,8 @@ def runner_controls():
     fakebot = [sys.executable, os.path.join(HERE, "fakebot.py")]
     report("correct-audit", "PASS", run(fakebot))
     report("recheck-correct-audit", "PASS", run(None))
+    for mutation in ("audit-unlanded-note", "audit-unlanded-silent", "audit-unlanded-unlisted", "audit-new-silent"):
+        report(mutation, ["inventory"], run(fakebot, mutation=mutation))
     for name, bin_cmd, changed, want in (
             ("hang", [sys.executable, "-c", "import time; time.sleep(60)"], {}, ["timeout"]),
             ("no-json", [sys.executable, "-c", "print('not json')"], {}, ["stdout"]),
