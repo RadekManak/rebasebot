@@ -2,6 +2,7 @@ package replay
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ func stack(t *testing.T, steps ...files) (git.Repo, string, []report.Carry) {
 	t.Helper()
 	g := git.Repo{Dir: t.TempDir()}
 	run := func(stdin string, args ...string) string {
-		out, err := g.Run([]byte(stdin), args)
+		out, err := g.RunEnv([]string{"GIT_INDEX_FILE=" + filepath.Join(g.Dir, "index")}, []byte(stdin), args)
 		if err != nil {
 			t.Fatal(err)
 		}
