@@ -1049,11 +1049,15 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		originsErr error
 		originsWG  sync.WaitGroup
 	)
-	originsWG.Add(1)
-	go func() {
-		defer originsWG.Done()
-		foreign, originsErr = origins(g, r)
-	}()
+	if reused, ok := reuseOrigins(r, prevBySHA); ok {
+		foreign = reused
+	} else {
+		originsWG.Add(1)
+		go func() {
+			defer originsWG.Done()
+			foreign, originsErr = origins(g, r)
+		}()
+	}
 
 	type carryWork struct {
 		checks   []report.Check
@@ -1512,6 +1516,32 @@ func squashedKey(r *report.Report, ks []int) string {
 		parts[i] = r.Results[k].Carry.SHA
 	}
 	return strings.Join(parts, " ")
+}
+
+// reuseOrigins extracts immutable plan-only CheckCarryOrigin checks from prev
+// when every carry that needs them was already checked (non-dropped, non-empty)
+// in prev, avoiding repeated plan.FindForeign scans across continues.
+func reuseOrigins(r *report.Report, prevBySHA map[string]report.Result) (map[string][]report.Check, bool) {
+	if len(prevBySHA) == 0 || len(r.Plan.Carries) == 0 || r.Plan.Reproduction.Result == report.Fail {
+		return nil, false
+	}
+	out := map[string][]report.Check{}
+	for _, res := range r.Results {
+		if res.Outcome == report.Dropped || res.Outcome == report.Empty {
+			continue
+		}
+		pr, ok := prevBySHA[res.Carry.SHA]
+		if !ok || pr.Outcome == report.Dropped || pr.Outcome == report.Empty || len(pr.Checks) == 0 {
+			return nil, false
+		}
+		for _, c := range pr.Checks {
+			if c.Name == report.CheckCarryOrigin {
+				c.ID, c.Accepted = "", nil
+				out[res.Carry.SHA] = append(out[res.Carry.SHA], c)
+			}
+		}
+	}
+	return out, true
 }
 
 func canReuseSquashedMarkers(g git.Repo, oldParent, oldTree, newParent, newTree string, prevMarkers []report.Check) bool {
