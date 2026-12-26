@@ -159,3 +159,35 @@ func TestSyncToPublishesRefreshOnlyAndDryRun(t *testing.T) {
 		t.Fatalf("linear push on refresh-only session rewrote head: got %s want %s", linHead, pub.RefreshCommit)
 	}
 }
+
+// Resuming the PR of a refresh again, after accepting its finding here,
+// keeps the refresh commit, the acceptance and the fork's files.
+func TestResumeAgainKeepsAnAcceptedRefresh(t *testing.T) {
+	t.Parallel()
+	f := attachBareRemote(t, upToDateFork(t, refreshPolicy("echo v2 > deps.txt && echo stray > stray.txt")))
+	pub, code := f.json("sync", "--onto", "upstream", "--to", "origin/refresh-main")
+	if code != 0 || pub.RefreshCommit == "" || pub.Publish == nil || pub.Publish.PR == nil {
+		t.Fatalf("sync: exit %d (%s) refresh %q publish %+v", code, pub.Reason, pub.RefreshCommit, pub.Publish)
+	}
+	b := f.clone()
+	res, _ := b.json("resume", f.url)
+	bad := failing(res)
+	if len(bad) != 1 || bad[0].Path != "stray.txt" {
+		t.Fatalf("resume: outcome %s findings %+v", res.Outcome, bad)
+	}
+	acc, _ := b.json("accept", "--flag", bad[0].ID, "--reason", "the refresh writes stray.txt on purpose")
+	if acc.Outcome != report.Ready || acc.Head != pub.Head {
+		t.Fatalf("accept: outcome %s head %s, want ready at %s", acc.Outcome, acc.Head, pub.Head)
+	}
+
+	again, _ := b.json("resume", f.url)
+	if again.Outcome != report.Ready || again.Head != pub.Head || len(again.Decisions) != 1 || again.Decisions[0].Status != report.DecisionActive {
+		t.Fatalf("resume again: outcome %s (%s) head %s, want ready at %s; decisions %+v", again.Outcome, again.Reason, again.Head, pub.Head, again.Decisions)
+	}
+	if done, code := b.json("publish"); code != 0 || done.Outcome != report.Ready {
+		t.Fatalf("publish: exit %d outcome %s (%s)", code, done.Outcome, done.Reason)
+	}
+	if got := f.bare("show", "refresh-main:fork.txt"); got != "fork" {
+		t.Fatalf("the published branch holds fork.txt = %q", got)
+	}
+}

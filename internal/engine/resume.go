@@ -189,7 +189,15 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		b, _ := json.Marshal(r.Decisions)
 		if string(a) != string(b) {
 			r.Decisions = joined.decisions
-			if err := replayAll(g, r, r.Results); err != nil {
+			if r.SyncMerge != "" {
+				err = replayAll(g, r, r.Results)
+			} else if err = applyAcceptances(g, r); err == nil {
+				// A refresh on an up-to-date destination replays nothing, so
+				// its head stays.
+				r.Outcome, r.Reason = "", ""
+				r.Decide()
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
