@@ -31,12 +31,7 @@ func vendorTree(a, b string, changes map[string]string) map[string]string {
 // vendored checks a carry and groups its findings.
 func vendored(t *testing.T, b, c, p, r map[string]string) []report.Check {
 	t.Helper()
-	g, ts := trees(t, b, c, p, r)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, r)
 	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 	if err != nil {
 		t.Fatal(err)
@@ -181,10 +176,10 @@ func TestVendoredKeepsWhatAForkCommitPatched(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			g, ts := trees(t, append([]map[string]string{base, at("v1.2.0", ""), c.result}, c.fork...)...)
+			v, ts := verifier(t, append([]map[string]string{base, at("v1.2.0", ""), c.result}, c.fork...)...)
 			commit := func(tree string, parent ...string) string {
 				args := append([]string{"-c", "user.name=x", "-c", "user.email=x@x", "commit-tree", "-m", "x", tree}, parent...)
-				sha, err := g.Out(args...)
+				sha, err := v.g.Out(args...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -195,11 +190,6 @@ func TestVendoredKeepsWhatAForkCommitPatched(t *testing.T) {
 			for _, tree := range ts[3:] {
 				tip = commit(tree, "-p", tip)
 			}
-			v, err := Open(g)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer v.Close()
 			v.ForkRange = from + ".." + tip
 			fork := ts[len(ts)-1]
 			got, err := v.Final(Change{Base: ts[0], Tree: fork}, nil, ts[1], ts[2])
@@ -298,12 +288,7 @@ func TestVendoredNeedsModulesTxt(t *testing.T) {
 // another cause than their module's version.
 func TestVendoredLeavesOtherCausesAlone(t *testing.T) {
 	t.Parallel()
-	g, ts := trees(t, vendorTree("v1.0.0", "v1.0.0", nil), vendorTree("v1.1.0", "v1.0.0", nil))
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, vendorTree("v1.0.0", "v1.0.0", nil), vendorTree("v1.1.0", "v1.0.0", nil))
 	for _, c := range []struct {
 		level  report.Level
 		parent string

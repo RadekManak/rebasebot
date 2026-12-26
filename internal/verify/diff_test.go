@@ -2,6 +2,7 @@ package verify
 
 import (
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -33,13 +34,8 @@ func TestDiffRebuildsTarget(t *testing.T) {
 	for i := 0; i < 20000; i++ {
 		a, b := gen(), gen()
 		got := apply(a, b, diff(a, b))
-		if len(got) != len(b) {
+		if !slices.Equal(got, b) {
 			t.Fatalf("diff(%q, %q) rebuilt %q", a, b, got)
-		}
-		for j := range b {
-			if got[j] != b[j] {
-				t.Fatalf("diff(%q, %q) rebuilt %q", a, b, got)
-			}
 		}
 	}
 }

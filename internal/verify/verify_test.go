@@ -42,14 +42,22 @@ func trees(t *testing.T, sets ...map[string]string) (git.Repo, []string) {
 	return git.Repo{Dir: dir}, ids
 }
 
-func carry(t *testing.T, b, c, p, r map[string]string) []report.Check {
+// verifier opens a verifier on a repository that holds each file set as a
+// tree.
+func verifier(t *testing.T, sets ...map[string]string) (*Verifier, []string) {
 	t.Helper()
-	g, ts := trees(t, b, c, p, r)
+	g, ts := trees(t, sets...)
 	v, err := Open(g)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer v.Close()
+	t.Cleanup(func() { v.Close() })
+	return v, ts
+}
+
+func carry(t *testing.T, b, c, p, r map[string]string) []report.Check {
+	t.Helper()
+	v, ts := verifier(t, b, c, p, r)
 	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 	if err != nil {
 		t.Fatal(err)
@@ -112,12 +120,7 @@ func TestFinalPassesWhenUpstreamMadeTheForksChange(t *testing.T) {
 	oldUp := map[string]string{"f.txt": "a\nb\n", "g.txt": "x\n"}
 	dest := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "x\n"}
 	newUp := map[string]string{"f.txt": "a\ncarry\nb\n", "g.txt": "y\n"}
-	g, ts := trees(t, oldUp, dest, newUp)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, oldUp, dest, newUp)
 	checks, err := v.Final(Change{Base: ts[0], Tree: ts[1]}, nil, ts[2], ts[2])
 	if err != nil {
 		t.Fatal(err)
@@ -331,12 +334,7 @@ func TestAbsentListsChangesTheParentLacks(t *testing.T) {
 	b := map[string]string{"have.txt": "a\nb\nc\n", "lack.txt": "a\nb\nc\n", "gone.txt": "x\n"}
 	c := map[string]string{"have.txt": "a\nB\nc\n", "lack.txt": "a\nB\nc\n", "new.txt": "n\n"}
 	p := map[string]string{"have.txt": "up\na\nB\nc\n", "lack.txt": "a\nb\nc\nup\n", "gone.txt": "x\n", "new.txt": "n\n"}
-	g, ts := trees(t, b, c, p)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p)
 	got, err := v.absent(Change{Base: ts[0], Tree: ts[1]}, ts[2])
 	if err != nil {
 		t.Fatal(err)
@@ -373,12 +371,7 @@ func TestOwnedPathsReportUpstreamLossesAsNotes(t *testing.T) {
 	b := map[string]string{"OWNERS": "alice\n", "Makefile": "all: a\n"}
 	c := map[string]string{"OWNERS": "carol\n", "Makefile": "all: fork\n"}
 	p := map[string]string{"OWNERS": "bob\n", "Makefile": "all: upstream\n"}
-	g, ts := trees(t, b, c, p, c)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, c)
 	v.Rules = []policy.Rule{{Paths: []string{"Makefile"}, As: policy.RulePreferFork, Line: 2}, {Paths: []string{"**"}, As: policy.RuleOwned, Line: 3}}
 	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 	if err != nil {
@@ -424,12 +417,7 @@ func TestOwnedPathsFlagLostForkEdits(t *testing.T) {
 	c := map[string]string{"OWNERS": "alice\ncarol\nbob\n", "g.txt": "x\ny\n"}
 	p := map[string]string{"OWNERS": "alice\nbobby\n", "g.txt": "x\n"}
 	r := map[string]string{"OWNERS": "alice\nbobby\n", "g.txt": "x\ny\n"}
-	g, ts := trees(t, b, c, p, r)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, r)
 	v.Rules = []policy.Rule{{Paths: []string{"OWNERS"}, As: policy.RuleOwned, Line: 2}}
 	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 	if err != nil {
@@ -455,12 +443,7 @@ func TestRegeneratedPathsReportLossesAsNotes(t *testing.T) {
 	c := map[string]string{"go.mod": "module x\n", "vendor/a.go": "fork\n"}
 	p := map[string]string{"go.mod": "module x\nrequire y v1\n", "vendor/a.go": "upstream\n"}
 	r := map[string]string{"go.mod": "module x\n", "vendor/a.go": "regenerated\n"}
-	g, ts := trees(t, b, c, p, r)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, r)
 	v.Rules = []policy.Rule{{Paths: []string{"vendor/**"}, As: policy.RuleGenerated, Line: 2}}
 	v.Regenerate = &policy.Command{Run: "make vendor", Outputs: []string{"go.mod", "vendor/**"}, Line: 4}
 	checks, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
@@ -514,12 +497,7 @@ func TestRegenerateOutputsAreJudgedOnTheFinalTree(t *testing.T) {
 	marked := map[string]string{"go.mod": "module x\n<<<<<<< ours\na v2\n=======\na v1\nb v1\n>>>>>>> theirs\n"}
 	tidy := map[string]string{"go.mod": "module x\na v2\nb v1\n"}
 	lossy := map[string]string{"go.mod": "module x\na v2\n"}
-	g, ts := trees(t, b, c, p, union, marked, tidy, lossy)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, union, marked, tidy, lossy)
 	orig := Change{Base: ts[0], Tree: ts[1]}
 	v.Rules = []policy.Rule{{Paths: []string{"go.mod"}, As: policy.RuleUnion, Line: 2}}
 	run := func(f func() ([]report.Check, error)) []string {
@@ -566,12 +544,7 @@ func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
 	p := map[string]string{"i18n/en.json": "up-en\n", "i18n/de.json": "up-de\n", "Makefile": "all: up\n"}
 	r := map[string]string{"i18n/en.json": "other-en\n", "i18n/de.json": "other-de\n", "Makefile": "all: fork\n"}
 	marked := map[string]string{"i18n/en.json": "<<<<<<< ours\nup-en\n=======\nfork-en\n>>>>>>> theirs\n", "i18n/de.json": "up-de\nfork-de\n", "Makefile": "all: up\nall: fork\n"}
-	g, ts := trees(t, b, c, p, r, marked)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, r, marked)
 	v.Rules = []policy.Rule{
 		{Paths: []string{"i18n/*.json"}, As: policy.RuleDriver, Driver: "cat %B > %A", Line: 2},
 		{Paths: []string{"Makefile"}, As: policy.RulePreferFork, Line: 3},
@@ -580,6 +553,7 @@ func TestDriverSettledPathsReportPreservationFindingsAsNotes(t *testing.T) {
 
 	for _, name := range []string{"carry", "final"} {
 		var checks []report.Check
+		var err error
 		if name == "carry" {
 			checks, err = v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[2], ts[3])
 		} else {
@@ -632,12 +606,7 @@ func TestPreparedChecksOutputsAndMarkers(t *testing.T) {
 	t.Parallel()
 	parent := map[string]string{"go.mod": "module x\n", "keep.txt": "k\n", "gone.txt": "g\n"}
 	tree := map[string]string{"go.mod": "module y\n", "keep.txt": "k\n", "new.txt": "n\n", "vendor/a.go": "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"}
-	g, ts := trees(t, parent, tree)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, parent, tree)
 	checks, err := v.Prepared("regenerate", []string{"go.mod", "vendor/**"}, Change{Base: ts[0], Tree: ts[0]}, nil, ts[0], ts[1])
 	if err != nil {
 		t.Fatal(err)
@@ -678,12 +647,7 @@ func TestFinalSeesThatACopyOfARenamedFileIsGone(t *testing.T) {
 		p := map[string]string{"m.txt": file, "n.txt": file}
 		r := map[string]string{"m.txt": file, "n.txt": file}
 		delete(r, gone)
-		g, ts := trees(t, b, p, r)
-		v, err := Open(g)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer v.Close()
+		v, ts := verifier(t, b, p, r)
 		checks, err := v.Final(Change{Base: ts[0], Tree: ts[0]}, nil, ts[1], ts[2])
 		if err != nil {
 			t.Fatal(err)
@@ -702,12 +666,7 @@ func TestFinalSeesThatAFileUpstreamMovedIsGone(t *testing.T) {
 	file, edited := "1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\n5\n"
 	b := map[string]string{"a.txt": file}
 	p := map[string]string{"copy.txt": file, "moved.txt": edited}
-	g, ts := trees(t, b, p, map[string]string{"moved.txt": edited}, map[string]string{"moved.txt": edited, "x.txt": "x\n"})
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, p, map[string]string{"moved.txt": edited}, map[string]string{"moved.txt": edited, "x.txt": "x\n"})
 	const gone = "upstream-preserved lost-kind copy.txt"
 	for name, c := range map[string]struct {
 		fork, final string
@@ -737,12 +696,7 @@ func TestFinalSeesWhatAResolutionLostInAFileThatRegenerateLeft(t *testing.T) {
 	p := map[string]string{"gen/a": "up\n2\n3\n4\n5\n", "gen/b": "1\n2\n3\n"}
 	lost := map[string]string{"gen/a": "up\n2\n4\nfork\n", "gen/b": "1\n2\n3\n"}
 	final := map[string]string{"gen/a": "up\n2\n4\nfork\n", "gen/b": "1\n3\n"}
-	g, ts := trees(t, b, c, p, lost, final)
-	v, err := Open(g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
+	v, ts := verifier(t, b, c, p, lost, final)
 	v.Regenerate = &policy.Command{Run: "make", Outputs: []string{"gen/**"}, Line: 4}
 	for as, want := range map[string][2]report.Level{"": {report.Flag, ""}, policy.RuleGenerated: {report.Note, ""}} {
 		v.Rules = nil
@@ -792,13 +746,8 @@ func TestFinalSeesWhatRegenerateDidToAChangeThatTheOldUpstreamHasToo(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g, ts := trees(t, map[string]string{c.was: before}, map[string]string{c.was: c.step}, map[string]string{c.was: c.replayed},
+			v, ts := verifier(t, map[string]string{c.was: before}, map[string]string{c.was: c.step}, map[string]string{c.was: c.replayed},
 				map[string]string{c.now: before}, map[string]string{c.now: c.replayed}, map[string]string{c.now: c.final})
-			v, err := Open(g)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer v.Close()
 			v.Regenerate = &policy.Command{Run: "make", Outputs: []string{"gen/**"}, Line: 4}
 			if c.rule != "" {
 				v.Rules = []policy.Rule{{Paths: []string{"gen/**"}, As: c.rule, Line: 2}}
