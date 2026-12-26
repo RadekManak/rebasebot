@@ -189,7 +189,7 @@ func convert(cmd Command) (*Conversion, error) {
 		name, val, _ := strings.Cut(v, "=")
 		c.out.NotConverted = append(c.out.NotConverted, Item{Setting: name, Value: val,
 			Why: "The job sets this variable for its hook scripts. The Go CLI does not pass the job's variables to the commands it runs.",
-			Do:  "Set it in the command that reads it, as in run: " + name + "=" + quote(val) + " ./hack/<script>."})
+			Do:  "Set it in the command that reads it, as in run: " + name + "=" + policy.ShellWord(val) + " ./hack/<script>."})
 	}
 	return out, c.finish()
 }
@@ -399,7 +399,7 @@ func (c *converter) source() {
 		if o, err := policy.ParseOnto(s); err == nil && o.Kind == "" {
 			c.pol.ontoRef = s
 			if c.f.has("--force-rebase") {
-				c.onto = quote("refs/remotes/" + c.upstreamRemote() + "/" + s)
+				c.onto = policy.ShellWord("refs/remotes/" + c.upstreamRemote() + "/" + s)
 				c.suggest("--force-rebase needs an explicit --onto, and the command assumes %s is a branch. For a tag, pass --onto refs/tags/%s.", s, s)
 			}
 			c.exact(name, "upstream: and onto: in "+policy.File)
@@ -446,7 +446,7 @@ func (c *converter) sourceHook() {
 	const name = "--source-ref-hook"
 	loc := c.f.first(name)
 	if s, _ := loc.Static(); s == latestStable && !c.upstream.empty() {
-		c.setup = append(c.setup, "tag=$(git ls-remote --tags --refs "+quote(c.upstream.String())+` | sed 's|.*refs/tags/||' |`+
+		c.setup = append(c.setup, "tag=$(git ls-remote --tags --refs "+policy.ShellWord(c.upstream.String())+` | sed 's|.*refs/tags/||' |`+
 			` grep -vE '(alpha|beta|rc)' | sed '/-/!{s/$/_/}' | sort -V | sed 's/_$//' | tail -n1)`)
 		c.onto = `"refs/tags/$tag"`
 		c.exact(name, "the job's tag= line, which picks the tag as latest-stable-release.sh does, and --onto on sync")
@@ -537,7 +537,7 @@ func (c *converter) slack() {
 	}
 	cmd := `"rebasebot-notify-slack --webhook-file '` + hook.inDouble() + `' --on ` + on + `"`
 	if static {
-		cmd = `'rebasebot-notify-slack --webhook-file ` + strings.ReplaceAll(quote(file), "'", `'\''`) + ` --on ` + on + `'`
+		cmd = `'rebasebot-notify-slack --webhook-file ` + strings.ReplaceAll(policy.ShellWord(file), "'", `'\''`) + ` --on ` + on + `'`
 	}
 	c.addSync(name, "--notify", cmd)
 	c.differs(name, "--notify on sync, which runs rebasebot-notify-slack",
@@ -841,7 +841,7 @@ func (c *converter) secretWord(name string) string {
 	if w := c.f.first(name); namesFile(w) {
 		return w.Shell()
 	}
-	return quote(redacted)
+	return policy.ShellWord(redacted)
 }
 
 // secretFlags take the path of a file that holds a secret. A value that is

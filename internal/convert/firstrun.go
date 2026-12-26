@@ -78,7 +78,7 @@ func (c *converter) environment() {
 		tool := toolEnv.MatchString(s.name)
 		switch v, static := s.value.Static(); {
 		case tool && c.regenerates && static && publicSetting(v):
-			c.pol.env = append(c.pol.env, "export "+s.name+"="+quote(v))
+			c.pol.env = append(c.pol.env, "export "+s.name+"="+policy.ShellWord(v))
 			c.out.Exact = append(c.out.Exact, Item{Setting: "$" + s.name, Value: v, Now: "set in run: under regenerate: in " + policy.File + ", since the Go CLI does not pass the job's own on"})
 		case tool && c.regenerates:
 			why := "The job sets it for the go commands, and the Go CLI does not pass it on. "

@@ -70,6 +70,17 @@ func substitute(command string, values map[byte]string) string {
 	return b.String()
 }
 
+// ShellWord writes s as one shell word for a command that a person pastes,
+// quoted only where it has to be.
+func ShellWord(s string) string {
+	if s != "" && strings.IndexFunc(s, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_./:@%+=,", c))
+	}) < 0 {
+		return s
+	}
+	return shellQuote(s)
+}
+
 // shellQuote quotes s as one POSIX sh word.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

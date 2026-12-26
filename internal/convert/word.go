@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
 // Word is one command-line argument after static evaluation: known text,
@@ -79,7 +81,7 @@ func (p Part) source(rest []Part) string {
 // the rest expanded by the job's shell.
 func (w Word) Shell() string {
 	if s, ok := w.Static(); ok {
-		return quote(s)
+		return policy.ShellWord(s)
 	}
 	return `"` + w.inDouble() + `"`
 }
@@ -144,16 +146,6 @@ func (w Word) TrimPrefix(prefix string) Word {
 }
 
 func (w Word) empty() bool { return w.String() == "" }
-
-// quote writes s as one shell word.
-func quote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_./:@%+=,", c))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
 
 func dedupe(in []string) []string {
 	seen := map[string]bool{}
