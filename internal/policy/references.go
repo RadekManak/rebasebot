@@ -25,16 +25,23 @@ import (
 // run after cd, an interpreter given options this does not know or a
 // script on standard input.
 func References(command string) ([]string, error) {
+	refs, err := scan(command)
+	return refs.paths, err
+}
+
+func scan(command string) (refScan, error) {
 	var refs refScan
 	refs.code(command, 0)
 	if refs.moved && len(refs.paths) > 0 {
 		refs.fail("it changes directory, so %s may name other files", strings.Join(refs.paths, ", "))
 	}
-	return refs.paths, errors.Join(refs.errs...)
+	return refs, errors.Join(refs.errs...)
 }
 
 type refScan struct {
 	paths []string
+	// inner holds the shell code given to sh -c, eval and trap.
+	inner []string
 	errs  []error
 	moved bool
 }
@@ -51,6 +58,9 @@ func (s *refScan) code(src string, depth int) {
 	if depth > 4 {
 		s.fail("shell code is nested too deeply to scan")
 		return
+	}
+	if depth > 0 {
+		s.inner = append(s.inner, src)
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(src), "")
 	if err != nil {
@@ -142,6 +152,10 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	// xargs adds words of its input to the command it is given.
 	xargs, fromInput := false, false
 	for i < len(words) {
+		if assigns && args[i].Lit() == "!" { // it can follow time
+			i++
+			continue
+		}
 		if !known[i] {
 			s.fail("its command name %s is not a fixed word", source(args[i]))
 			return

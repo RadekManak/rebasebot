@@ -70,6 +70,10 @@ func TestParseDriverFailsClosed(t *testing.T) {
 		{rule("eval ./m %A %P"), "to eval"},
 		{rule("builtin eval ./m %A %P"), "to eval"},
 		{rule("command -- eval ./m %A %P"), "to eval"},
+		{rule("time FOO=1 eval ./m %A %P"), "to eval"},
+		{rule("FOO+=1 eval ./m %A %P"), "to eval"},
+		{rule(`./m %A; sh -c cat\ %P`), "to eval"},
+		{rule(`trap rm\ %P EXIT; ./m %A`), "to eval"},
 		{rule("eval $M && ./m %A"), "eval runs $M"},
 	})
 }

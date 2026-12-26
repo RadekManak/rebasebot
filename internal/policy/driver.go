@@ -135,16 +135,11 @@ func unquotedPlaceholders(command string) error {
 			}
 		}
 	}
-	evalSeen := false
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.CallExpr:
-			if isEval(n.Args) {
-				evalSeen = true
-			} else {
-				for _, a := range n.Args {
-					word(a)
-				}
+			for _, a := range n.Args {
+				word(a)
 			}
 			for _, as := range n.Assigns {
 				word(as.Value)
@@ -157,68 +152,36 @@ func unquotedPlaceholders(command string) error {
 		return true
 	})
 	if got != filePlaceholders(command) {
-		if evalSeen {
-			return errors.New("driver passes %O, %A, %B or %P to eval, or uses one inside quotes, a comment, a heredoc or an expansion; eval would evaluate the value again as shell code")
-		}
 		return errors.New("driver names %O, %A, %B or %P inside quotes, a comment, a heredoc or an expansion; write each as plain unquoted text, since rebasebot quotes the value itself")
 	}
 	return nil
 }
 
-// isEval reports whether a simple command invokes eval, directly or
-// through a wrapper such as builtin or command.
-func isEval(args []*syntax.Word) bool {
-	for i := 0; i < len(args); i++ {
-		w, ok := literal(args[i])
-		if !ok {
-			return false
-		}
-		if w == "eval" {
-			return true
-		}
-		wr, ok := wrappers[w]
-		if !ok {
-			return false
-		}
-		for i++; i < len(args); i++ {
-			opt, ok := literal(args[i])
-			if !ok || !strings.HasPrefix(opt, "-") && !(w == "env" && strings.Contains(opt, "=")) {
-				i--
-				break
-			}
-			if opt == "--" {
-				break
-			}
-			if slices.Contains(wr.opts, opt+"=") {
-				i++
-			}
-		}
-		i += wr.operands
-	}
-	return false
-}
-
 // DriverScripts returns the repository scripts a driver command runs
 // directly, as References names them for verify commands. The
 // placeholders stand for files outside the repository, so a driver that
-// runs one as a script is refused.
+// runs one as a script is refused, and so is one that makes one part of
+// shell code, where a file's name could run commands.
 func DriverScripts(command string) ([]string, error) {
 	stand := map[byte]string{}
 	for _, c := range []byte("OABP") {
 		stand[c] = "rebasebot-driver/placeholder-" + string(c)
 	}
-	refs, err := References(substitute(command, stand))
+	refs, err := scan(substitute(command, stand))
 	if err != nil {
 		return nil, fmt.Errorf("cannot tell which local scripts the driver runs: %w", err)
 	}
-	for _, r := range refs {
-		for c, s := range stand {
-			if r == s {
-				return nil, fmt.Errorf("driver runs %%%c as a program, but it names a file being merged, not a script in the destination", c)
-			}
+	for c, s := range stand {
+		if slices.Contains(refs.paths, s) {
+			return nil, fmt.Errorf("driver runs %%%c as a program, but it names a file being merged, not a script in the destination", c)
 		}
 	}
-	return refs, nil
+	for _, code := range refs.inner {
+		if strings.Contains(code, "rebasebot-driver/placeholder-") {
+			return nil, errors.New("driver passes %O, %A, %B or %P to eval, sh -c or trap, which would evaluate the value again as shell code")
+		}
+	}
+	return refs.paths, nil
 }
 
 // HasDrivers reports whether any rule runs a merge driver.
