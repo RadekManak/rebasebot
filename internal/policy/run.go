@@ -23,7 +23,7 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/pathmatch"
 )
 
-// DefaultTimeout bounds each verify command. REBASEBOT_VERIFY_TIMEOUT
+// DefaultTimeout bounds each repository command. REBASEBOT_VERIFY_TIMEOUT
 // overrides it with a Go duration such as 45m.
 const DefaultTimeout = 30 * time.Minute
 
@@ -41,7 +41,7 @@ func Timeout() (time.Duration, error) {
 	return d, nil
 }
 
-// Status is how a verify command ended.
+// Status is how a repository command ended.
 type Status string
 
 const (

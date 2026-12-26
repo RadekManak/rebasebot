@@ -44,7 +44,7 @@ const (
 
 // Policy is the parsed policy of one destination commit. It is part of a
 // sync's pinned inputs, so it records the exact blob and every script
-// revision the verify commands name.
+// revision its commands name.
 type Policy struct {
 	File string `json:"file"`
 	// Entry is the policy's tree entry, "<mode> <type> <oid>", or empty
