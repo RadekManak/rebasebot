@@ -53,14 +53,7 @@ func TestJobLogLink(t *testing.T) {
 	if g, _ := where(t, convertShell(t, "rebasebot "+base), setting); g != "different" {
 		t.Errorf("the lost log link is in %q", g)
 	}
-	cmds, err := Read("x.yml", []byte("jobs:\n  a:\n    steps:\n    - run: rebasebot "+base+"\n"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := Convert(cmds[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := convertFile(t, "x.yml", "jobs:\n  a:\n    steps:\n    - run: rebasebot "+base+"\n", nil)
 	// Python found the log only in Prow's variables.
 	if g, _ := where(t, c, setting); g != "" {
 		t.Errorf("a GitHub Actions workflow lost no link, and it is in %q", g)
@@ -93,11 +86,7 @@ func TestJobEnvironment(t *testing.T) {
 		{name: "for hook scripts", before: "export V=main FORCE=no NPM_TOKEN=planted\nexport GOPROXY=off\n[[ $FORCE == yes ]] && echo forced\n", args: "--post-rebase-hook ./h.sh --title-prefix $V",
 			not: []string{"$GOPROXY and $NPM_TOKEN"}, absent: []string{"planted", "$V", "$FORCE"}},
 	} {
-		sep := ""
-		if tc.args != "" {
-			sep = " "
-		}
-		c := convertShell(t, tc.before+"rebasebot "+base+sep+tc.args)
+		c := convertShell(t, tc.before+"rebasebot "+base+tc.args)
 		for _, w := range tc.policy {
 			if !strings.Contains(c.Policy, w) {
 				t.Errorf("%s: the policy has no %q:\n%s", tc.name, w, c.Policy)
@@ -120,11 +109,8 @@ func TestJobEnvironment(t *testing.T) {
 		}
 	}
 	// ci-operator's env entries reach the hooks too.
-	cmds, err := Read("x.yaml", []byte("tests:\n- as: a\n  steps:\n    env: {GOPROXY: 'off'}\n    test:\n    - commands: rebasebot "+base+" --update-go-modules\n"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c, err := Convert(cmds[0]); err != nil || !strings.Contains(c.Policy, "export GOPROXY=off") {
-		t.Errorf("a step's env is lost: %v\n%s", err, c.Policy)
+	c := convertFile(t, "x.yaml", "tests:\n- as: a\n  steps:\n    env: {GOPROXY: 'off'}\n    test:\n    - commands: rebasebot "+base+" --update-go-modules\n", nil)
+	if !strings.Contains(c.Policy, "export GOPROXY=off") {
+		t.Errorf("a step's env is lost:\n%s", c.Policy)
 	}
 }

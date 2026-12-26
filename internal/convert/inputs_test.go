@@ -179,14 +179,7 @@ SOURCE_UPSTREAM_REPO="https://github.com/up/app:$TAG"
 DESTINATION_DOWNSTREAM_REPO="o/app:oadp-1.9"
 REBASE_REPO="b/app:r"
 `
-	cmds, err := Read("app_oadp-1.9.env.sh", []byte(src), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := Convert(cmds[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := convertFile(t, "app_oadp-1.9.env.sh", src, nil)
 	if g, it := where(t, c, "--source"); g != "not" || !strings.Contains(it.Why, "APP_TAG") {
 		t.Errorf("%s %+v", g, it)
 	}

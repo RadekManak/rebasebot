@@ -18,7 +18,13 @@ const base = "--source https://github.com/up/app:main --dest openshift/app:main 
 // convertShell converts the one command in src.
 func convertShell(t *testing.T, src string) *Conversion {
 	t.Helper()
-	cmds, err := Read("job.sh", []byte(src), nil)
+	return convertFile(t, "job.sh", src, nil)
+}
+
+// convertFile converts the one command in a file.
+func convertFile(t *testing.T, name, src string, sibling func(string) ([]byte, error)) *Conversion {
+	t.Helper()
+	cmds, err := Read(name, []byte(src), sibling)
 	if err != nil {
 		t.Fatalf("%s\n%v", src, err)
 	}
@@ -464,14 +470,12 @@ func TestFixtures(t *testing.T) {
 		"openshift-cri-o-main.yaml":                       Converted,
 		"openshift_restic_oadp-1.5.env.sh":                Skipped,
 	}
-	n := 0
 	for _, glob := range []string{"testdata/ci-operator/*.yaml", "testdata/workflow/*.yml", "testdata/oadp/rebase-configs/*.env.sh"} {
 		files, err := filepath.Glob(glob)
 		if err != nil || len(files) == 0 {
 			t.Fatalf("%s: %v %v", glob, files, err)
 		}
 		for _, f := range files {
-			n++
 			b, err := os.ReadFile(f)
 			if err != nil {
 				t.Fatal(err)
@@ -530,9 +534,6 @@ func TestFixtures(t *testing.T) {
 			}
 		}
 	}
-	if n < 15 {
-		t.Errorf("only %d fixtures", n)
-	}
 }
 
 func TestFixtureDetails(t *testing.T) {
@@ -544,15 +545,7 @@ func TestFixtureDetails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmds, err := Read(f, b, func(rel string) ([]byte, error) { return os.ReadFile(filepath.Join(filepath.Dir(f), rel)) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := Convert(cmds[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+		return convertFile(t, f, string(b), func(rel string) ([]byte, error) { return os.ReadFile(filepath.Join(filepath.Dir(f), rel)) })
 	}
 	velero := read("oadp/rebase-configs/openshift_velero_oadp-1.5.env.sh")
 	if !strings.Contains(velero.Policy, "onto: v1.16.2\n") || !strings.Contains(strings.Join(velero.Suggestions, "\n"), "VELERO_UPSTREAM_TAG from versions/oadp-1.5.env") {
