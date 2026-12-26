@@ -654,7 +654,7 @@ func nextDecisionID(r *report.Report) string {
 // was stopped before its save, or an earlier session with the same inputs,
 // may have used the ID already. Its resolution keeps its ref.
 func keepResolution(g git.Repo, r *report.Report, id, c string) (string, error) {
-	return freeRef(g, "refs/rebasebot/saved/"+r.Session.ID+"/"+id, c)
+	return freeRef(g, savedRefs+r.Session.ID+"/"+id, c)
 }
 
 // freeRef points base, or base with the first number no other resolution

@@ -549,7 +549,7 @@ func (s *session) base(i int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.g.Run(nil, []string{"update-ref", "refs/rebasebot/saved/" + r.Session.ID + "/base-" + short(res.Carry.SHA), base}); err != nil {
+	if _, err := s.g.Run(nil, []string{"update-ref", savedRefs + r.Session.ID + "/base-" + short(res.Carry.SHA), base}); err != nil {
 		return "", err
 	}
 	return base, nil

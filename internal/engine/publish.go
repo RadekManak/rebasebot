@@ -226,7 +226,45 @@ func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest,
 	if m.Session == nil || m.Session.Session == nil || m.Session.Session.ID != m.SyncID {
 		return nil, fmt.Errorf("the session manifest %s does not name its own session", short(sha))
 	}
+	if err := m.checkNames(); err != nil {
+		return nil, fmt.Errorf("the session manifest %s %w, so rebasebot does not use it; nothing changed", short(sha), err)
+	}
 	return &m, nil
+}
+
+// checkNames refuses a manifest that names a ref outside the namespaces
+// of its own session, or a commit by anything but its ID. Whoever can push
+// to the remote can edit a manifest, and resume moves the refs it names.
+func (m *manifest) checkNames() error {
+	sess := m.Session.Session
+	if !validSessionID(sess.ID) || sess.Ref != sessionRefs+sess.ID {
+		return fmt.Errorf("has an invalid session ID %q or ref %q", sess.ID, sess.Ref)
+	}
+	for _, ref := range report.SortedKeys(m.Inputs) {
+		if !strings.HasPrefix(ref, syncPrefix(sess.ID)) {
+			return fmt.Errorf("names the input %q, which is not under %s", ref, syncPrefix(sess.ID))
+		}
+		if !git.IsObjectID(m.Inputs[ref]) {
+			return fmt.Errorf("names %q for %s, which is not a commit ID", m.Inputs[ref], ref)
+		}
+	}
+	saved := report.SortedKeys(m.Saved)
+	for _, d := range m.Session.Decisions {
+		if d.Saved != "" {
+			saved = append(saved, d.Saved)
+		}
+	}
+	for _, ref := range saved {
+		if !strings.HasPrefix(ref, savedRefs) {
+			return fmt.Errorf("names the resolution %q, which is not under %s", ref, savedRefs)
+		}
+	}
+	for _, sha := range sessionCommits(m.Session, m) {
+		if !git.IsObjectID(sha) {
+			return fmt.Errorf("names %q, which is not a commit ID", sha)
+		}
+	}
+	return nil
 }
 
 // published is the session as a manifest stores it: nothing local to

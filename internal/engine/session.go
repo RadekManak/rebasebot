@@ -23,6 +23,13 @@ const (
 	checksumFile = "report.json.sha256"
 )
 
+const (
+	// sessionRefs holds the head of each saved session.
+	sessionRefs = "refs/rebasebot/sessions/"
+	// savedRefs holds the resolutions that decisions name.
+	savedRefs = "refs/rebasebot/saved/"
+)
+
 // Sessions live under the common git directory, so every worktree of the
 // repository sees them and none of them is in a working tree.
 func sessionsDir(g git.Repo) (string, error) {
@@ -345,7 +352,7 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 			}
 		}
 		id := other.Session.ID
-		refs, _ := g.Lines("for-each-ref", "--format=%(refname)", "refs/rebasebot/sessions/"+id, "refs/rebasebot/steps/"+id)
+		refs, _ := g.Lines("for-each-ref", "--format=%(refname)", sessionRefs+id, "refs/rebasebot/steps/"+id)
 		for _, ref := range refs {
 			g.Run(nil, []string{"update-ref", "-d", ref})
 		}
@@ -502,7 +509,7 @@ func read(dir string) (*report.Report, error) {
 	if r.Session == nil || filepath.Base(dir) != r.Session.ID {
 		return nil, fmt.Errorf("session record %s does not name its own session", dir)
 	}
-	if !validSessionID(r.Session.ID) || r.Session.Ref != "refs/rebasebot/sessions/"+r.Session.ID {
+	if !validSessionID(r.Session.ID) || r.Session.Ref != sessionRefs+r.Session.ID {
 		return nil, fmt.Errorf("session record %s has an invalid session ID or ref", dir)
 	}
 	return &r, nil

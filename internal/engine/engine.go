@@ -1424,7 +1424,7 @@ func sessionFor(g git.Repo, in report.Inputs, syncMerge string) (*report.Session
 			}
 		}
 	}
-	return &report.Session{ID: id, Ref: "refs/rebasebot/sessions/" + id, Dir: filepath.Join(root, id)}, nil
+	return &report.Session{ID: id, Ref: sessionRefs + id, Dir: filepath.Join(root, id)}, nil
 }
 
 // sessionID names what is synced. The Git version is not a part of it: a

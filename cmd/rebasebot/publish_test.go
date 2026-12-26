@@ -347,6 +347,78 @@ func TestResumeFailsClosedOnAMissingInput(t *testing.T) {
 	}
 }
 
+// alterRecord changes the session record of rebase-main as somebody who can
+// push to the head repository could.
+func (f *publishFork) alterRecord(edit func(manifest, session map[string]any)) {
+	f.t.Helper()
+	const ref = "refs/rebasebot/heads/rebase-main"
+	c := f.clone()
+	c.git("fetch", "-q", "origin", ref)
+	c.git("checkout", "-q", "--detach", "FETCH_HEAD")
+	dec := json.NewDecoder(strings.NewReader(c.read(filepath.Join(c.dir, "manifest.json"))))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		f.t.Fatal(err)
+	}
+	edit(m, m["session"].(map[string]any))
+	b, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	c.commit("altered", map[string]string{"manifest.json": string(b)})
+	c.git("push", "-q", "-f", "origin", "HEAD:"+ref)
+}
+
+// A published record decides which refs resume writes, and anybody who can
+// push to the head repository can change it. One that names a ref outside
+// its own session is refused before anything here changes.
+func TestResumeRefusesARecordThatNamesOtherRefs(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(m, s map[string]any, onto string){
+		"session ref": func(_, s map[string]any, _ string) { s["session"].(map[string]any)["ref"] = "refs/heads/victim" },
+		"no session ref": func(_, s map[string]any, _ string) {
+			delete(s["session"].(map[string]any), "ref")
+		},
+		"session ID": func(m, s map[string]any, _ string) {
+			m["sync_id"], s["session"] = "../victim", map[string]any{"id": "../victim", "dir": "", "ref": "refs/rebasebot/sessions/../victim"}
+		},
+		"input": func(m, _ map[string]any, onto string) {
+			m["inputs"].(map[string]any)["refs/heads/upstream"] = onto
+		},
+		"saved resolution": func(m, _ map[string]any, onto string) { m["saved"] = map[string]any{"refs/heads/victim": onto} },
+		"resolution of a decision": func(_, s map[string]any, onto string) {
+			s["decisions"] = []any{map[string]any{"id": "d1", "kind": "resolve", "status": "stale", "carry": onto, "saved": "refs/heads/victim"}}
+		},
+		"head": func(_, s map[string]any, _ string) { s["head"] = "refs/heads/victim" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newPublishFork(t)
+			f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+			f.alterRecord(func(m, s map[string]any) { edit(m, s, f.git("rev-parse", "upstream")) })
+
+			p := f.clone()
+			p.git("branch", "upstream", "main")
+			p.git("checkout", "-q", "-b", "victim")
+			p.commit("my unpushed work", map[string]string{"work.txt": lines("mine")})
+			p.git("checkout", "-q", "main")
+			state := func() string {
+				return localState(p) + p.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
+			}
+			before := state()
+			for _, args := range [][]string{{"resume", f.url, "--json"}, {"verify", "--pr", f.url, "--json"}} {
+				if reason, _ := failure(t, p.cli(args...)); !strings.Contains(reason, "the session manifest") || !strings.Contains(reason, "nothing changed") {
+					t.Errorf("%s: %s", args[0], reason)
+				}
+			}
+			if after := state(); after != before {
+				t.Errorf("a refused command changed the checkout:\n%s\nwas\n%s", after, before)
+			}
+		})
+	}
+}
+
 // A closed PR stays closed. An unchanged sync is up to date; new
 // upstream commits open a new PR that links the closed one.
 func TestSyncNeverReopensAClosedPR(t *testing.T) {
