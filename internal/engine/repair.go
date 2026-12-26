@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
@@ -877,6 +878,26 @@ func copyIndexFile(idx, dir string) (string, error) {
 	return tmp.Name(), nil
 }
 
+// refreshWorktreeIndex refreshes the stat cache of clean entries in wg's
+// real index once the wall clock has moved past the index's mtime second,
+// avoiding repeated racy-git rehashing of unchanged files across commands.
+// It never stages edits or alters unmerged entries.
+func refreshWorktreeIndex(wg git.Repo) {
+	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return
+	}
+	info, err := os.Stat(idxPath)
+	if err != nil || time.Now().Unix() <= info.ModTime().Unix() {
+		return
+	}
+	crlf, err := wg.Autocrlf()
+	if err != nil {
+		return
+	}
+	_, _ = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "update-index", "-q", "--refresh"}, 1)
+}
+
 // state reads a repair worktree without changing its index or files.
 func state(rep *report.Repair) (wtState, error) {
 	st, _, err := stateWithIndex(rep, false)
@@ -954,11 +975,37 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if err != nil {
 		return st, "", err
 	}
-	if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
-		return st, "", err
-	}
-	if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-		return st, "", err
+	if len(st.unmerged) == 0 && len(st.links) == 0 {
+		// Fast path: diff-files uses the stat cache and parallel preloadIndex
+		// to find only tracked paths that differ from the index, avoiding a
+		// full index scan and rewrite when few or no files changed.
+		changed, derr := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "-z", "--name-only"})
+		switch {
+		case derr == nil && len(changed) == 0:
+			st.tree = st.index
+		case derr == nil:
+			litEnv := append(slices.Clone(env), "GIT_LITERAL_PATHSPECS=1")
+			if _, err := wg.RunEnv(litEnv, changed, []string{"-c", "core.autocrlf=" + crlf, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
+				return st, "", err
+			}
+			if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
+				return st, "", err
+			}
+		default:
+			if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
+				return st, "", err
+			}
+			if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
+				return st, "", err
+			}
+		}
+	} else {
+		if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
+			return st, "", err
+		}
+		if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
+			return st, "", err
+		}
 	}
 	out, err = wg.Run(nil, []string{"ls-files", "-z", "--others"})
 	if err != nil {
@@ -1716,6 +1763,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if r.Results[i].ParentTree != rep.ParentTree {
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened; nothing changed", short(rep.Carry)), Choices: reset}
 	}
+	refreshWorktreeIndex(wg)
 	st, idxTmp, err := stateWithIndex(rep, true)
 	if err != nil {
 		return nil, err
