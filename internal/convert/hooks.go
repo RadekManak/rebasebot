@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -529,7 +530,19 @@ func outputs(p string) []string {
 	return []string{p}
 }
 
-// literals returns the words' text, and whether all of it is fixed.
+// escaped and quotedEscape match a backslash that the shell removes with
+// what follows it, outside and inside double quotes.
+var (
+	escaped      = regexp.MustCompile(`(?s)\\(.)`)
+	quotedEscape = regexp.MustCompile("(?s)\\\\([$`\"\\\\\n])")
+)
+
+func unescape(s string, escape *regexp.Regexp) string {
+	return escape.ReplaceAllStringFunc(s, func(m string) string { return strings.TrimPrefix(m[1:], "\n") })
+}
+
+// literals returns the words' text as the shell reads it, and whether all
+// of it is fixed.
 func literals(words []*syntax.Word) ([]string, bool) {
 	var out []string
 	fixed := true
@@ -538,9 +551,15 @@ func literals(words []*syntax.Word) ([]string, bool) {
 		for _, p := range w.Parts {
 			switch p := p.(type) {
 			case *syntax.Lit:
-				b.WriteString(p.Value)
+				b.WriteString(unescape(p.Value, escaped))
 			case *syntax.SglQuoted:
-				b.WriteString(p.Value)
+				text := p.Value
+				if p.Dollar { // $'...' has escapes of its own
+					var err error
+					text, _, err = expand.Format(nil, text, nil)
+					fixed = fixed && err == nil
+				}
+				b.WriteString(text)
 			case *syntax.DblQuoted:
 				for _, q := range p.Parts {
 					l, ok := q.(*syntax.Lit)
@@ -548,7 +567,7 @@ func literals(words []*syntax.Word) ([]string, bool) {
 						fixed = false
 						continue
 					}
-					b.WriteString(l.Value)
+					b.WriteString(unescape(l.Value, quotedEscape))
 				}
 			default:
 				fixed = false

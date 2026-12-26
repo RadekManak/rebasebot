@@ -383,6 +383,26 @@ func TestInlineHook(t *testing.T) {
 			t.Errorf("%s: %s\n%s", name, g, c.Policy)
 		}
 	}
+	// The subject is the one bash gives the commit.
+	for message, want := range map[string]string{
+		"\"UPSTREAM: <drop>: run \\`make gen\\` for \\\"api\\\" \\d\"": "UPSTREAM: <drop>: run `make gen` for \"api\" \\d",
+		`$'UPSTREAM: <drop>: it\'s generated'`:                         "UPSTREAM: <drop>: it's generated",
+		`UPSTREAM:\ \<drop\>:\ gen`:                                    "UPSTREAM: <drop>: gen",
+		`'UPSTREAM: <drop>: a\b'`:                                      `UPSTREAM: <drop>: a\b`,
+	} {
+		out, err := exec.Command("bash", "-c", "printf %s "+message).Output()
+		if err != nil || string(out) != want {
+			t.Fatalf("bash reads %s as %q, %v", message, out, err)
+		}
+		p := checkPolicy(t, convertShell(t, job(gen+"git commit -m "+message+"\n")))
+		if p.Subjects == nil || len(p.Classify) == 0 {
+			t.Errorf("%s: the hook is not converted", message)
+			continue
+		}
+		if p.Subjects.Regenerate != want || !regexp.MustCompile(p.Classify[0].Subject).MatchString(want) {
+			t.Errorf("%s: the subject is %q, and %s drops the commits", message, p.Subjects.Regenerate, p.Classify[0].Subject)
+		}
+	}
 	for name, body := range map[string]string{
 		"stages everything":        "set -e\nmake gen\ngit add -A\n" + commit,
 		"subject the sync keeps":   gen + "git commit -m 'UPSTREAM: <carry>: gen'\n",
