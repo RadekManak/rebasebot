@@ -220,14 +220,6 @@ func identities(g git.Repo, carries []report.Carry) (map[string]identity, error)
 	return m, eachIdentity(g, in.String(), []string{"--no-walk=unsorted", "--stdin"}, func(sha string, id identity) { m[sha] = id })
 }
 
-// authored reads the identities of the commits in a range, merges left out.
-func authored(g git.Repo, revs ...string) (dates, subjects map[string]bool, err error) {
-	dates, subjects = map[string]bool{}, map[string]bool{}
-	return dates, subjects, eachIdentity(g, "", append([]string{"--no-merges"}, revs...), func(_ string, id identity) {
-		dates[id.dated()], subjects[id.titled()] = true, true
-	})
-}
-
 func eachIdentity(g git.Repo, stdin string, args []string, do func(sha string, id identity)) error {
 	cs, err := commits(g, []byte(stdin), args)
 	for _, c := range cs {

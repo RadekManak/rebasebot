@@ -59,7 +59,11 @@ func leaving(t *testing.T, g git.Repo, run func(...string) string) (upstreams, f
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := FindLeaving(g, p, policy.Policy{}, "upstream^{tree}")
+	pol, err := policy.Parse([]byte("classify:\n  - {subject: '^UPSTREAM: (\\d+):', as: upstream-pr, pr: $1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := FindLeaving(g, p, pol, "upstream^{tree}")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +103,45 @@ func TestFindLeavingListsIgnoredSubmodulesOfTheOldUpstream(t *testing.T) {
 			got, _ := leaving(t, g, run)
 			if want := []string{"release: fix, and move c", "release: move a"}; !slices.Equal(got, want) {
 				t.Errorf("only the old upstream has %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Upstream moved from a release line that had merged the fork's pull request
+// to a line that did not. The fork's change goes, unless the new line has a
+// copy of its own, which its subject or its author date shows.
+func TestFindLeavingSkipsAChangeTheNewUpstreamHasItsOwnCopyOf(t *testing.T) {
+	t.Parallel()
+	const fix = "UPSTREAM: 5: fix"
+	for _, c := range []struct {
+		name, copy string
+		dated      bool
+		want       []string
+	}{
+		{"no copy", "upstream: other work", false, []string{fix}},
+		{"a copy with its subject", fix, false, nil},
+		{"a copy with its author date", "upstream: fix by hand", true, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			g, run, write, commit := modules(t, "none")
+			write("fix.txt", "fix\n")
+			commit(fix)
+			date := run("log", "-1", "--format=%at +0000")
+			run("checkout", "-q", "-b", "release", "upstream")
+			write("fix.txt", "fix\n")
+			run("commit", "-q", "-m", "Take the fork's fix (#5)")
+			run("checkout", "-q", "main")
+			replace(run, "release")
+			run("checkout", "-q", "upstream")
+			write("up.txt", "up\n")
+			commit(c.copy)
+			if c.dated {
+				run("commit", "-q", "--amend", "--no-edit", "--date", date)
+			}
+			if _, got := leaving(t, g, run); !slices.Equal(got, c.want) {
+				t.Errorf("the fork loses %q, want %q", got, c.want)
 			}
 		})
 	}

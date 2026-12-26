@@ -81,13 +81,14 @@ func FindLeaving(g git.Repo, p report.Plan, pol policy.Policy, final string) (Le
 		return l, err
 	}
 	// The new line can have its own copy of a change.
-	dates, subjects, err := authored(g, p.SourceNew, "^"+s.Upstream)
-	if err != nil {
+	if err := eachIdentity(g, "", []string{"--no-merges", p.SourceNew, "^" + s.Upstream}, func(_ string, id identity) {
+		see(id)
+	}); err != nil {
 		return l, err
 	}
 	var had report.Plan
 	add := func(c report.Carry, id identity) {
-		if !see(id) && !dates[id.dated()] && !subjects[id.titled()] {
+		if !see(id) {
 			had.Carries = append(had.Carries, c)
 		}
 	}
