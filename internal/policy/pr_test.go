@@ -1,9 +1,7 @@
 package policy
 
 import (
-	"errors"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -45,7 +43,7 @@ func TestPRSectionParses(t *testing.T) {
 // with the line to fix.
 func TestPRSectionFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ in, want string }{
+	parseFails(t, []struct{ in, want string }{
 		{"pr: {}\n", "line 1: pr must set at least one of"},
 		{"pr: [x]\n", "line 1: each pr must be a mapping"},
 		{"pr:\n  title: x\n  title: y\n", "line 3: pr sets title twice"},
@@ -68,11 +66,5 @@ func TestPRSectionFailsClosed(t *testing.T) {
 		{"pr:\n  pause-labels: [hold]\n  needs-resolver: [labels]\n  needs-resolver-labels: [agent, hold]\n", "line 4: label \"hold\" is both a pause label and a needs-resolver label"},
 		{"pr:\n  rebuild-when-dest-moves: 'no'\n", "pr.rebuild-when-dest-moves must be true or false"},
 		{"pr:\n  rebuild-when-dest-moves: yes\n", "pr.rebuild-when-dest-moves must be true or false"},
-	} {
-		_, err := Parse([]byte(c.in))
-		var pe *Error
-		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
-		}
-	}
+	})
 }

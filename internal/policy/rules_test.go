@@ -1,9 +1,7 @@
 package policy
 
 import (
-	"errors"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -78,9 +76,7 @@ func TestParseClassifyRulesAndSubjects(t *testing.T) {
 // A policy the build cannot apply exactly is refused with its line.
 func TestParseRulesFailClosed(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ in, want string }{
-		{"rules:\n  - paths: [a]\n    as: driver\n", "line 2: a driver rule needs driver: <shell command>"},
-		{"rules:\n  - {paths: [a], as: union, driver: ./x %A}\n", "line 2: driver applies only to as: driver"},
+	parseFails(t, []struct{ in, want string }{
 		{"rules:\n  - {paths: [a], as: theirs}\n", `line 2: rule as "theirs" is not one of`},
 		{"rules:\n  - {paths: [/a], as: owned}\n", "line 2: path pattern \"/a\" must be relative"},
 		{"rules:\n  - paths:\n      - ok\n      - 'a**'\n    as: owned\n", "line 4: path pattern \"a**\" uses **"},
@@ -100,7 +96,6 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"classify:\n  - {subject: '(\\d+)', as: upstream-pr, pr: '${n}'}\n", `refers to group "n"`},
 		{"classify:\n  - {subject: '\\d+', as: upstream-pr, pr: 'none'}\n", "names no group"},
 		{"classify:\n  - {subject: x, as: drop, pr: $1}\n", "pr applies only to as: upstream-pr"},
-		{"classify:\n  - {as: drop}\n", "needs subject"},
 		{"classify:\n  - {as: drop}\n", "a classify entry needs subject: <regular expression> or trailer: <key>"},
 		{"classify:\n  - {subject: x, trailer: Upstream-PR, as: drop}\n", "line 2: a classify entry may set subject or trailer, not both"},
 		{"classify:\n  - {trailer: 'Upstream PR', as: drop}\n", `trailer "Upstream PR" is not a Git trailer key`},
@@ -117,15 +112,7 @@ func TestParseRulesFailClosed(t *testing.T) {
 		{"subjects:\n  recovered: '{{'\n", "subjects.recovered is not a valid template"},
 		{"subjects:\n  rebase: x\n", "unknown key rebase in subjects"},
 		{"verify: [make]\nsubjects: {}\n", "line 2: subjects must set at least one of regenerate, refresh, recovered"},
-		{"include-prs:\n  - author: bot\n", "line 1: unknown setting include-prs"},
-		{"pr:\n  titel: x\n", "line 2: unknown key titel in pr"},
-	} {
-		_, err := Parse([]byte(c.in))
-		var pe *Error
-		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
-		}
-	}
+	})
 }
 
 // The subject templates may come before classify in the file; the check

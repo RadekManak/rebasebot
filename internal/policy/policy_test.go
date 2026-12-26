@@ -30,6 +30,19 @@ func TestParseAcceptsTheSupportedSettings(t *testing.T) {
 	}
 }
 
+// parseFails checks that Parse refuses each input with an *Error that says
+// want.
+func parseFails(t *testing.T, cases []struct{ in, want string }) {
+	t.Helper()
+	for _, c := range cases {
+		_, err := Parse([]byte(c.in))
+		var pe *Error
+		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
+		}
+	}
+}
+
 func TestParseRefusesALargePolicy(t *testing.T) {
 	t.Parallel()
 	largest := "#" + strings.Repeat("x", maxSize-1)
@@ -46,10 +59,9 @@ func TestParseRefusesALargePolicy(t *testing.T) {
 // the line to fix.
 func TestParseFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ in, want string }{
+	parseFails(t, []struct{ in, want string }{
 		{"verify:\n  - make\nverify:\n  - true\n", "line 3: verify is set twice"},
 		{"verfy:\n  - make\n", "line 1: unknown setting verfy"},
-		{"extends: git:x@main:y.yaml\n", "line 1: unknown setting extends"},
 		{"strategy: other\n", "line 1: strategy \"other\" is not replay or merge"},
 		{"classify:\n  - {subject: '^x', as: drop}\nstrategy: merge\n", "line 1: classify does not apply under strategy: merge"},
 		{"strategy: merge\nsubjects:\n  recovered: 'carry: {{.Merge.Short}}'\n", "line 3: subjects.recovered does not apply under strategy: merge"},
@@ -58,20 +70,13 @@ func TestParseFailsClosed(t *testing.T) {
 		{"verify:\n  - 42\n", "line 2: each verify entry must be a nonempty string"},
 		{"verify:\n  - ''\n", "each verify entry must be a nonempty string"},
 		{"verify:\n  - [make]\n", "each verify entry must be a nonempty string"},
-		{"base: &b make\nverify:\n  - *b\n", "unknown setting base"},
 		{"verify:\n  - &b make\n  - *b\n", "line 3: each verify entry"},
 		{"<<: {verify: [make]}\n", "setting names must be plain strings"},
 		{"- make\n", "must be a mapping"},
 		{"verify:\n  - make\n---\nverify: []\n", "more than one YAML document"},
 		{"verify: [make\n", ".rebasebot.yaml"},
 		{"upstream: 3\n", "upstream must be a nonempty string"},
-	} {
-		_, err := Parse([]byte(c.in))
-		var pe *Error
-		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
-		}
-	}
+	})
 }
 
 func TestReferences(t *testing.T) {

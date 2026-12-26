@@ -43,7 +43,7 @@ func TestParseDriverFailsClosed(t *testing.T) {
 	rule := func(driver string) string {
 		return "rules:\n  - paths: [a.json]\n    as: driver\n    driver: '" + strings.ReplaceAll(driver, "'", "''") + "'\n"
 	}
-	for _, c := range []struct{ in, want string }{
+	parseFails(t, []struct{ in, want string }{
 		{"rules:\n  - {paths: [a], as: driver}\n", "line 2: a driver rule needs driver: <shell command>"},
 		{"rules:\n  - {paths: [a], as: driver, driver: ''}\n", "line 2: driver must be a nonempty string"},
 		{"rules:\n  - {paths: [a], as: driver, driver: [x]}\n", "driver must be a nonempty string"},
@@ -72,13 +72,7 @@ func TestParseDriverFailsClosed(t *testing.T) {
 		{rule("builtin eval ./m %A %P"), "to eval"},
 		{rule("command -- eval ./m %A %P"), "to eval"},
 		{rule("eval $M && ./m %A"), "eval runs $M"},
-	} {
-		_, err := Parse([]byte(c.in))
-		var pe *Error
-		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
-		}
-	}
+	})
 }
 
 func TestDriverScripts(t *testing.T) {
@@ -123,21 +117,10 @@ func TestSubstituteQuotesEachValue(t *testing.T) {
 // returns the repository and the commit.
 func driverRepo(t *testing.T, files map[string]string) (git.Repo, string) {
 	t.Helper()
-	dir := t.TempDir()
-	run := func(args ...string) string {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
-			"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run("init", "-q")
+	g := git.Repo{Dir: t.TempDir()}
+	runGit(t, g, "init", "-q")
 	for p, c := range files {
-		full := filepath.Join(dir, p)
+		full := filepath.Join(g.Dir, p)
 		os.MkdirAll(filepath.Dir(full), 0o755)
 		mode := os.FileMode(0o644)
 		if strings.HasPrefix(p, "hack/") {
@@ -147,9 +130,9 @@ func driverRepo(t *testing.T, files map[string]string) (git.Repo, string) {
 			t.Fatal(err)
 		}
 	}
-	run("add", "-A")
-	run("commit", "-q", "-m", "dest")
-	return git.Repo{Dir: dir}, run("rev-parse", "HEAD")
+	runGit(t, g, "add", "-A")
+	runGit(t, g, "commit", "-q", "-m", "dest")
+	return g, runGit(t, g, "rev-parse", "HEAD")
 }
 
 // newDrivers loads the policy from the commit, as a sync does, so the

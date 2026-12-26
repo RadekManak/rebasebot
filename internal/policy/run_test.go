@@ -11,43 +11,44 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/git"
 )
 
-func initTestRepo(t *testing.T) (git.Repo, string, string, string) {
+// runGit runs git in g without the global configuration, which could ignore
+// a fixture's files.
+func runGit(t *testing.T, g git.Repo, args ...string) string {
 	t.Helper()
-	dir := t.TempDir()
-	g := git.Repo{Dir: dir}
-	runGit := func(args ...string) string {
-		t.Helper()
-		out, err := g.Out(args...)
-		if err != nil {
-			t.Fatalf("git %v: %v", args, err)
-		}
-		return out
+	out, err := g.RunEnv([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull}, nil,
+		append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...))
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
 	}
-	runGit("init", "-q", "-b", "main")
-	runGit("config", "user.name", "Test")
-	runGit("config", "user.email", "test@example.com")
+	return strings.TrimSpace(string(out))
+}
+
+func initTestRepo(t *testing.T) (g git.Repo, dest, onto string) {
+	t.Helper()
+	g = git.Repo{Dir: t.TempDir()}
+	runGit(t, g, "init", "-q", "-b", "main")
 	commit := func(msg, file, content string) string {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(g.Dir, file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		runGit("add", file)
-		runGit("commit", "-q", "-m", msg)
-		return runGit("rev-parse", "HEAD")
+		runGit(t, g, "add", file)
+		runGit(t, g, "commit", "-q", "-m", msg)
+		return runGit(t, g, "rev-parse", "HEAD")
 	}
-	base := commit("base", "base.txt", "base\n")
-	runGit("branch", "upstream")
-	dest := commit("carry: fork", "fork.txt", "fork\n")
-	runGit("checkout", "-q", "upstream")
-	onto := commit("upstream: change", "up.txt", "up\n")
-	runGit("update-ref", "refs/tags/v1.0.0", onto)
-	runGit("checkout", "-q", "main")
-	return g, base, dest, onto
+	commit("base", "base.txt", "base\n")
+	runGit(t, g, "branch", "upstream")
+	dest = commit("carry: fork", "fork.txt", "fork\n")
+	runGit(t, g, "checkout", "-q", "upstream")
+	onto = commit("upstream: change", "up.txt", "up\n")
+	runGit(t, g, "update-ref", "refs/tags/v1.0.0", onto)
+	runGit(t, g, "checkout", "-q", "main")
+	return g, dest, onto
 }
 
 func TestRunRejectsInvalidOrMissingInputSHAs(t *testing.T) {
 	t.Parallel()
-	g, _, dest, onto := initTestRepo(t)
+	g, dest, onto := initTestRepo(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	step := Step{Command: "touch " + marker}
 
@@ -76,7 +77,7 @@ func TestRunRejectsInvalidOrMissingInputSHAs(t *testing.T) {
 // repository.
 func TestPrepareTakesIgnoredFilesItsOutputsName(t *testing.T) {
 	t.Parallel()
-	g, _, dest, _ := initTestRepo(t)
+	g, dest, _ := initTestRepo(t)
 	ignore := func(rules string) string {
 		return "printf '" + strings.ReplaceAll(rules, "\n", `\n`) + "' > .gitignore; "
 	}
@@ -128,7 +129,7 @@ func TestPrepareTakesIgnoredFilesItsOutputsName(t *testing.T) {
 // A command can commit in its checkout, with the identity it is given.
 func TestCommandsCommitWithTheGivenIdentity(t *testing.T) {
 	t.Parallel()
-	g, _, dest, _ := initTestRepo(t)
+	g, dest, _ := initTestRepo(t)
 	in := Inputs{Name: "Ann O'Bot", Email: "ann@example.com"}
 	step := Step{Command: `touch new && git add new && git commit -qm new && test "$(git log -1 --format='%an <%ae> %cn <%ce>')" = "Ann O'Bot <ann@example.com> Ann O'Bot <ann@example.com>"`}
 	res, err := Run(g, dest, []Step{step}, in, time.Minute)

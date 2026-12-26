@@ -1,9 +1,7 @@
 package policy
 
 import (
-	"errors"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -81,7 +79,7 @@ rules:
 
 func TestParsePreparationFailsClosed(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ in, want string }{
+	parseFails(t, []struct{ in, want string }{
 		{"regenerate:\n  run: make update\n", "line 1: regenerate needs outputs"},
 		{"regenerate:\n  outputs: [a]\n", "line 1: regenerate needs run"},
 		{"regenerate: {}\n", "line 1: regenerate needs run"},
@@ -107,14 +105,5 @@ func TestParsePreparationFailsClosed(t *testing.T) {
 		// names that entry rather than a line.
 		{"regenerate:\n  run: x\n  outputs: [a]\nsubjects:\n  recovered: 'rebasebot: regenerate'\n", "line 5: subjects.recovered renders as \"rebasebot: regenerate\", and rebasebot's default classify entry /^rebasebot: regenerate$/, for the commits it writes, tags it drop; recovered merge changes must stay carries"},
 		{"extends: x\n", "unknown setting extends; this build reads verify, strategy, "},
-		{"rules:\n  - {paths: [a], as: driver}\n", "a driver rule needs driver:"},
-		{"include-prs: []\n", "unknown setting include-prs; this build reads verify"},
-		{"pr: {}\n", "line 1: pr must set at least one of"},
-	} {
-		_, err := Parse([]byte(c.in))
-		var pe *Error
-		if !errors.As(err, &pe) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: got %v, want an *Error containing %q", c.in, err, c.want)
-		}
-	}
+	})
 }
