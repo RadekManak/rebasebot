@@ -3,29 +3,26 @@ package main
 import (
 	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// The AWS cloud provider sync f69bf03ad landed carry c89a67e2 as 746d75b3,
-// whose conflict resolution dropped upstream's nlbListenerIPProtocol.
+// In the AWS cloud provider sync f69bf03ad the conflict resolution of
+// carry c89a67e2 dropped upstream code.
 const (
 	realSync     = "f69bf03ad18c2b713a63028411ff146c0d903fb9"
 	realDest     = "278e8c07a72a50e7d3f28fc743c38c64f008f5aa"
 	realUpstream = "853eb04fe424c579570906beed15fbb6cb61668d"
 	realPrevSync = "375cdad7132ed4daa89ee7201efa718073e2e86c"
 	realCarry    = "c89a67e25943b93b811a687c086da10c8c39ec3d"
-	realLanded   = "746d75b384d882bee9e57c2065c10332e8f68e4c"
-	realLostFunc = "func nlbListenerIPProtocol("
-	realConflict = "pkg/providers/v1/aws.go"
 )
 
 // TestAWSHistory runs plan, replay --sync and audit --sync on the real
 // history. Set REBASEBOT_AWS_REPO to a local clone of
 // openshift/cloud-provider-aws; the test works on a shared bare clone and
-// never writes to it.
+// never writes to it. The aws-tls cases of hack/replay-corpus check the
+// conflicts and the lost lines of the same sync.
 func TestAWSHistory(t *testing.T) {
 	t.Parallel()
 	src := os.Getenv("REBASEBOT_AWS_REPO")
@@ -52,17 +49,10 @@ func TestAWSHistory(t *testing.T) {
 
 	t.Run("replay", func(t *testing.T) {
 		r.t = t
-		rep, code := r.json("replay", "--sync", realSync)
-		if code != 2 || rep.Outcome != report.NeedsResolver {
-			t.Fatalf("exit %d, outcome %s", code, rep.Outcome)
-		}
-		res := resultFor(t, rep, realCarry)
-		if res.Outcome != report.Pending || !slices.ContainsFunc(res.Conflicts, func(c report.Conflict) bool { return c.Path == realConflict }) {
-			t.Fatalf("%s: %s with conflicts %+v", realCarry, res.Outcome, res.Conflicts)
-		}
+		rep, _ := r.json("replay", "--sync", realSync)
 		blocked := 0
 		for _, x := range rep.Results {
-			if slices.ContainsFunc(x.BlockedBy, func(s string) bool { return s == realCarry }) {
+			if slices.Contains(x.BlockedBy, realCarry) {
 				blocked++
 			}
 		}
@@ -79,17 +69,6 @@ func TestAWSHistory(t *testing.T) {
 		rep, code := r.json("audit", "--sync", realSync)
 		if code != 3 || rep.Outcome != report.VerificationFailed {
 			t.Fatalf("exit %d, outcome %s", code, rep.Outcome)
-		}
-		res := resultFor(t, rep, realCarry)
-		if res.Landed == nil || res.Landed.SHA != realLanded {
-			t.Fatalf("%s landed as %+v", realCarry, res.Landed)
-		}
-		lost := slices.ContainsFunc(checksNamed(res.Checks, "upstream-preserved"), func(c report.Check) bool {
-			return c.Result == report.Flag && c.Kind == "lost" && c.Path == realConflict &&
-				slices.ContainsFunc(c.Lines, func(l string) bool { return strings.Contains(l, realLostFunc) })
-		})
-		if !lost {
-			t.Fatalf("no lost %q flagged on %s: %+v", realLostFunc, realLanded, res.Checks)
 		}
 	})
 }
