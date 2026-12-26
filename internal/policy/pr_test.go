@@ -39,6 +39,17 @@ func TestPRSectionParses(t *testing.T) {
 	}
 }
 
+// YAML has several spellings of a boolean.
+func TestPRSectionReadsBooleans(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]bool{"true": true, "True": true, "TRUE": true, "false": false, "False": false} {
+		p, err := Parse([]byte("pr:\n  rebuild-when-dest-moves: " + value + "\n"))
+		if err != nil || p.RebuildWhenDestMoves() != want {
+			t.Errorf("%s: got %v %v, want %v", value, p.RebuildWhenDestMoves(), err, want)
+		}
+	}
+}
+
 // Every pr: value that could drop or change a requirement is refused
 // with the line to fix.
 func TestPRSectionFailsClosed(t *testing.T) {

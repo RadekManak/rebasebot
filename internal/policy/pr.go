@@ -147,10 +147,10 @@ func prEntries(v *yaml.Node) (*PR, error) {
 		}
 	}
 	if bv, ok := f["rebuild-when-dest-moves"]; ok {
-		if bv.Kind != yaml.ScalarNode || bv.Tag != "!!bool" {
+		var b bool
+		if bv.Kind != yaml.ScalarNode || bv.Tag != "!!bool" || bv.Decode(&b) != nil {
 			return nil, &Error{Line: bv.Line, Msg: "pr.rebuild-when-dest-moves must be true or false"}
 		}
-		b := bv.Value == "true"
 		out.RebuildWhenDestMoves = &b
 	}
 	return out, nil
