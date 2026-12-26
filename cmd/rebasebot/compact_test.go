@@ -152,11 +152,9 @@ func TestSavedResolutionHasNoInlineDiff(t *testing.T) {
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	f.json("drop", f.first[:8], "--reason", "Handle retries centrally")
 	f.json("drop", "--undo", f.first[:8])
-	opened, _ := f.json("next")
-	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	done, code := f.json("continue")
-	if code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d %s (%s)", code, done.Outcome, done.Reason)
+	done := f.resolve(f.first, map[string]string{settings: settingsCorrect})
+	if done.Outcome != report.Ready {
+		t.Fatalf("continue: %s (%s)", done.Outcome, done.Reason)
 	}
 	var saved report.Report
 	if err := json.Unmarshal([]byte(f.savedRecord(done)), &saved); err != nil {

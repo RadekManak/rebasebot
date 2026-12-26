@@ -128,11 +128,7 @@ func TestGitHubPublishResumeRepublish(t *testing.T) {
 		res.Publication.ExpectedHead != a.Head || res.Session.ID != a.Session.ID || res.Head != a.Head {
 		t.Fatalf("resume: exit %d (%s) publication %+v", code, res.Reason, res.Publication)
 	}
-	opened, _ := b.json("next")
-	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
-	}
+	b.resolve(f.first, map[string]string{settings: settingsCorrect})
 	pub, code := b.json("publish")
 	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Action != "updated" || pub.Publish.PR.Draft {
 		t.Fatalf("publish: exit %d (%s) publish %+v", code, pub.Reason, pub.Publish)
@@ -208,12 +204,7 @@ func TestGitHubPublishDryRunUnpushedHead(t *testing.T) {
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Publish == nil || a.Publish.Action != "pushed" {
 		t.Fatalf("stage 1: exit %d (%s) publish %+v", code, a.Reason, a.Publish)
 	}
-	opened, _ := f.json("next")
-	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	done, code := f.json("continue")
-	if code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
-	}
+	done := f.resolve(f.first, map[string]string{settings: settingsCorrect})
 	if onRemote(done.Head) {
 		t.Fatal("the remote already holds the repaired head")
 	}
@@ -266,10 +257,8 @@ func TestGitHubCheckDetailsURL(t *testing.T) {
 		t.Fatalf("rerun in Actions: exit %d publish %+v, %d writes", code, again.Publish, f.gh.Writes()-writes)
 	}
 
-	opened, _ := f.json("next")
-	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	if done, code := f.json("continue"); code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
+	if done := f.resolve(f.first, map[string]string{settings: settingsCorrect}); done.Outcome != report.Ready {
+		t.Fatalf("continue: %s (%s)", done.Outcome, done.Reason)
 	}
 	pub, code := f.json("publish")
 	if code != 0 {

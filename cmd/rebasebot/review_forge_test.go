@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -86,9 +85,7 @@ func TestPublishRecoversFromAnyGitHubFailure(t *testing.T) {
 			f.json(sync...)
 			b := githubClone(f)
 			b.json("resume", ghPR)
-			opened, _ := b.json("next")
-			b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-			b.json("continue")
+			b.resolve(f.first, map[string]string{settings: settingsCorrect})
 			return b
 		}, []string{"publish"}, func(f *githubFork, d *repo) *repo { return d }},
 	} {

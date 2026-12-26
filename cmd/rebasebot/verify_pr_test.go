@@ -302,11 +302,7 @@ func TestPRPlumbingOpensThePRForAPushedSession(t *testing.T) {
 	}
 	b := f.clone()
 	b.json("resume", f.url)
-	opened, _ := b.json("next")
-	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
-	}
+	b.resolve(f.first, map[string]string{settings: settingsCorrect})
 
 	before := f.remoteState()
 	reason, actions := failure(t, b.cli("pr", "--json"))
