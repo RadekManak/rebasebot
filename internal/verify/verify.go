@@ -70,6 +70,7 @@ type Verifier struct {
 	// what the commits in ForkRange changed below each vendor directory.
 	vendor map[string]*modules
 	edited map[string]map[string][]edit
+	origs  map[string]Change
 	// Rules are the destination policy's path rules. Upstream's changes
 	// lost or restored on a path whose first matching rule is owned are
 	// notes, not flags, so they stay visible without needing a decision.
@@ -179,6 +180,51 @@ func (v *Verifier) Close() error {
 // difference between Git's own merge of the parents and the merge's tree,
 // so a merge's own edits are checked like any other carry.
 func (v *Verifier) Original(sha string) (Change, error) {
+	if git.IsObjectID(sha) {
+		if ch, ok := v.origs[sha]; ok {
+			return ch, nil
+		}
+		tree, ps, ok, err := v.obj.commitHeader(sha)
+		if err != nil {
+			return Change{}, err
+		}
+		if ok {
+			var ch Change
+			switch len(ps) {
+			case 0:
+				empty, err := v.g.EmptyTree()
+				if err != nil {
+					return Change{}, err
+				}
+				ch = Change{Base: empty, Tree: tree}
+			case 1:
+				base, _, pok, err := v.obj.commitHeader(ps[0])
+				if err != nil {
+					return Change{}, err
+				}
+				if !pok {
+					if base, err = v.g.Tree(ps[0]); err != nil {
+						return Change{}, err
+					}
+				}
+				ch = Change{Base: base, Tree: tree}
+			case 2:
+				out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", ps[0], ps[1]}, 1)
+				if err != nil && git.ExitCode(err) != 1 {
+					return Change{}, err
+				}
+				base, _, _ := strings.Cut(string(out), "\x00")
+				ch = Change{Base: base, Tree: tree, Merges: []string{sha}}
+			default:
+				return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(ps))
+			}
+			if v.origs == nil {
+				v.origs = map[string]Change{}
+			}
+			v.origs[sha] = ch
+			return ch, nil
+		}
+	}
 	parents, err := v.g.Lines("rev-list", "--no-walk", "--parents", "-n1", sha)
 	if err != nil {
 		return Change{}, err
@@ -853,7 +899,7 @@ func (s *scope) readSteps() error {
 // turned the file into, under any of its names.
 func (s *scope) explain(names []string, q *quad) error {
 	q.deleted, q.added, q.cut, q.kinds = bag{}, bag{}, bag{}, map[string]bool{}
-	base := counts(q.b)
+	base := sync.OnceValue(func() bag { return counts(q.b) })
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	for _, cs := range s.stepped {
 		for _, pair := range stepPairs(cs, names) {
@@ -864,7 +910,7 @@ func (s *scope) explain(names []string, q *quad) error {
 			}
 			for _, h := range sq.diff(0, 1) {
 				gone := counts(sq.b[h.OldStart:h.OldEnd])
-				if slices.ContainsFunc(sq.c[h.NewStart:h.NewEnd], func(l string) bool { return !blank(l) && base[l] == 0 }) {
+				if slices.ContainsFunc(sq.c[h.NewStart:h.NewEnd], func(l string) bool { return !blank(l) && base()[l] == 0 }) {
 					q.deleted.join(gone)
 					q.added.join(counts(sq.c[h.NewStart:h.NewEnd]))
 				} else {

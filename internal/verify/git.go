@@ -120,6 +120,45 @@ func (o *objects) content(e entry) ([]byte, error) {
 	return buf[:n], nil
 }
 
+// commitHeader reads a commit object's tree and parent SHAs through the
+// open cat-file --batch process. It returns ok=false if the object is not
+// a commit or cannot be parsed, letting the caller fall back to git CLI.
+func (o *objects) commitHeader(sha string) (tree string, parents []string, ok bool, err error) {
+	if _, err := fmt.Fprintf(o.batch.In, "%s\n", sha); err != nil {
+		return "", nil, false, err
+	}
+	head, err := o.out.ReadString('\n')
+	if err != nil {
+		return "", nil, false, fmt.Errorf("git cat-file: %w: %s", err, o.batch.Stderr())
+	}
+	f := strings.Fields(head)
+	if len(f) != 3 || f[0] != sha {
+		return "", nil, false, nil
+	}
+	n, err := strconv.Atoi(f[2])
+	if err != nil {
+		return "", nil, false, err
+	}
+	buf := make([]byte, n+1)
+	if _, err := io.ReadFull(o.out, buf); err != nil {
+		return "", nil, false, err
+	}
+	if f[1] != "commit" {
+		return "", nil, false, nil
+	}
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		if line == "" {
+			break
+		}
+		if t, found := strings.CutPrefix(line, "tree "); found {
+			tree = t
+		} else if p, found := strings.CutPrefix(line, "parent "); found {
+			parents = append(parents, p)
+		}
+	}
+	return tree, parents, tree != "", nil
+}
+
 // change is one path that differs between two trees.
 type change struct {
 	Path           string
