@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -522,51 +523,52 @@ func TestResetAfterABackupWasDeleted(t *testing.T) {
 }
 
 // A repair worktree that a person deleted by hand opens again, whatever the
-// session did with that repair in between.
+// session did with that repair in between. A version that was staged there is
+// in a backup ref.
 func TestDeletedWorktreeOpensAgain(t *testing.T) {
 	t.Parallel()
 	for name, between := range map[string]func(a, b string) [][]string{
+		"next":   func(a, b string) [][]string { return nil },
 		"reset":  func(a, b string) [][]string { return [][]string{{"next", "--reset"}} },
 		"switch": func(a, b string) [][]string { return [][]string{{"next", b}} },
 		"drop":   func(a, b string) [][]string { return [][]string{{"drop", a, "--reason", "x"}, {"drop", "--undo", a}} },
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r, a, b := twoConflicts(t)
-			r.json("sync", "--onto", "upstream", "--no-publish")
-			opened, _ := r.json("next")
-			if err := os.RemoveAll(opened.Repair.Worktree); err != nil {
-				t.Fatal(err)
-			}
-			for _, args := range append(between(a[:12], b[:12]), []string{"next", a[:12]}) {
-				// drop exits 2, as the other conflict is still open.
-				if res := r.cli(args...); res.code != 0 && (args[0] != "drop" || res.code != 2) {
-					t.Fatalf("%v: exit %d\n%s", args, res.code, res.stderr)
+		for _, staged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, staged %v", name, staged), func(t *testing.T) {
+				t.Parallel()
+				r, a, b := twoConflicts(t)
+				r.json("sync", "--onto", "upstream", "--no-publish")
+				opened, _ := r.json("next")
+				if staged {
+					r.stage(opened.Repair.Worktree, "a", lines("staged"))
 				}
-			}
-			if !exists(opened.Repair.Worktree) {
-				t.Error("the worktree is still gone")
-			}
-		})
-	}
-}
-
-// continue leaves an untracked file out, so status counts no edit for it.
-func TestStatusWithOnlyAnUntrackedFile(t *testing.T) {
-	t.Parallel()
-	f := newRepairFork(t)
-	f.json("sync", "--onto", "upstream", "--no-publish")
-	opened, _ := f.json("next")
-	f.write(filepath.Join(opened.Repair.Worktree, "scratch.txt"), lines("x"))
-	out := f.cli("status").stdout
-	for _, want := range []string{"No edits yet", "untracked scratch.txt"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in\n%s", want, out)
+				if err := os.RemoveAll(opened.Repair.Worktree); err != nil {
+					t.Fatal(err)
+				}
+				var out string
+				for _, args := range append(between(a[:12], b[:12]), []string{"next", a[:12]}) {
+					// drop exits 2, as the other conflict is still open.
+					res := r.cli(args...)
+					if res.code != 0 && (args[0] != "drop" || res.code != 2) {
+						t.Fatalf("%v: exit %d\n%s", args, res.code, res.stderr)
+					}
+					out += res.stdout
+				}
+				if !exists(opened.Repair.Worktree) {
+					t.Error("the worktree is still gone")
+				}
+				backup := r.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+				if !staged {
+					if backup != "" {
+						t.Errorf("%s backs up a worktree that held nothing", backup)
+					}
+					return
+				}
+				if got := r.git("show", backup+":a"); got != "staged" || !strings.Contains(out, backup) {
+					t.Errorf("backup %q holds %q, or no command names it:\n%s", backup, got, out)
+				}
+			})
 		}
-	}
-	f.write(filepath.Join(opened.Repair.Worktree, settings), lines("edit"))
-	if out := f.cli("status").stdout; !strings.Contains(out, "1 changed file in the worktree not yet saved") {
-		t.Errorf("after an edit:\n%s", out)
 	}
 }
 

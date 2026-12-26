@@ -278,19 +278,19 @@ func (s *session) scopeErr(err error) error {
 // saved is reclaimed cleanly even without reset. With reset, any repair
 // worktree of this session left at path (such as one close kept for
 // untracked files) is returned for setAside to back up and remove.
-func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bool, *report.Repair, bool, error) {
+func (s *session) checkWorktreeSlot(i int, path string, reset bool) (*report.Repair, bool, error) {
 	reg, err := registered(s.g, path)
 	if err != nil {
-		return false, nil, false, err
+		return nil, false, err
 	}
 	if exists(path) {
 		if reg {
 			left, _, clean, lerr := s.leftover(s.r.Results[i], path)
 			if reset {
-				return false, left, clean, lerr
+				return left, clean, lerr
 			}
 			if lerr == nil && clean {
-				return false, left, true, nil
+				return left, true, nil
 			}
 		}
 		choices := []report.Action{{Command: "git worktree remove " + quote(path), Description: "remove it if it holds nothing you need, then rerun rebasebot next"}}
@@ -304,16 +304,16 @@ func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bo
 				{Command: "git worktree remove --force " + quote(path), Description: "or remove it if it holds nothing you need, then rerun rebasebot " + verb},
 			}
 		}
-		return false, nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path), Choices: choices}
+		return nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s already exists and is not an open repair; save anything you need from it, then remove it", path), Choices: choices}
 	}
-	if reg && (reclaim == "" || !samePath(reclaim, path)) {
-		return false, nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
+	if reg {
+		return nil, false, &AmbiguousError{Msg: fmt.Sprintf("%s is registered as a worktree that this session did not open; rebasebot will not replace it; nothing changed", path),
 			Choices: []report.Action{
 				{Command: "git worktree list", Description: "see the worktrees of this repository"},
 				{Command: "git worktree prune --dry-run", Description: "check whether it is a stale registration Git can forget"},
 			}}
 	}
-	return reg, nil, false, nil
+	return nil, false, nil
 }
 
 // leftover describes the repair worktree of res left at path and its
@@ -479,10 +479,10 @@ func (s *session) sweepFinished() {
 // parent and fills it with the carry's current tree. For a pending carry
 // the conflicted paths keep Git's markers and get unmerged index entries,
 // as git merge would leave them.
-func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repair, error) {
+func (s *session) openWorktree(i int, reset bool) (*report.Repair, error) {
 	r, res := s.r, s.r.Results[i]
 	path := s.worktreePath(res.Carry.SHA)
-	reg, left, clean, err := s.checkWorktreeSlot(i, path, reclaim, reset)
+	left, clean, err := s.checkWorktreeSlot(i, path, reset)
 	if err != nil {
 		return nil, err
 	}
@@ -510,11 +510,7 @@ func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repai
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"worktree", "add", "--detach", "--no-checkout"}
-	if reg {
-		args = append(args, "--force")
-	}
-	if _, err := s.g.Run(nil, append(args, path, start)); err != nil {
+	if _, err := s.g.Run(nil, []string{"worktree", "add", "--detach", "--no-checkout", path, start}); err != nil {
 		return nil, err
 	}
 	wg := git.Repo{Dir: path}
@@ -893,12 +889,7 @@ func (s *session) nestedError(rep *report.Repair, st wtState) error {
 // stays in place, with the command that removes it after leaving.
 func (s *session) remove(rep *report.Repair) error {
 	if !exists(rep.Worktree) {
-		// Whoever deleted it by hand left its registration, which would keep
-		// the path from being used again. Nothing else depends on it.
-		if reg, err := registered(s.g, rep.Worktree); err == nil && reg {
-			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", rep.Worktree})
-		}
-		return nil
+		return s.forget(rep)
 	}
 	if err := s.owned(rep); err != nil {
 		return err
@@ -915,6 +906,67 @@ func (s *session) remove(rep *report.Repair) error {
 	}
 	_, err := s.g.Run(nil, []string{"worktree", "remove", "--force", rep.Worktree})
 	return err
+}
+
+// forget unregisters a repair worktree that a person deleted by hand. Its
+// registration would keep the path from being used again, and holds the
+// index, so a version found only there is backed up first.
+func (s *session) forget(rep *report.Repair) error {
+	dir, err := s.adminDir(rep.Worktree)
+	if err != nil || dir == "" {
+		return err
+	}
+	// Git reads the index only from a worktree that is there.
+	if err := os.MkdirAll(rep.Worktree, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(rep.Worktree, ".git"), []byte("gitdir: "+dir+"\n"), 0o644); err != nil {
+		return err
+	}
+	st, err := state(rep)
+	if err != nil {
+		return err
+	}
+	if len(st.staged) > 0 {
+		st.all = st.index
+		ref, as, err := s.backup(rep, st)
+		if err != nil {
+			return err
+		}
+		s.r.Summary = append(s.r.Summary, fmt.Sprintf("%s was deleted. Saved the versions of %s that were staged there to %s.", rep.Worktree, strings.Join(limit(st.staged, 5), ", "), ref))
+		s.recover = append(s.recover, as...)
+	}
+	_, err = s.g.Run(nil, []string{"worktree", "remove", "--force", rep.Worktree})
+	return err
+}
+
+// adminDir is where Git keeps the index and HEAD of the worktree registered
+// at path, or "" when none is.
+func (s *session) adminDir(path string) (string, error) {
+	common, err := s.g.Out("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Join(common, "worktrees")
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		b, err := os.ReadFile(filepath.Join(dir, "gitdir"))
+		if err != nil {
+			continue
+		}
+		link := strings.TrimSuffix(string(b), "\n")
+		if !filepath.IsAbs(link) { // worktree.useRelativePaths
+			link = filepath.Join(dir, link)
+		}
+		if samePath(filepath.Dir(link), path) {
+			return dir, nil
+		}
+	}
+	return "", nil
 }
 
 // setAsideBefore names the refs that hold edits this session set aside, for
@@ -1075,7 +1127,6 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		return -1, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
 			Choices: []report.Action{{Command: "cd " + quote(s.g.Dir) + " && " + again, Description: "run it from the main worktree"}}}
 	}
-	reclaim := ""
 	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
 		if rep.Carry != res.Carry.SHA {
 			if !reset && exists(rep.Worktree) {
@@ -1091,7 +1142,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 						}}
 				}
 			}
-			if _, _, _, err := s.checkWorktreeSlot(i, s.worktreePath(res.Carry.SHA), "", reset); err != nil {
+			if _, _, err := s.checkWorktreeSlot(i, s.worktreePath(res.Carry.SHA), reset); err != nil {
 				return -1, err
 			}
 		}
@@ -1103,8 +1154,11 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 	if rep := r.Repair; rep != nil {
 		switch {
 		case !exists(rep.Worktree):
-			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session."+s.setAsideBefore())
-			reclaim = rep.Worktree
+			before := s.setAsideBefore()
+			if err := s.forget(rep); err != nil {
+				return -1, err
+			}
+			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session."+before)
 			r.Repair = nil
 		case rep.ParentTree != res.ParentTree:
 			st, err := state(rep)
@@ -1124,7 +1178,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 			return i, nil
 		}
 	}
-	rep, err := s.openWorktree(i, reclaim, reset)
+	rep, err := s.openWorktree(i, reset)
 	if err != nil {
 		return -1, err
 	}
