@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import functools
 import hashlib
+import io
 import json
 import os
 import re
@@ -1047,6 +1048,14 @@ class Corpus:
             raise Unsafe(f"source {p} and work root {self.work} overlap")
         return real
 
+    def commit(self, name, rev):
+        """The full ID of a commit in the original repository. The scratch repositories have none of its branches."""
+        r = subprocess.run(["git", "-C", self.path(name), "rev-parse", "--verify", "--quiet", "--end-of-options",
+                            f"{rev}^{{commit}}"], capture_output=True, text=True, env=self.env)
+        if r.returncode:
+            raise SystemExit(f"{rev!r} is not a commit in {self.path(name)}")
+        return r.stdout.strip()
+
     def oracle(self, name, path=None, extra_objects=()):
         """Bare scratch repo for merge-tree output: one shared per repository, or a fresh one at path."""
         stores = [objects_dir(self.path(name)), *extra_objects]
@@ -1580,6 +1589,21 @@ def runner_controls():
         report(name + "-verdict", "FAIL",
                json.load(open(os.path.join(corpus.work, "runs", case["id"], "verdict.json")))["verdict"])
         report(name + "-recheck", ["stdout"] if name == "no-json" else ["unverified"], run(None))
+
+    def printed(cmd, **options):
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            try:
+                cmd(types.SimpleNamespace(**vars(args), name="fork", **options))
+            except (GitError, SystemExit) as e:
+                return str(e)
+        return text.getvalue()
+
+    listed = printed(cmd_discover, tip="main", limit=9)
+    report("discover-branch", True, f"\n{case['sync']}\t" in listed)
+    entry = printed(cmd_pin, tip="main", sync=[case["sync"][:12]], modes="audit", tag=None, pin_pending=False)
+    report("pin-branch-and-short-id", True, all(f'"{k}": "{case[k]}"' in entry for k in ("sync", "tip")))
+    report("discover-unknown-branch", f"'gone' is not a commit in {src}", printed(cmd_discover, tip="gone", limit=9))
     shutil.rmtree(tmp)
     return bad
 
@@ -1649,7 +1673,7 @@ def cmd_discover(args):
     """List synthetic sync merges on a tip with the facts that decide whether they make a good case."""
     corpus = Corpus(args)
     g = corpus.oracle(args.name)
-    tip = g.rev(args.tip)
+    tip = corpus.commit(args.name, args.tip)
     rows = [l.split() for l in g.lines("log", "--merges", "--first-parent", "--format=%H %T %P", tip)]
     merges = [r[0] for r in rows if len(r) == 4 and g.tree(r[3]) == r[1]]
     syncs = []
@@ -1675,9 +1699,9 @@ def cmd_discover(args):
 def cmd_pin(args):
     """Print case entries for the given syncs with their pinned facts, ready to add to cases.json."""
     corpus = Corpus(args)
-    out = []
-    for sync in args.sync:
-        f = corpus.facts(args.name, sync, args.tip)
+    out, tip = [], corpus.commit(args.name, args.tip)
+    for sync in [corpus.commit(args.name, s) for s in args.sync]:
+        f = corpus.facts(args.name, sync, tip)
         for i, mode in enumerate(args.modes.split(",")):
             case = {"id": f"{args.name}-{sync[:10]}-{mode}", "repo": args.name, "mode": mode,
                     "sync": sync, "tip": f["tip"], "tags": args.tag or [], "expect": {}}
