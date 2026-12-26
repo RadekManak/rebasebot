@@ -136,8 +136,9 @@ type function struct {
 	src  string // the code that body is part of
 	line int    // the line of that code when a string holds it
 	cond string // the condition it is declared under
-	// read is set once the body was followed, or can no longer be called.
-	read, running bool
+	// read is set once the body was followed, and replaced when the name
+	// stands for another function in the shell that declared this one.
+	read, replaced, running bool
 }
 
 type savedVar struct {
@@ -174,7 +175,8 @@ func scanShell(src string, env map[string]string, hints map[string]Part) (*scann
 	// functions that are left, in any order. Following one can declare more.
 	vars := s.env.vars
 	for i := 0; i < len(s.declared); i++ {
-		if fn := s.declared[i]; !fn.read {
+		if fn := s.declared[i]; !fn.read && !fn.replaced {
+			s.env.vars = maps.Clone(vars)
 			s.run(fn, nil, nil, "")
 			s.env.vars = vars
 		}
@@ -189,11 +191,11 @@ func (s *scanner) declare(c *syntax.FuncDecl, cond string) {
 	fn := &function{name: name, body: c.Body, src: s.src, line: s.line, cond: cond}
 	if cond == "" {
 		for _, old := range s.funcs[name] {
-			old.read = true
+			old.replaced = true
 		}
 		s.funcs[name] = nil
 	}
-	s.funcs[name] = append(s.funcs[name], fn)
+	s.funcs[name] = append(slices.Clip(s.funcs[name]), fn)
 	s.declared = append(s.declared, fn)
 }
 
@@ -208,14 +210,15 @@ func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, c
 	if returnsEarly(fn.body) {
 		cond = and(cond, fn.name+" does not return early")
 	}
-	found, vars := len(s.found), s.env.vars
-	if cond == "" || !s.effects {
-		s.env.vars = maps.Clone(vars)
+	found := len(s.found)
+	if cond == "" {
 		s.body(fn, params, assigns, "")
-	}
-	if cond != "" {
+	} else {
+		if !s.effects {
+			s.apart(func() { s.body(fn, params, assigns, "") })
+		}
 		before, effects := s.found, s.effects
-		s.env.vars, s.effects = vars, true
+		s.effects = true
 		s.body(fn, params, assigns, cond)
 		s.found, s.effects = before, effects
 	}
@@ -261,6 +264,11 @@ func (s *scanner) apart(follow func()) {
 	s.funcs, s.saved = maps.Clone(funcs), maps.Clone(saved)
 	follow()
 	*s.env, s.funcs, s.saved = env, funcs, saved
+	for _, fns := range funcs {
+		for _, fn := range fns {
+			fn.replaced = false
+		}
+	}
 }
 
 func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, cond string) {
@@ -882,8 +890,13 @@ func (s *scanner) call(c *syntax.CallExpr, cond string) {
 		return
 	}
 	calls := false
-	for _, fn := range s.funcs[args[0]] {
-		calls = s.run(fn, args[1:], c.Assigns, and(cond, fn.cond)) || calls
+	fns := s.funcs[args[0]]
+	for i, fn := range fns {
+		when := and(cond, fn.cond)
+		if i+1 < len(fns) {
+			when = and(when, args[0]+" is not declared again")
+		}
+		calls = s.run(fn, args[1:], c.Assigns, when) || calls
 	}
 	switch {
 	case calls:

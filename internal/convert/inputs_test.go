@@ -101,7 +101,8 @@ func TestShellArguments(t *testing.T) {
 	// Each call with other arguments is a command of its own, and a function
 	// that sets a variable under a condition leaves it unknown. A local
 	// variable has no value at first. What one function that nobody calls sets
-	// says nothing about another. What a shell of its own sets ends with it.
+	// says nothing about another. What a shell of its own sets ends with it. A
+	// function declared again under a condition leaves the first one possible.
 	for src, want := range map[string][]string{
 		"S=a\nf() { local S; rebasebot --source ${S:-b}; }\nf\nrebasebot --dest $S":           {"--source b", "--dest a"},
 		"S=a\nf() { if false; then local S; fi; rebasebot --source ${S:-b}; }\nf":             {"--source ${S:-b}"},
@@ -116,6 +117,9 @@ func TestShellArguments(t *testing.T) {
 		"S=a\nf() { if $X; then return; fi; S=b; }\nf\nrebasebot --source $S":                 {"--source $S"},
 		"S=a\nf() { S=b; return 0; }\nf\nrebasebot --source $S":                               {"--source b"},
 		"S=a\nf() { if $X; then local S; fi; S=b; }\nf\nrebasebot --source $S":                {"--source $S"},
+		"f() { rebasebot --a; }\ng() { f() { rebasebot --b; }; }\nif $X; then g; fi\nf":       {"--a", "--b"},
+		"S=a\nf() { S=b; }\nif $X; then f() { :; }; fi\nf\nrebasebot --source $S":             {"--source $S"},
+		"f() { rebasebot --a; }\n(f() { :; }; f)\ntrap f EXIT":                                {"--a"},
 		"S=a\nf() { S=b; }\n(f; rebasebot --dest $S)\nrebasebot --source $S":                  {"--dest b", "--source a"},
 		"S=a\nf() { S=b; }\nf | cat\nf &\nrebasebot --source $S":                              {"--source a"},
 		"S=a\nbash -c 'S=b; rebasebot --dest $S'\nrebasebot --source $S":                      {"--dest b", "--source a"},
