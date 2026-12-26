@@ -38,10 +38,7 @@ func TestOntoLatestTag(t *testing.T) {
 	if text := r.cli("sync", "--no-publish"); text.code != 0 || !strings.Contains(text.stdout, "onto refs/tags/v1.10.0 ("+up[:7]+")") {
 		t.Fatalf("sync text: exit %d\n%s%s", text.code, text.stdout, text.stderr)
 	}
-	bare := filepath.Join(t.TempDir(), "fork.git")
-	r.git("init", "-q", "--bare", "-b", "main", bare)
-	r.git("remote", "add", "origin", bare)
-	r.git("push", "-q", "origin", "main")
+	attachBareRemote(t, r)
 	pub, code := r.json("sync", "--to", "origin/rebase-main")
 	if code != 0 || pub.Publish == nil || pub.Publish.PR == nil || pub.Publish.PR.Title != "Sync v1.10.0 into main" {
 		t.Fatalf("sync --to: exit %d (%s) publish %+v", code, pub.Reason, pub.Publish)
@@ -156,14 +153,6 @@ func TestOntoInvalidPolicy(t *testing.T) {
 	}
 }
 
-// withBare adds a bare origin holding main, for sync --to.
-func withBare(t *testing.T, r *repo) {
-	bare := filepath.Join(t.TempDir(), "fork.git")
-	r.git("init", "-q", "--bare", "-b", "main", bare)
-	r.git("remote", "add", "origin", bare)
-	r.git("push", "-q", "origin", "main")
-}
-
 func readReport(t *testing.T, path string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -242,7 +231,7 @@ func TestNotifyTimeout(t *testing.T) {
 func TestNotifyDryRunSendsNone(t *testing.T) {
 	t.Parallel()
 	r, _, _ := firstRun(t)
-	withBare(t, r)
+	attachBareRemote(t, r)
 	marker := filepath.Join(t.TempDir(), "sent")
 	res := r.cli("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--dry-run", "--notify", "touch "+marker)
 	if _, err := os.Stat(marker); res.code != 0 || err == nil || !strings.Contains(res.stderr, "--dry-run sends no notifications; skipping 1 notify command") {

@@ -38,16 +38,14 @@ type partlyFork struct {
 func newPartlyFork(t *testing.T, subject string, merged map[string]string) *partlyFork {
 	t.Helper()
 	r := newRepo(t)
-	f := &partlyFork{publishFork: &publishFork{repairFork: &repairFork{repo: r}, remote: t.TempDir()}}
+	f := &partlyFork{}
 	r.commit("base", map[string]string{"up.txt": numbered(9, nil), ".rebasebot.yaml": partlyPolicy})
 	r.git("branch", "upstream")
 	f.carry = r.commit(subject, map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"}), "guard.txt": lines("guard")})
 	f.own = r.commit("UPSTREAM: <carry>: own", map[string]string{"own.txt": lines("own")})
 	r.upstreamHas("Fix a crash (#7)", merged)
 	f.merged = r.git("rev-parse", "upstream")
-	r.git("init", "-q", "--bare", "-b", "main", f.remote)
-	r.git("remote", "add", "origin", f.remote)
-	r.git("push", "-q", "origin", "main", "upstream")
+	f.publishFork = attachBareRemote(t, r)
 	return f
 }
 

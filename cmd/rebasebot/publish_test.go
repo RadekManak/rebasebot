@@ -22,13 +22,9 @@ type publishFork struct {
 }
 
 func newPublishFork(t *testing.T) *publishFork {
-	f := &publishFork{repairFork: newRepairFork(t)}
-	f.remote = filepath.Join(t.TempDir(), "fork.git")
-	f.git("init", "-q", "--bare", "-b", "main", f.remote)
-	f.remote, _ = filepath.EvalSymlinks(f.remote)
-	f.git("remote", "add", "origin", f.remote)
-	f.git("push", "-q", "origin", "main", "upstream")
-	f.url = local.URL(f.remote, 1)
+	rf := newRepairFork(t)
+	f := attachBareRemote(t, rf.repo)
+	f.repairFork = rf
 	return f
 }
 

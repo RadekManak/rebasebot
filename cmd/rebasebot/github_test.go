@@ -329,14 +329,7 @@ func TestGitHubAppFlags(t *testing.T) {
 func prPolicyFork(t *testing.T, policy string) *publishFork {
 	r, _ := prepFork(t, policy, map[string]string{"f.txt": numbered(10, nil)},
 		map[string]string{"f.txt": numbered(10, map[int]string{3: "fork"})}, map[string]string{"f.txt": numbered(10, map[int]string{3: "upstream"})})
-	f := &publishFork{repairFork: &repairFork{repo: r}}
-	f.remote = filepath.Join(t.TempDir(), "fork.git")
-	f.git("init", "-q", "--bare", "-b", "main", f.remote)
-	f.remote, _ = filepath.EvalSymlinks(f.remote)
-	f.git("remote", "add", "origin", f.remote)
-	f.git("push", "-q", "origin", "main", "upstream")
-	f.url = local.URL(f.remote, 1)
-	return f
+	return attachBareRemote(t, r)
 }
 
 func (f *publishFork) label(n int, add string) {

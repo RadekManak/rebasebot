@@ -11,16 +11,12 @@ import (
 )
 
 // mergeFork is prepFork under strategy: merge, with a bare remote that
-// holds main and upstream for publishing. It returns the destination tip
-// and onto.
-func mergeFork(t *testing.T, policy string, base, carry, upstream map[string]string) (*repo, string, string, string) {
+// holds main and upstream for publishing. It returns the destination tip,
+// onto and the fork with that remote.
+func mergeFork(t *testing.T, policy string, base, carry, upstream map[string]string) (*repo, string, string, *publishFork) {
 	t.Helper()
 	r, dest := prepFork(t, lines("strategy: merge")+policy, base, carry, upstream)
-	remote := filepath.Join(t.TempDir(), "fork.git")
-	r.git("init", "-q", "--bare", "-b", "main", remote)
-	r.git("remote", "add", "origin", remote)
-	r.git("push", "-q", "origin", "main", "upstream")
-	return r, dest, r.git("rev-parse", "upstream"), remote
+	return r, dest, r.git("rev-parse", "upstream"), attachBareRemote(t, r)
 }
 
 // parents lists a commit's parents in order.
@@ -64,7 +60,7 @@ func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 	)
 	base := numbered(10, nil)
 	merged := numbered(10, map[int]string{2: "fork 2", 8: "up 8"})
-	r, dest, onto, remote := mergeFork(t, policy,
+	r, dest, onto, f := mergeFork(t, policy,
 		map[string]string{"src.txt": base, "vendor/lib.go": sum(base), "deps.txt": lines("1")},
 		map[string]string{"src.txt": numbered(10, map[int]string{2: "fork 2"}), "fork.txt": lines("fork")},
 		map[string]string{"src.txt": numbered(10, map[int]string{8: "up 8"})})
@@ -95,10 +91,9 @@ func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 	if bad := failing(rep); len(bad) != 0 || len(checksNamed(rep.FinalChecks, "intent-preserved")) != 1 {
 		t.Fatalf("final checks %+v", rep.FinalChecks)
 	}
-	if got := r.git("--git-dir", remote, "rev-parse", "rebase-main"); got != rep.Head {
+	if got := f.bare("rev-parse", "rebase-main"); got != rep.Head {
 		t.Fatalf("pushed %s, want %s", got, rep.Head)
 	}
-	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
 	if pr := f.pr(1); pr.HeadSHA != rep.Head || pr.Draft || !strings.Contains(pr.Body, "Merges upstream `upstream ("+onto[:12]+")` into `main` ("+dest[:12]+")") {
 		t.Fatalf("PR head %s draft %v\n%s", pr.HeadSHA, pr.Draft, pr.Body)
 	}
@@ -168,7 +163,7 @@ func TestMergeStrategyOwnedRewriteKeepsIntent(t *testing.T) {
 // are refused.
 func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 	t.Parallel()
-	r, dest, onto, remote := mergeFork(t, "",
+	r, dest, onto, f := mergeFork(t, "",
 		map[string]string{"f.txt": lines("a", "b", "c")},
 		map[string]string{"f.txt": lines("a", "fork", "c")},
 		map[string]string{"f.txt": lines("a", "up", "c")})
@@ -189,10 +184,9 @@ func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 	if ms := checksNamed(res.Checks, "no-new-markers"); len(ms) != 1 || ms[0].Result != report.Fail {
 		t.Fatalf("markers %+v", res.Checks)
 	}
-	if got := r.git("--git-dir", remote, "rev-parse", "rebase-main"); got != rep.SyncMerge || rep.Head != rep.SyncMerge {
+	if got := f.bare("rev-parse", "rebase-main"); got != rep.SyncMerge || rep.Head != rep.SyncMerge {
 		t.Fatalf("pushed %s head %s, want the merge %s", got, rep.Head, rep.SyncMerge)
 	}
-	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
 	if pr := f.pr(1); pr.HeadSHA != rep.SyncMerge || !pr.Draft {
 		t.Fatalf("PR head %s draft %v", pr.HeadSHA, pr.Draft)
 	}
@@ -284,7 +278,7 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 }
 
 // conflictedMerge is a merge fork whose one path conflicts.
-func conflictedMerge(t *testing.T) (*repo, string, string, string) {
+func conflictedMerge(t *testing.T) (*repo, string, string, *publishFork) {
 	t.Helper()
 	return mergeFork(t, "",
 		map[string]string{"f.txt": lines("a", "b", "c"), "g.txt": lines("g")},
@@ -300,7 +294,7 @@ var mergeResolved = lines("a", "up", "fork", "c")
 // one merge commit, and a rerun of the same sync keeps the resolution.
 func TestMergeStrategyRepairsAConflictedMerge(t *testing.T) {
 	t.Parallel()
-	r, dest, onto, remote := conflictedMerge(t)
+	r, dest, onto, f := conflictedMerge(t)
 	synced, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--exit-code")
 	if code != 2 || len(synced.NextActions) == 0 || synced.NextActions[0] != (report.Action{Command: "rebasebot next", Description: "resolve the merge"}) {
 		t.Fatalf("sync exit %d, next actions %+v", code, synced.NextActions)
@@ -341,23 +335,22 @@ func TestMergeStrategyRepairsAConflictedMerge(t *testing.T) {
 	if code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
 		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
 	}
-	if got := r.git("--git-dir", remote, "rev-parse", "rebase-main"); got != done.SyncMerge || !slices.Equal(parents(r, got), []string{dest, onto}) {
+	if got := f.bare("rev-parse", "rebase-main"); got != done.SyncMerge || !slices.Equal(parents(r, got), []string{dest, onto}) {
 		t.Fatalf("published %s, want the one merge %s", got, done.SyncMerge)
 	}
-	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
 	if c := f.check(done.SyncMerge); c == nil || c.Conclusion != forge.Pass {
 		t.Fatalf("check %+v", c)
 	}
 	// The review commits show the resolution against Git's conflicted
 	// merge, which sits on onto.
 	ref := "refs/rebasebot/review/main/" + dest
-	resolution := r.git("--git-dir", remote, "rev-parse", ref)
-	conflicts := r.git("--git-dir", remote, "rev-parse", ref+"^")
-	if r.git("--git-dir", remote, "rev-parse", conflicts+"^") != onto || !strings.Contains(r.git("--git-dir", remote, "show", conflicts+":f.txt"), "<<<<<<< upstream") ||
-		r.git("--git-dir", remote, "rev-parse", resolution+"^{tree}") != r.git("rev-parse", done.SyncMerge+"^{tree}") {
+	resolution := f.bare("rev-parse", ref)
+	conflicts := f.bare("rev-parse", ref+"^")
+	if f.bare("rev-parse", conflicts+"^") != onto || !strings.Contains(f.bare("show", conflicts+":f.txt"), "<<<<<<< upstream") ||
+		f.bare("rev-parse", resolution+"^{tree}") != r.git("rev-parse", done.SyncMerge+"^{tree}") {
 		t.Fatalf("review commits %s on %s", resolution, conflicts)
 	}
-	if diff := r.git("--git-dir", remote, "diff", conflicts, resolution); !strings.Contains(diff, "-<<<<<<< upstream") || strings.Contains(diff, "fork.txt") {
+	if diff := f.bare("diff", conflicts, resolution); !strings.Contains(diff, "-<<<<<<< upstream") || strings.Contains(diff, "fork.txt") {
 		t.Fatalf("the review diff is not the resolution:\n%s", diff)
 	}
 	if pr := f.pr(1); !strings.Contains(pr.Body, "The merge has two review commits under `"+ref+"`") {
@@ -399,24 +392,23 @@ func TestMergeStrategyStopAtOpensTheMerge(t *testing.T) {
 // publishedConflict publishes a conflicted merge sync and returns a
 // fresh clone of the remote to push from, the PR URL and the published
 // merge.
-func publishedConflict(t *testing.T) (*repo, *repo, string, string, string, string, string) {
+func publishedConflict(t *testing.T) (*repo, *repo, string, string, *publishFork, string, string) {
 	t.Helper()
-	r, dest, onto, remote := conflictedMerge(t)
+	r, dest, onto, f := conflictedMerge(t)
 	rep, code := r.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	if code != 0 || rep.Publication == nil || rep.Publication.PR == "" {
 		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
 	}
-	f := &publishFork{repairFork: &repairFork{repo: r}, remote: remote}
 	c := f.clone()
 	c.git("checkout", "-q", "--detach", "origin/rebase-main")
-	return r, c, dest, onto, remote, rep.Publication.PR, rep.SyncMerge
+	return r, c, dest, onto, f, rep.Publication.PR, rep.SyncMerge
 }
 
 // A fix-up a person pushes on top of the published conflicted merge
 // folds into the merge, and the result is still one merge commit.
 func TestMergeStrategyResumeFoldsAFixUp(t *testing.T) {
 	t.Parallel()
-	r, c, dest, onto, remote, url, _ := publishedConflict(t)
+	r, c, dest, onto, f, url, _ := publishedConflict(t)
 	fix := c.commit("Resolve f.txt", map[string]string{"f.txt": mergeResolved})
 	c.git("push", "-q", "origin", "HEAD:refs/heads/rebase-main")
 
@@ -442,7 +434,7 @@ func TestMergeStrategyResumeFoldsAFixUp(t *testing.T) {
 	if pub, code := r.json("publish"); code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
 		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
 	}
-	if head := r.git("--git-dir", remote, "rev-parse", "rebase-main"); head != done.SyncMerge || !slices.Equal(parents(r, head), []string{dest, onto}) {
+	if head := f.bare("rev-parse", "rebase-main"); head != done.SyncMerge || !slices.Equal(parents(r, head), []string{dest, onto}) {
 		t.Fatalf("published %s, want the one merge %s", head, done.SyncMerge)
 	}
 }
@@ -453,7 +445,7 @@ func TestMergeStrategyResumeFoldsAFixUp(t *testing.T) {
 // merge. Any other merge is refused, and nothing is resumed.
 func TestMergeStrategyResumeTakesAReplacementMerge(t *testing.T) {
 	t.Parallel()
-	r, c, dest, onto, remote, url, published := publishedConflict(t)
+	r, c, dest, onto, f, url, published := publishedConflict(t)
 	c.write("f.txt", mergeResolved)
 	c.git("add", "f.txt")
 	tree := c.git("write-tree")
@@ -495,7 +487,7 @@ func TestMergeStrategyResumeTakesAReplacementMerge(t *testing.T) {
 	if pub, code := r.json("publish"); code != 0 || pub.Publish.Action != "pushed" || pub.Publish.PR.Draft {
 		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
 	}
-	if head := r.git("--git-dir", remote, "rev-parse", "rebase-main"); head != re.SyncMerge {
+	if head := f.bare("rev-parse", "rebase-main"); head != re.SyncMerge {
 		t.Fatalf("published %s, want %s", head, re.SyncMerge)
 	}
 }

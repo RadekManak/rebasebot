@@ -422,10 +422,7 @@ func TestAFoldResumesInAnotherClone(t *testing.T) {
 		[]edit{{"UPSTREAM: <carry>: bot", map[int]string{3: "bot"}}, {"UPSTREAM: <drop>: bot too", map[int]string{6: "bot"}}, {"UPSTREAM: <carry>: clean", map[int]string{9: "bot"}}},
 		map[int]string{3: "both", 6: "bot", 9: "bot"})
 	folds := f.theirs[:2]
-	pub := &publishFork{repairFork: &repairFork{repo: f.repo}, remote: t.TempDir()}
-	f.git("init", "-q", "--bare", "-b", "main", pub.remote)
-	f.git("remote", "add", "origin", pub.remote)
-	f.git("push", "-q", "origin", "main", "upstream")
+	pub := attachBareRemote(t, f.repo)
 
 	rep, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
 	_, res := f.folded(rep)
