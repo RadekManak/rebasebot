@@ -1558,10 +1558,37 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 				delTop[top] = true
 			}
 		}
+		var addDirs []string
 		for _, ap := range allAdds {
 			top, _, ok := strings.Cut(ap, "/")
 			if !ok || delTop[top] {
 				return false
+			}
+			for i := strings.IndexByte(ap, '/'); i >= 0; {
+				addDirs = append(addDirs, ap[:i])
+				next := strings.IndexByte(ap[i+1:], '/')
+				if next < 0 {
+					break
+				}
+				i += 1 + next
+			}
+		}
+		// If any ancestor directory of an added path existed in orig.Base and
+		// is gone from newParent, Git ORT may pair it as a renamed directory
+		// and even a deletion in an unrelated directory could change the target.
+		if len(addDirs) > 0 {
+			baseDirs, err := g.Entries(c.BaseTree, addDirs)
+			if err != nil {
+				return false
+			}
+			newDirs, err := g.Entries(newParent, addDirs)
+			if err != nil {
+				return false
+			}
+			for _, dir := range addDirs {
+				if strings.HasPrefix(baseDirs[dir], "040000 tree ") && !strings.HasPrefix(newDirs[dir], "040000 tree ") {
+					return false
+				}
 			}
 		}
 	}
