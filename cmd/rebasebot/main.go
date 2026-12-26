@@ -517,22 +517,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if mergetool != nil && *mergetool {
 		return mergetoolRepair(dir, cmd, *tool, r, textOptions(dir, r, color), stdout, stderr)
 	}
-	if *asJSON {
-		if err := writeReport(stdout, r, *full); err != nil {
-			return fail(stdout, stderr, cmd, false, err)
-		}
-	} else {
-		// The terminal report always shows the whole session, even
-		// after a focused edit.
-		if cmd == "report" {
-			r.Command = cmd
-		}
+	var v any = r
+	if !*full {
+		v = report.Compact(r)
+	}
+	code := emit(stdout, stderr, cmd, *asJSON, v, func(w io.Writer) {
 		o := textOptions(dir, r, color)
 		o.Explain = explain != nil && *explain
-		report.WriteTextWith(stdout, r, o)
-	}
-	if !codes {
-		return 0
+		report.WriteTextWith(w, r, o)
+	})
+	if code != 0 || !codes {
+		return code
 	}
 	return r.Outcome.ExitCode()
 }
@@ -646,18 +641,8 @@ func githubAppFlags(fs *flag.FlagSet) (id, key *string) {
 	return id, key
 }
 
-// writeReport encodes r, or its compact form unless full is set.
-func writeReport(w io.Writer, r *report.Report, full bool) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if full {
-		return enc.Encode(r)
-	}
-	return enc.Encode(report.Compact(r))
-}
-
-// emit prints a result that is not a session report: one JSON object
-// with --json, else its text. Such reads and previews exit 0.
+// emit prints a result: one JSON object with --json, else its text. It
+// returns 0 unless the JSON could not be written.
 func emit(stdout, stderr io.Writer, cmd string, asJSON bool, v any, text func(io.Writer)) int {
 	if !asJSON {
 		text(stdout)
