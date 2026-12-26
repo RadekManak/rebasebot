@@ -75,7 +75,7 @@ func TestHelpForOneCommand(t *testing.T) {
 	if res.code != 0 || res.stderr != "" {
 		t.Fatalf("help edit = %d, stderr %q", res.code, res.stderr)
 	}
-	for _, want := range []string{"Usage of rebasebot edit:", "-fold-in", "-dry-run", examples["edit"], "\nExit codes\n  " + exitNotes["edit"]} {
+	for _, want := range []string{"Usage of rebasebot edit:", "-fold-in string", "\n  -dry-run\n", examples["edit"], "\nExit codes\n  " + exitNotes["edit"]} {
 		if !strings.Contains(res.stdout, want) {
 			t.Errorf("help edit lacks %q:\n%s", want, res.stdout)
 		}
