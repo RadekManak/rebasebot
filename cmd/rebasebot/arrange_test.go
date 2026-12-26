@@ -232,7 +232,7 @@ func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
 	t.Parallel()
 	f := newTidyFork(t)
 	rep, _ := f.json("sync", "--onto", "upstream", "--force-rebase", "--no-publish")
-	saved := savedFile(f.repo, rep)
+	saved := f.savedRecord(rep)
 	for _, field := range []string{"arrangement", "squashed_into", "arrange_op", "reworded_subject", "steps_commit"} {
 		if strings.Contains(saved, field) {
 			t.Fatalf("an unarranged session has %q", field)
@@ -242,7 +242,7 @@ func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
 		t.Fatalf("an unarranged session pins steps: %s", refs)
 	}
 	plan := f.cli("arrange", "--print").stdout
-	if _, code := f.arrangeFile(plan); code != 0 || savedFile(f.repo, rep) != saved {
+	if _, code := f.arrangeFile(plan); code != 0 || f.savedRecord(rep) != saved {
 		t.Fatal("applying plan order changed the session")
 	}
 }
@@ -421,7 +421,7 @@ func TestArrangeEmptyHeadKeepsTheFoldedChange(t *testing.T) {
 // sessionState is the saved session and every rebasebot ref.
 func (r *repo) sessionState(rep report.Report) string {
 	r.t.Helper()
-	return savedFile(r, rep) + r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/")
+	return r.savedRecord(rep) + r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/rebasebot/")
 }
 
 // arrange refuses flags it cannot honor, todos it cannot read exactly,

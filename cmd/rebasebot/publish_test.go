@@ -162,11 +162,6 @@ func settle(r *repo, reason string) (report.Report, int) {
 	return rep, code
 }
 
-func savedFile(r *repo, rep report.Report) string {
-	r.t.Helper()
-	return r.read(filepath.Join(rep.Session.Dir, "report.json"))
-}
-
 // Stage 1 publishes a conflicted sync as a draft PR with a failing
 // check. A fresh clone resumes it with no saved session, repairs it,
 // previews and publishes, and the PR becomes ready with a passing check.
@@ -245,13 +240,13 @@ func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
 		t.Fatalf("status does not show unpublished work: %q %v", st.Summary, st.NextActions)
 	}
 
-	saved := savedFile(b, st)
+	saved := b.savedRecord(st)
 	preview, code := b.json("publish", "--dry-run")
 	if code != 0 || !preview.Publish.DryRun || preview.Publish.PR.Action != "updated" || preview.Publish.PR.Draft ||
 		preview.Publish.Check.Conclusion != "pass" || len(preview.Publish.Pushed) == 0 {
 		t.Fatalf("publish --dry-run: exit %d publish %+v", code, preview.Publish)
 	}
-	if f.remoteState() != before || savedFile(b, st) != saved {
+	if f.remoteState() != before || b.savedRecord(st) != saved {
 		t.Fatal("the dry run changed the remote, the forge or the session")
 	}
 
@@ -289,7 +284,7 @@ func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
 	c.git("push", "-q", "origin", "fix:rebase-main")
 
 	local1, _ := b.json("drop", f.third[:10], "--reason", "Ship it separately")
-	hold := savedFile(b, local1)
+	hold := b.savedRecord(local1)
 	remote := f.remoteState()
 	reason, actions := failure(t, b.cli("publish", "--json"))
 	if !strings.Contains(reason, "PR #1 changed since this session last read it") || !strings.Contains(reason, "Local edits are saved") ||
@@ -299,7 +294,7 @@ func TestPublishResumeRepublishAcrossCheckouts(t *testing.T) {
 	if text := b.cli("publish"); !strings.Contains(text.stderr, "rebasebot resume "+f.url) {
 		t.Fatalf("stale publish text lacks the resume command:\n%s", text.stderr)
 	}
-	if f.remoteState() != remote || f.bare("rev-parse", "refs/heads/rebase-main") != fix || savedFile(b, local1) != hold {
+	if f.remoteState() != remote || f.bare("rev-parse", "refs/heads/rebase-main") != fix || b.savedRecord(local1) != hold {
 		t.Fatal("the refused publish changed the remote or the local session")
 	}
 
