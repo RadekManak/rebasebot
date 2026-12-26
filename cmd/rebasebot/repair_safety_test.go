@@ -468,18 +468,46 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 		r.git("checkout", "-q", "main")
 		return r, a, b
 	}
+	// replayA edits a so that it overlaps b's resolution and reopens b. It
+	// first accepts only one flag, so a stays open. That changes the message
+	// of the sync merge, and the second edit replays onto a merge other than
+	// was. The rest of the flags then close a.
+	replayA := func(t *testing.T, r *repo, a, was string, run func(...string) (report.Report, int)) report.Report {
+		t.Helper()
+		edit := func(text string) report.Report {
+			t.Helper()
+			opened, _ := run("edit", a[:8])
+			r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("a=up", text, "b=up-adjacent"))
+			rep, _ := run("continue")
+			return rep
+		}
+		open := openChecks(resultFor(t, edit("a=fork2"), a).Checks)
+		if len(open) == 0 {
+			t.Fatal("expected an open flag on a")
+		}
+		run("accept", "--flag", open[0].ID, "--reason", "Update SyncMerge message")
+		again := edit("a=fork3")
+		if again.SyncMerge == was {
+			t.Fatal("expected replay to write a new SyncMerge commit")
+		}
+		args := []string{"accept", "--reason", "Close carry a"}
+		for _, c := range openChecks(resultFor(t, again, a).Checks) {
+			args = append(args, "--flag", c.ID)
+		}
+		rep, code := run(args...)
+		if code == 1 || rep.Repair != nil {
+			t.Fatalf("carry a stayed open: %s %+v", rep.Reason, rep.Repair)
+		}
+		return rep
+	}
 
 	t.Run("plain next reclaims saved leftover after replay rewrites SyncMerge", func(t *testing.T) {
 		t.Parallel()
 		r, a, b := setup(t)
 		r.json("sync", "--onto", "upstream", "--no-publish")
-		wtA := func() string {
-			op, _ := r.json("next")
-			r.write(filepath.Join(op.Repair.Worktree, "f"), lines("a=up", "a=fork", "b=up"))
-			r.json("continue")
-			return op.Repair.Worktree
-		}()
-		_ = wtA
+		opA, _ := r.json("next")
+		r.write(filepath.Join(opA.Repair.Worktree, "f"), lines("a=up", "a=fork", "b=up"))
+		r.json("continue")
 		opB, _ := r.json("next")
 		wtB := opB.Repair.Worktree
 		r.write(filepath.Join(wtB, "f"), lines("a=up", "a=fork", "b=up", "b=fork"))
@@ -488,48 +516,14 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 		if (code != 0 && code != 3) || doneB.Repair != nil || !exists(wtB) {
 			t.Fatalf("continue inside wtB: exit %d repair=%+v exists=%v", code, doneB.Repair, exists(wtB))
 		}
-		// Remove the marker file to simulate a leftover left by an older build (PR 48).
-		wtGitDir := strings.TrimSpace(func() string {
-			res := r.sh("git -C " + wtB + " rev-parse --path-format=absolute --git-dir")
-			return res.stdout
-		}())
-		os.Remove(filepath.Join(wtGitDir, "rebasebot-finished"))
+		// Remove the marker file to simulate a leftover left by an older build.
+		gitDir := r.git("-C", wtB, "rev-parse", "--path-format=absolute", "--git-dir")
+		if err := os.Remove(filepath.Join(gitDir, "rebasebot-finished")); err != nil {
+			t.Fatal(err)
+		}
 
-		// Edit earlier carry a so it overlaps b's resolution and reopens b,
-		// then accept an open flag on a so SyncMerge's commit message (and SHA)
-		// changes, matching the PR 48 sequence. Commands run inside wtB leave
-		// it in place.
-		edA, _ := r.jsonIn(wtB, "edit", a[:8])
-		r.write(filepath.Join(edA.Repair.Worktree, "f"), lines("a=up", "a=fork2", "b=up-adjacent"))
-		afterA, _ := r.jsonIn(wtB, "continue")
-		for _, c := range resultFor(t, afterA, a).Checks {
-			if c.Open() {
-				afterA, _ = r.jsonIn(wtB, "accept", "--flag", c.ID, "--reason", "Update SyncMerge message")
-				break
-			}
-		}
-		// Trigger a replay (e.g. second edit or drop) if SyncMerge only rewrites on replay:
-		if afterA.SyncMerge == doneB.SyncMerge {
-			edA2, _ := r.jsonIn(wtB, "edit", a[:8])
-			r.write(filepath.Join(edA2.Repair.Worktree, "f"), lines("a=up", "a=fork3", "b=up-adjacent"))
-			afterA, _ = r.jsonIn(wtB, "continue")
-		}
-		if afterA.SyncMerge == doneB.SyncMerge {
-			t.Fatal("expected replay to write a new SyncMerge commit")
-		}
-		// Accept any remaining flags on a so a closes and next advances to b.
-		var acceptArgs []string
-		for _, c := range resultFor(t, afterA, a).Checks {
-			if c.Open() {
-				acceptArgs = append(acceptArgs, "--flag", c.ID)
-			}
-		}
-		if len(acceptArgs) > 0 {
-			afterA, _ = r.jsonIn(wtB, append(append([]string{"accept"}, acceptArgs...), "--reason", "Close carry a")...)
-		}
-		if afterA.Repair != nil {
-			t.Fatalf("carry a stayed open: %+v", afterA.Repair)
-		}
+		// Commands run inside wtB leave it in place.
+		afterA := replayA(t, r, a, doneB.SyncMerge, func(args ...string) (report.Report, int) { return r.jsonIn(wtB, args...) })
 		if resB := resultFor(t, afterA, b); resB.Outcome != report.Pending {
 			t.Fatalf("b is %s, want Pending after overlapping edit to a", resB.Outcome)
 		}
@@ -564,38 +558,7 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 			t.Fatalf("continue with untracked file: exit %d repair=%+v", code, doneB.Repair)
 		}
 
-		// Edit a and accept a flag on it, then replay again so SyncMerge gets
-		// a new commit SHA (different from wtB's ancestor), reopening b.
-		edA, _ := r.json("edit", a[:8])
-		r.write(filepath.Join(edA.Repair.Worktree, "f"), lines("a=up", "a=fork2", "b=up-adjacent"))
-		afterA, _ := r.json("continue")
-		for _, c := range resultFor(t, afterA, a).Checks {
-			if c.Open() {
-				afterA, _ = r.json("accept", "--flag", c.ID, "--reason", "Update SyncMerge message")
-				break
-			}
-		}
-		if afterA.SyncMerge == doneB.SyncMerge {
-			edA2, _ := r.json("edit", a[:8])
-			r.write(filepath.Join(edA2.Repair.Worktree, "f"), lines("a=up", "a=fork3", "b=up-adjacent"))
-			afterA, _ = r.json("continue")
-		}
-		if afterA.SyncMerge == doneB.SyncMerge {
-			t.Fatal("expected replay to write a new SyncMerge commit")
-		}
-		// Accept any remaining flags on a so a closes and next advances to b.
-		var acceptArgs []string
-		for _, c := range resultFor(t, afterA, a).Checks {
-			if c.Open() {
-				acceptArgs = append(acceptArgs, "--flag", c.ID)
-			}
-		}
-		if len(acceptArgs) > 0 {
-			afterA, _ = r.json(append(append([]string{"accept"}, acceptArgs...), "--reason", "Close carry a")...)
-		}
-		if afterA.Repair != nil {
-			t.Fatalf("carry a stayed open: %+v", afterA.Repair)
-		}
+		replayA(t, r, a, doneB.SyncMerge, r.json)
 
 		// Plain edit must refuse because notes.tmp is untracked.
 		if refused, code := r.json("edit", b[:8]); code != 1 || !hasAction(refused.NextActions, "rebasebot edit "+b[:12]+" --reset") {
