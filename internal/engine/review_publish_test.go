@@ -160,7 +160,11 @@ exec git "$@"
 // holds. The message must not claim that the branch was deleted.
 func TestLostLeaseSaysWhatMoved(t *testing.T) {
 	t.Parallel()
-	for name, ref := range map[string]string{"notes of another PR": "refs/notes/rebasebot/main", "branch": "refs/heads/sync"} {
+	for name, c := range map[string]struct{ ref, want string }{
+		"notes of another PR": {"refs/notes/rebasebot/main", "another PR into main updated the review notes they share"},
+		"branch":              {"refs/heads/sync", "changed while this command ran"},
+	} {
+		ref := c.ref
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := crashFork(t)
@@ -168,14 +172,19 @@ func TestLostLeaseSaysWhatMoved(t *testing.T) {
 			must(t, dir, "drop", must(t, dir, "verify").Results[1].Carry.SHA)
 			tmp, remote := t.TempDir(), filepath.Join(filepath.Dir(dir), "origin.git")
 			program(t, filepath.Join(tmp, "git"), racingGit)
+			before := run(t, remote, nil, "rev-parse", ref)
 			race := "c=$(git -C " + remote + " commit-tree " + ref + "^{tree} -p " + ref + " -m moved) && git -C " + remote + " update-ref " + ref + " $c"
 			p := start(t, dir, []string{"RACE=" + race, "RACED=" + filepath.Join(tmp, "raced"), "REBASEBOT_TEST_PATH=" + os.Getenv("PATH"),
 				"PATH=" + tmp + string(os.PathListSeparator) + os.Getenv("PATH")}, "publish")
 			if err := p.Wait(); err == nil {
 				t.Fatal("the push did not lose its lease")
 			}
-			if got := p.out.String(); strings.Contains(got, "now deleted") {
-				t.Errorf("%s moved and nothing was deleted, but publish says: %s", ref, got)
+			want := c.want
+			if name == "branch" {
+				want += " (" + before[:12] + ", now " + run(t, remote, nil, "rev-parse", ref)[:12] + ")"
+			}
+			if got := p.out.String(); !strings.Contains(got, want) {
+				t.Errorf("%s moved, want %q in: %s", ref, want, got)
 			}
 		})
 	}
