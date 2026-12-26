@@ -163,7 +163,7 @@ func TestSyncToAnOlderLineAsksAboutALostPullRequest(t *testing.T) {
 			r.commit("release: 1.0", map[string]string{"version.txt": lines("1.0")})
 			c.release(r)
 			r.git("checkout", "-q", "main")
-			policy := map[string]string{".rebasebot.yaml": lines("classify:", `  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`)}
+			policy := map[string]string{".rebasebot.yaml": partlyPolicy}
 			r.commit("policy", policy)
 			fix := r.commit("UPSTREAM: 7: fix a crash", fixed)
 			r.git("checkout", "-q", "upstream")
@@ -312,10 +312,7 @@ func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
 	fixed := map[string]string{"up.txt": numbered(9, map[int]string{2: "fix"})}
 	r.commit("base", map[string]string{"up.txt": numbered(9, nil)})
 	r.git("branch", "upstream")
-	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
-		"classify:",
-		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
-	)})
+	r.commit("policy", map[string]string{".rebasebot.yaml": partlyPolicy})
 	r.commit("UPSTREAM: 7: fix a crash", fixed)
 	r.git("checkout", "-q", "upstream")
 	r.commit("Fix a crash (#7)", fixed)
@@ -335,10 +332,7 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	r := newRepo(t)
 	r.commit("base", map[string]string{"up.txt": numbered(9, nil), "old.txt": lines("old")})
 	r.git("branch", "upstream")
-	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
-		"classify:",
-		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
-	)})
+	r.commit("policy", map[string]string{".rebasebot.yaml": partlyPolicy})
 	carry := r.commit("UPSTREAM: 7: fix a crash", map[string]string{
 		"up.txt": numbered(9, map[int]string{2: "fix", 5: "same  place", 8: "moved"}), "guard.txt": lines("guard"), "old.txt": ""})
 	r.git("checkout", "-q", "upstream")
@@ -377,10 +371,7 @@ func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
 	r := newRepo(t)
 	r.commit("base", map[string]string{"up.txt": lines("up")})
 	r.git("branch", "upstream")
-	r.commit("policy", map[string]string{".rebasebot.yaml": lines(
-		"classify:",
-		`  - {subject: '^UPSTREAM: (\d+):', as: upstream-pr, pr: $1}`,
-	)})
+	r.commit("policy", map[string]string{".rebasebot.yaml": partlyPolicy})
 	r.commit("UPSTREAM: <carry>: add a tool", map[string]string{"old/tool.txt": lines("tool")})
 	moved := map[string]string{"old/tool.txt": "", "new/tool.txt": lines("tool")}
 	carry := r.commit("UPSTREAM: 7: move the tool", moved)

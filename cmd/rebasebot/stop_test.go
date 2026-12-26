@@ -308,10 +308,8 @@ func TestStopAtAcceptAdvancesWhenAnotherRepairIsOpen(t *testing.T) {
 		t.Fatalf("continue exit %d stop %+v", code, rep.Stop)
 	}
 	var flags []string
-	for _, c := range resultFor(t, rep, one).Checks {
-		if c.Open() {
-			flags = append(flags, "--flag", c.ID)
-		}
+	for _, c := range openChecks(resultFor(t, rep, one).Checks) {
+		flags = append(flags, "--flag", c.ID)
 	}
 	if len(flags) == 0 {
 		t.Fatal("expected an open flag on carry one")

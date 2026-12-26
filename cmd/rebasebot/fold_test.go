@@ -52,7 +52,7 @@ func newFoldFork(t *testing.T, second, fixed string) *foldFork {
 func TestFoldInAppliesAFixToAnEarlierCarry(t *testing.T) {
 	t.Parallel()
 	f := newFoldFork(t, "", lines("1", "TWO", "3"))
-	before := f.snapshot2()
+	before := f.snapshot()
 
 	preview, code := f.json("edit", f.one[:8], "--fold-in", f.fix[:8], "--dry-run")
 	if code != 0 || preview.Repair != nil || !strings.Contains(strings.Join(preview.Summary, " "), "applies cleanly") ||
@@ -84,7 +84,7 @@ func TestFoldInAppliesAFixToAnEarlierCarry(t *testing.T) {
 	if out := f.sh(diff); out.code != 0 || !strings.Contains(out.stdout, "+TWO") || strings.Contains(out.stdout, "three") {
 		t.Fatalf("%q: exit %d\n%s", diff, out.code, out.stdout)
 	}
-	if f.snapshot2() != before {
+	if f.snapshot() != before {
 		t.Fatal("the fold changed the main checkout or a branch")
 	}
 
@@ -207,16 +207,6 @@ func TestFoldInRefusals(t *testing.T) {
 	}
 }
 
-// snapshot2 is the main checkout and every branch and tag, for forks
-// without the untracked file snapshot reads.
-func (r *repo) snapshot2() string {
-	r.t.Helper()
-	return strings.Join([]string{
-		r.git("rev-parse", "HEAD"), r.git("write-tree"), r.git("status", "--porcelain", "-z"),
-		r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"),
-	}, "\x00")
-}
-
 // Editing a folded file on disk without staging it is an ordinary edit.
 // Once the carry is verified, its worktree is removed rather than kept
 // for staged versions nobody made. A version the maintainer stages that
@@ -238,30 +228,18 @@ func TestFoldInThenUnstagedEditClosesCleanly(t *testing.T) {
 		if st, _ := f.json("status"); st.Focus == nil || len(st.Focus.Unsaved) != 1 {
 			t.Fatalf("staged=%v: status focus %+v", staged, st.Focus)
 		}
-		rep, code = f.json("continue")
-		closed := rep.Summary
-		if code == 3 {
-			accept := ""
-			for _, a := range rep.NextActions {
-				if strings.HasPrefix(a.Command, "rebasebot accept") {
-					accept = strings.Replace(a.Command, `"explain why"`, `"Reviewer fix belongs in this carry"`, 1)
-				}
-			}
-			out := f.sh(accept + " --json")
-			if accept == "" || out.code != 0 {
-				t.Fatalf("staged=%v: %q exit %d\n%s", staged, accept, out.code, out.stderr)
-			}
-			closed = []string{out.stdout}
-		} else if code != 0 {
-			t.Fatalf("staged=%v: continue exit %d (%s)", staged, code, rep.Reason)
+		rep, code = settle(f.repo, "Reviewer fix belongs in this carry")
+		if code != 0 {
+			t.Fatalf("staged=%v: exit %d (%s)", staged, code, rep.Reason)
 		}
+		closed := strings.Join(rep.Summary, "\n")
 		done, _ := f.json("report")
 		if done.Repair != nil || done.Outcome != report.Ready || f.git("show", done.Head+"~1:one") != "1\nTWO\n3\n4" {
 			t.Fatalf("staged=%v: outcome %s (%s) repair %+v", staged, done.Outcome, done.Reason, done.Repair)
 		}
-		kept := strings.Contains(strings.Join(closed, "\n"), "staged versions of one")
+		kept := strings.Contains(closed, "staged versions of one")
 		if kept != staged || exists(wt) != staged {
-			t.Fatalf("staged=%v: kept for staged versions %v, worktree left %v:\n%s", staged, kept, exists(wt), strings.Join(closed, "\n"))
+			t.Fatalf("staged=%v: kept for staged versions %v, worktree left %v:\n%s", staged, kept, exists(wt), closed)
 		}
 	}
 }

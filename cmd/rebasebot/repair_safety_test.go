@@ -264,10 +264,8 @@ func TestRepairFromInsideTheWorktree(t *testing.T) {
 		f.write(filepath.Join(wt, settings), settingsCarry)
 		wrong, _ := f.jsonIn(wt, "continue")
 		args := []string{"accept"}
-		for _, c := range append(wrong.Results[0].Checks, wrong.FinalChecks...) {
-			if c.Open() {
-				args = append(args, "--flag", c.ID)
-			}
+		for _, c := range openChecks(append(wrong.Results[0].Checks, wrong.FinalChecks...)) {
+			args = append(args, "--flag", c.ID)
 		}
 		rep, code := f.jsonIn(wt, append(args, "--reason", "keep the short timeout")...)
 		if code != 0 || rep.Repair != nil {

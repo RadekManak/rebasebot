@@ -69,9 +69,10 @@ func (r *repo) read(path string) string {
 // snapshot is everything about the main checkout a repair must not touch.
 func (r *repo) snapshot() string {
 	r.t.Helper()
+	local, _ := os.ReadFile(filepath.Join(r.dir, "local")) // Only some forks have it.
 	return strings.Join([]string{
 		r.git("rev-parse", "HEAD"), r.git("write-tree"), r.git("status", "--porcelain", "-z"), r.git("diff", "--binary"),
-		r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"), r.read(filepath.Join(r.dir, "local")),
+		r.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"), string(local),
 	}, "\x00")
 }
 
@@ -221,10 +222,8 @@ func TestDecisionsSurviveASyncRetry(t *testing.T) {
 	if code != 0 || again.Head != dropped.Head || again.Results[0].Outcome != report.Dropped || len(again.Decisions) != 1 {
 		t.Fatalf("retry exit %d head %s want %s, first %s, %d decisions", code, again.Head, dropped.Head, again.Results[0].Outcome, len(again.Decisions))
 	}
-	for _, c := range again.FinalChecks {
-		if c.Open() {
-			t.Fatalf("final check %s %s flags the drop: %s", c.Name, c.Result, c.Evidence)
-		}
+	for _, c := range openChecks(again.FinalChecks) {
+		t.Fatalf("final check %s %s flags the drop: %s", c.Name, c.Result, c.Evidence)
 	}
 }
 
@@ -356,10 +355,8 @@ func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
 	f.write(filepath.Join(opened.Repair.Worktree, settings), settingsCarry)
 	wrong, _ := f.json("continue")
 	var ids []string
-	for _, c := range append(wrong.Results[0].Checks, wrong.FinalChecks...) {
-		if c.Open() {
-			ids = append(ids, c.ID)
-		}
+	for _, c := range openChecks(append(wrong.Results[0].Checks, wrong.FinalChecks...)) {
+		ids = append(ids, c.ID)
 	}
 	if len(ids) != 4 {
 		t.Fatalf("open flags %v, want lost and resurrected on the carry and the final tree", ids)
@@ -381,10 +378,8 @@ func TestAcceptClearsOnlyChosenFlags(t *testing.T) {
 	// Accepting the carry's lost line settles the final tree's flag about it.
 	part, code := f.json("accept", "--flag", ids[0], "--reason", "This fork keeps the short timeout")
 	var left []string
-	for _, c := range append(part.Results[0].Checks, part.FinalChecks...) {
-		if c.Open() {
-			left = append(left, c.ID)
-		}
+	for _, c := range openChecks(append(part.Results[0].Checks, part.FinalChecks...)) {
+		left = append(left, c.ID)
 	}
 	if code != 3 || !slices.Equal(left, []string{ids[1], ids[3]}) {
 		t.Fatalf("partial accept exit %d leaves %v open, want the resurrected line's flags %s and %s", code, left, ids[1], ids[3])
@@ -481,12 +476,7 @@ func TestConcurrentDropsRecordOneDecision(t *testing.T) {
 	}
 	wg.Wait()
 	rep, _ := f.json("report")
-	n := 0
-	for _, d := range rep.Decisions {
-		if d.Kind == report.DecisionDrop && d.Status == report.DecisionActive {
-			n++
-		}
-	}
+	n := countDecisions(rep, report.DecisionDrop, report.DecisionActive)
 	if n != 1 || f.git("rev-parse", rep.Session.Ref) != rep.Head {
 		t.Fatalf("%d active drops, ref %s head %s", n, f.git("rev-parse", rep.Session.Ref), rep.Head)
 	}
