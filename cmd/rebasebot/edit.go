@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -46,7 +47,8 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 // session intact.
 func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptions, stdout, stderr io.Writer) int {
 	wt := displayPath(dir, r.Repair.Worktree)
-	unmerged := unmergedPaths(r.Repair.Worktree)
+	out, _ := git.Repo{Dir: r.Repair.Worktree}.Run(nil, []string{"diff", "--name-only", "--diff-filter=U", "-z"})
+	unmerged := strings.FieldsFunc(string(out), func(c rune) bool { return c == 0 })
 	if len(unmerged) == 0 {
 		report.WriteTextWith(stdout, r, o)
 		say(stderr, "rebasebot %s: --mergetool found no unmerged conflicts in %s; use --edit to open files in your editor, or run rebasebot continue.\n", cmd, wt)
@@ -65,25 +67,6 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 		return 1
 	}
 	return 0
-}
-
-// unmergedPaths lists paths with unmerged index entries in a repair worktree.
-func unmergedPaths(wt string) []string {
-	cmd := exec.Command("git", "ls-files", "-z", "-u")
-	cmd.Dir = wt
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	var paths []string
-	seen := map[string]bool{}
-	for _, rec := range strings.Split(string(out), "\x00") {
-		if _, p, ok := strings.Cut(rec, "\t"); ok && p != "" && !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-	return paths
 }
 
 // runMergetool runs git mergetool in wt with backups disabled so no .orig

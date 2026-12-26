@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -82,26 +82,12 @@ func branchAt(dir, tip string) string {
 }
 
 func mainWorktreeDir(dir string) string {
-	cmd := exec.Command("git", "worktree", "list", "--porcelain", "-z")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	for _, f := range strings.Split(string(out), "\x00") {
-		if p, ok := strings.CutPrefix(f, "worktree "); ok {
-			return p
-		}
-	}
-	return ""
+	first, _, _ := strings.Cut(gitOut(dir, "worktree", "list", "--porcelain", "-z"), "\x00")
+	return strings.TrimPrefix(first, "worktree ")
 }
 
+// gitOut is git's trimmed output, or nothing when git fails.
 func gitOut(dir string, args ...string) string {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	out, _ := git.Repo{Dir: dir}.Out(args...)
+	return out
 }
