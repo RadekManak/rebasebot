@@ -19,9 +19,11 @@ Run commands from the repository root. Use `hack/check.sh --help` for options.
 | When | Command |
 |---|---|
 | While editing | `hack/check.sh quick` or `go test -count=1 -run '^TestName$' ./internal/engine` with the relevant test and package |
-| Before handoff | `hack/check.sh` |
+| Before handoff | `hack/check.sh` and the [change checks](README.md#change-checks) against the target branch |
 | For sessions, crash recovery, concurrency or publication | `hack/check.sh deep` includes the default checks under the race detector |
 | For planning, replay, verification or the historical checker | Also run `hack/check.sh corpus --repos-dir DIR --repo t3code=PATH` with the [local histories](hack/replay-corpus/README.md) |
+
+Stage new Go files before running `hack/lint.sh BASE_REV`. Use the merge base with the target branch for both lint and `hack/budget.sh BASE_REV`. Keep the base fixed while editing. If an existing function exceeds a limit, reduce it or keep it at its current size and complexity.
 
 Use direct Go commands to repeat a seed. For example, run `REBASEBOT_SEED=1 go test -count=1 -run '^TestGeneratedHistories$' ./internal/engine`. Use `TestPublishing` for a publication failure. The profiles clear seed overrides to keep their usual coverage.
 

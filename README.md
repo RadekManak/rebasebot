@@ -167,3 +167,34 @@ The script lists skipped Go tests and fails if a required test is missing or ski
 [ARCHITECTURE.md](ARCHITECTURE.md) maps the packages and the rules on their imports. [AGENTS.md](AGENTS.md) has the invariants a change must keep and the evidence to give with it.
 
 The [design](docs/design/design.md) describes the target workflow. See [remaining work](docs/remaining-work.md) for missing features and the [work log](docs/work-log.tsv) for test results.
+
+### Change checks
+
+Compare the whole change with the branch it targets. For example, if the remote is `fork` and the target is `main`, run
+
+```sh
+base=$(git merge-base HEAD fork/main)
+hack/lint.sh "$base"
+hack/budget.sh "$base"
+```
+
+Stage new Go files so Git includes them in the lint diff. The first lint run downloads the [pinned golangci-lint release](hack/lint.sh) with curl, checks its SHA-256 digest and caches it. The [lint rules](.golangci.yml) apply to changed lines, including tests.
+
+The budget check reads tracked and untracked Go files for every platform. It skips ignored untracked files, test files, `testdata` and paths Go ignores because a name starts with `.` or `_`.
+
+| Measure | Limit |
+|---|---:|
+| Physical lines per file | 750 |
+| Physical lines per function | 100 |
+| Cyclomatic complexity per function | 15 |
+| Nested control-flow levels | 4 |
+
+Each measure stands alone. A function with complexity 19 in the base can stay at 19 or improve. Once a reduction to 17 lands, 17 becomes its ceiling. Files match by path and functions by name within that file, including the receiver for methods. Renamed or moved code starts with the standard limits. Closures count toward their enclosing function.
+
+### Continuous integration
+
+The [Quality workflow](.github/workflows/quality.yml) runs on pull requests, merge queues and pushes to `main`. Every run checks lint, budgets and the quick profile. Documentation-only changes stop there. Other changes build release archives for Linux and macOS on amd64 and arm64 and run the full suite. Changes to commands, internal packages or quality checks select `deep` in place of `full`. Nightly and manual runs always select `deep`. Run `python3 hack/ci.py` to test the [selection rules](hack/ci.py).
+
+To block merges on failure, require the `quality` status check in the target branch ruleset. Protect changes to the workflow and check scripts with review.
+
+Historical replay uses five external repositories. Set the repository variable `REBASEBOT_CORPUS_T3CODE` to the public GitHub `owner/repo` containing the pinned t3code history. With it set, changes affecting replay, the historical checker and its inputs, plus nightly and manual runs, require the AWS regression and all 36 historical cases. Missing history fails the run. With it unset, those runs warn and skip the external histories.
