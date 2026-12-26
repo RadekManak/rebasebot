@@ -303,21 +303,17 @@ func linkEsc(s string) string {
 	return strings.ReplaceAll(esc(s), "|", "%7C")
 }
 
-var client = &http.Client{}
-
 // post sends the payload and requires a 2xx answer. Its errors never
 // name the URL.
 func post(hook string, payload []byte, timeout time.Duration) error {
-	req, err := http.NewRequest("POST", hook, bytes.NewReader(payload))
-	if err != nil {
-		return errors.New("cannot build the webhook request")
-	}
+	req, _ := http.NewRequest("POST", hook, bytes.NewReader(payload)) // readWebhook has parsed hook
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "rebasebot-notify-slack")
-	c := *client
-	c.Timeout = timeout
-	// A redirect would carry the payload somewhere the file did not name.
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c := http.Client{
+		Timeout: timeout,
+		// A redirect would carry the payload somewhere the file did not name.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		var ue *url.Error

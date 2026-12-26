@@ -11,10 +11,7 @@ import (
 
 // Text describes the running program in one line per fact.
 func Text(program string) string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		info = &debug.BuildInfo{GoVersion: runtime.Version()}
-	}
+	info, _ := debug.ReadBuildInfo() // every module build has it
 	return text(program, info, runtime.GOOS+"/"+runtime.GOARCH)
 }
 
