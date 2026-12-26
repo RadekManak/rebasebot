@@ -15,12 +15,13 @@ import (
 // MergeOptions are the git configuration pinned for every replay merge.
 var MergeOptions = []string{"merge.conflictStyle=diff3", "merge.renames=true"}
 
-// merger is one long-lived `git merge-tree --stdin` process. It sends one
-// request and reads the full response before sending the next, so neither
-// pipe can fill up and block.
-type merger struct {
-	p *git.Process
-	r *bufio.Reader
+// Picker replays single changes with one long-lived `git merge-tree
+// --stdin` process. It sends one request and reads the full response before
+// sending the next, so neither pipe can fill up and block.
+type Picker struct {
+	g    git.Repo
+	proc *git.Process
+	r    *bufio.Reader
 }
 
 // Pick is Git's replay of one change.
@@ -30,43 +31,45 @@ type Pick struct {
 	Conflicts []report.Conflict
 }
 
-func startMerger(g git.Repo) (*merger, error) {
+// NewPicker starts a picker.
+func NewPicker(g git.Repo) (*Picker, error) {
 	args := []string{}
 	for _, o := range MergeOptions {
 		args = append(args, "-c", o)
 	}
 	args = append(args, "merge-tree", "--write-tree", "--stdin", "-z", "--messages", "--allow-unrelated-histories")
-	p, err := g.Start(args...)
+	proc, err := g.Start(args...)
 	if err != nil {
 		return nil, err
 	}
-	return &merger{p: p, r: bufio.NewReader(p.Out)}, nil
+	return &Picker{g: g, proc: proc, r: bufio.NewReader(proc.Out)}, nil
 }
 
-func (m *merger) close() error { return m.p.Close() }
+// Close stops the picker.
+func (p *Picker) Close() error { return p.proc.Close() }
 
-// merge runs one merge: "<base> -- <ours> <theirs>" applies base→theirs onto
+// request runs one merge: "<base> -- <ours> <theirs>" applies base→theirs onto
 // ours, and "<ours> <theirs>" merges two commits from their merge bases.
-func (m *merger) merge(request string) (Pick, error) {
-	if _, err := io.WriteString(m.p.In, request+"\n"); err != nil {
-		return Pick{}, m.fail(err)
+func (p *Picker) request(line string) (Pick, error) {
+	if _, err := io.WriteString(p.proc.In, line+"\n"); err != nil {
+		return Pick{}, p.fail(err)
 	}
-	status, err := m.field()
+	status, err := p.field()
 	if err != nil {
 		return Pick{}, err
 	}
-	tree, err := m.field()
+	tree, err := p.field()
 	if err != nil {
 		return Pick{}, err
 	}
 	res := Pick{Clean: status == "1", Tree: tree}
 	if status != "0" && status != "1" {
-		return res, m.fail(fmt.Errorf("unexpected merge status %q", status))
+		return res, p.fail(fmt.Errorf("unexpected merge status %q", status))
 	}
 	byPath := map[string]*report.Conflict{}
 	var order []string
 	for {
-		f, err := m.field()
+		f, err := p.field()
 		if err != nil {
 			return res, err
 		}
@@ -76,7 +79,7 @@ func (m *merger) merge(request string) (Pick, error) {
 		meta, path, ok := strings.Cut(f, "\t")
 		parts := strings.Fields(meta)
 		if !ok || len(parts) != 3 {
-			return res, m.fail(fmt.Errorf("unexpected conflict entry %q", f))
+			return res, p.fail(fmt.Errorf("unexpected conflict entry %q", f))
 		}
 		stage, _ := strconv.Atoi(parts[2])
 		c := byPath[path]
@@ -89,7 +92,7 @@ func (m *merger) merge(request string) (Pick, error) {
 	}
 	staged := len(order) > 0
 	for {
-		f, err := m.field()
+		f, err := p.field()
 		if err != nil {
 			return res, err
 		}
@@ -98,78 +101,64 @@ func (m *merger) merge(request string) (Pick, error) {
 		}
 		n, err := strconv.Atoi(f)
 		if err != nil {
-			return res, m.fail(fmt.Errorf("unexpected message count %q", f))
+			return res, p.fail(fmt.Errorf("unexpected message count %q", f))
 		}
 		paths := make([]string, n)
 		for i := range paths {
-			if paths[i], err = m.field(); err != nil {
+			if paths[i], err = p.field(); err != nil {
 				return res, err
 			}
 		}
-		typ, err := m.field()
+		typ, err := p.field()
 		if err != nil {
 			return res, err
 		}
-		if _, err := m.field(); err != nil {
+		if _, err := p.field(); err != nil {
 			return res, err
 		}
 		if !strings.HasPrefix(typ, "CONFLICT") {
 			continue
 		}
-		for _, p := range paths {
-			c := byPath[p]
+		for _, path := range paths {
+			c := byPath[path]
 			if c == nil {
-				c = &report.Conflict{Path: p}
-				byPath[p] = c
-				order = append(order, p)
+				c = &report.Conflict{Path: path}
+				byPath[path] = c
+				order = append(order, path)
 			}
-			if !slices.Contains(c.Types, typ) {
-				c.Types = append(c.Types, typ)
-			}
+			c.Types = appendNew(c.Types, typ)
 		}
 	}
-	for _, p := range order {
-		res.Conflicts = append(res.Conflicts, *byPath[p])
+	for _, path := range order {
+		res.Conflicts = append(res.Conflicts, *byPath[path])
 	}
 	if res.Clean {
 		// A clean merge has no conflicted path. Git may still name a file
 		// that a directory replaced in a conflict message.
 		if staged {
-			return res, m.fail(fmt.Errorf("clean merge reported conflicts"))
+			return res, p.fail(fmt.Errorf("clean merge reported conflicts"))
 		}
 		res.Conflicts = nil
 	}
 	if !res.Clean && len(res.Conflicts) == 0 {
-		return res, m.fail(fmt.Errorf("conflicted merge reported no conflicted paths"))
+		return res, p.fail(fmt.Errorf("conflicted merge reported no conflicted paths"))
 	}
 	return res, nil
 }
 
-func (m *merger) field() (string, error) {
-	s, err := m.r.ReadString(0)
+func (p *Picker) field() (string, error) {
+	s, err := p.r.ReadString(0)
 	if err != nil {
 		if err == io.EOF {
-			return "", m.fail(fmt.Errorf("merge-tree ended early"))
+			return "", p.fail(fmt.Errorf("merge-tree ended early"))
 		}
-		return "", m.fail(err)
+		return "", p.fail(err)
 	}
 	return s[:len(s)-1], nil
 }
 
-func (m *merger) fail(err error) error {
-	return fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(m.p.Stderr()))
-}
-
-// Picker replays single changes with one long-lived Git process.
-type Picker struct {
-	g git.Repo
-	m *merger
-}
-
-// NewPicker starts a picker.
-func NewPicker(g git.Repo) (*Picker, error) {
-	m, err := startMerger(g)
-	return &Picker{g: g, m: m}, err
+func (p *Picker) fail(err error) error {
+	return fmt.Errorf("git merge-tree: %w: %s", err, strings.TrimSpace(p.proc.Stderr()))
 }
 
 // Pick applies base→theirs onto ours. All three are trees. l names the
@@ -193,7 +182,7 @@ func (p *Picker) Try(base, ours, theirs string) (Pick, error) {
 func (p *Picker) Commits(ours, theirs string) (Pick, error) { return p.merge(ours + " " + theirs) }
 
 func (p *Picker) merge(request string) (Pick, error) {
-	pick, err := p.m.merge(request)
+	pick, err := p.request(request)
 	if err == nil && !pick.Clean {
 		err = p.nameBinary(pick)
 	}
@@ -236,6 +225,3 @@ func (p *Picker) nameBinary(pick Pick) error {
 	}
 	return nil
 }
-
-// Close stops the picker.
-func (p *Picker) Close() error { return p.m.close() }
