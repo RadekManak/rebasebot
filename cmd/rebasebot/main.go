@@ -426,6 +426,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	codes := true
 	switch cmd {
 	case "arrange":
+		if given["file"] && strings.TrimSpace(*file) == "" {
+			return fail(stdout, stderr, cmd, *asJSON, errors.New("--file needs a path, or - for stdin; nothing changed"))
+		}
 		f := arrangeFlags{stateDir: *stateDir, file: *file, print: *printTodo, reset: *reset, dry: *dryRun}
 		if err := arrangeFlagsErr(f, *asJSON); err != nil {
 			return fail(stdout, stderr, cmd, *asJSON, err)

@@ -410,6 +410,8 @@ func TestArrangeValidatesBeforeChangingAnything(t *testing.T) {
 		{"arrange", "--print", "--json"},
 		{"arrange", "--file", "x", "--reset"},
 		{"arrange", "--json"},
+		{"arrange", "--file", ""},
+		{"arrange", "--reset", "--file", ""},
 	} {
 		if res := f.cli(args...); res.code != 1 || res.stdout != "" && !strings.Contains(res.stdout, `"outcome": "error"`) {
 			t.Fatalf("%v: exit %d\n%s\n%s", args, res.code, res.stdout, res.stderr)
