@@ -363,7 +363,14 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		}
 	}
 	want.Labels = labels
-	rec.Labels = slices.Clone(d.Labels)
+	// A wanted label that the PR already had is the tool's only if the tool
+	// put it there. A person's stays theirs.
+	rec.Labels = nil
+	for _, x := range d.Labels {
+		if slices.Contains(added, x) || !slices.Contains(cur.Labels, x) {
+			rec.Labels = append(rec.Labels, x)
+		}
+	}
 	if want.Draft = d.Draft; d.Record.DraftByHand {
 		ch.Kept = append(ch.Kept, "draft")
 	}

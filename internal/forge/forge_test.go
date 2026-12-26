@@ -127,6 +127,36 @@ func TestApplyReconcilesOnlyToolFields(t *testing.T) {
 	}
 }
 
+// The policy can want a label that a person already put on the PR. The tool
+// adds and removes its own labels around it, and the person's stays.
+func TestApplyKeepsAPersonsLabelThatItWantsToo(t *testing.T) {
+	m := &memory{}
+	apply := func(d Desired) *Record {
+		t.Helper()
+		l, _ := Find(m, "repo", "rebase", "main")
+		if _, err := Apply(m, l, d, false); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := ParseRecord(m.prs[0].Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	apply(desired("h1", false))
+	m.prs[0].Labels = []string{"hold"}
+	for _, hash := range []string{"h2", "h3"} {
+		rec := apply(desired(hash, true, "hold", "needs-resolver"))
+		if got := m.prs[0].Labels; !slices.Equal(got, []string{"hold", "needs-resolver"}) || !slices.Equal(rec.Labels, []string{"needs-resolver"}) {
+			t.Fatalf("%s: labels %q, recorded as the tool's %q", hash, got, rec.Labels)
+		}
+	}
+	rec := apply(desired("h4", false))
+	if got := m.prs[0].Labels; !slices.Equal(got, []string{"hold"}) || len(rec.Labels) != 0 {
+		t.Fatalf("ready: labels %q, recorded as the tool's %q", got, rec.Labels)
+	}
+}
+
 // A closed PR is never reopened. With the same inputs the run is up to
 // date; new inputs open a new PR that links the closed one.
 func TestApplyNeverReopens(t *testing.T) {
