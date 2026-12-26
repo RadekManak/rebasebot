@@ -5,13 +5,10 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -424,24 +421,7 @@ func TestInterruptedRegenerateRerunKeepsTheSession(t *testing.T) {
 		t.Fatalf("replay ran regenerate")
 	}
 
-	cmd := exec.Command(binary, "verify", "--regenerate")
-	cmd.Dir, cmd.Env = r.dir, r.env()
-	var errb strings.Builder
-	cmd.Stderr = &errb
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(30 * time.Second); !exists(started); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			cmd.Process.Kill()
-			t.Fatal("the rerun never started")
-		}
-	}
-	cmd.Process.Signal(syscall.SIGINT)
-	err := cmd.Wait()
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(errb.String(), "interrupted") {
-		t.Fatalf("exit %v: %s", err, errb.String())
-	}
+	r.interrupt(started, "verify", "--regenerate")
 	if ref := r.git("rev-parse", rep.Session.Ref); ref != rep.Head {
 		t.Fatalf("the session ref moved to %s, but the saved head is %s", ref, rep.Head)
 	}

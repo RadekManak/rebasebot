@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -163,6 +165,30 @@ func (r *repo) cli(args ...string) result {
 		r.t.Fatal(err)
 	}
 	return result{out.String(), errb.String(), code}
+}
+
+// interrupt runs the CLI, sends it SIGINT once the file started exists, and
+// requires that it says so and exits 1.
+func (r *repo) interrupt(started string, args ...string) {
+	r.t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Dir, cmd.Env = r.dir, r.env()
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); !exists(started); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			r.t.Fatalf("rebasebot %v never created %s", args, started)
+		}
+	}
+	cmd.Process.Signal(syscall.SIGINT)
+	err := cmd.Wait()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(errb.String(), "interrupted") {
+		r.t.Fatalf("rebasebot %v after an interrupt: %v: %s", args, err, errb.String())
+	}
 }
 
 // json runs the CLI with --json --full and decodes the single full

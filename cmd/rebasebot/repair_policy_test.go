@@ -2,12 +2,9 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -89,24 +86,7 @@ func TestInterruptDuringRepairKeepsTheLastSavedHead(t *testing.T) {
 	}
 	edit := filepath.Join(next.Repair.Worktree, "x")
 	r.write(edit, lines("fork", "upstream"))
-	cmd := exec.Command(binary, "continue")
-	cmd.Dir, cmd.Env = r.dir, r.env()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(20 * time.Second); !exists(marker); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			cmd.Process.Kill()
-			cmd.Wait()
-			t.Fatal("repair never reached the check")
-		}
-	}
-	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 {
-		t.Fatalf("interrupted continue: %v", err)
-	}
+	r.interrupt(marker, "continue")
 	if head := r.git("rev-parse", before.Session.Ref); head != before.Head {
 		t.Fatalf("an interrupted check moved the saved head from %s to %s", before.Head, head)
 	}

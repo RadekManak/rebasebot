@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -483,24 +481,7 @@ func TestInterruptStopsTheRunningCheck(t *testing.T) {
 	dir := t.TempDir()
 	started, survived := filepath.Join(dir, "started"), filepath.Join(dir, "survived")
 	r := policyFork(t, "touch "+started+"; (sleep 3; touch "+survived+") & sleep 60")
-	cmd := exec.Command(binary, "sync", "--onto", "upstream", "--no-publish")
-	cmd.Dir, cmd.Env = r.dir, r.env()
-	var errb bytes.Buffer
-	cmd.Stderr = &errb
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(20 * time.Second); !exists(started); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			cmd.Process.Kill()
-			t.Fatal("the check never started")
-		}
-	}
-	cmd.Process.Signal(syscall.SIGINT)
-	err := cmd.Wait()
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(errb.String(), "interrupted") {
-		t.Fatalf("exit %v: %s", err, errb.String())
-	}
+	r.interrupt(started, "sync", "--onto", "upstream", "--no-publish")
 	time.Sleep(4 * time.Second)
 	if exists(survived) {
 		t.Fatal("a child outlived the interrupt")
