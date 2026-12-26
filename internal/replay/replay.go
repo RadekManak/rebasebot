@@ -105,7 +105,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 				} else {
 					r.Conflicts = unsettled
 					r.Evidence = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
-						policy.File, countPaths(applied), ruleList(recs), countPaths(len(unsettled)),
+						policy.File, report.Plural(applied, "conflicted path", "conflicted paths"), ruleList(recs), report.Plural(len(unsettled), "conflicted path", "conflicted paths"),
 						map[bool]string{true: "needs", false: "need"}[len(unsettled) == 1], short(res.Tree))
 				}
 				if handed := handedToRegenerate(recs); len(handed) > 0 {
@@ -220,13 +220,6 @@ func ruleList(recs []report.PathRule) string {
 		}
 	}
 	return strings.Join(out, "; ")
-}
-
-func countPaths(n int) string {
-	if n == 1 {
-		return "1 conflicted path"
-	}
-	return fmt.Sprintf("%d conflicted paths", n)
 }
 
 // regeneration says which generated paths need regeneration that no

@@ -590,13 +590,13 @@ func (s *scope) conflicts(path string, r []string, t *markerText) []report.Check
 	note("whole-conflict", whole, func(at [][2]int) string {
 		what := "read as a whole conflict"
 		if n := len(at) - 1; n > 0 {
-			what = fmt.Sprintf("and %s below read as whole conflicts", count(n, "block"))
+			what = fmt.Sprintf("and %s below read as whole conflicts", report.Plural(n, "block", "blocks"))
 		}
 		return fmt.Sprintf("lines %d to %d %s", at[0][0]+1, at[0][1], what)
 	})
 	note("part-conflict", part, func(at [][2]int) string {
 		if n := len(at) - 1; n > 0 {
-			return fmt.Sprintf("line %d and %s below read as markers of a conflict that is not there in full", at[0][0]+1, count(n, "line"))
+			return fmt.Sprintf("line %d and %s below read as markers of a conflict that is not there in full", at[0][0]+1, report.Plural(n, "line", "lines"))
 		}
 		return fmt.Sprintf("line %d reads as a marker of a conflict that is not there in full", at[0][0]+1)
 	})

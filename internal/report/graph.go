@@ -66,7 +66,7 @@ func (p *printer) graph() {
 		}
 	}
 	p.gap()
-	stack := plural(len(rows), "carry", "carries")
+	stack := Plural(len(rows), "carry", "carries")
 	if arranged(r) {
 		commits := 0
 		for _, res := range r.Results {
@@ -74,7 +74,7 @@ func (p *printer) graph() {
 				commits++
 			}
 		}
-		stack += " as " + plural(commits, "commit", "commits")
+		stack += " as " + Plural(commits, "commit", "commits")
 	}
 	head := fmt.Sprintf("  [%s, oldest → newest: %s]", stack, strings.Join(parts, ", "))
 	if r.Plan.Merge() {
@@ -147,7 +147,7 @@ func (p *printer) row(res Result) graphRow {
 			}
 		}
 	case open > 0:
-		g.state, g.tag = rowFlagged, plural(open, "finding", "findings")
+		g.state, g.tag = rowFlagged, Plural(open, "finding", "findings")
 	default:
 		g.state = rowClean
 		switch res.Outcome {
@@ -203,8 +203,10 @@ func conflictTag(cs []Conflict) string {
 }
 
 // clip keeps a subject to one short line.
-func clip(s string) string {
-	const n = 60
+func clip(s string) string { return Clip(s, 60) }
+
+// Clip cuts s to n characters, the last of which is then an ellipsis.
+func Clip(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s
 	}

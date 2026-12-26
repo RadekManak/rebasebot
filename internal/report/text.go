@@ -48,7 +48,7 @@ func (p *printer) sync() {
 				landed++
 			}
 		}
-		p.line("Audited %s after sync merge %s against their original carries.", plural(landed, "landed commit", "landed commits"), abbrev(r.SyncMerge))
+		p.line("Audited %s after sync merge %s against their original carries.", Plural(landed, "landed commit", "landed commits"), abbrev(r.SyncMerge))
 		p.inventory()
 		p.findings()
 	default:
@@ -150,7 +150,7 @@ func (p *printer) landing() {
 	if n := len(l.Commits); n == 0 {
 		p.line("No commit after the merge belongs to the sync.")
 	} else {
-		p.line("%s to the sync:", plural(n, "commit after the merge belongs", "commits after the merge belong"))
+		p.line("%s to the sync:", Plural(n, "commit after the merge belongs", "commits after the merge belong"))
 		for i, c := range l.Commits {
 			if i == 20 {
 				p.line("  ... and %d more; --json lists every commit", n-i)
@@ -170,7 +170,7 @@ func (p *printer) landing() {
 		if l.Via != "" {
 			where = "on the branch it landed on"
 		}
-		p.line("%s not part of it.", plural(l.Later, "later commit "+where+" is", "later commits "+where+" are"))
+		p.line("%s not part of it.", Plural(l.Later, "later commit "+where+" is", "later commits "+where+" are"))
 	}
 }
 
@@ -182,7 +182,7 @@ func (p *printer) landedMerge() {
 		p.line("The replayed merge has the same tree as %s, the merge that landed.", m)
 		return
 	}
-	s := fmt.Sprintf("The landed merge %s differs from the replayed one in %s: %s", m, plural(len(paths), "path", "paths"), strings.Join(limit(paths, 8), ", "))
+	s := fmt.Sprintf("The landed merge %s differs from the replayed one in %s: %s", m, Plural(len(paths), "path", "paths"), strings.Join(limit(paths, 8), ", "))
 	if n := len(paths) - 8; n > 0 {
 		s += fmt.Sprintf(" and %d more", n)
 	}
@@ -196,7 +196,7 @@ func (p *printer) landedMerge() {
 		}
 	}
 	if open > 0 {
-		s += ". " + plural(open, "of them conflicts here and holds", "of them conflict here and hold") + " Git's markers"
+		s += ". " + Plural(open, "of them conflicts here and holds", "of them conflict here and hold") + " Git's markers"
 	}
 	p.line("%s.", s)
 }
@@ -211,7 +211,7 @@ func (p *printer) outcome() {
 	case VerificationFailed, Error:
 		st = []style{bold, red}
 	}
-	p.write(p.paint("Outcome: "+string(r.Outcome)+".", st...) + " " + p.prose(capitalize(r.Reason)+"."))
+	p.write(p.paint("Outcome: "+string(r.Outcome)+".", st...) + " " + p.prose(Capitalize(r.Reason)+"."))
 	p.advisory()
 }
 
@@ -223,10 +223,10 @@ func (p *printer) advisory() {
 		return
 	}
 	if s := r.leaves(); s != "" {
-		p.line("%s.", capitalize(s))
+		p.line("%s.", Capitalize(s))
 	}
 	if n := r.ReviewNotes(); n > 0 {
-		p.line("%s.", plural(n, "optional review note", "optional review notes"))
+		p.line("%s.", Plural(n, "optional review note", "optional review notes"))
 	}
 }
 
@@ -364,7 +364,7 @@ func (p *printer) pending() bool {
 // not run.
 func (p *printer) preparation() {
 	for _, pr := range p.r.Preparation {
-		name := capitalize(pr.Name)
+		name := Capitalize(pr.Name)
 		switch pr.Status {
 		case PrepCommitted:
 			p.line("%s committed %s · %s.", name, abbrev(pr.Commit), pr.Subject)
@@ -424,7 +424,7 @@ func (p *printer) plan() {
 			s += " [recovered]"
 		}
 		if c.Kind == KindFolded {
-			s += " [folds " + plural(len(c.Folds), "change", "changes") + "]"
+			s += " [folds " + Plural(len(c.Folds), "change", "changes") + "]"
 		}
 		p.line("%s%s", s, planTag(c, "omitted after reproduction"))
 		for _, x := range c.Folds {
@@ -461,10 +461,10 @@ func (p *printer) inventory() {
 		}
 	}
 	if missing > 0 {
-		p.line("%s.", plural(missing, "original carry has no landed commit of its own", "original carries have no landed commit of their own"))
+		p.line("%s.", Plural(missing, "original carry has no landed commit of its own", "original carries have no landed commit of their own"))
 	}
 	if extra > 0 {
-		p.line("%s no original carry.", plural(extra, "landed commit replays", "landed commits replay"))
+		p.line("%s no original carry.", Plural(extra, "landed commit replays", "landed commits replay"))
 	}
 }
 
@@ -627,7 +627,7 @@ func repositoryLine(r *Report) string {
 		}
 	}
 	if passed+failed+skipped == 0 {
-		return capitalize(plural(want, "repository check", "repository checks")) + " did not run."
+		return Capitalize(Plural(want, "repository check", "repository checks")) + " did not run."
 	}
 	var parts []string
 	for _, n := range []struct {
@@ -658,7 +658,8 @@ func shorts(xs []string, n int) string {
 
 func limit(xs []string, n int) []string { return xs[:min(n, len(xs))] }
 
-func capitalize(s string) string {
+// Capitalize puts the first letter of s, an ASCII one, in upper case.
+func Capitalize(s string) string {
 	if s == "" {
 		return s
 	}

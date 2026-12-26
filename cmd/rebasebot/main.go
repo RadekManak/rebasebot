@@ -417,7 +417,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sync":
 		o := engine.SyncOptions{Force: *force, Exclude: exclude, Reason: *reason}
 		if *dryRun && len(notifyCmds) > 0 {
-			fmt.Fprintf(stderr, "rebasebot sync: --dry-run sends no notifications; skipping %s\n", plural(len(notifyCmds), "notify command", "notify commands"))
+			fmt.Fprintf(stderr, "rebasebot sync: --dry-run sends no notifications; skipping %s\n", report.Plural(len(notifyCmds), "notify command", "notify commands"))
 			notifyCmds = nil
 		}
 		switch {
@@ -576,7 +576,7 @@ func fail(stdout, stderr io.Writer, cmd string, asJSON bool, err error) int {
 	}
 	if amb != nil {
 		for _, a := range amb.Choices {
-			say(stderr, "  %s\n    %s\n", capitalize(report.OneLine(a.Description)), report.CommandLine(a.Command))
+			say(stderr, "  %s\n    %s\n", report.Capitalize(report.OneLine(a.Description)), report.CommandLine(a.Command))
 		}
 	}
 	return 1
@@ -600,20 +600,6 @@ func errorReport(cmd string, err error) map[string]any {
 		out["publish"] = pushed.Publish
 	}
 	return out
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprint(n) + " " + many
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // replaysLimit reads --replays. A negative limit is none.

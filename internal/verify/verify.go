@@ -218,7 +218,7 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 	}
 	if len(absent) > 0 {
 		return []report.Check{{Name: CheckEmpty, Result: report.Fail, Lines: absent,
-			Evidence: fmt.Sprintf("the carry is reported empty, but merging each changed file on its own shows %s of the original missing from the parent", count(len(absent), "path"))}}, nil
+			Evidence: fmt.Sprintf("the carry is reported empty, but merging each changed file on its own shows %s of the original missing from the parent", report.Plural(len(absent), "path", "paths"))}}, nil
 	}
 	return []report.Check{{Name: CheckEmpty, Result: report.Pass, Evidence: "plain Git replays the original cleanly and leaves the parent tree unchanged, and each file the original changed already has that change on the parent"}}, nil
 }
@@ -1356,17 +1356,17 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 		}
 		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost",
 			Line: lost[0] + 1, Lines: texts(q.p, lost),
-			Evidence: fmt.Sprintf("%s upstream changed since the original carry's parent missing from the result, and %s (line numbers refer to the parent)", count(len(lost), "line"), why)})
+			Evidence: fmt.Sprintf("%s upstream changed since the original carry's parent missing from the result, and %s (line numbers refer to the parent)", report.Plural(len(lost), "line", "lines"), why)})
 	}
 	if len(dropped) > 0 {
 		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "dropped",
 			Line: dropped[0] + 1, Lines: texts(q.p, dropped),
-			Evidence: fmt.Sprintf("%s neither side changed missing from the result (line numbers refer to the parent)", count(len(dropped), "line"))})
+			Evidence: fmt.Sprintf("%s neither side changed missing from the result (line numbers refer to the parent)", report.Plural(len(dropped), "line", "lines"))})
 	}
 	if len(resurrected) > 0 {
 		cs = append(cs, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "resurrected",
 			Line: resurrected[0] + 1, Lines: texts(q.r, resurrected),
-			Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry did not add them", count(len(resurrected), "line"))})
+			Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry did not add them", report.Plural(len(resurrected), "line", "lines"))})
 	}
 	return cs
 }
@@ -1404,7 +1404,7 @@ func followedMove(path string, q *quad, found []report.Check) []report.Check {
 		return nil
 	}
 	return []report.Check{{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "resurrected", Line: at[0] + 1, Lines: texts(q.r, at),
-		Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry added no copy: it has each of them once, as its parent does", count(len(at), "line"))}}
+		Evidence: fmt.Sprintf("%s upstream deleted since the original carry's parent back in the result, and the original carry added no copy: it has each of them once, as its parent does", report.Plural(len(at), "line", "lines"))}}
 }
 
 // claims says where the result holds something of the original's own: ours
@@ -1518,11 +1518,11 @@ func lineEditsPresent(path string, q *quad) []report.Check {
 	var cs []report.Check
 	if len(missingAdd) > 0 {
 		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-addition", Lines: missingAdd,
-			Evidence: fmt.Sprintf("%s the original carry added missing from the result", count(len(missingAdd), "line"))})
+			Evidence: fmt.Sprintf("%s the original carry added missing from the result", report.Plural(len(missingAdd), "line", "lines"))})
 	}
 	if len(missingDel) > 0 {
 		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-deletion", Lines: missingDel,
-			Evidence: fmt.Sprintf("%s the original carry deleted still in the result", count(len(missingDel), "line"))})
+			Evidence: fmt.Sprintf("%s the original carry deleted still in the result", report.Plural(len(missingDel), "line", "lines"))})
 	}
 	if len(missingAdd) == 0 {
 		for _, h := range orig {
@@ -1724,11 +1724,4 @@ func orPass(found []report.Check, name, evidence string) []report.Check {
 		return found
 	}
 	return []report.Check{{Name: name, Result: report.Pass, Evidence: evidence}}
-}
-
-func count(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
 }

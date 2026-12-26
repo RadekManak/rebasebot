@@ -71,7 +71,7 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 		where = h.Branch + " (" + where + ")"
 	}
 	up := strings.TrimPrefix(strings.TrimPrefix(h.OntoArg, "refs/remotes/"), "refs/heads/")
-	p.line("Found %s of %s in the history of %s.", plural(len(h.Syncs), "sync merge", "sync merges"), up, where)
+	p.line("Found %s of %s in the history of %s.", Plural(len(h.Syncs), "sync merge", "sync merges"), up, where)
 	p.line("A sync landed by squash or rebase leaves no merge, so it is not listed.")
 	if len(h.Syncs) > 0 {
 		p.gap()
@@ -87,13 +87,13 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 		case s.Outcome == "":
 			mark, st, verdict = "·", dim, "replay sync, not checked"
 		case s.Outcome != Ready:
-			mark, st, verdict = "?", yellow, plural(s.Findings, "finding", "findings")
+			mark, st, verdict = "?", yellow, Plural(s.Findings, "finding", "findings")
 			where := limit(s.Flagged, 4)
 			if n := len(s.Flagged) - 4; n > 0 {
-				where = append(slices.Clone(where), plural(n, "other path", "other paths"))
+				where = append(slices.Clone(where), Plural(n, "other path", "other paths"))
 			}
 			if s.VendoredFiles > 0 {
-				where = append(slices.Clone(where), plural(s.VendoredFiles, "vendored file", "vendored files"))
+				where = append(slices.Clone(where), Plural(s.VendoredFiles, "vendored file", "vendored files"))
 			}
 			if len(where) > 0 {
 				verdict += " in " + strings.Join(where, ", ")
@@ -112,7 +112,7 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 				d += ", landed by merge " + abbrev(l.Merge)
 			}
 			if n := len(l.Commits); n > 0 {
-				d += " with " + plural(n, "commit", "commits") + " after the merge"
+				d += " with " + Plural(n, "commit", "commits") + " after the merge"
 			}
 		}
 		p.write("      " + p.paint(d, dim))

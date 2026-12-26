@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -72,13 +71,13 @@ func findingItem(c report.Check) string {
 	}
 	at := place(c, codeSpan)
 	if c.Command != "" {
-		at = codeSpan(clipTo(c.Command, maxFindingLine))
+		at = codeSpan(report.Clip(c.Command, maxFindingLine))
 	}
 	if at != "" {
 		what += " " + at
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "  - %s: %s\n", what, codeSpan(clipTo(c.Evidence, 3*maxFindingLine)))
+	fmt.Fprintf(&b, "  - %s: %s\n", what, codeSpan(report.Clip(c.Evidence, 3*maxFindingLine)))
 	for _, l := range shownLines(c) {
 		if s := codeSpan(l); s != "" {
 			fmt.Fprintf(&b, "    - %s\n", s)
@@ -94,7 +93,7 @@ func shownLines(c report.Check) []string {
 	if s := c.Shown(); s != nil {
 		out := slices.Clone(s)
 		for i := range out {
-			out[i] = clipTo(out[i], maxFindingLine)
+			out[i] = report.Clip(out[i], maxFindingLine)
 		}
 		return out
 	}
@@ -104,7 +103,7 @@ func shownLines(c report.Check) []string {
 	}
 	var out []string
 	for _, l := range limit(ls, maxFindingLines) {
-		out = append(out, clipTo(l, maxFindingLine))
+		out = append(out, report.Clip(l, maxFindingLine))
 	}
 	switch {
 	case n > 0 && c.Command != "":
@@ -131,10 +130,3 @@ func place(c report.Check, show func(string) string) string {
 
 // asWritten shows a path in a review note, which is plain text.
 func asWritten(p string) string { return p }
-
-func clipTo(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n-1]) + "…"
-}

@@ -153,7 +153,7 @@ func (p *printer) actions(title string, as []Action) {
 	}
 	p.heading(title)
 	for _, a := range as {
-		desc := capitalize(a.Description)
+		desc := Capitalize(a.Description)
 		if (a.Command == "rebasebot next" || strings.HasPrefix(a.Command, "rebasebot next ")) && !strings.Contains(a.Command, "--edit") && !strings.Contains(a.Command, "--mergetool") && !strings.Contains(a.Command, "--reset") {
 			desc += " (or add --edit / --mergetool)"
 		}

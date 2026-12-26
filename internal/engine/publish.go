@@ -1219,7 +1219,7 @@ func publishSummary(r *report.Report, pub *report.Publication, res *report.Publi
 	case res.Action == "unchanged" && res.PR == nil:
 		r.Summary = append(r.Summary, fmt.Sprintf("Up to date: %s already holds revision %d at %s. Nothing pushed.", where, res.Revision, short(res.Head)))
 	case res.DryRun && res.PR != nil:
-		r.Summary = append(r.Summary, fmt.Sprintf("Would publish revision %d at %s to %s and %s PR %s, %s. Nothing pushed.", res.Revision, short(res.Head), res.Target, verbFor(res.PR.Action), prName(res.PR), readiness))
+		r.Summary = append(r.Summary, fmt.Sprintf("Would publish revision %d at %s to %s and %s PR %s, %s. Nothing pushed.", res.Revision, short(res.Head), res.Target, verbFor(res.PR.Action), res.PR.Name(), readiness))
 	case res.DryRun:
 		r.Summary = append(r.Summary, fmt.Sprintf("Would push revision %d at %s to %s. Nothing pushed.", res.Revision, short(res.Head), res.Target))
 	case res.PR != nil:
@@ -1259,13 +1259,6 @@ func verbFor(action string) string {
 		return "update"
 	}
 	return "keep"
-}
-
-func prName(s *report.PRState) string {
-	if s.Number > 0 {
-		return fmt.Sprintf("#%d", s.Number)
-	}
-	return "(new)"
 }
 
 // needsDraft reports whether rebasebot marks the PR that shows s as a draft.
@@ -1380,7 +1373,7 @@ func prText(r *report.Report, url string, rv prReviews) string {
 	case r.Plan.Merge() && len(r.Results) == 1:
 		fmt.Fprintf(&b, "Merges upstream %s into %s (%s) since merge base %s: %s.\n\n", codeSpan(ontoName(r.Inputs)), codeSpan(destName(r.Inputs)), short(r.Inputs.DestTip), short(r.Plan.SourceOld), r.Results[0].Outcome)
 	default:
-		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), countLine(r))
+		fmt.Fprintf(&b, "Replays %d carries from %s onto upstream %s: %s.\n\n", len(r.Results), short(r.Inputs.DestTip), short(r.Inputs.Onto), report.CountLine(r.Counts()))
 	}
 	if r.Publish != nil {
 		b.WriteString(prKept(r.Publish.Kept))

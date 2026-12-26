@@ -231,14 +231,14 @@ func (g *vendorGroup) check(root, commit string) report.Check {
 		return cmp.Or(cmp.Compare(len(g.modules[b]), len(g.modules[a])), cmp.Compare(a, b))
 	})
 	for i, line := range c.Lines {
-		c.Lines[i] = fmt.Sprintf("%s (%s)", line, count(len(g.modules[line]), "file"))
+		c.Lines[i] = fmt.Sprintf("%s (%s)", line, report.Plural(len(g.modules[line]), "file", "files"))
 	}
 	where := path.Dir(root)
 	if where == "." {
 		where = "the repository's root"
 	}
 	c.Evidence = fmt.Sprintf("%s in %s under %s come from %s: go.mod and %s/modules.txt name another version of each, or other packages, than the trees compared with, or a directory of this repository that the files are copies of. The files were not compared with the published modules. `go mod vendor` in %s changes nothing when they match, but it cannot show a fork's patch that is gone: a file is listed on its own when a commit of the fork patched it without moving the module, and not when one commit did both",
-		count(g.findings, "finding"), count(len(g.paths), "file"), root, count(len(names), "Go module"), root, where)
+		report.Plural(g.findings, "finding", "findings"), report.Plural(len(g.paths), "file", "files"), root, report.Plural(len(names), "Go module", "Go modules"), root, where)
 	return c
 }
 

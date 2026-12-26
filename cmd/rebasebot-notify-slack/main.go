@@ -199,7 +199,7 @@ func message(r *slackReport) string {
 	}
 	ls = append(ls, head)
 	if r.Reason != "" {
-		ls = append(ls, said(capitalize(r.Reason))+".")
+		ls = append(ls, said(report.Capitalize(r.Reason))+".")
 	}
 	pr := prURL(&r.Report)
 	if pr != "" {
@@ -245,13 +245,7 @@ func counts(r *slackReport) string {
 	if len(r.Results) == 0 && len(r.CompactCounts) > 0 {
 		c = r.CompactCounts
 	}
-	var parts []string
-	for _, o := range []report.CarryOutcome{report.Clean, report.Rule, report.Proposed, report.Pending, report.Empty, report.Dropped} {
-		if c[o] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
-		}
-	}
-	return strings.Join(parts, ", ")
+	return report.CountLine(c)
 }
 
 // openChecks counts failed checks and flags nobody accepted.
@@ -260,13 +254,6 @@ func openChecks(r *slackReport) int {
 		return r.CompactOpenChecks
 	}
 	return r.OpenChecks()
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // words matches prose with nothing in it that Slack could format or link.

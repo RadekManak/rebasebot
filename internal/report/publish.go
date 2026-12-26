@@ -208,10 +208,10 @@ func (p *printer) publishDetail() {
 		p.line("  %s %s %s -> %s", verb, strings.TrimPrefix(u.Ref, "refs/heads/"), old, abbrev(u.New))
 	}
 	if book > 0 {
-		p.line("  %s %s that keep the PR resumable (--json lists them)", verb, plural(book, "rebasebot ref", "rebasebot refs"))
+		p.line("  %s %s that keep the PR resumable (--json lists them)", verb, Plural(book, "rebasebot ref", "rebasebot refs"))
 	}
 	if s := pr.PR; s != nil {
-		line := fmt.Sprintf("  PR %s: %s", prName(s), s.Action)
+		line := fmt.Sprintf("  PR %s: %s", s.Name(), s.Action)
 		if len(s.Fields) > 0 {
 			line += " (" + strings.Join(s.Fields, ", ") + ")"
 		}
@@ -232,7 +232,8 @@ func (p *printer) publishDetail() {
 	}
 }
 
-func prName(s *PRState) string {
+// Name is the PR as a person says it: its number, or that it is new.
+func (s *PRState) Name() string {
 	if s.Number > 0 {
 		return fmt.Sprintf("#%d", s.Number)
 	}

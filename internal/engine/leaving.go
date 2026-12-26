@@ -192,7 +192,7 @@ func exactly(l string) string {
 		return l
 	}
 	sum := sha256.Sum256([]byte(l))
-	return clipTo(l, n) + " " + hex.EncodeToString(sum[:4])
+	return report.Clip(l, n) + " " + hex.EncodeToString(sum[:4])
 }
 
 // restoredCheck asks about lines that the fork had given up and that come
@@ -204,7 +204,7 @@ func restoredCheck(x plan.Restored) report.Check {
 	for _, f := range x.Files {
 		k.Paths = append(k.Paths, f.Path)
 		for _, l := range f.Removed {
-			k.Lines = append(k.Lines, f.Path+": "+clipTo(l, 160))
+			k.Lines = append(k.Lines, f.Path+": "+report.Clip(l, 160))
 		}
 		if f.Whole {
 			whole++

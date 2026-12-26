@@ -3,6 +3,7 @@
 package report
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -706,7 +707,7 @@ func (r *Report) Decide() {
 	}
 	var where []string
 	if commits > 0 {
-		where = append(where, plural(commits, "commit", "commits"))
+		where = append(where, Plural(commits, "commit", "commits"))
 	}
 	if tally(r.FinalChecks) {
 		where = append(where, "the final tree")
@@ -717,16 +718,16 @@ func (r *Report) Decide() {
 		r.Reason = "the plan does not reproduce the destination branch"
 	case len(pending) > 0 && r.Plan.Merge():
 		r.Outcome = NeedsResolver
-		r.Reason = "the merge has " + plural(len(r.Results[0].Conflicts), "unresolved conflicted path", "unresolved conflicted paths")
+		r.Reason = "the merge has " + Plural(len(r.Results[0].Conflicts), "unresolved conflicted path", "unresolved conflicted paths")
 	case len(pending) > 0:
 		r.Outcome = NeedsResolver
-		r.Reason = plural(len(pending), "carry has", "carries have") + " unresolved conflicts"
+		r.Reason = Plural(len(pending), "carry has", "carries have") + " unresolved conflicts"
 	case r.Stop != nil && r.Stop.At != "":
 		r.Outcome = NeedsResolver
 		r.Reason = "the replay stopped at " + short(r.Stop.At) + " for review (--stop-at " + r.Stop.Arg() + ")"
 	case flagged > 0:
 		r.Outcome = VerificationFailed
-		r.Reason = "review " + plural(flagged, "finding", "findings")
+		r.Reason = "review " + Plural(flagged, "finding", "findings")
 		if len(where) > 0 {
 			r.Reason += " on " + strings.Join(where, " and ")
 		}
@@ -750,12 +751,25 @@ func (r *Report) Counts() map[CarryOutcome]int {
 	return m
 }
 
+// CountLine lists the outcomes in c that some carry has, as in "2 clean, 1
+// pending".
+func CountLine(c map[CarryOutcome]int) string {
+	var parts []string
+	for _, o := range []CarryOutcome{Clean, Rule, Proposed, Pending, Empty, Dropped} {
+		if c[o] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 // SortedKeys returns map keys in order.
 func SortedKeys[V any](m map[string]V) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
-func plural(n int, one, many string) string {
+// Plural counts n things: "1 path" or "3 paths".
+func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}

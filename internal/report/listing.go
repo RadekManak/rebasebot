@@ -47,7 +47,7 @@ type SessionEntry struct {
 // WriteListing renders status --all for a terminal.
 func WriteListing(w io.Writer, l *Listing, o TextOptions) {
 	p := newPrinter(w, nil, o)
-	p.line("%s. Nothing changed.", capitalize(l.Reason))
+	p.line("%s. Nothing changed.", Capitalize(l.Reason))
 	for _, s := range l.Sessions {
 		p.gap()
 		if s.Error != "" {
@@ -59,12 +59,12 @@ func WriteListing(w io.Writer, l *Listing, o TextOptions) {
 		p.line("  Last saved by rebasebot %s.", s.LastCommand)
 		p.line("  State dir %s", p.path(s.Dir))
 		if s.Head != "" {
-			p.line("  %s, head %s at %s.", capitalize(plural(s.Carries, "carry", "carries")), abbrev(s.Head), s.Ref)
+			p.line("  %s, head %s at %s.", Capitalize(Plural(s.Carries, "carry", "carries")), abbrev(s.Head), s.Ref)
 		} else {
 			p.line("  Nothing replayed; the plan does not reproduce the destination.")
 		}
 		if s.Decisions > 0 {
-			p.line("  %s recorded locally.", capitalize(plural(s.Decisions, "decision", "decisions")))
+			p.line("  %s recorded locally.", Capitalize(Plural(s.Decisions, "decision", "decisions")))
 		}
 		if s.Stop != nil && s.Stop.At != "" {
 			p.line("  Replay stopped at %s (--stop-at %s).", abbrev(s.Stop.At), s.Stop.Arg())
@@ -77,7 +77,7 @@ func WriteListing(w io.Writer, l *Listing, o TextOptions) {
 			p.line("  Open repair · %s · %s %s", abbrev(rep.Carry), rep.Subject, where)
 		}
 		for _, a := range s.NextActions {
-			p.line("  %s", capitalize(a.Description))
+			p.line("  %s", Capitalize(a.Description))
 			p.command("    ", a.Command)
 		}
 	}

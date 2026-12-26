@@ -781,7 +781,7 @@ func resumeSummary(r *report.Report, pr *forge.PR, extra []string, byHand handPu
 	}
 	r.Summary = append(r.Summary, fmt.Sprintf("Resumed %s, revision %d. The publish target is %s/%s into %s.", what, pub.Revision, pub.Remote, pub.Branch, pub.Base))
 	if len(r.Results) > 0 {
-		r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), countLine(r)))
+		r.Summary = append(r.Summary, fmt.Sprintf("%d commits: %s.", len(r.Results), report.CountLine(r.Counts())))
 	} else if r.RefreshCommit != "" {
 		r.Summary = append(r.Summary, fmt.Sprintf("Refresh commit %s on %s.", short(r.RefreshCommit), short(r.Inputs.DestTip)))
 	}

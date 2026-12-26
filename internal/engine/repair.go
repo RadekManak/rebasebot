@@ -2014,7 +2014,7 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	r := s.r
 	r.Summary = append(r.Summary, fmt.Sprintf("Session %s · sync of %s onto %s · %s: %s.", r.Session.ID, short(r.Inputs.DestTip), short(r.Inputs.Onto), r.Outcome, r.Reason))
 	if r.Head != "" {
-		r.Summary = append(r.Summary, fmt.Sprintf("%d commits replayed: %s. Saved at %s, head %s.", len(r.Results), countLine(r), r.Session.Ref, short(r.Head)))
+		r.Summary = append(r.Summary, fmt.Sprintf("%d commits replayed: %s. Saved at %s, head %s.", len(r.Results), report.CountLine(r.Counts()), r.Session.Ref, short(r.Head)))
 		if d := activeArrangement(r); d != nil {
 			r.Summary = append(r.Summary, fmt.Sprintf("Arranged as %s (decision %s); rebasebot arrange --print shows the todo.", arrangedLine(r), d.ID))
 		}
@@ -2138,27 +2138,4 @@ func activeDecisions(r *report.Report) int {
 	return n
 }
 
-func countLine(r *report.Report) string {
-	c := r.Counts()
-	var parts []string
-	for _, o := range []report.CarryOutcome{report.Clean, report.Rule, report.Proposed, report.Pending, report.Empty, report.Dropped} {
-		if c[o] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", c[o], strings.ToLower(string(o))))
-		}
-	}
-	return strings.Join(parts, ", ")
-}
-
-func capital(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return strconv.Itoa(n) + " " + many
-}
+var capital, plural = report.Capitalize, report.Plural
