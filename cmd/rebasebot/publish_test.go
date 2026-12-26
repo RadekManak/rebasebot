@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -417,6 +418,70 @@ func TestResumeRefusesARecordThatNamesOtherRefs(t *testing.T) {
 				t.Errorf("a refused command changed the checkout:\n%s\nwas\n%s", after, before)
 			}
 		})
+	}
+}
+
+// Git reads an argument that starts with a dash as an option, such as one
+// that writes a file. No object ID of a record gets that far.
+func TestARecordNamesObjectsOnlyByID(t *testing.T) {
+	t.Parallel()
+	f, _, _ := resolvedPR(t)
+	isID := regexp.MustCompile("^[0-9a-f]{40}$").MatchString
+	// visit calls do for each object ID below v, with the names of the
+	// fields that lead to it and how to replace it.
+	var visit func(v any, field string, do func(field string, set func(string)))
+	visit = func(v any, field string, do func(string, func(string))) {
+		each := func(k string, x any, set func(string)) {
+			if s, ok := x.(string); ok && isID(s) {
+				do(field+k, set)
+			}
+			visit(x, field+k, do)
+		}
+		switch v := v.(type) {
+		case map[string]any:
+			for k, x := range v {
+				each("."+k, x, func(s string) { v[k] = s })
+			}
+		case []any:
+			for i, x := range v {
+				each("[]", x, func(s string) { v[i] = s })
+			}
+		}
+	}
+	var original string
+	var fields []string
+	f.alterRecord(func(m, s map[string]any) {
+		b, _ := json.Marshal(m)
+		original = string(b)
+		visit(s, "", func(field string, _ func(string)) {
+			if field != ".inputs.onto_arg" && !slices.Contains(fields, field) {
+				fields = append(fields, field)
+			}
+		})
+	})
+	for _, want := range []string{".plan.carries[].base_tree", ".results[].conflicts[].stages[].oid", ".decisions[].tree"} {
+		if !slices.Contains(fields, want) {
+			t.Fatalf("the record has no %s: %q", want, fields)
+		}
+	}
+	p := f.clone()
+	before := localState(p)
+	for _, field := range fields {
+		f.alterRecord(func(m, _ map[string]any) {
+			clear(m)
+			json.Unmarshal([]byte(original), &m)
+			visit(m["session"], "", func(at string, set func(string)) {
+				if at == field {
+					set("--output=victim")
+				}
+			})
+		})
+		if reason, _ := failure(t, p.cli("verify", "--pr", f.url, "--dry-run", "--json")); !strings.Contains(reason, `names "--output=victim", which is not`) {
+			t.Errorf("%s: %s", field, reason)
+		}
+	}
+	if after := localState(p); after != before {
+		t.Errorf("a refused command changed the checkout:\n%s\nwas\n%s", after, before)
 	}
 }
 

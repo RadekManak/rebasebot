@@ -236,8 +236,9 @@ func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest,
 }
 
 // checkNames refuses a manifest that names a ref outside the namespaces
-// of its own session, or a commit by anything but its ID. Whoever can push
-// to the remote can edit a manifest, and resume moves the refs it names.
+// of its own session, or an object by anything but its ID. Whoever can push
+// to the remote can edit a manifest. resume moves the refs it names, and Git
+// would read an ID that starts with a dash as an option.
 func (m *manifest) checkNames() error {
 	sess := m.Session.Session
 	if !validSessionID(sess.ID) || sess.Ref != sessionRefs+sess.ID {
@@ -262,9 +263,9 @@ func (m *manifest) checkNames() error {
 			return fmt.Errorf("names the resolution %q, which is not under %s", ref, savedRefs)
 		}
 	}
-	for _, sha := range sessionCommits(m.Session, m) {
-		if !git.IsObjectID(sha) {
-			return fmt.Errorf("names %q, which is not a commit ID", sha)
+	for _, id := range append(sessionCommits(m.Session, m), objectIDs(m.Session)...) {
+		if !git.IsObjectID(id) {
+			return fmt.Errorf("names %q, which is not an object ID", id)
 		}
 	}
 	return nil

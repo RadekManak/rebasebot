@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,6 +167,47 @@ func sessionCommits(r *report.Report, m *manifest) []string {
 		need = append(need, r.StepsCommit)
 	}
 	return need
+}
+
+// objectIDs are the other commits, the trees and the blobs that a session
+// names. It has some of them only in some sessions.
+func objectIDs(r *report.Report) []string {
+	p := r.Plan
+	ids := []string{r.SyncMerge, r.FinalTree, r.RegenCommit, r.RefreshCommit, p.SourceNew, p.DestTip, p.PreviousSync, p.LandingMerge, p.Bridge}
+	ids = append(ids, r.Inputs.ExcludeCommits...)
+	for _, sha := range p.Absorbed {
+		ids = append(ids, sha)
+	}
+	var add func([]report.Carry)
+	add = func(carries []report.Carry) {
+		for _, c := range carries {
+			ids = append(ids, c.SHA, c.BaseTree, c.Tree, c.AbsorbedBy)
+			add(c.Folds)
+		}
+	}
+	add(p.Carries)
+	for _, res := range r.Results {
+		ids = append(ids, res.Carry.SHA, res.ReplayedSHA, res.ParentTree, res.FinalTree, res.GitTree, res.SquashedInto)
+		ids = append(ids, res.BlockedBy...)
+		for _, c := range res.Conflicts {
+			for _, st := range c.Stages {
+				ids = append(ids, st.OID)
+			}
+		}
+	}
+	for _, d := range r.Decisions {
+		if d.Carry != "final" && d.Carry != "stack" { // the final tree and all carries
+			ids = append(ids, d.Carry)
+		}
+		ids = append(ids, d.ParentTree, d.Tree)
+		ids = append(ids, d.FoldedIn...)
+		if d.Arrangement != nil {
+			for _, e := range d.Arrangement.Entries {
+				ids = append(ids, e.Carry)
+			}
+		}
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" })
 }
 
 // recheck reruns every check of the published session on head, the
