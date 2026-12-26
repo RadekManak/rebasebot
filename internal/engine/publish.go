@@ -344,6 +344,7 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 	if r.SyncMerge == "" {
 		return r.Head, map[string]string{}, nil
 	}
+	var err error
 	prev := r.Inputs.Onto
 	pushed := map[string]string{}
 	c := r.Inputs.Committer
@@ -351,11 +352,7 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 		if res.ReplayedSHA == "" {
 			continue
 		}
-		tree, err := g.Tree(res.ReplayedSHA)
-		if err != nil {
-			return "", nil, err
-		}
-		if prev, err = reparentCommit(g, res.ReplayedSHA, tree, prev, c); err != nil {
+		if prev, err = reparentCommit(g, res.ReplayedSHA, prev, c); err != nil {
 			return "", nil, err
 		}
 		pushed[res.ReplayedSHA] = prev
@@ -364,11 +361,7 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 		if pr.Status != report.PrepCommitted || pr.Commit == "" {
 			continue
 		}
-		tree, err := g.Tree(pr.Commit)
-		if err != nil {
-			return "", nil, err
-		}
-		if prev, err = reparentCommit(g, pr.Commit, tree, prev, c); err != nil {
+		if prev, err = reparentCommit(g, pr.Commit, prev, c); err != nil {
 			return "", nil, err
 		}
 		pushed[pr.Commit] = prev
@@ -376,9 +369,9 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 	return prev, pushed, nil
 }
 
-// reparentCommit writes a commit with tree and parent, keeping sha's
-// author and message and using c as committer.
-func reparentCommit(g git.Repo, sha, tree, parent string, c report.Committer) (string, error) {
+// reparentCommit writes a commit with sha's tree, author and message on
+// parent, using c as committer.
+func reparentCommit(g git.Repo, sha, parent string, c report.Committer) (string, error) {
 	raw, err := g.Run(nil, []string{"cat-file", "commit", sha})
 	if err != nil {
 		return "", err
@@ -393,7 +386,7 @@ func reparentCommit(g git.Repo, sha, tree, parent string, c report.Committer) (s
 		}
 	}
 	env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
-	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", tree, "-p", parent})
+	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", sha + "^{tree}", "-p", parent})
 	if err != nil {
 		return "", err
 	}
@@ -543,15 +536,20 @@ func noteText(r *report.Report, res report.Result) string {
 		}
 		b.WriteString(decisionLine(d) + "\n")
 	}
-	for _, c := range res.Checks {
+	writeChecks(&b, "", res.Checks...)
+	return b.String()
+}
+
+// writeChecks writes a line for each accepted or open check.
+func writeChecks(b *strings.Builder, indent string, cs ...report.Check) {
+	for _, c := range cs {
 		switch {
 		case c.Accepted != nil:
-			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
+			fmt.Fprintf(b, "%saccepted %s %s %s by %s: %s\n", indent, c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
 		case c.Open():
-			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
+			fmt.Fprintf(b, "%s%s %s %s %s\n", indent, c.Result, c.Name, c.ID, place(c, asWritten))
 		}
 	}
-	return b.String()
 }
 
 // decisionLine is d in a review note. foldLine reads it.
@@ -591,14 +589,7 @@ func foldedText(r *report.Report, res report.Result) string {
 				b.WriteString("  " + decisionLine(d) + "\n")
 			}
 		}
-		for _, c := range o.Checks {
-			switch {
-			case c.Accepted != nil:
-				fmt.Fprintf(&b, "  accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
-			case c.Open():
-				fmt.Fprintf(&b, "  %s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
-			}
-		}
+		writeChecks(&b, "  ", o.Checks...)
 	}
 	return b.String()
 }
@@ -615,14 +606,8 @@ func prepNoteText(r *report.Report, pr report.Prep) string {
 	}
 	tag := prepTag(pr)
 	for _, c := range r.FinalChecks {
-		if !strings.Contains(c.Evidence, tag) && c.Command != pr.Command {
-			continue
-		}
-		switch {
-		case c.Accepted != nil:
-			fmt.Fprintf(&b, "accepted %s %s %s by %s: %s\n", c.Name, c.ID, place(c, asWritten), c.Accepted.Actor.Name, c.Accepted.Reason)
-		case c.Open():
-			fmt.Fprintf(&b, "%s %s %s %s\n", c.Result, c.Name, c.ID, place(c, asWritten))
+		if strings.Contains(c.Evidence, tag) || c.Command == pr.Command {
+			writeChecks(&b, "", c)
 		}
 	}
 	return b.String()
@@ -648,9 +633,8 @@ func openUnmapped(r *report.Report) []report.Unmapped {
 	return out
 }
 
-// unmappedError blocks publication until every unmapped commit is
-// folded into a carry.
-func unmappedError(us []report.Unmapped) error {
+// foldActions offer each carry that an unmapped commit can fold into.
+func foldActions(us []report.Unmapped) []report.Action {
 	var as []report.Action
 	for _, u := range us {
 		if len(u.Candidates) == 0 {
@@ -660,8 +644,14 @@ func unmappedError(us []report.Unmapped) error {
 			as = append(as, report.Action{Command: "rebasebot edit " + short(c) + " --fold-in " + short(u.SHA), Description: fmt.Sprintf("fold %s · %s into %s, then run rebasebot continue", short(u.SHA), u.Subject, short(c))})
 		}
 	}
+	return as
+}
+
+// unmappedError blocks publication until every unmapped commit is
+// folded into a carry.
+func unmappedError(us []report.Unmapped) error {
 	return &AmbiguousError{Msg: fmt.Sprintf("%s on the PR branch %s not part of any carry; fold each into its carry before publishing; nothing pushed",
-		plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1]), Choices: as}
+		plural(len(us), "commit", "commits"), map[bool]string{true: "is", false: "are"}[len(us) == 1]), Choices: foldActions(us)}
 }
 
 // foreignError refuses to overwrite a branch rebasebot never published. A

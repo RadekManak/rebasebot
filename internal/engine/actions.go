@@ -72,17 +72,7 @@ func publishActions(r *report.Report) []report.Action {
 	if pub == nil {
 		return nil
 	}
-	var as []report.Action
-	for _, u := range openUnmapped(r) {
-		for _, c := range u.Candidates {
-			as = append(as, report.Action{Command: "rebasebot edit " + short(c) + " --fold-in " + short(u.SHA),
-				Description: fmt.Sprintf("fold %s · %s into %s, then run rebasebot continue", short(u.SHA), u.Subject, short(c))})
-		}
-		if len(u.Candidates) == 0 {
-			as = append(as, report.Action{Command: "git show " + short(u.SHA),
-				Description: fmt.Sprintf("inspect %s · %s and fold it into its carry with rebasebot edit <carry> --fold-in %s", short(u.SHA), u.Subject, short(u.SHA))})
-		}
-	}
+	as := foldActions(openUnmapped(r))
 	if len(as) > 0 || unpublished(r) == "" {
 		return as
 	}
