@@ -187,7 +187,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	if old != nil {
 		joined := joinDecisions(r, r.Decisions, old, pub.Manifest)
 		_, known := staleCount(r)
-		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
+		if old.Repair != nil && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
 			r.Repair = old.Repair
 		}
 		a, _ := json.Marshal(joined.decisions)
@@ -774,7 +774,7 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 	if prev != nil {
 		local = joinDecisions(r, r.Decisions, prev, old.Publication.Manifest)
 		r.Decisions = local.decisions
-		if prev.Repair != nil && exists(prev.Repair.Worktree) {
+		if prev.Repair != nil {
 			r.Repair = prev.Repair
 		}
 	}

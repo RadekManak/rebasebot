@@ -595,6 +595,35 @@ func TestDeletedWorktreeThatIsLockedOpensAfterUnlock(t *testing.T) {
 	}
 }
 
+// Resuming the PR keeps the open repair, so what was staged in a worktree
+// that a person deleted is still backed up.
+func TestDeletedWorktreeOpensAgainAfterResume(t *testing.T) {
+	t.Parallel()
+	for name, onto := range map[string][]string{"same upstream": nil, "newer upstream": {"--onto", "upstream"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newPublishFork(t)
+			f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+			opened, _ := f.json("next")
+			f.stage(opened.Repair.Worktree, settings, lines("staged"))
+			if err := os.RemoveAll(opened.Repair.Worktree); err != nil {
+				t.Fatal(err)
+			}
+			if onto != nil {
+				f.advanceUpstream()
+			}
+			f.json(append([]string{"resume", f.url}, onto...)...)
+			rep, code := f.json("next")
+			if code != 0 || rep.Repair == nil || !exists(filepath.Join(rep.Repair.Worktree, settings)) {
+				t.Fatalf("next: exit %d %s", code, rep.Reason)
+			}
+			if backup := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"); backup == "" || f.git("show", backup+":"+settings) != "staged" {
+				t.Errorf("backup %q does not hold the staged version", backup)
+			}
+		})
+	}
+}
+
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {

@@ -345,6 +345,13 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 				other.Session.ID, pub.Remote, pub.Branch, listDecisions(ds), quote(from)))
 			continue
 		}
+		if other.Repair != nil {
+			s := &session{g: g, r: other}
+			if s.forget(other.Repair) != nil {
+				continue
+			}
+			lines = append(lines, other.Summary...)
+		}
 		if main != "" {
 			wtRoot := filepath.Join(main, ".rebasebot", "wt", other.Session.ID)
 			if !cleanSessionWorktrees(g, callerDir, other, wtRoot) {
