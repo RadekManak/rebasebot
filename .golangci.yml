@@ -1,0 +1,55 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - dupl
+    - errcheck
+    - errorlint
+    - fatcontext
+    - govet
+    - ineffassign
+    - nolintlint
+    - predeclared
+    - staticcheck
+    - unconvert
+    - unused
+
+  settings:
+    dupl:
+      threshold: 100
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    govet:
+      enable:
+        - shadow
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF1001
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - dupl
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
