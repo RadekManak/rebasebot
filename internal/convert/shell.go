@@ -498,6 +498,9 @@ var (
 // bash -c with a string that calls it.
 func (s *scanner) call(c *syntax.CallExpr) {
 	args := s.fields(c.Args)
+	if len(args) == 0 { // such as $PRE when PRE is empty
+		return
+	}
 	if code, ok := s.nested(args); ok {
 		s.scan(code, int(c.Pos().Line()))
 		return

@@ -47,6 +47,8 @@ func TestExitCodes(t *testing.T) {
 		{"needs a person", person, nil, 2, "--exclude-commits", ""},
 		{"file", "", []string{good}, 0, "good.sh", ""},
 		{"skipped", "", []string{skip}, 0, "skip.env.sh", ""},
+		{"a command that expands to nothing", "PRE=\n$PRE\nX=()\n${X[@]}\nif $PRE; then make; fi\n" + full, nil, 0, "onto: main", ""},
+		{"a step with an empty variable", "tests:\n- as: a\n  steps:\n    env: {PRE: ''}\n    test:\n    - commands: |\n        $PRE\n        " + full, nil, 0, "onto: main", ""},
 		{"a bad file beside a good one", "", []string{good, none}, 1, "good.sh", "none.sh: it calls no rebasebot"},
 		{"a missing file", "", []string{filepath.Join(dir, "nope"), needs}, 1, "person.sh", "no such file"},
 		{"empty stdin", " \n", nil, 1, "", "stdin is empty"},
