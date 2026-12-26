@@ -138,6 +138,15 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			s.fail("its command name %s is not a fixed word", source(args[i]))
 			return
 		}
+		// In POSIX sh, bash's NAME+=value is an ordinary word.
+		if k, _, ok := strings.Cut(words[i], "+="); ok && syntax.ValidName(k) {
+			if slices.Contains(riskyEnv, k) {
+				s.fail("setting %s can redirect what commands run", k)
+				return
+			}
+			i++
+			continue
+		}
 		w, ok := wrappers[words[i]]
 		if !ok {
 			break
@@ -286,7 +295,7 @@ func (s *refScan) checkExport(cmd string, args []*syntax.Word, words []string, k
 				continue
 			}
 			k, _, _ := strings.Cut(words[j], "=")
-			if slices.Contains(riskyEnv, k) {
+			if k = strings.TrimSuffix(k, "+"); slices.Contains(riskyEnv, k) {
 				s.fail("setting %s can redirect what commands run", k)
 			}
 			continue
@@ -294,7 +303,7 @@ func (s *refScan) checkExport(cmd string, args []*syntax.Word, words []string, k
 		if len(a.Parts) > 0 {
 			if lit, ok := a.Parts[0].(*syntax.Lit); ok {
 				if k, _, hasEq := strings.Cut(lit.Value, "="); hasEq {
-					if slices.Contains(riskyEnv, k) {
+					if k = strings.TrimSuffix(k, "+"); slices.Contains(riskyEnv, k) {
 						s.fail("setting %s can redirect what commands run", k)
 					}
 					continue
