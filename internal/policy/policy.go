@@ -343,15 +343,6 @@ func Resolve(g git.Repo, rev, p string) ([]Link, error) {
 // Entry returns path's tree entry in rev as "<mode> <type> <oid>", or empty
 // when rev has no such path. A path below a symlink has no entry.
 func Entry(g git.Repo, rev, path string) (string, error) {
-	out, err := g.Run(nil, []string{"ls-tree", "-z", "--full-tree", rev, "--", path})
-	if err != nil {
-		return "", err
-	}
-	for _, rec := range strings.Split(string(out), "\x00") {
-		meta, name, ok := strings.Cut(rec, "\t")
-		if ok && name == path {
-			return meta, nil
-		}
-	}
-	return "", nil
+	got, err := g.Entries(rev, []string{path})
+	return got[path], err
 }

@@ -206,20 +206,14 @@ func (p *Picker) nameBinary(pick Pick) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	out, err := p.g.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", pick.Tree, "--"}, paths...))
+	kept, err := entries(p.g, pick.Tree, paths)
 	if err != nil {
 		return err
-	}
-	kept := map[string]string{}
-	for _, rec := range strings.Split(string(out), "\x00") {
-		if meta, path, ok := strings.Cut(rec, "\t"); ok {
-			kept[path] = strings.Fields(meta)[2]
-		}
 	}
 	for i, c := range pick.Conflicts {
 		ours, ok := stages(c)[2]
 		ok = ok && ours.Mode != "160000" // A submodule has no text.
-		if ok && kept[c.Path] == ours.OID && slices.Contains(paths, c.Path) && !slices.Contains(c.Types, binaryType) {
+		if ok && strings.HasSuffix(kept[c.Path], " "+ours.OID) && slices.Contains(paths, c.Path) && !slices.Contains(c.Types, binaryType) {
 			pick.Conflicts[i].Types = append([]string{binaryType}, c.Types...)
 		}
 	}

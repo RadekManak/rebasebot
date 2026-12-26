@@ -137,20 +137,15 @@ func inPlace(cf report.Conflict, was, own string) bool {
 
 // entries maps each of paths that tree has to its "<mode> <oid>".
 func entries(g git.Repo, tree string, paths []string) (map[string]string, error) {
-	got := map[string]string{}
-	for batch := range slices.Chunk(paths, 500) {
-		out, err := g.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", tree, "--"}, batch...))
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range strings.Split(string(out), "\x00") {
-			meta, path, _ := strings.Cut(rec, "\t")
-			if f := strings.Fields(meta); len(f) == 3 && f[1] != "tree" {
-				got[path] = f[0] + " " + f[2]
-			}
+	got, err := g.Entries(tree, paths)
+	for path, e := range got {
+		if f := strings.Fields(e); f[1] == "tree" {
+			delete(got, path)
+		} else {
+			got[path] = f[0] + " " + f[2]
 		}
 	}
-	return got, nil
+	return got, err
 }
 
 // mergeLines merges a text conflict line by line. Git also refuses sides

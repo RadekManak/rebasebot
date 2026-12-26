@@ -22,19 +22,18 @@ func relabel(g git.Repo, tree, base, ours, theirs string, l Labels, conflicts []
 		return tree, nil
 	}
 	sides := map[byte][2]string{'<': {ours, l.Ours}, '|': {base, l.Base}, '>': {theirs, l.Theirs}}
-	args := []string{"ls-tree", "-z", "--full-tree", tree, "--"}
+	var paths []string
 	for _, c := range conflicts {
-		args = append(args, c.Path)
+		paths = append(paths, c.Path)
 	}
-	out, err := g.Run(nil, args)
+	got, err := g.Entries(tree, paths)
 	if err != nil {
 		return "", err
 	}
 	var info bytes.Buffer
-	for _, rec := range strings.Split(string(out), "\x00") {
-		meta, path, ok := strings.Cut(rec, "\t")
-		f := strings.Fields(meta)
-		if !ok || len(f) != 3 || f[1] != "blob" {
+	for path, e := range got {
+		f := strings.Fields(e)
+		if len(f) != 3 || f[1] != "blob" {
 			continue
 		}
 		b, err := g.Run(nil, []string{"cat-file", "blob", f[2]})
