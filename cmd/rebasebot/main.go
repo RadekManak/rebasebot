@@ -171,6 +171,12 @@ var exitNotes = map[string]string{
 var commands = []string{"sync", "status", "next", "show", "continue", "edit", "drop", "accept", "arrange", "publish", "resume", "init", "plan", "replay", "audit", "verify", "report", "push", "pr"}
 
 func main() {
+	// Git exports these to an alias, a hook or rebase --exec, and a Git
+	// command with another directory would still use the caller's repository
+	// and index. The current directory names the repository.
+	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
+		os.Unsetenv(v)
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
