@@ -238,7 +238,8 @@ func skeleton(upstream, onto string) string {
 
 # Pull request settings. pr.title can use .Onto (.SHA, .Short, .Ref) and
 # .Dest (.SHA, .Short, .Branch). Pause labels stop sync --to (unless
-# --ignore-pause is passed), while resume and publish always go ahead.
+# --ignore-pause is passed), and a publish from a session that never read
+# the PR. resume goes ahead, and so does a publish after it.
 # pr:
 #   title: "Sync upstream {{.Onto.Short}} into {{.Dest.Branch}}"
 #   pause-labels: ["hold"]
