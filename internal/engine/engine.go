@@ -997,7 +997,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			keep = append(keep, c)
 		}
 		cache[key(res)] = keep
-		if !r.Plan.Merge() && (res.Outcome == report.Clean || res.Outcome == report.Rule || res.Outcome == report.Proposed) && res.ParentTree != "" && res.FinalTree != "" {
+		if !r.Plan.Merge() && len(keep) > 0 && res.Outcome != report.Dropped && res.Outcome != report.Empty && res.ParentTree != "" && res.FinalTree != "" {
 			byCarry[carryKey(res)] = prevEntry{parent: res.ParentTree, tree: res.FinalTree, checks: keep}
 		}
 	}
@@ -1122,7 +1122,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				res := r.Results[i]
 				c := carryOf(r, i)
 				var out carryWork
-				if cs, ok := cache[key(res)]; ok && res.Outcome != report.Dropped {
+				if cs, ok := cache[key(res)]; ok && res.Outcome != report.Dropped && (res.Outcome != report.Pending || folded[i] == nil || len(cs) > 0) {
 					out.checks = slices.Clone(cs)
 				} else {
 					out.checks = []report.Check{}
@@ -1669,6 +1669,17 @@ func foldGap(r *report.Report, ks []int) string {
 // against onto, less the commits classify drops. Under strategy: merge it
 // is the destination against the merge base.
 func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMode) ([]report.Check, error) {
+	var (
+		repo    []report.Check
+		repoErr error
+		repoWG  sync.WaitGroup
+	)
+	repoWG.Add(1)
+	go func() {
+		defer repoWG.Done()
+		repo, repoErr = repositoryChecks(g, r, mode)
+	}()
+	defer repoWG.Wait()
 	ontoTree, err := g.Tree(r.Inputs.Onto)
 	if err != nil {
 		return nil, err
@@ -1702,8 +1713,11 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 		return nil, err
 	}
 	checks = append(checks, prep...)
-	repo, err := repositoryChecks(g, r, mode)
-	return append(checks, repo...), err
+	repoWG.Wait()
+	if repoErr != nil {
+		return nil, repoErr
+	}
+	return append(checks, repo...), nil
 }
 
 // carriedSteps returns the original changes of the carries r keeps, for

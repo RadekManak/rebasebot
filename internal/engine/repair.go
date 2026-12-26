@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -459,11 +460,23 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 	if poolTree == "" {
 		return "", false
 	}
-	if _, err := pg.Run(nil, []string{"diff-files", "--quiet"}); err != nil {
-		return "", false
-	}
-	out, err := pg.Run(nil, []string{"ls-files", "-z", "--others"})
-	if err != nil || len(out) > 0 {
+	var (
+		diffErr   error
+		othersOut []byte
+		othersErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, diffErr = pg.Run(nil, []string{"diff-files", "--quiet"})
+	}()
+	go func() {
+		defer wg.Done()
+		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
+	}()
+	wg.Wait()
+	if diffErr != nil || othersErr != nil || len(othersOut) > 0 {
 		return "", false
 	}
 	return poolTree, true
@@ -912,6 +925,17 @@ func state(rep *report.Repair) (wtState, error) {
 func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error) {
 	var st wtState
 	wg := git.Repo{Dir: rep.Worktree}
+	var (
+		othersOut []byte
+		othersErr error
+		othersWG  sync.WaitGroup
+	)
+	othersWG.Add(1)
+	go func() {
+		defer othersWG.Done()
+		othersOut, othersErr = wg.Run(nil, []string{"ls-files", "-z", "--others"})
+	}()
+	defer othersWG.Wait()
 	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
 	if err != nil {
 		return st, "", err
@@ -1025,12 +1049,12 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 			return st, "", err
 		}
 	}
-	out, err = wg.Run(nil, []string{"ls-files", "-z", "--others"})
-	if err != nil {
-		return st, "", err
+	othersWG.Wait()
+	if othersErr != nil {
+		return st, "", othersErr
 	}
 	var files []string
-	for _, f := range strings.Split(string(out), "\x00") {
+	for _, f := range strings.Split(string(othersOut), "\x00") {
 		switch {
 		case f == "":
 		case strings.HasSuffix(f, "/"):
@@ -1660,32 +1684,70 @@ func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 func (s *session) focusWithState(i int, dependents bool, known *wtState) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
 	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}
+	var (
+		body        string
+		bodyErr     error
+		diff        string
+		diffErr     error
+		touched     []string
+		touchedErr  error
+		upstream    []string
+		upstreamErr error
+		wg          sync.WaitGroup
+	)
 	if c.Kind == report.KindCommit {
-		body, err := s.g.Out("show", "-s", "--format=%b", c.SHA)
-		if err != nil {
-			return nil, err
-		}
-		f.Body = body
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body, bodyErr = s.g.Out("show", "-s", "--format=%b", c.SHA)
+		}()
 	}
-	diff, err := changeDiff(s.g, c)
-	if err != nil {
-		return nil, err
-	}
-	f.OriginalDiff = diff
-	touched, err := s.touched(c)
-	if err != nil {
-		return nil, err
-	}
-	f.Paths = touched
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		diff, diffErr = changeDiff(s.g, c)
+	}()
+	go func() {
+		defer wg.Done()
+		touched, touchedErr = s.touched(c)
+	}()
+	var conflictPaths []string
 	if len(res.Conflicts) > 0 {
-		f.Paths = nil
+		conflictPaths = make([]string, 0, len(res.Conflicts))
 		for _, cf := range res.Conflicts {
-			f.Paths = append(f.Paths, cf.Path)
+			conflictPaths = append(conflictPaths, cf.Path)
 		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			args := []string{"log", "--no-merges", "-n", "5", "--format=%h %s", r.Plan.SourceOld + ".." + r.Inputs.Onto, "--"}
+			args = append(args, conflictPaths...)
+			upstream, upstreamErr = s.g.Lines(args...)
+		}()
 	}
-	if len(f.Paths) > 0 {
+	wg.Wait()
+	if bodyErr != nil {
+		return nil, bodyErr
+	}
+	if diffErr != nil {
+		return nil, diffErr
+	}
+	if touchedErr != nil {
+		return nil, touchedErr
+	}
+	if upstreamErr != nil {
+		return nil, upstreamErr
+	}
+	f.Body = body
+	f.OriginalDiff = diff
+	f.Paths = touched
+	if len(conflictPaths) > 0 {
+		f.Paths = conflictPaths
+		f.Upstream = upstream
+	} else if len(f.Paths) > 0 {
 		args := []string{"log", "--no-merges", "-n", "5", "--format=%h %s", r.Plan.SourceOld + ".." + r.Inputs.Onto, "--"}
 		args = append(args, f.Paths...)
+		var err error
 		if f.Upstream, err = s.g.Lines(args...); err != nil {
 			return nil, err
 		}
