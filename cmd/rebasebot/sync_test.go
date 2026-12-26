@@ -197,6 +197,10 @@ func TestReportAndVerifyReadTheSavedSession(t *testing.T) {
 	if !reflect.DeepEqual(verified.Results, synced.Results) || !reflect.DeepEqual(verified.FinalChecks, synced.FinalChecks) {
 		t.Fatalf("verify from the saved commits disagrees with sync")
 	}
+	r.tick++
+	if again, _ := r.json("sync", "--onto", "upstream", "--no-publish"); again.Session.ID != synced.Session.ID || again.Head != synced.Head {
+		t.Fatalf("a repeat at a later time moved session %s to %s, head %s to %s", synced.Session.ID, again.Session.ID, synced.Head, again.Head)
+	}
 
 	r.git("update-ref", synced.Session.Ref, "HEAD")
 	r.refuses("no longer points", "verify")

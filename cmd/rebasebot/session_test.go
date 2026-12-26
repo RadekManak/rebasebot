@@ -195,23 +195,6 @@ func TestStaleSessionBindingFallsBack(t *testing.T) {
 	}
 }
 
-// Repeating a sync with the same inputs reuses its session, so report
-// still has one session to show.
-func TestRepeatedSyncKeepsItsSession(t *testing.T) {
-	t.Parallel()
-	r, _ := conflictingFork(t, nil)
-	first, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-	r.tick++
-	again, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-	if again.Session.ID != first.Session.ID || again.Head != first.Head {
-		t.Fatalf("repeat moved the session %s→%s head %s→%s", first.Session.ID, again.Session.ID, first.Head, again.Head)
-	}
-	got, code := r.json("report")
-	if code != 0 || got.Session.ID != first.Session.ID {
-		t.Fatalf("report exit %d session %v, want %s", code, got.Session, first.Session.ID)
-	}
-}
-
 // Suggested commands quote paths, so each runs as printed even for a
 // path with a tab and a newline.
 func TestSuggestedCommandsQuotePaths(t *testing.T) {
