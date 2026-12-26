@@ -612,7 +612,12 @@ func TestDeletedWorktreeOpensAgainAfterResume(t *testing.T) {
 			if onto != nil {
 				f.advanceUpstream()
 			}
-			f.json(append([]string{"resume", f.url}, onto...)...)
+			resumed, _ := f.json(append([]string{"resume", f.url}, onto...)...)
+			for _, line := range resumed.Summary {
+				if slices.Contains(opened.Summary, line) {
+					t.Errorf("resume repeats what next said: %s", line)
+				}
+			}
 			rep, code := f.json("next")
 			if code != 0 || rep.Repair == nil || !exists(filepath.Join(rep.Repair.Worktree, settings)) {
 				t.Fatalf("next: exit %d %s", code, rep.Reason)

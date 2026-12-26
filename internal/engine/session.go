@@ -347,6 +347,8 @@ func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string
 		}
 		if other.Repair != nil {
 			s := &session{g: g, r: other}
+			// The record holds what its last command said.
+			other.Summary = nil
 			if s.forget(other.Repair) != nil {
 				continue
 			}
