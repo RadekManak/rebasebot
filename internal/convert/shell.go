@@ -563,25 +563,50 @@ func (s *scanner) index(x syntax.ArithmExpr) (n int, ok bool) {
 	return n, err == nil
 }
 
-// element assigns val to one element of list, or adds it to the element's
-// text. ok is false when the scanner cannot tell which one that is.
-func (s *scanner) element(list []string, x syntax.ArithmExpr, val string, add bool) (out []string, ok bool) {
+// element assigns val to one element of list, the array name, or adds it to
+// the element's text. One that holds another value unless cond becomes a
+// reference to the element. ok is false when the scanner cannot tell which
+// element it is.
+func (s *scanner) element(name string, list []string, x syntax.ArithmExpr, val string, add bool, cond string) (out []string, ok bool) {
 	i, ok := s.index(x)
 	if i < 0 {
 		i += len(list)
 	}
-	switch {
-	case !ok || i < 0 || i > len(list) || slices.ContainsFunc(list[:i], s.marks.many):
+	if !ok || i < 0 || i > len(list) {
 		return nil, false
-	case i == len(list):
-		return append(slices.Clone(list), val), true
+	}
+	elsewhere := func(e string) bool {
+		w, _ := s.marks.word(e)
+		return w.Cond != "" && w.Cond != cond
+	}
+	for k, e := range list[:min(i+1, len(list))] {
+		// Many elements, or none, move the ones that follow.
+		if s.marks.many(e) || elsewhere(e) && max(i, k+1) < len(list) {
+			return nil, false
+		}
+	}
+	if i == len(list) {
+		return append(slices.Clone(list), s.under(cond)+val), true
 	}
 	out = slices.Clone(list)
 	if add {
 		val = out[i] + val
 	}
-	out[i] = val
+	if w, _ := s.marks.word(out[i]); cond != "" && w.Cond != cond && out[i] != val {
+		ref := fmt.Sprintf("%s[%d]", name, i)
+		out[i] = s.marks.part(Part{Text: "${" + ref + "}", Why: ref + " is set under a condition (" + oneLine(cond) + ")"})
+	} else {
+		out[i] = s.under(cond) + val
+	}
 	return out, true
+}
+
+// under marks an array element that the job adds only when cond holds.
+func (s *scanner) under(cond string) string {
+	if cond == "" {
+		return ""
+	}
+	return s.marks.cond(cond)
 }
 
 // setList sets an array. One with an element that the scanner could not
@@ -645,12 +670,8 @@ func (s *scanner) assign(a *syntax.Assign, cond string) {
 	} else if had {
 		list = []string{old.Str}
 	}
-	mark := ""
-	if cond != "" {
-		mark = s.marks.cond(cond)
-	}
 	if a.Index != nil {
-		list, ok := s.element(list, a.Index, mark+s.value(a.Value), a.Append)
+		list, ok := s.element(name, list, a.Index, s.value(a.Value), a.Append, cond)
 		s.setList(name, list, ok)
 		return
 	}
@@ -661,13 +682,13 @@ func (s *scanner) assign(a *syntax.Assign, cond string) {
 		ok := true
 		for _, e := range a.Array.Elems {
 			if e.Index != nil {
-				if list, ok = s.element(list, e.Index, mark+s.value(e.Value), false); !ok {
+				if list, ok = s.element(name, list, e.Index, s.value(e.Value), false, cond); !ok {
 					break
 				}
 				continue
 			}
 			for _, f := range s.fields([]*syntax.Word{e.Value}) {
-				list = append(list, mark+f)
+				list = append(list, s.under(cond)+f)
 			}
 		}
 		s.setList(name, list, ok)
