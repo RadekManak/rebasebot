@@ -6,6 +6,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -470,6 +473,24 @@ func TestErrorsNeverHoldTheToken(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "wrong")
 	if _, err := f.PRs("acme/fork", "x"); err == nil || !strings.Contains(err.Error(), "401 Bad credentials") || strings.Contains(err.Error(), "wrong") {
 		t.Fatal(err)
+	}
+}
+
+// An empty reply to a list must not read as an empty list: without the open
+// PR, publish would open a second one.
+func TestEmptyListReplyIsAnError(t *testing.T) {
+	for _, body := range []string{"", " \n"} {
+		fake(t)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
+		t.Cleanup(s.Close)
+		t.Setenv("REBASEBOT_GITHUB_API_URL", s.URL)
+		f := open(t, "acme/fork")
+		if prs, err := f.PRs("acme/fork", "rebase-main"); err == nil || !strings.Contains(err.Error(), "GitHub GET /repos/acme/fork/pulls: unexpected response") {
+			t.Errorf("PRs with the body %q: %v, %v", body, prs, err)
+		}
+		if checks, err := f.Checks("aaa111"); err == nil || !strings.Contains(err.Error(), "unexpected response") {
+			t.Errorf("Checks with the body %q: %v, %v", body, checks, err)
+		}
 	}
 }
 

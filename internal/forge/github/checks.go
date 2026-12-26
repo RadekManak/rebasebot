@@ -1,8 +1,6 @@
 package github
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -19,11 +17,7 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 	var out []forge.CICheck
 	q := url.Values{"filter": {"latest"}, "per_page": {"100"}}
 	runs := f.path("/commits/" + head + "/check-runs?" + q.Encode())
-	err := f.c.list(runs, func(raw []byte) error {
-		var page ghCheckRuns
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return fmt.Errorf("GitHub GET %s: unexpected response: %w", runs, err)
-		}
+	err := list(f.c, runs, func(page ghCheckRuns) {
 		for _, r := range page.CheckRuns {
 			if r.Name == forge.CheckName {
 				continue
@@ -34,17 +28,12 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 			}
 			out = append(out, c)
 		}
-		return nil
 	})
 	if err != nil && status(err) != 403 {
 		return nil, err
 	}
 	statuses := f.path("/commits/" + head + "/status?" + url.Values{"per_page": {"100"}}.Encode())
-	err = f.c.list(statuses, func(raw []byte) error {
-		var page ghStatuses
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return fmt.Errorf("GitHub GET %s: unexpected response: %w", statuses, err)
-		}
+	err = list(f.c, statuses, func(page ghStatuses) {
 		for _, s := range page.Statuses {
 			if s.Context == forge.CheckName {
 				continue
@@ -55,7 +44,6 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 			}
 			out = append(out, c)
 		}
-		return nil
 	})
 	return out, err
 }

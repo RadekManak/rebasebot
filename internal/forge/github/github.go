@@ -1,7 +1,6 @@
 package github
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -88,18 +87,13 @@ func (f *Forge) PRs(repo, branch string) ([]forge.PR, error) {
 	}
 	q := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"100"}}
 	var out []forge.PR
-	err := f.c.list(f.path("/pulls?"+q.Encode()), func(raw []byte) error {
-		var page []ghPR
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return fmt.Errorf("GitHub GET %s: unexpected response: %w", f.path("/pulls"), err)
-		}
+	err := list(f.c, f.path("/pulls?"+q.Encode()), func(page []ghPR) {
 		for _, p := range page {
 			pr := p.pr()
 			if pr.HeadBranch == branch && strings.EqualFold(pr.HeadRepo, repo) {
 				out = append(out, pr)
 			}
 		}
-		return nil
 	})
 	slices.SortFunc(out, func(a, b forge.PR) int { return a.Number - b.Number })
 	return out, err

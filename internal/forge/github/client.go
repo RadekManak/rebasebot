@@ -123,9 +123,10 @@ func (c *client) do(method, path string, body, out any) error {
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// list GETs every page of path and passes each page's raw body to page.
-// It follows Link headers only within the REST endpoint.
-func (c *client) list(path string, page func([]byte) error) error {
+// list GETs every page of path, decodes each and passes it to page. An
+// empty body is an error, so that it never reads as an empty list. It
+// follows Link headers only within the REST endpoint.
+func list[T any](c *client, path string, page func(T)) error {
 	auth, err := c.auth()
 	if err != nil {
 		return err
@@ -140,9 +141,12 @@ func (c *client) list(path string, page func([]byte) error) error {
 		if err != nil {
 			return err
 		}
-		if err := page(raw); err != nil {
-			return err
+		var v T
+		if err := json.Unmarshal(raw, &v); err != nil {
+			name, _, _ := strings.Cut(path, "?")
+			return fmt.Errorf("GitHub GET %s: unexpected response: %w", name, err)
 		}
+		page(v)
 		next = ""
 		if m := nextLink.FindStringSubmatch(h.Get("Link")); m != nil {
 			if !strings.HasPrefix(m[1], c.rest+"/") {
