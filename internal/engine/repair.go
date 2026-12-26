@@ -1837,12 +1837,12 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			}
 			if !found {
 				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s is not a current finding; its evidence, parent or result may have changed; nothing changed", id),
-					Choices: []report.Action{{Command: "rebasebot show", Description: "list the current flags and their IDs"}}}
+					Choices: []report.Action{{Command: "rebasebot report", Description: "list the current flags and their IDs"}}}
 			}
 		}
 	} else {
 		if check == "" {
-			return nil, errors.New("name the flag with --flag <id> or --check <name>; rebasebot show lists them")
+			return nil, errors.New("name the flag with --flag <id> or --check <name>; rebasebot report lists them")
 		}
 		i, err := s.target(carry)
 		if err != nil {
@@ -1872,14 +1872,15 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		}
 	}
 	for _, p := range picked {
-		where := "the final tree"
+		where, inspect := "the final tree", "rebasebot report"
 		if p.i >= 0 {
 			where = short(r.Results[p.i].Carry.SHA)
+			inspect = "rebasebot show " + where
 		}
 		switch {
 		case p.c.Result == report.Fail:
 			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s failed %s on %s, and acceptance cannot clear a failed check; fix it and run rebasebot continue; nothing changed", p.c.ID, p.c.Name, where),
-				Choices: []report.Action{{Command: "rebasebot show " + strings.TrimPrefix(where, "the final tree"), Description: "inspect the failure"}}}
+				Choices: []report.Action{{Command: inspect, Description: "inspect the failure"}}}
 		case p.c.Result == report.Note:
 			return nil, fmt.Errorf("%s is an advisory note on %s, which needs no acceptance; accept applies only to flags; nothing changed", p.c.ID, where)
 		case p.i >= 0 && r.Results[p.i].Outcome == report.Pending:

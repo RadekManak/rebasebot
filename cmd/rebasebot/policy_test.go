@@ -30,6 +30,24 @@ func policyYAML(verify ...string) string {
 	return s
 }
 
+// When accept refuses, the command it offers shows the finding, also one on
+// the final tree, which belongs to no carry.
+func TestRefusedAcceptOffersACommandThatShowsTheFinding(t *testing.T) {
+	t.Parallel()
+	r := policyFork(t, "echo broken; exit 1")
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	bad := failing(rep)
+	if len(bad) != 1 || bad[0].Result != report.Fail || rep.Results[0].Outcome != report.Clean {
+		t.Fatalf("findings %+v", bad)
+	}
+	for _, id := range []string{bad[0].ID, "nosuchflag"} {
+		_, as := failure(t, r.cli("accept", "--flag", id, "--reason", "x", "--json"))
+		if res := r.sh(as[0].Command); res.code != 0 || !strings.Contains(res.stdout, bad[0].Name) {
+			t.Errorf("accept --flag %s offers %q: exit %d\n%s%s", id, as[0].Command, res.code, res.stdout, res.stderr)
+		}
+	}
+}
+
 // isolate points TMPDIR at an empty directory, so a test can see that
 // every checkout was removed.
 func isolate(t *testing.T) string {
