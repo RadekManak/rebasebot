@@ -247,9 +247,6 @@ func withoutSyncs(g git.Repo, revs ...string) ([]string, error) {
 // and that has does not name. Neither an equal patch nor a tree that the
 // change leaves as it is lacks it.
 func onlyIn(g git.Repo, old, onto string, has map[string]bool) ([]report.CarryRef, error) {
-	if up, err := g.IsAncestor(old, onto); err != nil || up {
-		return nil, err
-	}
 	all, err := authoredCarries(g, "--cherry-mark", "--right-only", onto+"..."+old)
 	if err != nil {
 		return nil, err

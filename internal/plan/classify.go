@@ -71,7 +71,6 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 		}
 		t := pol.TagCommit(c.Subject, trs)
 		c.Tag, c.PRs = t.Tag, t.PRs
-		c.AbsorbedPR, c.AbsorbedBy, c.Reverted = 0, "", ""
 		switch {
 		case t.Entry > 0 && pol.Classify[t.Entry-1].Default:
 			c.Classified = fmt.Sprintf("rebasebot's default classify entry for the commits it writes, after the repository's own, matches subject /%s/", pol.Classify[t.Entry-1].Subject)
@@ -97,15 +96,12 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 			}
 		}
 	}
-	p.Absorbed = nil
 	if len(prs) > 0 && p.SourceNew != "" {
 		found, reverted, err := absorbedPRs(g, p.SourceNew, prs)
 		if err != nil {
 			return err
 		}
-		if len(found) > 0 {
-			p.Absorbed = found
-		}
+		p.Absorbed = found
 		for _, c := range each {
 			if c.Tag != policy.TagUpstreamPR {
 				continue

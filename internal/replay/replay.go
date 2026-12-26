@@ -497,10 +497,6 @@ func groupMessage(g git.Repo, carries []report.Carry, results []report.Result, s
 		}
 		msg = strings.TrimRight(msg, "\n") + "\n\n" + strings.TrimRight(m, "\n") + "\n"
 	}
-	if author == "" {
-		// Every carry is dropped; Write gives such a group no commit.
-		return metadata(g, carries[grp[0]])
-	}
 	return author, msg, nil
 }
 

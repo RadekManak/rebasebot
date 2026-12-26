@@ -49,9 +49,6 @@ var squashSubject = regexp.MustCompile(`^(?i:merge upstream/\S)|^Merge upstream 
 // upstream's in the sync that brings that commit. A sync that merges takes
 // the fork's commits along the same way, so there it looks at each of those.
 func FindForeign(g git.Repo, p report.Plan) ([]Foreign, error) {
-	if len(p.Carries) == 0 {
-		return nil, nil
-	}
 	s, err := lastSync(g, p)
 	if err != nil {
 		return nil, err
