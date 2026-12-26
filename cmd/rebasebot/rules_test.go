@@ -14,12 +14,8 @@ import (
 // carry it, then one carry and one upstream commit that each change file.
 func ruleFork(t *testing.T, policy, file, base, upstream, carry string) (*repo, string) {
 	t.Helper()
-	r := newRepo(t)
-	r.commit("base", map[string]string{".rebasebot.yaml": policy, file: base, "other.txt": lines("o")})
-	r.git("branch", "upstream")
-	sha := r.commit("Change "+file+" for the fork", map[string]string{file: carry})
-	r.upstreamHas("Change "+file+" upstream", map[string]string{file: upstream})
-	return r, sha
+	return prepFork(t, policy, map[string]string{file: base, "other.txt": lines("o")},
+		map[string]string{file: carry}, map[string]string{file: upstream})
 }
 
 func (r *repo) blob(rev, path string) string {
@@ -162,11 +158,8 @@ func TestGeneratedWithoutRegenerateNeedsAResolver(t *testing.T) {
 // uncovered path, and only the uncovered path goes to the repair worktree.
 func TestPartlySettledCarryStaysPending(t *testing.T) {
 	t.Parallel()
-	r := newRepo(t)
-	r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}"), "OWNERS": lines("a"), "main.go": lines("x")})
-	r.git("branch", "upstream")
-	carry := r.commit("fork", map[string]string{"OWNERS": lines("fork"), "main.go": lines("fork")})
-	r.upstreamHas("up", map[string]string{"OWNERS": lines("up"), "main.go": lines("up")})
+	r, carry := prepFork(t, lines("rules:", "  - {paths: [OWNERS], as: owned}"), map[string]string{"OWNERS": lines("a"), "main.go": lines("x")},
+		map[string]string{"OWNERS": lines("fork"), "main.go": lines("fork")}, map[string]string{"OWNERS": lines("up"), "main.go": lines("up")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
 	if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 1 || !res.Rules[0].Applied ||
@@ -282,11 +275,8 @@ func TestClassifyDropsAfterThePlanReproducesDest(t *testing.T) {
 // tree, so neither can declare a path owned and hide a conflict.
 func TestPolicyComesOnlyFromDest(t *testing.T) {
 	t.Parallel()
-	r := newRepo(t)
-	r.commit("base", map[string]string{"OWNERS": lines("a")})
-	r.git("branch", "upstream")
-	carry := r.commit("fork owners", map[string]string{"OWNERS": lines("fork")})
-	r.upstreamHas("upstream owners and policy", map[string]string{"OWNERS": lines("up"), ".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}")})
+	r, carry := prepFork(t, "", map[string]string{"OWNERS": lines("a")}, map[string]string{"OWNERS": lines("fork")},
+		map[string]string{"OWNERS": lines("up"), ".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}")})
 	if err := os.WriteFile(filepath.Join(r.dir, ".rebasebot.yaml"), []byte(lines("rules:", "  - {paths: ['**'], as: owned}")), 0o644); err != nil {
 		t.Fatal(err)
 	}

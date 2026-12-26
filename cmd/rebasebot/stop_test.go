@@ -94,11 +94,7 @@ func TestStopAtConflicts(t *testing.T) {
 		t.Fatalf("after the only conflict: exit %d stop %+v (%s)", code, rep.Stop, rep.Reason)
 	}
 
-	clean := newRepo(t)
-	clean.commit("base", map[string]string{"x": lines("base")})
-	clean.git("branch", "upstream")
-	clean.commit("carry", map[string]string{"y": lines("fork")})
-	clean.upstreamHas("upstream", map[string]string{"z": lines("up")})
+	clean, _ := prepFork(t, "", map[string]string{"x": lines("base")}, map[string]string{"y": lines("fork")}, map[string]string{"z": lines("up")})
 	rep, code = clean.json("replay", "--onto", "upstream", "--stop-at", "conflicts")
 	if code != 0 || rep.Stop != nil || rep.Repair != nil || !strings.Contains(strings.Join(rep.Summary, " "), "No carry conflicts") {
 		t.Fatalf("clean replay: exit %d stop %+v repair %+v summary %q", code, rep.Stop, rep.Repair, rep.Summary)

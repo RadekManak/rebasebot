@@ -17,11 +17,8 @@ import (
 // policyFork has the policy in its base, so dest and upstream share it, a
 // carry adding fork.txt and an upstream commit adding u.txt.
 func policyFork(t *testing.T, verify ...string) *repo {
-	r := newRepo(t)
-	r.commit("base", map[string]string{"f.txt": numbered(10, nil), ".rebasebot.yaml": policyYAML(verify...)})
-	r.git("branch", "upstream")
-	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-	r.upstreamHas("upstream: add u", map[string]string{"u.txt": lines("u")})
+	r, _ := prepFork(t, policyYAML(verify...), map[string]string{"f.txt": numbered(10, nil)},
+		map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
 	return r
 }
 
@@ -168,11 +165,8 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 	evil := lines("#!/bin/sh", "touch "+marker)
 
 	t.Run("adds a policy", func(t *testing.T) {
-		r := newRepo(t)
-		r.commit("base", map[string]string{"f.txt": lines("f")})
-		r.git("branch", "upstream")
-		r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-		r.upstreamHas("upstream adds a policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
+		r, _ := prepFork(t, "", map[string]string{"f.txt": lines("f")},
+			map[string]string{"fork.txt": lines("fork")}, map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		flags := checksNamed(rep.FinalChecks, "policy-from-destination")
 		if code != 3 || exists(marker) || len(repoChecks(rep)) != 0 || len(flags) != 1 || flags[0].Result != report.Flag || !strings.Contains(flags[0].Evidence, "adds .rebasebot.yaml") {
@@ -194,13 +188,8 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 	})
 
 	t.Run("changes a script", func(t *testing.T) {
-		r := newRepo(t)
-		r.commit("base", map[string]string{"hack/check": lines("#!/bin/sh", "exit 0"), ".rebasebot.yaml": policyYAML("./hack/check", "true")})
-		r.git("update-index", "--chmod=+x", "hack/check")
-		r.git("commit", "-q", "--amend", "--no-edit")
-		r.git("branch", "upstream")
-		r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-		r.upstreamHas("upstream changes the script", map[string]string{"hack/check": evil})
+		r := scriptFork(t, map[string]string{"hack/check": lines("#!/bin/sh", "exit 0")}, nil,
+			map[string]string{"hack/check": evil}, nil, "./hack/check", "true")
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		cs := repoChecks(rep)
 		if code != 3 || exists(marker) || len(cs) != 2 {
@@ -359,16 +348,10 @@ func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
 func TestSimpleCommandsStillRun(t *testing.T) {
 	t.Parallel()
 	isolate(t)
-	r := newRepo(t)
-	r.commit("base", map[string]string{
-		"f.txt":    numbered(10, nil),
-		"Makefile": "check:\n\ttest -s f.txt\n",
-		".rebasebot.yaml": policyYAML("make check", `test "$(cat fork.txt)" = fork`, "echo ok > out.txt && test -s out.txt",
-			"grep -q fork < fork.txt 2>/dev/null && test ! -e missing", `sh -c 'test -f "$0"' fork.txt`),
-	})
-	r.git("branch", "upstream")
-	r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-	r.upstreamHas("upstream", map[string]string{"Makefile": "check:\n\ttest -s f.txt && test -s fork.txt\n"})
+	policy := policyYAML("make check", `test "$(cat fork.txt)" = fork`, "echo ok > out.txt && test -s out.txt",
+		"grep -q fork < fork.txt 2>/dev/null && test ! -e missing", `sh -c 'test -f "$0"' fork.txt`)
+	r, _ := prepFork(t, policy, map[string]string{"f.txt": numbered(10, nil), "Makefile": "check:\n\ttest -s f.txt\n"},
+		map[string]string{"fork.txt": lines("fork")}, map[string]string{"Makefile": "check:\n\ttest -s f.txt && test -s fork.txt\n"})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	cs := repoChecks(rep)
 	if code != 0 || len(cs) != 5 {

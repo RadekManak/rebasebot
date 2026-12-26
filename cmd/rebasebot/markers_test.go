@@ -13,15 +13,8 @@ import (
 // sizedMarkerFork commits attrs as .gitattributes in the base, then a
 // carry that writes f, with an unrelated upstream change.
 func sizedMarkerFork(t *testing.T, attrs, f string) *repo {
-	r := newRepo(t)
-	files := map[string]string{"f": lines("hi")}
-	if attrs != "" {
-		files[".gitattributes"] = attrs
-	}
-	r.commit("base", files)
-	r.git("branch", "upstream")
-	r.commit("carry: write f", map[string]string{"f": f})
-	r.upstreamHas("upstream: add u", map[string]string{"u": lines("upstream")})
+	r, _ := prepFork(t, "", map[string]string{"f": lines("hi"), ".gitattributes": attrs},
+		map[string]string{"f": f}, map[string]string{"u": lines("upstream")})
 	return r
 }
 

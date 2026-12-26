@@ -276,12 +276,10 @@ func TestDriverComesFromTheDestination(t *testing.T) {
 	}
 	marker := filepath.Join(t.TempDir(), "candidate-driver-ran")
 	evil := "open(" + `"` + marker + `"` + ", 'w').close()\n"
-	r := newRepo(t)
-	r.commit("base", map[string]string{".rebasebot.yaml": catalogPolicy, "hack/catalog-merge.py": catalogMerge, "hack/catalog_lib.py": catalogLib, "i18n/en.json": catalogBase})
-	r.git("branch", "upstream")
-	carry := r.commit("fork catalog", map[string]string{"i18n/en.json": catalogFork})
-	r.upstreamHas("upstream catalog and driver", map[string]string{"i18n/en.json": catalogUp,
-		"hack/catalog-merge.py": evil + catalogMerge, "hack/catalog_lib.py": evil + catalogLib})
+	r, carry := prepFork(t, catalogPolicy,
+		map[string]string{"hack/catalog-merge.py": catalogMerge, "hack/catalog_lib.py": catalogLib, "i18n/en.json": catalogBase},
+		map[string]string{"i18n/en.json": catalogFork},
+		map[string]string{"i18n/en.json": catalogUp, "hack/catalog-merge.py": evil + catalogMerge, "hack/catalog_lib.py": evil + catalogLib})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
 	if exists(marker) {

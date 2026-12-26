@@ -327,11 +327,8 @@ func TestGitHubAppFlags(t *testing.T) {
 // 3 of f.txt, and an upstream commit that edits it too, published to a
 // bare remote with the local forge.
 func prPolicyFork(t *testing.T, policy string) *publishFork {
-	r := newRepo(t)
-	r.commit("base", map[string]string{"f.txt": numbered(10, nil), ".rebasebot.yaml": policy})
-	r.git("branch", "upstream")
-	r.commit("carry: fork line", map[string]string{"f.txt": numbered(10, map[int]string{3: "fork"})})
-	r.upstreamHas("upstream: upstream line", map[string]string{"f.txt": numbered(10, map[int]string{3: "upstream"})})
+	r, _ := prepFork(t, policy, map[string]string{"f.txt": numbered(10, nil)},
+		map[string]string{"f.txt": numbered(10, map[int]string{3: "fork"})}, map[string]string{"f.txt": numbered(10, map[int]string{3: "upstream"})})
 	f := &publishFork{repairFork: &repairFork{repo: r}}
 	f.remote = filepath.Join(t.TempDir(), "fork.git")
 	f.git("init", "-q", "--bare", "-b", "main", f.remote)

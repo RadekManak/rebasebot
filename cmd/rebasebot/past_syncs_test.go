@@ -21,15 +21,8 @@ func TestForkDeletionWaitsUnlessThePathIsOwned(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newRepo(t)
-			files := map[string]string{"ci.yaml": lines("a", "b"), "up.txt": lines("u")}
-			if policy != "" {
-				files[".rebasebot.yaml"] = policy
-			}
-			r.commit("base", files)
-			r.git("branch", "upstream")
-			carry := r.commit("carry: remove upstream's CI", map[string]string{"ci.yaml": ""})
-			r.upstreamHas("upstream: edit CI", map[string]string{"ci.yaml": lines("a", "b2")})
+			r, carry := prepFork(t, policy, map[string]string{"ci.yaml": lines("a", "b"), "up.txt": lines("u")},
+				map[string]string{"ci.yaml": ""}, map[string]string{"ci.yaml": lines("a", "b2")})
 
 			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 			res := resultFor(t, rep, carry)
@@ -119,11 +112,9 @@ func TestOnlyVerifyCatchesACleanMergeThatBreaksTheCode(t *testing.T) {
 	}
 	const old = "    return next('/files');"
 	block := lines("  if (hidden) {", "    return next('/home');", "  }", "")
-	r := newRepo(t)
-	r.commit("base", map[string]string{"router.ts": guard("to, from, next", old, "")})
-	r.git("branch", "upstream")
-	r.commit("carry: hide the profile page", map[string]string{"router.ts": guard("to, from, next", old, block)})
-	r.upstreamHas("upstream: guards return the route", map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
+	r, _ := prepFork(t, "", map[string]string{"router.ts": guard("to, from, next", old, "")},
+		map[string]string{"router.ts": guard("to, from, next", old, block)},
+		map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready || len(rep.Results) != 1 || rep.Results[0].Outcome != report.Clean {

@@ -221,11 +221,7 @@ func TestRepeatedSyncKeepsItsSession(t *testing.T) {
 func TestSuggestedCommandsQuotePaths(t *testing.T) {
 	t.Parallel()
 	odd := "odd\tfile\nname"
-	r := newRepo(t)
-	r.commit("base", map[string]string{odd: lines("base")})
-	r.git("branch", "upstream")
-	r.commit("carry: edit", map[string]string{odd: lines("fork")})
-	r.upstreamHas("upstream: edit", map[string]string{odd: lines("upstream")})
+	r, _ := prepFork(t, "", map[string]string{odd: lines("base")}, map[string]string{odd: lines("fork")}, map[string]string{odd: lines("upstream")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 {
 		t.Fatalf("sync exit %d (%s), want 2", code, rep.Reason)

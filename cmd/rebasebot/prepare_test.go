@@ -13,8 +13,8 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// prepFork commits base with the policy, then a carry on main and an
-// upstream commit, each writing its files.
+// prepFork commits base with the policy, unless that is empty, then a carry
+// on main and an upstream commit, each writing its files.
 func prepFork(t *testing.T, policy string, base, carry, upstream map[string]string) (*repo, string) {
 	t.Helper()
 	r := newRepo(t)
