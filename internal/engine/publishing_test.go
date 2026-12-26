@@ -179,10 +179,8 @@ type amid struct {
 // remoteState is what the remote shows of the branch.
 type remoteState struct {
 	head, record string
-	sync         string
 	revision     int
 	published    string
-	inputs       report.Inputs
 	outcome      report.Outcome
 	decisions    []report.Decision
 	// pr is the newest open PR into main, or else the newest into main, and prs
@@ -214,7 +212,6 @@ func (s *story) state() remoteState {
 	st := remoteState{head: s.git("rev-parse", "-q", "--verify", "refs/heads/sync"), record: s.git("rev-parse", "-q", "--verify", "refs/rebasebot/heads/sync")}
 	if st.record != "" {
 		var m struct {
-			SyncID        string         `json:"sync_id"`
 			Revision      int            `json:"revision"`
 			PublishedHead string         `json:"published_head"`
 			Session       *report.Report `json:"session"`
@@ -222,8 +219,8 @@ func (s *story) state() remoteState {
 		if err := json.Unmarshal([]byte(s.git("cat-file", "blob", st.record+":manifest.json")), &m); err != nil {
 			s.t.Fatal(err)
 		}
-		st.sync, st.revision, st.published = m.SyncID, m.Revision, m.PublishedHead
-		st.inputs, st.outcome, st.decisions = m.Session.Inputs, m.Session.Outcome, m.Session.Decisions
+		st.revision, st.published = m.Revision, m.PublishedHead
+		st.outcome, st.decisions = m.Session.Outcome, m.Session.Decisions
 	}
 	prs, err := s.forge.PRs(s.forge.Repo, "sync")
 	if err != nil {
@@ -658,8 +655,7 @@ func (s *story) unmark() {
 			continue
 		}
 		if open++; open > 1 {
-			s.setOver(s.state(), forge.Closed)
-			s.say("PR #%d is closed", s.state().prs[len(s.state().prs)-1].Number)
+			s.closePR()
 		}
 	}
 }
@@ -1580,10 +1576,10 @@ func (s *story) finish() {
 	s.say("the end:")
 	for _, p := range s.people {
 		s.pull(p.dir)
-		before := s.state()
-		r, err := engine.Publish(p.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
-		s.command(p, "publishes", before, r, err)
 		for tries := 0; ; tries++ {
+			before := s.state()
+			r, err := engine.Publish(p.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
+			s.command(p, "publishes", before, r, err)
 			as := []report.Action(nil)
 			var ae *engine.AmbiguousError
 			switch {
@@ -1606,9 +1602,6 @@ func (s *story) finish() {
 			if !s.follow(p, as) {
 				break
 			}
-			before = s.state()
-			r, err = engine.Publish(p.dir, "", engine.PublishOptions{To: "origin/sync", Base: "main"})
-			s.command(p, "publishes", before, r, err)
 		}
 	}
 	s.jobOnce(func() {}, false)
