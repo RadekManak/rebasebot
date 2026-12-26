@@ -214,6 +214,37 @@ func TestLineBackBetweenTwoDeletionsIsCountedOnce(t *testing.T) {
 	}
 }
 
+// The carry adds more lines than a diff compares one by one, so one edit of
+// the resolution spans both places that upstream changed. Each of its lines
+// makes up for one line there.
+func TestLineOfALargeEditIsCountedOnce(t *testing.T) {
+	t.Parallel()
+	many := numbered("carry", 2001)
+	body := func(s string) map[string]string { return map[string]string{"f.txt": s} }
+	for _, tc := range []struct {
+		name, base, parent, result string
+		want                       []string
+	}{
+		{"both added lines kept", "m\n", "x\nm\nx\n", "x\nm\nx\n\n", nil},
+		{"one added line kept", "m\n", "x\nm\nx\n", "m\nx\n\n", []string{"lost x"}},
+		{"no added line kept", "m\n", "x\nm\nx\n", "m\n\n", []string{"lost x", "lost x"}},
+		{"both deletions kept", "x\nm\nx\nk\n", "m\nk\nx\n", "m\nk\nx\n\n", nil},
+		{"one deleted line back", "x\nm\nx\nk\n", "m\nk\nx\n", "x\nm\nk\nx\n\n", []string{"resurrected x"}},
+	} {
+		var got []string
+		for _, c := range carry(t, body(tc.base), body(many+tc.base), body(tc.parent), body(many+tc.result)) {
+			if c.Result == report.Flag {
+				for _, l := range c.Lines {
+					got = append(got, c.Kind+" "+l)
+				}
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: flagged %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // The carry sorted a line that upstream also sorted, and conflicted in
 // another file. The result has the line where the carry put it.
 func TestMoveUpstreamAlsoMadePasses(t *testing.T) {

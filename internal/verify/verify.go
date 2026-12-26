@@ -1200,6 +1200,11 @@ func (m bag) take(s string) bool {
 	return false
 }
 
+// takeAny takes s from the first of ms that has it.
+func takeAny(ms []bag, s string) bool {
+	return slices.ContainsFunc(ms, func(m bag) bool { return m.take(s) })
+}
+
 // beyond returns what m holds more of than o.
 func (m bag) beyond(o bag) bag {
 	d := bag{}
@@ -1295,13 +1300,18 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 	var lost, resurrected, dropped []int
 	undone := false
 	seen := map[int]bool{} // the result's lines matched with a deleted one
+	// A hunk of the replay can span several of upstream's, and each of its
+	// lines accounts for one line in one of them. added and removed hold those
+	// that are left.
+	added, removed := make([]bag, len(rep)), make([]bag, len(rep))
+	for k, g := range rep {
+		added[k], removed[k] = counts(q.r[g.NewStart:g.NewEnd]), counts(q.p[g.OldStart:g.OldEnd])
+	}
 	for _, u := range up {
-		readd := bag{}
-		var gone []int
-		back := bag{}
-		var restored []int
+		var readd, back []bag
+		var gone, restored []int
 		by := map[int]hunk{} // the replay's hunk of each line in gone and restored
-		for _, g := range rep {
+		for k, g := range rep {
 			if g.OldStart < u.NewEnd && g.OldEnd > u.NewStart ||
 				g.OldStart == g.OldEnd && g.OldStart >= u.NewStart && g.OldStart <= u.NewEnd {
 				for i := max(g.OldStart, u.NewStart); i < min(g.OldEnd, u.NewEnd); i++ {
@@ -1310,11 +1320,11 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 						by[i] = g
 					}
 				}
-				readd.join(counts(q.r[g.NewStart:g.NewEnd]))
+				readd = append(readd, added[k])
 			}
 			if u.OldStart < u.OldEnd && g.OldStart <= u.NewEnd && g.OldEnd >= u.NewStart {
 				deleted := counts(q.b[u.OldStart:u.OldEnd])
-				back.join(counts(q.p[g.OldStart:g.OldEnd]))
+				back = append(back, removed[k])
 				for j := g.NewStart; j < g.NewEnd; j++ {
 					if s := q.r[j]; !blank(s) && !seen[j] && deleted.take(s) {
 						seen[j] = true
@@ -1326,7 +1336,7 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 		}
 		for _, i := range gone {
 			s := q.p[i]
-			if readd.take(s) || origDel.take(s) {
+			if takeAny(readd, s) || origDel.take(s) {
 				continue
 			}
 			if g := by[i]; mine.rewrote(g) && stepDel.take(s) || mine.cut(g, u) && (stepCut.take(s) || stepDel.take(s)) {
@@ -1338,7 +1348,7 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 		}
 		for _, j := range restored {
 			s := q.r[j]
-			if !back.take(s) && !origAdd.take(s) && !(mine.rewrote(by[-1-j]) && stepAdd.take(s)) {
+			if !takeAny(back, s) && !origAdd.take(s) && !(mine.rewrote(by[-1-j]) && stepAdd.take(s)) {
 				resurrected = append(resurrected, j)
 			}
 		}
