@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -200,8 +201,6 @@ var replayOnly = []string{"--tag-policy", "--conflict-policy", "--bot-emails", "
 // the job can keep passing them under a condition.
 var onSync = []string{"--force-rebase", "--dry-run", "--slack-webhook"}
 
-var branchForm = "the form <owner>/<repo>:<branch>"
-
 // repositories splits the source, destination and rebase arguments, which
 // the rest of the conversion names.
 func (c *converter) repositories() error {
@@ -212,7 +211,7 @@ func (c *converter) repositories() error {
 		}
 		repo, branch, ok := w.TrimPrefix("https://github.com/").Cut(":")
 		if s, static := repo.Static(); !ok || branch.empty() || static && strings.Count(s, "/") != 1 {
-			return repo, branch, fmt.Errorf("%s %s does not have %s", name, w, branchForm)
+			return repo, branch, fmt.Errorf("%s %s does not have the form <owner>/<repo>:<branch>", name, w)
 		}
 		return repo, branch, nil
 	}
@@ -316,7 +315,7 @@ func (c *converter) flag(name string) {
 			c.not(name, c.f.first(name).Why()+".", "Set upstream: in "+policy.File+" to the source repository's URL.")
 			return
 		}
-		c.pol.upstream(name, c.upstream)
+		c.pol.upstreamFlag, c.pol.upstreamURL = name, c.upstream.String()
 		c.exact(name, "upstream: in "+policy.File)
 	case "--source-ref-hook":
 		c.sourceHook()
@@ -331,9 +330,7 @@ func (c *converter) flag(name string) {
 		c.exact(name, "the directory the job clones into")
 	case "--github-user-token":
 		c.exact(name, "GITHUB_TOKEN, read from the same file")
-	case "--github-app-id":
-		c.exact(name, name+" on sync")
-	case "--github-app-key":
+	case "--github-app-id", "--github-app-key":
 		c.exact(name, name+" on sync")
 	case "--github-cloner-id", "--github-cloner-key":
 		c.cloner(name)
@@ -397,10 +394,10 @@ func (c *converter) source() {
 		return
 	}
 	_, ref, _ := c.f.first(name).TrimPrefix("https://github.com/").Cut(":")
-	c.pol.upstream(name, c.upstream)
+	c.pol.upstreamFlag, c.pol.upstreamURL = name, c.upstream.String()
 	if s, ok := ref.Static(); ok {
 		if o, err := policy.ParseOnto(s); err == nil && o.Kind == "" {
-			c.pol.onto(s)
+			c.pol.ontoRef = s
 			if c.f.has("--force-rebase") {
 				c.onto = quote("refs/remotes/" + c.upstreamRemote() + "/" + s)
 				c.suggest("--force-rebase needs an explicit --onto, and the command assumes %s is a branch. For a tag, pass --onto refs/tags/%s.", s, s)
@@ -696,7 +693,7 @@ func (c *converter) finish() error {
 	if c.f.has("--always-run-hooks") && !c.merge {
 		c.alwaysRunHooks()
 	}
-	c.pol.source(c.cmd.Source, c.out.Dest)
+	c.pol.from = path.Base(c.cmd.Source.File) + prefixed(", job ", c.cmd.Source.Job)
 	c.out.CommitSubject = "Add rebasebot policy"
 	if c.pol.tags != "" {
 		c.out.CommitSubject = "UPSTREAM: <carry>: Add rebasebot policy"

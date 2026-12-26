@@ -2,7 +2,7 @@ package convert
 
 import (
 	"fmt"
-	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -10,7 +10,7 @@ import (
 // policyDoc is the policy being built. It is written as text, so each
 // part keeps a comment naming the flag it came from.
 type policyDoc struct {
-	from, dest   string
+	from         string
 	upstreamFlag string
 	upstreamURL  string
 	ontoRef      string
@@ -34,22 +34,6 @@ type step struct {
 	generated bool
 	// drops are subjects of commits the step replaces.
 	drops []string
-}
-
-func (p *policyDoc) upstream(flag string, w Word) {
-	p.upstreamFlag, p.upstreamURL = flag, w.String()
-}
-
-func (p *policyDoc) onto(ref string) { p.ontoRef = ref }
-
-func (p *policyDoc) source(s Source, dest string) {
-	p.from, p.dest = path.Base(s.File), dest
-	if s.File == "" {
-		p.from = ""
-	}
-	if s.Job != "" {
-		p.from = strings.TrimPrefix(p.from+", job "+s.Job, ", ")
-	}
 }
 
 // sq writes s as a single-quoted YAML scalar.
@@ -105,16 +89,11 @@ func scalar(s string) string {
 	return sq(s)
 }
 
-const (
-	tagDrop    = "^UPSTREAM: <drop>:"
-	carryDrops = "UPSTREAM: <drop>:"
-)
-
 func (p *policyDoc) classify(line func(string, ...any)) {
 	var drops []string
 	for _, s := range p.steps {
 		for _, d := range append(slices.Clone(s.drops), s.subject) {
-			if p.tags != "" && strings.HasPrefix(d, carryDrops) {
+			if p.tags != "" && strings.HasPrefix(d, "UPSTREAM: <drop>:") {
 				continue
 			}
 			drops = append(drops, d)
@@ -127,32 +106,19 @@ func (p *policyDoc) classify(line func(string, ...any)) {
 	if len(drops) > 0 {
 		line("  # %s: earlier syncs' own commits, which this one makes again.", p.steps[0].flag)
 		for _, d := range dedupe(drops) {
-			line("  - {subject: %s, as: drop}", sq("^"+quoteMeta(d)+"$"))
+			line("  - {subject: %s, as: drop}", sq("^"+regexp.QuoteMeta(d)+"$"))
 		}
 	}
 	if p.tags == "" {
 		return
 	}
 	line("  # --tag-policy %s", p.tags)
-	line("  - {subject: %s, as: drop}", sq(tagDrop))
+	line("  - {subject: %s, as: drop}", sq("^UPSTREAM: <drop>:"))
 	line("  - {subject: %s, as: upstream-pr, pr: $1}", sq(`^UPSTREAM: ([0-9]+):`))
 	if p.tags == "strict" {
 		line("  - {subject: %s, as: carry}", sq("^UPSTREAM: "))
 		line("  - {subject: %s, as: drop}", sq(".*"))
 	}
-}
-
-// quoteMeta quotes the regular expression characters commit subjects
-// hold, and leaves < > : as they are.
-func quoteMeta(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		if strings.ContainsRune(`\.+*?()|[]{}^$`, c) {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(c)
-	}
-	return b.String()
 }
 
 func (p *policyDoc) commands(line func(string, ...any)) {
