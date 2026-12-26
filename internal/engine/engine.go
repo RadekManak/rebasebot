@@ -902,13 +902,12 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if err := checkAll(g, r, prevChecks); err != nil {
 		return err
 	}
-	if curGit != "" {
-		r.LocalProvenance = &report.LocalProvenance{
-			ReplayGit:  curGit,
-			ReplayHash: replayDigest(r, r.Results),
-			ChecksGit:  curGit,
-			ChecksHash: checksDigest(r, r.Results),
+	if curGit != "" && r.Comparison == nil {
+		if r.LocalProvenance == nil {
+			r.LocalProvenance = &report.LocalProvenance{}
 		}
+		r.LocalProvenance.ReplayGit = curGit
+		r.LocalProvenance.ReplayHash = replayDigest(r, r.Results)
 	} else {
 		r.LocalProvenance = nil
 	}
@@ -1371,32 +1370,6 @@ func checksMentionTree(checks []report.Check, tree string) bool {
 	return false
 }
 
-type carryDigestInput struct {
-	SHA        string `json:"sha"`
-	Subject    string `json:"subject"`
-	Kind       string `json:"kind"`
-	BaseTree   string `json:"base_tree"`
-	Tree       string `json:"tree"`
-	Tag        string `json:"tag,omitempty"`
-	AbsorbedBy string `json:"absorbed_by,omitempty"`
-}
-
-func carryDigests(cs []report.Carry) []carryDigestInput {
-	out := make([]carryDigestInput, len(cs))
-	for i, c := range cs {
-		out[i] = carryDigestInput{
-			SHA:        c.SHA,
-			Subject:    c.Subject,
-			Kind:       c.Kind,
-			BaseTree:   c.BaseTree,
-			Tree:       c.Tree,
-			Tag:        c.Tag,
-			AbsorbedBy: c.AbsorbedBy,
-		}
-	}
-	return out
-}
-
 func replayDigest(r *report.Report, results []report.Result) string {
 	type resDigest struct {
 		Carry      report.CarryRef     `json:"carry"`
@@ -1424,24 +1397,20 @@ func replayDigest(r *report.Report, results []report.Result) string {
 		}
 	}
 	b, _ := json.Marshal(struct {
-		Onto           string             `json:"onto"`
-		DestTip        string             `json:"dest_tip"`
-		SourceOld      string             `json:"source_old"`
-		Strategy       string             `json:"strategy"`
-		ForceRebase    bool               `json:"force_rebase,omitempty"`
-		ExcludeCommits []string           `json:"exclude_commits,omitempty"`
-		Policy         policy.Policy      `json:"policy"`
-		Carries        []carryDigestInput `json:"carries"`
-		Results        []resDigest        `json:"results"`
+		Onto           string        `json:"onto"`
+		DestTip        string        `json:"dest_tip"`
+		ForceRebase    bool          `json:"force_rebase,omitempty"`
+		ExcludeCommits []string      `json:"exclude_commits,omitempty"`
+		Policy         policy.Policy `json:"policy"`
+		Plan           report.Plan   `json:"plan"`
+		Results        []resDigest   `json:"results"`
 	}{
 		Onto:           r.Inputs.Onto,
 		DestTip:        r.Inputs.DestTip,
-		SourceOld:      r.Plan.SourceOld,
-		Strategy:       r.Plan.Strategy,
 		ForceRebase:    r.Inputs.ForceRebase,
 		ExcludeCommits: r.Inputs.ExcludeCommits,
 		Policy:         r.Inputs.Policy,
-		Carries:        carryDigests(r.Plan.Carries),
+		Plan:           r.Plan,
 		Results:        rs,
 	})
 	sum := sha256.Sum256(b)
@@ -1480,24 +1449,20 @@ func checksDigest(r *report.Report, results []report.Result) string {
 		}
 	}
 	b, _ := json.Marshal(struct {
-		Onto           string             `json:"onto"`
-		DestTip        string             `json:"dest_tip"`
-		SourceOld      string             `json:"source_old"`
-		Strategy       string             `json:"strategy"`
-		ForceRebase    bool               `json:"force_rebase,omitempty"`
-		ExcludeCommits []string           `json:"exclude_commits,omitempty"`
-		Policy         policy.Policy      `json:"policy"`
-		Carries        []carryDigestInput `json:"carries"`
-		Results        []resDigest        `json:"results"`
+		Onto           string        `json:"onto"`
+		DestTip        string        `json:"dest_tip"`
+		ForceRebase    bool          `json:"force_rebase,omitempty"`
+		ExcludeCommits []string      `json:"exclude_commits,omitempty"`
+		Policy         policy.Policy `json:"policy"`
+		Plan           report.Plan   `json:"plan"`
+		Results        []resDigest   `json:"results"`
 	}{
 		Onto:           r.Inputs.Onto,
 		DestTip:        r.Inputs.DestTip,
-		SourceOld:      r.Plan.SourceOld,
-		Strategy:       r.Plan.Strategy,
 		ForceRebase:    r.Inputs.ForceRebase,
 		ExcludeCommits: r.Inputs.ExcludeCommits,
 		Policy:         r.Inputs.Policy,
-		Carries:        carryDigests(r.Plan.Carries),
+		Plan:           r.Plan,
 		Results:        rs,
 	})
 	sum := sha256.Sum256(b)
