@@ -2,7 +2,6 @@ package main
 
 import (
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -318,11 +317,8 @@ func TestDriverGetsNoCredentials(t *testing.T) {
 	if res := resultFor(t, rep, carry); res.Outcome != report.Rule {
 		t.Fatalf("result %s %+v", res.Outcome, res.Rules)
 	}
-	env, err := os.ReadFile(dump)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(env), "secret") || !strings.Contains(string(env), "PATH=") {
+	env := r.read(dump)
+	if strings.Contains(env, "secret") || !strings.Contains(env, "PATH=") {
 		t.Fatalf("the driver's environment:\n%s", env)
 	}
 }

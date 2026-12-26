@@ -169,18 +169,13 @@ func TestAPauseLabelSetDuringTheRunStays(t *testing.T) {
 	f.sync()
 	f.advanceUpstream()
 	path := filepath.Join(f.remote, local.DirName, "pulls", "1.json")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pr := f.read(path)
 	paused := filepath.Join(t.TempDir(), "paused.json")
 	f.label(1, "hold")
 	if err := os.Rename(path, paused); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	f.write(path, pr)
 	ran := raceGit(t, "*--atomic*", fmt.Sprintf("cp '%s' '%s'", paused, path))
 	f.sync()
 	if !ran() {

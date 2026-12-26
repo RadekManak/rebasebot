@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -277,9 +276,7 @@ func TestPolicyComesOnlyFromDest(t *testing.T) {
 	t.Parallel()
 	r, carry := prepFork(t, "", map[string]string{"OWNERS": lines("a")}, map[string]string{"OWNERS": lines("fork")},
 		map[string]string{"OWNERS": lines("up"), ".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}")})
-	if err := os.WriteFile(filepath.Join(r.dir, ".rebasebot.yaml"), []byte(lines("rules:", "  - {paths: ['**'], as: owned}")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	r.write(".rebasebot.yaml", lines("rules:", "  - {paths: ['**'], as: owned}"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
 	if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 0 || len(rep.Inputs.Policy.Rules) != 0 {

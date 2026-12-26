@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,17 +25,12 @@ func rawJob(f *publishFork) result {
 func retarget(f *publishFork, n int, base string) {
 	f.t.Helper()
 	path := filepath.Join(f.remote, local.DirName, "pulls", fmt.Sprintf("%d.json", n))
-	b, err := os.ReadFile(path)
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	pr := f.read(path)
 	was := `"base_branch": "main"`
-	if !strings.Contains(string(b), was) {
-		f.t.Fatalf("PR #%d has no %s:\n%s", n, was, b)
+	if !strings.Contains(pr, was) {
+		f.t.Fatalf("PR #%d has no %s:\n%s", n, was, pr)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(b), was, `"base_branch": "`+base+`"`, 1)), 0o644); err != nil {
-		f.t.Fatal(err)
-	}
+	f.write(path, strings.Replace(pr, was, `"base_branch": "`+base+`"`, 1))
 }
 
 // The sync was planned and verified for main, so its PR goes there. One that a
@@ -138,9 +132,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 		f.git("push", "-q", "origin", "main:late")
 		late := f.bare("rev-parse", "late")
 		hook := "#!/bin/sh\nwhile read old new ref; do\n[ $ref != refs/heads/rebase-main ] || { git update-ref refs/ours $new; git update-ref $ref refs/heads/late; }\ndone\n"
-		if err := os.WriteFile(filepath.Join(f.remote, "hooks", "post-receive"), []byte(hook), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		program(t, filepath.Join(f.remote, "hooks", "post-receive"), hook)
 		res := rawJob(f)
 		head := f.bare("rev-parse", "refs/ours")
 		if got := f.bare("rev-parse", "rebase-main"); res.code != 1 || got != late || head == late {
@@ -153,9 +145,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 	t.Run("nothing was pushed", func(t *testing.T) {
 		t.Parallel()
 		f := prFork(t)
-		if err := os.WriteFile(filepath.Join(f.remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		program(t, filepath.Join(f.remote, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n")
 		if res := rawJob(f); res.code != 1 || strings.Contains(res.stdout, `"publish"`) {
 			t.Errorf("exit %d\n%s", res.code, res.stdout)
 		}

@@ -61,9 +61,7 @@ func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
 func TestWorkingTreeAttributesAreIgnored(t *testing.T) {
 	t.Parallel()
 	r, carry := conflictingFork(t, nil)
-	if err := os.WriteFile(filepath.Join(r.dir, ".gitattributes"), []byte("x merge=union\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	r.write(".gitattributes", "x merge=union\n")
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	if res := resultFor(t, rep, carry); res.Outcome != report.Pending {
 		t.Fatalf("sync: carry is %s, want pending", res.Outcome)

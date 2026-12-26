@@ -654,9 +654,7 @@ func TestNothingReplacesACommitThatCannotBeKept(t *testing.T) {
 	f.end(1, "closed")
 	f.advanceUpstream()
 	hook := filepath.Join(f.remote, "hooks", "update")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\ncase \"$1\" in refs/rebasebot/kept/*) echo 'no such refs here' >&2; exit 1 ;; esac\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, hook, "#!/bin/sh\ncase \"$1\" in refs/rebasebot/kept/*) echo 'no such refs here' >&2; exit 1 ;; esac\n")
 	rep, code := f.job()
 	if code != 1 || f.bare("rev-parse", "rebase-main") != work {
 		t.Errorf("exit %d %s, and the branch is at %s", code, rep.Reason, f.bare("rev-parse", "rebase-main"))

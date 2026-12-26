@@ -28,18 +28,14 @@ func TestVerifyRefusesAnEditedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	r.write(path, string(b))
 	got, code := r.json("verify")
 	if code != 1 || got.Outcome != report.Error || !strings.Contains(got.Reason, "checksum") {
 		t.Fatalf("edited record: exit %d outcome %s (%s), want a checksum error", code, got.Outcome, got.Reason)
 	}
 
 	sum := sha256.Sum256(b)
-	if err := os.WriteFile(path+".sha256", []byte(hex.EncodeToString(sum[:])+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	r.write(path+".sha256", hex.EncodeToString(sum[:])+"\n")
 	got, code = r.json("verify")
 	if code != 1 || got.Outcome != report.Error || !strings.Contains(got.Reason, "no saved head") {
 		t.Fatalf("edited record with its checksum: exit %d outcome %s (%s), want an error", code, got.Outcome, got.Reason)
