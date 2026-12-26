@@ -844,7 +844,7 @@ func escapeTemplate(s string) string { return strings.ReplaceAll(s, "{{", `{{"{{
 func (c *converter) commands() {
 	dir := c.f.first("--working-dir")
 	if dir.empty() {
-		if _, name, ok := c.dest.CutLast("/"); ok && name.Why() == "" {
+		if _, name, ok := c.dest.Cut("/"); ok && name.Why() == "" {
 			dir = name
 		} else {
 			dir = literal("fork")

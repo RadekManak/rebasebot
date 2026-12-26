@@ -102,30 +102,12 @@ func (w Word) inDouble() string {
 func (w Word) Cut(sep string) (before, after Word, found bool) {
 	for i, p := range w.Parts {
 		if j := strings.Index(p.Text, sep); p.Why == "" && j >= 0 {
-			before, after = w.split(i, j, len(sep))
+			before.Parts = append(slices.Clone(w.Parts[:i]), known(p.Text[:j])...)
+			after.Parts = append(known(p.Text[j+len(sep):]), w.Parts[i+1:]...)
 			return before, after, true
 		}
 	}
 	return w, Word{}, false
-}
-
-// CutLast splits the word around the last sep in its known text.
-func (w Word) CutLast(sep string) (before, after Word, found bool) {
-	for i := len(w.Parts) - 1; i >= 0; i-- {
-		if j := strings.LastIndex(w.Parts[i].Text, sep); w.Parts[i].Why == "" && j >= 0 {
-			before, after = w.split(i, j, len(sep))
-			return before, after, true
-		}
-	}
-	return w, Word{}, false
-}
-
-// split cuts n bytes at offset off of part i out of the word.
-func (w Word) split(i, off, n int) (before, after Word) {
-	text := w.Parts[i].Text
-	before.Parts = append(slices.Clone(w.Parts[:i]), known(text[:off])...)
-	after.Parts = append(known(text[off+n:]), w.Parts[i+1:]...)
-	return before, after
 }
 
 func known(s string) []Part {
