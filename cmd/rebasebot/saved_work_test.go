@@ -195,7 +195,7 @@ func TestCommitsPushedToABranchWithoutAPRNeedAPerson(t *testing.T) {
 	// push reads no PR, so it cannot say that none is open.
 	again := f.clone()
 	again.json("sync", "--onto", "origin/upstream", "--no-publish")
-	if res := again.cli("push", "--to", "origin/rebase-main"); res.code != 0 || !strings.Contains(res.stdout, "was left as is") || strings.Contains(res.stdout, "No PR is open") || strings.Contains(res.stdout, "--delete") {
+	if res := again.cli("push", "--to", "origin/rebase-main"); res.code != 0 || !strings.Contains(res.stdout, "was left as is") || strings.Contains(res.stdout, "No PR into") || strings.Contains(res.stdout, "--delete") {
 		t.Errorf("push: exit %d\n%s%s", res.code, res.stdout, res.stderr)
 	}
 }

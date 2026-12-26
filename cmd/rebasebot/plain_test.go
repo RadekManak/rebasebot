@@ -45,10 +45,15 @@ func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
 	if res := resultFor(t, rep, carry); res.Outcome != report.Pending {
 		t.Fatalf("carry is %s (%s), want pending on x", res.Outcome, res.Evidence)
 	}
-	merge := r.syncMerge(rep.Inputs.DestTip, rep.Inputs.Onto)
-	r.cli("plan", "--onto", "upstream")
-	r.cli("replay", "--sync", merge, "--landed", rep.Head)
-	r.cli("audit", "--sync", merge, "--landed", rep.Head)
+	for _, args := range [][]string{
+		{"plan", "--onto", "upstream"},
+		{"replay", "--sync", rep.SyncMerge, "--landed", rep.Head},
+		{"audit", "--sync", rep.SyncMerge, "--landed", rep.Head},
+	} {
+		if res := r.cli(args...); res.code == 1 {
+			t.Fatalf("%v exit 1\n%s", args, res.stderr)
+		}
+	}
 	if b, err := os.ReadFile(ran); err == nil {
 		t.Fatalf("the caller's driver or hook ran:\n%s", b)
 	}

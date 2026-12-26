@@ -310,7 +310,8 @@ func TestSessionsFoundUnderAPatternLikePath(t *testing.T) {
 }
 
 // Follow the exact commands shown to a maintainer who has two syncs
-// from the same destination. The second choice must survive each step.
+// from the same destination. The session that the worktree is not bound to
+// must survive each step.
 func TestSuggestedCommandsKeepTheChosenSession(t *testing.T) {
 	t.Parallel()
 	r, carry := conflictingFork(t, nil)
@@ -327,21 +328,22 @@ func TestSuggestedCommandsKeepTheChosenSession(t *testing.T) {
 			}
 			out := r.sh(action.Command + " --json")
 			var chosen report.Report
-			if err := json.Unmarshal([]byte(out.stdout), &chosen); err != nil || out.code != 0 || chosen.Session == nil || chosen.Session.ID != second.Session.ID {
-				t.Fatalf("command %q did not choose session %s: %v, %s", action.Command, second.Session.ID, err, out.stderr)
+			if err := json.Unmarshal([]byte(out.stdout), &chosen); err != nil || out.code != 0 || chosen.Session == nil || chosen.Session.ID != first.Session.ID {
+				t.Fatalf("command %q did not choose session %s: %v, %s", action.Command, first.Session.ID, err, out.stderr)
 			}
 			return chosen
 		}
 		t.Fatalf("no %s in %v", verb, rep.NextActions)
 		return report.Report{}
 	}
-	opened := follow(second, "next")
+	chosen, _ := r.json("report", "--state-dir", first.Session.Dir)
+	opened := follow(chosen, "next")
 	if opened.Repair == nil || opened.Repair.Carry != carry {
 		t.Fatalf("opened %+v", opened.Repair)
 	}
 	status := follow(opened, "status")
 	follow(status, "drop")
-	other, _ := r.json("report", "--state-dir", first.Session.Dir)
+	other, _ := r.json("report", "--state-dir", second.Session.Dir)
 	if other.Repair != nil || len(other.Decisions) != 0 {
 		t.Fatal("following the suggestions changed the other session")
 	}

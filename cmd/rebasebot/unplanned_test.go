@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -9,28 +8,25 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// quietSync syncs main onto upstream and returns the report, and whether it
-// is ready without naming any of words anywhere.
-func (r *repo) quietSync(words ...string) (report.Report, bool) {
+// quietSync syncs main onto upstream without publishing.
+func (r *repo) quietSync() report.Report {
 	r.t.Helper()
 	r.git("checkout", "-q", "main")
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	all, err := json.Marshal(rep)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	for _, w := range words {
-		if strings.Contains(string(all), w) {
-			return rep, false
-		}
-	}
-	return rep, rep.Outcome == report.Ready
+	return rep
 }
 
-// tree is the paths rev holds.
-func (r *repo) tree(rev string) []string {
-	r.t.Helper()
-	return strings.Fields(r.git("ls-tree", "-r", "--name-only", rev))
+// asksOrigin requires that the sync stops at one question about where a carry
+// comes from, of this kind.
+func asksOrigin(t *testing.T, rep report.Report, kind string) {
+	t.Helper()
+	var open []report.Check
+	for _, res := range rep.Results {
+		open = append(open, openChecks(res.Checks)...)
+	}
+	if rep.Outcome != report.VerificationFailed || len(open) != 1 || open[0].Name != report.CheckCarryOrigin || open[0].Kind != kind {
+		t.Errorf("%s (%s) with carries %q and findings %+v, want one %s", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), open, kind)
+	}
 }
 
 // landTree lands branch on main as a merge that takes the branch's tree.
@@ -123,10 +119,7 @@ func TestSyncNamesWhatOnlyTheOldUpstreamHolds(t *testing.T) {
 	r.git("checkout", "-q", "upstream")
 	r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
 
-	rep, quiet := r.quietSync(fix[:7], "cve.txt", "fix a CVE")
-	if got := r.tree(rep.Head); quiet && !slices.Contains(got, "cve.txt") {
-		t.Errorf("%s (%s) and nothing names the fix; the candidate has %v", rep.Outcome, rep.Reason, got)
-	}
+	rep := r.quietSync()
 	c := rep.OldUpstream()
 	if rep.Outcome != report.Ready || c == nil || c.Result != report.Note || len(c.Lines) != 2 || c.Lines[1] != fix[:12]+" release-1: fix a CVE" {
 		t.Fatalf("%s (%s) with the note %+v", rep.Outcome, rep.Reason, c)
@@ -227,10 +220,7 @@ func TestRevertedSyncDoesNotRevertUpstream(t *testing.T) {
 	r.git("checkout", "-q", "upstream")
 	r.commit("upstream: u2", map[string]string{"u2.txt": lines("u2")})
 
-	rep, quiet := r.quietSync()
-	if got := r.tree(rep.Head); quiet && !slices.Contains(got, "u1.txt") {
-		t.Errorf("%s (%s) with carries %q; the candidate has only %v", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
-	}
+	asksOrigin(t, r.quietSync(), "undoes-merge")
 }
 
 // A sync pull request lands by squash, or by rebase. Upstream's changes are
@@ -239,7 +229,7 @@ func TestRevertedSyncDoesNotRevertUpstream(t *testing.T) {
 // fork's without a word.
 func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"squash", "rebase"} {
+	for how, kind := range map[string]string{"squash": "squashed-sync", "rebase": "upstream-commit"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			r := newRepo(t)
@@ -262,10 +252,7 @@ func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
 			r.git("checkout", "-q", "upstream")
 			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})
 
-			rep, quiet := r.quietSync()
-			if got := r.tree(rep.Head); quiet && slices.Contains(got, "gone.txt") {
-				t.Errorf("%s (%s) with carries %q; the candidate has %v", rep.Outcome, rep.Reason, subjects(rep.Plan.Carries), got)
-			}
+			asksOrigin(t, r.quietSync(), kind)
 		})
 	}
 }
@@ -315,9 +302,9 @@ func TestCarryStaysWhenUpstreamRevertedItsPullRequest(t *testing.T) {
 	r.commit("Fix a crash (#7)", fixed)
 	r.commit("Revert \"Fix a crash (#7)\" (#9)", map[string]string{"up.txt": numbered(9, nil)})
 
-	rep, quiet := r.quietSync()
-	if got := r.blob(rep.Head, "up.txt"); quiet && got != fixed["up.txt"] {
-		t.Errorf("%s (%s) with the fix gone: %+v", rep.Outcome, rep.Reason, rep.Plan.Carries)
+	rep := r.quietSync()
+	if got := r.blob(rep.Head, "up.txt"); rep.Outcome != report.Ready || got != fixed["up.txt"] {
+		t.Errorf("%s (%s) with carries %+v and up.txt\n%s", rep.Outcome, rep.Reason, rep.Plan.Carries, got)
 	}
 }
 
@@ -337,7 +324,7 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	r.commit("upstream: later", map[string]string{"later.txt": lines("later")})
 	p := attachBareRemote(t, r)
 
-	rep, _ := r.quietSync()
+	rep := r.quietSync()
 	cs := checksNamed(rep.FinalChecks, report.CheckForkChange)
 	want := []string{"guard.txt: +guard", "old.txt as a whole", "up.txt: +fix", "up.txt: -line 2", "up.txt: -line 8"}
 	if rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, merged[:12]) {
@@ -375,9 +362,9 @@ func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
 	r.git("checkout", "-q", "upstream")
 	r.commit("Move the tool (#7)", moved)
 
-	rep, quiet := r.quietSync()
+	rep := r.quietSync()
 	cs := checksNamed(rep.FinalChecks, report.CheckForkChange)
-	if quiet || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, []string{"old/tool.txt as a whole"}) ||
+	if rep.Outcome == report.Ready || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, []string{"old/tool.txt as a whole"}) ||
 		!strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, "had taken out 1 file of an earlier carry") {
 		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
 	}
@@ -397,7 +384,7 @@ func TestShallowCloneIsRefusedUntilItIsWhole(t *testing.T) {
 		full.git("checkout", "-q", "upstream")
 		full.commit("upstream: new", map[string]string{"new.txt": lines("new")})
 		full.git("checkout", "-q", "main")
-		want, _ := full.quietSync()
+		want := full.quietSync()
 		if want.Outcome != report.Ready {
 			t.Fatalf("%s (%s)", want.Outcome, want.Reason)
 		}
@@ -407,13 +394,13 @@ func TestShallowCloneIsRefusedUntilItIsWhole(t *testing.T) {
 				r := &repo{t: t, dir: t.TempDir(), home: full.home, tick: full.tick}
 				r.git("clone", "-q", "--no-single-branch", arg, "file://"+full.dir, ".")
 				r.git("branch", "-q", "upstream", "origin/upstream")
-				got, _ := r.quietSync()
+				got := r.quietSync()
 				if name == "shallow" {
 					if as := got.NextActions; got.Outcome != report.Error || len(as) != 1 || as[0].Command != "git fetch --unshallow origin" {
 						t.Fatalf("%s (%s) with %+v", got.Outcome, got.Reason, as)
 					}
 					r.git(strings.Fields(got.NextActions[0].Command)[1:]...)
-					got, _ = r.quietSync()
+					got = r.quietSync()
 				}
 				if got.Outcome != report.Ready || got.FinalTree != want.FinalTree || !slices.Equal(subjects(got.Plan.Carries), subjects(want.Plan.Carries)) {
 					t.Errorf("%s (%s) with carries %q", got.Outcome, got.Reason, subjects(got.Plan.Carries))

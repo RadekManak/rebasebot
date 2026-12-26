@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -229,10 +230,10 @@ func TestARefusedPublishPrintsHowToPublishTheSessionFirst(t *testing.T) {
 			if code != 1 || len(rep.NextActions) == 0 {
 				t.Fatalf("publish: exit %d %s; want a refusal with commands", code, rep.Reason)
 			}
-			for _, a := range rep.NextActions {
-				if strings.HasPrefix(a.Command, "rebasebot sync ") && !strings.Contains(a.Description, "start over") {
-					t.Errorf("%s: %q does not say that it starts over", a.Command, a.Description)
-				}
+			if !slices.ContainsFunc(rep.NextActions, func(a report.Action) bool {
+				return strings.HasPrefix(a.Command, "rebasebot sync ") && strings.Contains(a.Description, "start over")
+			}) {
+				t.Errorf("no command starts over with a new sync: %+v", rep.NextActions)
 			}
 			first := rep.NextActions[0].Command
 			if pub, code := ann(strings.Fields(strings.TrimPrefix(first, "rebasebot "))...); code != 0 || pub.Publish == nil || pub.Publish.Action != "pushed" || countDecisions(pub, report.DecisionDrop, report.DecisionActive) != 1 {

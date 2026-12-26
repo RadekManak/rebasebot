@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,11 +89,10 @@ func TestHugeMarkerSizeIsCheap(t *testing.T) {
 func TestMarkerSizeIgnoresWorkingTreeAttributes(t *testing.T) {
 	t.Parallel()
 	r := sizedMarkerFork(t, "", sized(3))
-	if err := os.WriteFile(filepath.Join(r.dir, ".gitattributes"), []byte("f conflict-marker-size=3\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || rep.Outcome != report.Ready {
-		t.Fatalf("exit %d outcome %s (%s), want the dirty attribute ignored", code, rep.Outcome, rep.Reason)
+	r.write(".gitattributes", "f conflict-marker-size=3\n")
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || rep.Outcome != report.Ready || slices.ContainsFunc(rep.Results[0].Checks, func(c report.Check) bool { return c.Kind == "whole-conflict" }) {
+		t.Fatalf("exit %d outcome %s (%s) %+v, want the dirty attribute ignored", code, rep.Outcome, rep.Reason, rep.Results[0].Checks)
 	}
 }
 
