@@ -284,7 +284,7 @@ func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, 
 	s.stmt(fn.body, cond)
 	fn.running = false
 	for name, v := range s.saved {
-		s.env.exported[name] = v.exported
+		s.env.exported[name] = v.exported || v.cond != "" && s.env.exported[name]
 		now, set := s.env.vars[name]
 		if v.set {
 			s.env.vars[name] = v.value
