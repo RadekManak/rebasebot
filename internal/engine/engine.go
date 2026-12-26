@@ -1000,28 +1000,19 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
 					return err
 				}
-			case folded[i] != nil:
-				orig, err := original(v, r, carryOf(r, i))
-				if err != nil {
-					return err
-				}
-				v.DriverSettled = driverSettledPaths(*res)
-				if res.Checks, err = v.Carry(orig, res.ParentTree, res.FinalTree); err != nil {
-					return err
-				}
-				v.DriverSettled = nil
-			case res.ReplayedSHA != "":
-				// Check the written commits, not the record's tree IDs.
-				// A merge commit's change is onto's tree to its own.
-				parent := res.ParentTree
-				if !r.Plan.Merge() {
-					if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
+			case folded[i] != nil || res.ReplayedSHA != "":
+				parent, tree := res.ParentTree, res.FinalTree
+				if folded[i] == nil {
+					// Check the written commits, not the record's tree IDs.
+					// A merge commit's change is onto's tree to its own.
+					if !r.Plan.Merge() {
+						if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
+							return err
+						}
+					}
+					if tree, err = g.Tree(res.ReplayedSHA); err != nil {
 						return err
 					}
-				}
-				tree, err := g.Tree(res.ReplayedSHA)
-				if err != nil {
-					return err
 				}
 				orig, err := original(v, r, carryOf(r, i))
 				if err != nil {
@@ -1205,7 +1196,7 @@ func finalChecks(g git.Repo, v *verify.Verifier, r *report.Report, mode checkMod
 	if err != nil {
 		return nil, err
 	}
-	v.DriverSettled = allDriverSettledPaths(r.Results)
+	v.DriverSettled = driverSettledPaths(r.Results...)
 	steps := carriedSteps(v, r)
 	for _, pr := range r.Preparation {
 		if pr.Name == policy.Regenerate && pr.Ran() {
@@ -1327,34 +1318,16 @@ func forkChange(g git.Repo, v *verify.Verifier, r *report.Report) (verify.Change
 	return fork, delta, err
 }
 
-// driverSettledPaths returns the paths settled by a driver rule in res, in
-// the form that verify.DriverSettled has.
-func driverSettledPaths(res report.Result) map[string]bool {
-	var m map[string]bool
-	for _, pr := range res.Rules {
-		if pr.Rule == policy.RuleDriver && pr.Applied {
-			if m == nil {
-				m = map[string]bool{}
-			}
-			m[git.Text([]byte(pr.Path))] = true
-		}
-	}
-	return m
-}
-
-// allDriverSettledPaths returns every path settled by a driver rule in
-// any surviving carry of results.
-func allDriverSettledPaths(results []report.Result) map[string]bool {
-	var m map[string]bool
+// driverSettledPaths returns the paths settled by a driver rule in any
+// surviving carry of results, in the form that verify.DriverSettled has.
+func driverSettledPaths(results ...report.Result) map[string]bool {
+	m := map[string]bool{}
 	for _, res := range results {
 		if res.Outcome == report.Dropped {
 			continue
 		}
 		for _, pr := range res.Rules {
 			if pr.Rule == policy.RuleDriver && pr.Applied {
-				if m == nil {
-					m = map[string]bool{}
-				}
 				m[git.Text([]byte(pr.Path))] = true
 			}
 		}
