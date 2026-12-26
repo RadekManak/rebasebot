@@ -1178,6 +1178,11 @@ def finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, 
     return v
 
 
+def pin_key(case):
+    """What a case's facts depend on. Cases that differ only in mode share the pinned block of the first."""
+    return case["repo"], case["tip"], case["sync"], case.get("legacy_sync")
+
+
 def load_cases(path, select):
     cases = json.load(open(path))
     for c in cases:
@@ -1187,6 +1192,10 @@ def load_cases(path, select):
                 or not OID.match(str(c.get("legacy_sync", "0" * 40))):
             raise SystemExit(f"case {c['id']}: mode must be one of {sorted(MODES)}, and sync, tip and any legacy_sync "
                              "full object IDs")
+    pinned = {pin_key(c): c["pinned"] for c in reversed(cases) if "pinned" in c}
+    for c in cases:
+        if pin_key(c) in pinned:
+            c.setdefault("pinned", pinned[pin_key(c)])
     if select:
         cases = [c for c in cases if any(s == c["id"] or s in c.get("tags", []) for s in select)]
     if not cases:
@@ -1510,7 +1519,7 @@ def cmd_controls(args):
         return 1 if bad else 0
     corpus, judged = Corpus(args), load_judged()
     by_tag = {}
-    for c in json.load(open(args.cases)):
+    for c in load_cases(args.cases, None):
         for t in c.get("tags", []):
             by_tag.setdefault(t, c)
     for tag, mutation, want in CONTROLS:
@@ -1534,12 +1543,8 @@ def cmd_controls(args):
 def cmd_pins(args):
     """Recompute Git's facts for every selected case and report, or with --update rewrite, pinned blocks that drift."""
     corpus = Corpus(args)
-    all_cases = json.load(open(args.cases))
-    chosen = {c["id"] for c in load_cases(args.cases, args.select)}
-    drifted = 0
-    for c in all_cases:
-        if c["id"] not in chosen:
-            continue
+    drifted, pinned = 0, {}
+    for c in load_cases(args.cases, args.select):
         f = corpus.facts(c["repo"], c["sync"], c["tip"], c.get("legacy_sync"))
         now = pin_summary(f)
         diff = [k for k in now if c.get("pinned", {}).get(k) != now[k]]
@@ -1548,9 +1553,16 @@ def cmd_pins(args):
         print(f"{'DRIFT' if diff else 'same '} {c['id']} carries={len(f['carries'])} landed={len(f['landed'])} "
               f"{' '.join(diff)} {'; '.join(warn)}", flush=True)
         drifted += bool(diff)
-        if args.update:
-            c["pinned"] = now
+        pinned[pin_key(c)] = now
     if args.update:
+        all_cases, written = json.load(open(args.cases)), set()
+        for c in all_cases:
+            key = pin_key(c)
+            if key in written:
+                c.pop("pinned", None)
+            elif key in pinned:
+                c["pinned"] = pinned[key]
+                written.add(key)
         json.dump(all_cases, open(args.cases, "w"), indent=1)
         open(args.cases, "a").write("\n")
     return 1 if drifted and not args.update else 0
@@ -1589,7 +1601,7 @@ def cmd_pin(args):
     out = []
     for sync in args.sync:
         f = corpus.facts(args.name, sync, args.tip)
-        for mode in args.modes.split(","):
+        for i, mode in enumerate(args.modes.split(",")):
             case = {"id": f"{args.name}-{sync[:10]}-{mode}", "repo": args.name, "mode": mode,
                     "sync": sync, "tip": f["tip"], "tags": args.tag or [], "expect": {}}
             if mode == "sync" and corpus.oracle(args.name).is_ancestor(f["onto"], f["dest"]):
@@ -1606,7 +1618,8 @@ def cmd_pin(args):
                 pend = {c: ps for c, ps in pend.items() if ps}
                 if pend and args.pin_pending:
                     case["expect"]["pending"] = dict(list(pend.items())[:1])
-            case["pinned"] = pin_summary(f)
+            if i == 0:  # load_cases shares it with the other modes
+                case["pinned"] = pin_summary(f)
             out.append(case)
     json.dump(out, sys.stdout, indent=1)
     print()

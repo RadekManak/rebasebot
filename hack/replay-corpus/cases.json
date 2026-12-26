@@ -266,43 +266,6 @@
   ],
   "expect": {
    "outcome": "ready"
-  },
-  "pinned": {
-   "dest": "c1f040b77f5b2dc72a9b036457c788527a7c132f",
-   "onto": "24a511903371fbdb0688c2c393a36f69888ad765",
-   "source_old": "24a511903371fbdb0688c2c393a36f69888ad765",
-   "landing": "cae295f417e0f8ccc8c0645358eb08c9d7333019",
-   "carries": [
-    "1b08620ef2397aed6ccad56e134870e5a6e42257",
-    "6eec4a3687b030eed70476a71347d84e05e9981f",
-    "fee7eea73e93aad56aaa2221107464f270f610dc",
-    "ad392e02690ab74b992e443ad22dd9d112e6e1b6",
-    "147e1393ac777fc5d106b008022971c9f406daec",
-    "2ca299cd99d68e168ee8932db956adfcd09971e0",
-    "a1cbdc559011f0dac32b99761f0bfe5e2d89535c",
-    "d6c01f0a5ec604115fda12bc8935cd7b008e95d4",
-    "2510114e796d7919740dad1961bbd77ba7cb1967",
-    "cbd85802078ee29a3fd3fc82810c3b4e36965f1e",
-    "570bc84be538a60efc1851c8e790b3520aa84381",
-    "4fe17235c00b69a02a0dae36293364c5b81df595"
-   ],
-   "landed": [
-    "455660bed995f56320e0f1fd007b581fbf51da90",
-    "779134f82229906d54c6e4935d1d412d54f34339",
-    "3140aafe7c17a33636c62eb795033f6d854615b9",
-    "a09bb4a3db0d524381e59a90c6467680a0db7fa5",
-    "3cde48e404dcfae8c6536a577bf675d2705330ee",
-    "6a40a918f9cacf1fa8edca824861b3d967d22e61",
-    "56ff9fbbf7b42846bc62760cb4171c0881936a9f",
-    "29a6e4e134041f1f16d164aea2e0e9a865bcf7b3",
-    "cdc0df22bdb5945cd8e322f5cf0284dfe4bcd85c",
-    "1801f4132c68fe7f706663dcb5609cca086eda03",
-    "f2fd4a5ed0a6937d15c2e687a35ec9257fa48d52",
-    "05dc064fc8b6676479a91966d92077a4a80ae377"
-   ],
-   "fresh_conflicts": {},
-   "plan_reproduces_dest": true,
-   "fresh_equals_landed": false
   }
  },
  {
@@ -545,71 +508,6 @@
      "text": "func nlbListenerIPProtocol("
     }
    ]
-  },
-  "pinned": {
-   "dest": "278e8c07a72a50e7d3f28fc743c38c64f008f5aa",
-   "onto": "853eb04fe424c579570906beed15fbb6cb61668d",
-   "source_old": "63ec440c3275321b55afa45480e2fdfd2b0e93c4",
-   "landing": "e44d1350940f8fcc82fd60f91c5984d7952a3b08",
-   "carries": [
-    "80ae4f4a63e04fa8dde0d52b26549b7d3c5a0b7d",
-    "b031c05724abe916b20ac5de93c2987796d41565",
-    "87cff0eeba80fa69240ed3c113fc2bacaaf7e5f1",
-    "f2d082ea981842d2f7f19d6befc3023f4950a17c",
-    "0735ad58a1ad3967f057a3d0ae4ee97c8f6d3bfe",
-    "362a1d7baed5a046eeaae4d37121e012a7ec4901",
-    "9547460e4d9148cd9ae1d4c76884ef7ac77881e3",
-    "ed79b2d15ded9e2e3e5584e8eb17d208ca00e78f",
-    "cd04b1a68327d5bde292e14f9032b739df469278",
-    "906c191e782d14d9707700c1e6a12366ed7dd202",
-    "4ecc0e66808a154e6090460a2ab8d1f6ee5605a9",
-    "76424e75c13bd1470a72d27e42791f1a8ec0f604",
-    "a2cb51eb21225a51fa5e94aab50cdf973f6c8d81",
-    "c89a67e25943b93b811a687c086da10c8c39ec3d",
-    "d906def6e73f12976f0d51106e8826188e2df9b6",
-    "0be3f66145ab4e46aa0cf49c4e4f670430f897e3",
-    "58cbb9a49a7922d0727a3f053504be086e98a088",
-    "3d73386d68f0fa4fefc9e621605e7f21f2a15b6d",
-    "ccf46295dacb9bdcde8aedfa538d184d2deefbfb",
-    "770136cd9b576c072d910e4dc7abd098a5afc248",
-    "b92dfa703a20c6314698ffdc60f7d008a786d575",
-    "6b8023edb6bb95fe740e3f9cffb732f153787bc3"
-   ],
-   "landed": [
-    "b1686dc2ee37620551a367dea1bff42ff4b36b98",
-    "6c87e045460629ab107cef958f37249e2c384c79",
-    "d4b164a46578282d40375c3fe14ec7c974ff0dbf",
-    "e08c94a5d883734a6ae03e845006b409ed8189c1",
-    "ed6ea6666b155d5b8772b9e4eec833e1662eb5a3",
-    "75dda35130d87ef5032ce5ae9e7755103b64eabd",
-    "cebf0b7fda5644320c5e566ae0783ca3c0375c11",
-    "6806b08cad8bbffb316c0eae90f6829a524bfdcb",
-    "573d750d5d7b04f2b48faa34308c7afe22d93066",
-    "90e831a8de70af48e9bcc46f860ace5bc04046d8",
-    "896d3320cdf94e0901b1b4445e629b5cb43968ea",
-    "c8e725199cf8fc343bd79deda901c35066a11c29",
-    "f53567fe31efa337eff6ca6a61f975dd2fdc3b6d",
-    "746d75b384d882bee9e57c2065c10332e8f68e4c",
-    "29ed2d300a7d34b72a4d1fa0aadb6e2e52faa196",
-    "8dd62c279ee3e16a7f65683500b9d83eabf1a797",
-    "2759ae8b161d0628457ecd1367fcfd0f09983f96",
-    "10aa81fe21f6bde39cd24c59a79933fca39152ff",
-    "9d4f9de536a87bff8ddf8222cc0e5750aa7319d7",
-    "b71a691d03df5f3c78ef53c3997846c1c5375c19",
-    "ef27224622a588b4f0e9388ba1e9a08c45ea52ef",
-    "f88fd11065261b88f7ff4df88537477005d12ee6"
-   ],
-   "fresh_conflicts": {
-    "c89a67e25943b93b811a687c086da10c8c39ec3d": [
-     "docs/service_controller.md",
-     "pkg/providers/v1/aws.go"
-    ],
-    "6b8023edb6bb95fe740e3f9cffb732f153787bc3": [
-     "go.sum"
-    ]
-   },
-   "plan_reproduces_dest": true,
-   "fresh_equals_landed": false
   }
  },
  {
@@ -623,72 +521,7 @@
    "tls",
    "judged"
   ],
-  "expect": {},
-  "pinned": {
-   "dest": "278e8c07a72a50e7d3f28fc743c38c64f008f5aa",
-   "onto": "853eb04fe424c579570906beed15fbb6cb61668d",
-   "source_old": "63ec440c3275321b55afa45480e2fdfd2b0e93c4",
-   "landing": "e44d1350940f8fcc82fd60f91c5984d7952a3b08",
-   "carries": [
-    "80ae4f4a63e04fa8dde0d52b26549b7d3c5a0b7d",
-    "b031c05724abe916b20ac5de93c2987796d41565",
-    "87cff0eeba80fa69240ed3c113fc2bacaaf7e5f1",
-    "f2d082ea981842d2f7f19d6befc3023f4950a17c",
-    "0735ad58a1ad3967f057a3d0ae4ee97c8f6d3bfe",
-    "362a1d7baed5a046eeaae4d37121e012a7ec4901",
-    "9547460e4d9148cd9ae1d4c76884ef7ac77881e3",
-    "ed79b2d15ded9e2e3e5584e8eb17d208ca00e78f",
-    "cd04b1a68327d5bde292e14f9032b739df469278",
-    "906c191e782d14d9707700c1e6a12366ed7dd202",
-    "4ecc0e66808a154e6090460a2ab8d1f6ee5605a9",
-    "76424e75c13bd1470a72d27e42791f1a8ec0f604",
-    "a2cb51eb21225a51fa5e94aab50cdf973f6c8d81",
-    "c89a67e25943b93b811a687c086da10c8c39ec3d",
-    "d906def6e73f12976f0d51106e8826188e2df9b6",
-    "0be3f66145ab4e46aa0cf49c4e4f670430f897e3",
-    "58cbb9a49a7922d0727a3f053504be086e98a088",
-    "3d73386d68f0fa4fefc9e621605e7f21f2a15b6d",
-    "ccf46295dacb9bdcde8aedfa538d184d2deefbfb",
-    "770136cd9b576c072d910e4dc7abd098a5afc248",
-    "b92dfa703a20c6314698ffdc60f7d008a786d575",
-    "6b8023edb6bb95fe740e3f9cffb732f153787bc3"
-   ],
-   "landed": [
-    "b1686dc2ee37620551a367dea1bff42ff4b36b98",
-    "6c87e045460629ab107cef958f37249e2c384c79",
-    "d4b164a46578282d40375c3fe14ec7c974ff0dbf",
-    "e08c94a5d883734a6ae03e845006b409ed8189c1",
-    "ed6ea6666b155d5b8772b9e4eec833e1662eb5a3",
-    "75dda35130d87ef5032ce5ae9e7755103b64eabd",
-    "cebf0b7fda5644320c5e566ae0783ca3c0375c11",
-    "6806b08cad8bbffb316c0eae90f6829a524bfdcb",
-    "573d750d5d7b04f2b48faa34308c7afe22d93066",
-    "90e831a8de70af48e9bcc46f860ace5bc04046d8",
-    "896d3320cdf94e0901b1b4445e629b5cb43968ea",
-    "c8e725199cf8fc343bd79deda901c35066a11c29",
-    "f53567fe31efa337eff6ca6a61f975dd2fdc3b6d",
-    "746d75b384d882bee9e57c2065c10332e8f68e4c",
-    "29ed2d300a7d34b72a4d1fa0aadb6e2e52faa196",
-    "8dd62c279ee3e16a7f65683500b9d83eabf1a797",
-    "2759ae8b161d0628457ecd1367fcfd0f09983f96",
-    "10aa81fe21f6bde39cd24c59a79933fca39152ff",
-    "9d4f9de536a87bff8ddf8222cc0e5750aa7319d7",
-    "b71a691d03df5f3c78ef53c3997846c1c5375c19",
-    "ef27224622a588b4f0e9388ba1e9a08c45ea52ef",
-    "f88fd11065261b88f7ff4df88537477005d12ee6"
-   ],
-   "fresh_conflicts": {
-    "c89a67e25943b93b811a687c086da10c8c39ec3d": [
-     "docs/service_controller.md",
-     "pkg/providers/v1/aws.go"
-    ],
-    "6b8023edb6bb95fe740e3f9cffb732f153787bc3": [
-     "go.sum"
-    ]
-   },
-   "plan_reproduces_dest": true,
-   "fresh_equals_landed": false
-  }
+  "expect": {}
  },
  {
   "id": "cloud-provider-aws-375cdad713-sync",
@@ -873,88 +706,7 @@
    "judged",
    "judged-cloud-provider-aws"
   ],
-  "expect": {},
-  "pinned": {
-   "dest": "ce31a2b11578c75a7537ce3c3ef146d7a864b0a0",
-   "onto": "c34d66ed717aaffe3319f149c26e28163e206a3e",
-   "source_old": "ea961d6fafc42325d40489a4275052b45fa34182",
-   "landing": "5060934bc9ff325acf4bd0728bf37166255a501f",
-   "carries": [
-    "6457ff368ca898c8f8d7c7897c548196d8e0d3d4",
-    "b70e407cf3011fdb2e7fcb61359b05ed4d86a3d2",
-    "6e96d338619d1945f0d5c2c508854f63849a923e",
-    "b18d3908e0bbea6fe96cddbd988bf6755e7773bc",
-    "fe5737dd286893ad0c7eac1c3f2a8be5de066fac",
-    "1e4dcfa0b3b052ddd1bc634b8a4f23e988724936",
-    "b0815a35da73d736c183deec0eef34095e93192b",
-    "b252e780ea35788d10e85e430a37653bfbebc08a",
-    "b9463cc2dacdda6671a72944a0885b0fe460a996",
-    "7b7e0a50a64df13d9b90bd470b8d7dc889252850",
-    "5fc1583ef8b4faa171bc4579f0d3b9e012d01762",
-    "9af466168d3923652a4db7262126cbd5bd7c4b49",
-    "2677999e781ebff350d94bca14eef01d28b715db",
-    "920780ca0154a36f4e29d5bfd71ab750128f8420",
-    "0e32dfc7c17a6a840729b7f7702181e782408870",
-    "4572a28884f76e9389ac28b61221cca2982c4c73",
-    "d0d2ea54c58db64af362f05052ed4c81d3bdc13c",
-    "1abf7717295511c4171f679f260cc31caf899a18",
-    "e0139d8dccc37dc2b09736807c157b8df9abcadc",
-    "412a5faa0ad6ae1dc341aa17018349e5a38a0dce",
-    "a5a25e1080cbe16ef16ee052776d10e8606d622e",
-    "9f12d00bd48d4a0226538533dbe8d263f234972b",
-    "d8549dfe9bd0b7d7d5abc83adfb664ba7b6c0b84"
-   ],
-   "landed": [
-    "aacd1b3a276526df1f95057af6b0562bc9840d93",
-    "d7320f97c8f36e7658b39d0d1d69af01f6e8a94e",
-    "f4ca22b8756de4a07175d8e76ce5832b6be93068",
-    "9202497b8ad22659e3d1c3cfb66817e3e8a87530",
-    "4434f3d3f0d4c1ddeadcc6aaf96d4853b732f573",
-    "21a6e3c915efebc43cc77f45fdf65a60362ebf99",
-    "7d5cab43cf638466706b2cc4960573781b44e99c",
-    "ac32e2737cb2253e868e6e556edd3314e03c7254",
-    "917aba56d63c6d7f6c40d989598a1dde6a3defa8",
-    "218795866253bc8dfb6fe3632afb7d3ced0456f2",
-    "e87444fc20cb23deda4fa8baa20a39fdc0e23d35",
-    "3d753a4d8d2337b7cc02fbc763d69af9e4312221",
-    "221b4e63a4373df901512b2abb803f25829c5b14",
-    "f37d3779625452f71bf587f22328308e300a4dd9",
-    "c90a32dbaad26c85956f899687682879cd240756",
-    "534b25b5237f6016c7dcc7b1e7cfb6c4718eebb3",
-    "e0caac70768a6327871a415d24bfa0938ec0d985",
-    "799905490ef0823c4990cc1ad6e52fc2b83344c6",
-    "c2cef5e4669ff6a9a74ae3c03d6263bfe52e09af",
-    "72e0372dbe568e449070d9a718691758aeac6f87",
-    "bb3392cdfbff2d91ece4be5e7ffe441031f661bf",
-    "cd5ffc60a132da266f98342c61f1a08a44b78e64"
-   ],
-   "fresh_conflicts": {
-    "b70e407cf3011fdb2e7fcb61359b05ed4d86a3d2": [
-     ".github/workflows/helm_chart_release.yaml",
-     ".github/workflows/tag.yml",
-     "go.mod"
-    ],
-    "920780ca0154a36f4e29d5bfd71ab750128f8420": [
-     "go.mod"
-    ],
-    "0e32dfc7c17a6a840729b7f7702181e782408870": [
-     "pkg/providers/v1/aws.go",
-     "pkg/providers/v1/aws_loadbalancer_test.go",
-     "pkg/providers/v1/aws_test.go"
-    ],
-    "4572a28884f76e9389ac28b61221cca2982c4c73": [
-     "pkg/providers/v1/aws_loadbalancer.go"
-    ],
-    "9f12d00bd48d4a0226538533dbe8d263f234972b": [
-     "go.mod",
-     "go.sum",
-     "tests/e2e/go.mod",
-     "tests/e2e/go.sum"
-    ]
-   },
-   "plan_reproduces_dest": true,
-   "fresh_equals_landed": false
-  }
+  "expect": {}
  },
  {
   "id": "cloud-provider-aws-4aa63a8b85-audit",
