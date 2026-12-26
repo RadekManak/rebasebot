@@ -96,7 +96,7 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 				if pr.Commit, err = prepCommit(g, r.Inputs.Committer, c, pr.Subject, out.Tree, head); err != nil {
 					return err
 				}
-				if err := holdCandidate(g, r, pr.Commit); err != nil {
+				if _, err := g.Run(nil, []string{"update-ref", "--no-deref", stagingRef(r), pr.Commit}); err != nil {
 					return err
 				}
 				pr.Status = report.PrepCommitted
@@ -162,7 +162,7 @@ const (
 
 // stage points the staging refs at the commits r names.
 func stage(g git.Repo, r *report.Report) error {
-	if r.Session.Ref == "" || r.Head == "" {
+	if r.Head == "" {
 		return nil
 	}
 	updates := fmt.Sprintf("update %s %s\n", stagingRef(r), r.Head)
@@ -170,16 +170,6 @@ func stage(g git.Repo, r *report.Report) error {
 		updates += fmt.Sprintf("update %s %s\n", stagingRef(r)+stagedSteps, r.StepsCommit)
 	}
 	_, err := g.Run([]byte(updates), []string{"update-ref", "--no-deref", "--stdin"})
-	return err
-}
-
-// holdCandidate points the staging ref at head, so an interrupted check
-// never leaves the commits it is checking unreachable.
-func holdCandidate(g git.Repo, r *report.Report, head string) error {
-	if r.Session == nil {
-		return nil
-	}
-	_, err := g.Run(nil, []string{"update-ref", "--no-deref", stagingRef(r), head})
 	return err
 }
 
@@ -193,7 +183,7 @@ func stepsRef(r *report.Report) string {
 // ref at the steps commit or deletes it when there is none, and deletes
 // the staging refs, in one transaction.
 func promote(g git.Repo, r *report.Report) error {
-	if r.Session == nil || r.Session.Ref == "" || r.Head == "" {
+	if r.Head == "" {
 		return nil
 	}
 	updates := fmt.Sprintf("update %s %s\ndelete %s\ndelete %s\n", r.Session.Ref, r.Head, stagingRef(r), stagingRef(r)+stagedSteps)
