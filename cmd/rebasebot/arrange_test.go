@@ -35,9 +35,7 @@ func newTidyFork(t *testing.T) *tidyFork {
 // advance adds an upstream commit that conflicts with nothing.
 func (f *tidyFork) advance() {
 	f.t.Helper()
-	f.git("checkout", "-q", "upstream")
-	f.commit("Upstream change", map[string]string{"UPSTREAM": lines("new")})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("Upstream change", map[string]string{"UPSTREAM": lines("new")})
 }
 
 // todo is the tidy arrangement: feature A reworded with a body, its typo
@@ -386,9 +384,7 @@ func TestArrangeEmptyHeadKeepsTheFoldedChange(t *testing.T) {
 	r.git("branch", "upstream")
 	head := r.commit("Add the flag", map[string]string{"flag": lines("on")})
 	tail := r.commit("Tune the flag", map[string]string{"tune": lines("fast")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Upstream adds the flag", map[string]string{"flag": lines("on")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Upstream adds the flag", map[string]string{"flag": lines("on")})
 	r.json("sync", "--onto", "upstream", "--no-publish")
 	rep, code := r.arrangeFile(lines("pick "+head, "fixup "+tail))
 	if code != 0 || rep.Outcome != report.Ready {

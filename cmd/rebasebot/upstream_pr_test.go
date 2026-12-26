@@ -35,9 +35,7 @@ func TestUpstreamPRTrailerSquashMergeDropsTheCarry(t *testing.T) {
 	r.git("branch", "upstream")
 	carry := r.commit("fork: add sidebar filter\n\nBackport until upstream lands it.\n\nUpstream-PR: 25069", map[string]string{"sidebar.txt": lines("sidebar", "fork filter", "items")})
 	plain := r.commit("Fork tweak", map[string]string{"d.txt": lines("d")})
-	r.git("checkout", "-q", "upstream")
-	merged := r.commit("feat: filter sidebar (#25069)", map[string]string{"sidebar.txt": lines("sidebar", "items", "upstream filter")})
-	r.git("checkout", "-q", "main")
+	merged := r.upstreamHas("feat: filter sidebar (#25069)", map[string]string{"sidebar.txt": lines("sidebar", "items", "upstream filter")})
 
 	p, code := r.json("plan", "--onto", "upstream")
 	if code != 0 || p.Plan.Reproduction.Result != report.Pass {

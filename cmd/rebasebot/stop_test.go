@@ -98,9 +98,7 @@ func TestStopAtConflicts(t *testing.T) {
 	clean.commit("base", map[string]string{"x": lines("base")})
 	clean.git("branch", "upstream")
 	clean.commit("carry", map[string]string{"y": lines("fork")})
-	clean.git("checkout", "-q", "upstream")
-	clean.commit("upstream", map[string]string{"z": lines("up")})
-	clean.git("checkout", "-q", "main")
+	clean.upstreamHas("upstream", map[string]string{"z": lines("up")})
 	rep, code = clean.json("replay", "--onto", "upstream", "--stop-at", "conflicts")
 	if code != 0 || rep.Stop != nil || rep.Repair != nil || !strings.Contains(strings.Join(rep.Summary, " "), "No carry conflicts") {
 		t.Fatalf("clean replay: exit %d stop %+v repair %+v summary %q", code, rep.Stop, rep.Repair, rep.Summary)
@@ -213,9 +211,7 @@ func stopFork(t *testing.T) (r *repo, runs, one, two string) {
 	r.git("branch", "upstream")
 	one = r.commit("Add one", map[string]string{"one": lines("one")})
 	two = r.commit("Add two", map[string]string{"two": lines("two")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"up": lines("up")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"up": lines("up")})
 	return r, runs, one, two
 }
 

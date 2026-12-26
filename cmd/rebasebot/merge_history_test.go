@@ -396,10 +396,7 @@ func TestAuditFindsMergeSyncsInHistory(t *testing.T) {
 	f.mergeNoFF("main", "Merge remote-tracking branch 'midstream/main' into feature")
 	f.land("feature", "Merge pull request #2 from dev/feature")
 
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream drops a line", map[string]string{"f.txt": numbered(12, map[int]string{6: "up 6", 10: "up 10"})})
-	onto2 := f.git("rev-parse", "HEAD")
-	f.git("checkout", "-q", "main")
+	onto2 := f.upstreamHas("upstream drops a line", map[string]string{"f.txt": numbered(12, map[int]string{6: "up 6", 10: "up 10"})})
 	dest2 := f.git("rev-parse", "HEAD")
 	m2 := f.mergeTree("sync2", "sync again", map[string]string{"up.txt": lines("up", "fork edit made in the merge")}, "upstream", "main")
 	pr2 := f.land("sync2", "Merge pull request #3 from dev/sync2")

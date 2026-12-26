@@ -105,9 +105,7 @@ func TestAuditGroupsWhatALandedCarryVendoredAgain(t *testing.T) {
 	r.git("branch", "upstream")
 	carry := r.commit("UPSTREAM: <carry>: vendor", vendoring("v1.0.0", map[string]string{
 		patched: lines("package b", "", "func B() { fix() }"), "hack/build.sh": lines("one", "two", "three")}))
-	r.git("checkout", "-q", "upstream")
-	r.commit("Move to a v1.1.0", gomod("v1.1.0"))
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Move to a v1.1.0", gomod("v1.1.0"))
 	m := r.syncMerge("main", "upstream")
 	r.git("checkout", "-q", "-b", "sync", m)
 	landed := r.commit("UPSTREAM: <carry>: vendor", vendoring("v1.1.0", map[string]string{"hack/build.sh": lines("one", "three")}))

@@ -272,9 +272,7 @@ func TestNextWithNothingToRepairStartsNoTool(t *testing.T) {
 	r.commit("base", map[string]string{"notes": lines("one")})
 	r.git("branch", "upstream")
 	r.commit("Add a file", map[string]string{"extra": lines("ok")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Change the notes", map[string]string{"notes": lines("two")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Change the notes", map[string]string{"notes": lines("two")})
 	r.cli("sync", "--onto", "upstream", "--no-publish")
 	want := r.cliEnv(nil, "next")
 	if want.code != 0 || !strings.Contains(want.stdout, "Nothing needs repair.") {

@@ -129,6 +129,15 @@ func (r *repo) commit(msg string, files map[string]string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
+// upstreamHas commits files on upstream and goes back to main.
+func (r *repo) upstreamHas(msg string, files map[string]string) string {
+	r.t.Helper()
+	r.git("checkout", "-q", "upstream")
+	sha := r.commit(msg, files)
+	r.git("checkout", "-q", "main")
+	return sha
+}
+
 // syncMerge writes a synthetic sync merge: dest and upstream as parents,
 // upstream's tree.
 func (r *repo) syncMerge(dest, upstream string) string {

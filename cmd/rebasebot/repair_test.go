@@ -38,9 +38,7 @@ func newRepairFork(t *testing.T) *repairFork {
 	f.first = r.commit("Retry slow requests", map[string]string{settings: settingsCarry})
 	f.second = r.commit("Use an unprivileged port", map[string]string{settings: strings.Replace(settingsCarry, "port=80", "port=8080", 1)})
 	f.third = r.commit("Keep the independent file", map[string]string{"unrelated": lines("ok")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Give slow requests ten seconds", map[string]string{settings: settingsUpstream})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Give slow requests ten seconds", map[string]string{settings: settingsUpstream})
 	r.write("notes", lines("local edit before sync"))
 	r.write("local", lines("untracked"))
 	return f
@@ -235,9 +233,7 @@ func twoConflicts(t *testing.T) (*repo, string, string) {
 	r.git("branch", "upstream")
 	a := r.commit("carry: a", map[string]string{"a": lines("fork a")})
 	b := r.commit("carry: b", map[string]string{"b": lines("fork b")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: a and b", map[string]string{"a": lines("up a"), "b": lines("up b")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: a and b", map[string]string{"a": lines("up a"), "b": lines("up b")})
 	return r, a, b
 }
 
@@ -291,9 +287,7 @@ func overlapping(t *testing.T) (*repo, string, string) {
 	r.git("branch", "upstream")
 	a := r.commit("carry: a", map[string]string{"f": lines("k1", "v=a", "k3")})
 	b := r.commit("carry: b", map[string]string{"f": lines("k1", "v=b", "k3")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: v", map[string]string{"f": lines("k1", "v=up", "k3")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: v", map[string]string{"f": lines("k1", "v=up", "k3")})
 	return r, a, b
 }
 

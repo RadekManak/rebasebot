@@ -19,14 +19,6 @@ func settledFork(t *testing.T, fork map[int]string) *repo {
 	return r
 }
 
-// upstreamHas commits files on upstream.
-func (r *repo) upstreamHas(msg string, files map[string]string) {
-	r.t.Helper()
-	r.git("checkout", "-q", "upstream")
-	r.commit(msg, files)
-	r.git("checkout", "-q", "main")
-}
-
 // A person settles a conflict by taking one side of the whole file. What the
 // other side had away from the conflict goes with it, and the merge becomes a
 // folded carry under the name of the fork's commit. A person is asked about it
@@ -151,9 +143,7 @@ func TestAConflictLeftInAMergeFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := settledFork(t, nil)
-			r.git("checkout", "-q", "upstream")
-			r.commit("policy", map[string]string{".rebasebot.yaml": c.policy})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("policy", map[string]string{".rebasebot.yaml": c.policy})
 			r.git("reset", "-q", "--hard", "upstream")
 			m := c.history(r)
 			r.upstreamHas("upstream: more", map[string]string{"up.txt": lines("more")})

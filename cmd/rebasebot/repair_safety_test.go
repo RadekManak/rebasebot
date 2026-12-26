@@ -337,9 +337,7 @@ func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
 	t.Parallel()
 	f := newRepairFork(t)
 	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream extra", map[string]string{"extra": "1\n"})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("upstream extra", map[string]string{"extra": "1\n"})
 	s2, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	if s1.Session.Dir == s2.Session.Dir {
 		t.Fatal("expected two distinct sessions")
@@ -462,9 +460,7 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 		r.git("branch", "upstream")
 		a := r.commit("carry: a", map[string]string{"f": lines("a=fork", "b=1")})
 		b := r.commit("carry: b", map[string]string{"f": lines("a=fork", "b=fork")})
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream: both", map[string]string{"f": lines("a=up", "b=up")})
-		r.git("checkout", "-q", "main")
+		r.upstreamHas("upstream: both", map[string]string{"f": lines("a=up", "b=up")})
 		return r, a, b
 	}
 	// replayA edits a so that it overlaps b's resolution and reopens b. It

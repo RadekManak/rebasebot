@@ -54,9 +54,7 @@ func newBridgeFork(t *testing.T, evil, mergedBranch bool) *bridgeFork {
 	r.git("reset", "-q", "--hard", f.landing)
 	f.picks = append(f.picks, r.commit("carry: new file", map[string]string{"new.txt": lines("n")}))
 
-	r.git("checkout", "-q", "upstream")
-	f.u2 = r.commit("upstream: add file", map[string]string{"u2.txt": lines("u2")})
-	r.git("checkout", "-q", "main")
+	f.u2 = r.upstreamHas("upstream: add file", map[string]string{"u2.txt": lines("u2")})
 	return f
 }
 

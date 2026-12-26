@@ -29,9 +29,7 @@ func forkWithPreviousSync(t *testing.T) *syncedFork {
 		r.commit("carry o1", map[string]string{"fork.txt": lines("v1")}),
 		r.commit("carry o2", map[string]string{"f2.txt": lines("two")}),
 	}
-	r.git("checkout", "-q", "upstream")
-	u1 := r.commit("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
-	r.git("checkout", "-q", "main")
+	u1 := r.upstreamHas("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
 	f.prevSync = r.syncMerge("main", u1)
 	r.git("checkout", "-q", "-b", "sync1", f.prevSync)
 	r.commit("carry o1", map[string]string{"fork.txt": lines("v1")})
@@ -48,9 +46,7 @@ func forkWithPreviousSync(t *testing.T) *syncedFork {
 	r.git("add", "up.txt")
 	r.git("commit", "-q", "-m", "Merge pull request #2 from dev/feature")
 	f.evilMerge = r.git("rev-parse", "HEAD")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream u2", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1", 5: "u2"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream u2", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1", 5: "u2"})})
 	return f
 }
 
@@ -190,9 +186,7 @@ func tlsFork(t *testing.T, carryAWS, landedAWS string) *landedSync {
 	r.git("branch", "upstream")
 	s.carryY = r.commit("UPSTREAM: <carry>: add y", map[string]string{"y.txt": lines("y")})
 	s.carryX = r.commit("UPSTREAM: 1313: dual stack", map[string]string{"aws.go": carryAWS})
-	r.git("checkout", "-q", "upstream")
-	r.commit("TLS listener uses tcp", map[string]string{"aws.go": awsUpstream})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("TLS listener uses tcp", map[string]string{"aws.go": awsUpstream})
 	s.merge = r.syncMerge("main", "upstream")
 	r.git("checkout", "-q", "-b", "sync", s.merge)
 	s.landedY = r.commit("UPSTREAM: <carry>: add y", map[string]string{"y.txt": lines("y")})
@@ -308,9 +302,7 @@ func TestAuditFlagsAnEditMovedNextToASharedLine(t *testing.T) {
 			r.commit("base", map[string]string{"x.go": base})
 			r.git("branch", "upstream")
 			orig := r.commit("carry: log in left", map[string]string{"x.go": carry})
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: start takes ctx", map[string]string{"x.go": up})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream: start takes ctx", map[string]string{"x.go": up})
 			m := r.syncMerge("main", "upstream")
 			r.git("checkout", "-q", "-b", "sync", m)
 			head := r.commit("carry: log in left", map[string]string{"x.go": landed})
@@ -348,9 +340,7 @@ func TestAuditCountsLandedCommitsAndQuotesWildcardPaths(t *testing.T) {
 	r.git("branch", "upstream")
 	r.commit("carry: fork edits", map[string]string{odd: numbered(10, map[int]string{8: "fork 8"}), sibling: lines("s fork")})
 	r.commit("carry: other", map[string]string{"other.txt": lines("o")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: edit line 2", map[string]string{odd: numbered(10, map[int]string{2: "up 2"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: edit line 2", map[string]string{odd: numbered(10, map[int]string{2: "up 2"})})
 	m := r.syncMerge("main", "upstream")
 	r.git("checkout", "-q", "-b", "sync", m)
 	r.commit("carry: fork edits", map[string]string{odd: numbered(10, map[int]string{8: "fork 8"}), sibling: lines("s fork")})

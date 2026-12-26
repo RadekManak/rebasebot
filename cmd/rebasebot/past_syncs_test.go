@@ -29,9 +29,7 @@ func TestForkDeletionWaitsUnlessThePathIsOwned(t *testing.T) {
 			r.commit("base", files)
 			r.git("branch", "upstream")
 			carry := r.commit("carry: remove upstream's CI", map[string]string{"ci.yaml": ""})
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: edit CI", map[string]string{"ci.yaml": lines("a", "b2")})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream: edit CI", map[string]string{"ci.yaml": lines("a", "b2")})
 
 			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 			res := resultFor(t, rep, carry)
@@ -66,9 +64,7 @@ func TestCarriesOfOneBotStaySeparate(t *testing.T) {
 	bot("carry: image 1", map[int]string{2: "image 1"})
 	r.commit("carry: image by hand", map[string]string{"conf.txt": numbered(10, map[int]string{2: "image by hand"})})
 	bot("carry: image 3", map[int]string{2: "image 3", 6: "gate off"})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: line 10", map[string]string{"conf.txt": numbered(10, map[int]string{10: "up"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: line 10", map[string]string{"conf.txt": numbered(10, map[int]string{10: "up"})})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready {
@@ -99,9 +95,7 @@ func TestACarryRemovedBeforeTheLastSyncStaysRemoved(t *testing.T) {
 	r.commit("carry: own file", map[string]string{"fork.txt": lines("f")})
 	r.git("checkout", "-q", "main")
 	r.mergeNoFF("bot", "Merge pull request #1 from bot")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u2", map[string]string{"up.txt": lines("u2")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u2", map[string]string{"up.txt": lines("u2")})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready {
@@ -129,9 +123,7 @@ func TestOnlyVerifyCatchesACleanMergeThatBreaksTheCode(t *testing.T) {
 	r.commit("base", map[string]string{"router.ts": guard("to, from, next", old, "")})
 	r.git("branch", "upstream")
 	r.commit("carry: hide the profile page", map[string]string{"router.ts": guard("to, from, next", old, block)})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: guards return the route", map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: guards return the route", map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready || len(rep.Results) != 1 || rep.Results[0].Outcome != report.Clean {
@@ -158,9 +150,7 @@ func parallelCarries(t *testing.T) (r *repo, second string) {
 	r.git("merge", "-q", "-X", "ours", "-m", "Merge branch 'main' into bot", "main")
 	r.git("checkout", "-q", "main")
 	r.mergeNoFF("bot", "Merge pull request #2 from bot")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u1", map[string]string{"up.txt": lines("u1")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u1", map[string]string{"up.txt": lines("u1")})
 	return r, second
 }
 
@@ -179,13 +169,9 @@ func TestAForkWithTwoReleaseBranchesStopsThePlan(t *testing.T) {
 	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
 	r.git("checkout", "-q", "main")
 	r.landTree("sync", "Merge pull request #1 from bot/sync")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u1", map[string]string{"up.txt": numbered(9, map[int]string{8: "u1"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u1", map[string]string{"up.txt": numbered(9, map[int]string{8: "u1"})})
 	r.mergeNoFF("upstream", "Merge upstream")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u2", map[string]string{"new.txt": lines("u2")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u2", map[string]string{"new.txt": lines("u2")})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver || rep.Head != "" || rep.Plan.Reproduction.Result != report.Fail {

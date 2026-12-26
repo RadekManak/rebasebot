@@ -18,9 +18,7 @@ func ruleFork(t *testing.T, policy, file, base, upstream, carry string) (*repo, 
 	r.commit("base", map[string]string{".rebasebot.yaml": policy, file: base, "other.txt": lines("o")})
 	r.git("branch", "upstream")
 	sha := r.commit("Change "+file+" for the fork", map[string]string{file: carry})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Change "+file+" upstream", map[string]string{file: upstream})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Change "+file+" upstream", map[string]string{file: upstream})
 	return r, sha
 }
 
@@ -168,9 +166,7 @@ func TestPartlySettledCarryStaysPending(t *testing.T) {
 	r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}"), "OWNERS": lines("a"), "main.go": lines("x")})
 	r.git("branch", "upstream")
 	carry := r.commit("fork", map[string]string{"OWNERS": lines("fork"), "main.go": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("up", map[string]string{"OWNERS": lines("up"), "main.go": lines("up")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("up", map[string]string{"OWNERS": lines("up"), "main.go": lines("up")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
 	if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 1 || !res.Rules[0].Applied ||
@@ -227,9 +223,7 @@ func TestClassifyDropsAfterThePlanReproducesDest(t *testing.T) {
 	keep := r.commit("UPSTREAM: <carry>: keep a fork file", map[string]string{"b.txt": lines("b")})
 	pr := r.commit("UPSTREAM: 123|456: backport a fix", map[string]string{"c.txt": lines("c")})
 	plain := r.commit("Fork tweak", map[string]string{"d.txt": lines("d")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"u.txt": lines("u")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"u.txt": lines("u")})
 
 	p, code := r.json("plan", "--onto", "upstream")
 	if code != 0 || p.Plan.Reproduction.Result != report.Pass || len(p.Plan.Carries) != 4 ||
@@ -292,9 +286,7 @@ func TestPolicyComesOnlyFromDest(t *testing.T) {
 	r.commit("base", map[string]string{"OWNERS": lines("a")})
 	r.git("branch", "upstream")
 	carry := r.commit("fork owners", map[string]string{"OWNERS": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream owners and policy", map[string]string{"OWNERS": lines("up"), ".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream owners and policy", map[string]string{"OWNERS": lines("up"), ".rebasebot.yaml": lines("rules:", "  - {paths: [OWNERS], as: owned}")})
 	if err := os.WriteFile(filepath.Join(r.dir, ".rebasebot.yaml"), []byte(lines("rules:", "  - {paths: ['**'], as: owned}")), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -315,9 +307,7 @@ func TestClassifyDroppedCarryPointsAtThePolicy(t *testing.T) {
 	r.git("branch", "upstream")
 	drop := r.commit("UPSTREAM: <drop>: regenerate bindata", map[string]string{"gen.txt": lines("generated")})
 	r.commit("UPSTREAM: <carry>: keep a fork file", map[string]string{"b.txt": lines("b")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"u.txt": lines("u")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"u.txt": lines("u")})
 	if rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 || resultFor(t, rep, drop).Outcome != report.Dropped {
 		t.Fatalf("sync exit %d %s: %s", code, rep.Outcome, rep.Reason)
 	}

@@ -134,9 +134,7 @@ func conflictFork(t *testing.T) (*repo, [3]string) {
 	a := r.commit("carry A", map[string]string{"f.txt": numbered(20, map[int]string{5: "fork 5"})})
 	b := r.commit("carry B", map[string]string{"f.txt": numbered(20, map[int]string{5: "fork 5", 15: "fork 15"})})
 	c := r.commit("carry C", map[string]string{"other.txt": lines("other")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream edits line 5", map[string]string{"f.txt": numbered(20, map[int]string{5: "up 5"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream edits line 5", map[string]string{"f.txt": numbered(20, map[int]string{5: "up 5"})})
 	return r, [3]string{a, b, c}
 }
 
@@ -212,9 +210,7 @@ func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {
 	r.commit("base", map[string]string{"f.txt": numbered(10, nil)})
 	r.git("branch", "upstream")
 	carry := r.commit("fix line 3", map[string]string{"f.txt": numbered(10, map[int]string{3: "fixed"})})
-	r.git("checkout", "-q", "upstream")
-	fix := r.commit("upstream: same fix", map[string]string{"f.txt": numbered(10, map[int]string{3: "fixed"})})
-	r.git("checkout", "-q", "main")
+	fix := r.upstreamHas("upstream: same fix", map[string]string{"f.txt": numbered(10, map[int]string{3: "fixed"})})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)

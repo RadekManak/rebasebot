@@ -20,9 +20,7 @@ func TestRequiredChecksFollowRepairsAndDrops(t *testing.T) {
 	r.commit("base", map[string]string{settings: settingsBase, ".rebasebot.yaml": policyYAML(command)})
 	r.git("branch", "upstream")
 	carry := r.commit("Retry slow requests", map[string]string{settings: settingsCarry})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Raise the timeout", map[string]string{settings: settingsUpstream})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Raise the timeout", map[string]string{settings: settingsUpstream})
 
 	if pending, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 2 || pending.Outcome != report.NeedsResolver {
 		t.Fatalf("sync exit %d: %s", code, pending.Reason)

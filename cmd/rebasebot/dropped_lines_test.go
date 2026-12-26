@@ -46,10 +46,8 @@ func newDropFork(t *testing.T, message string) *dropFork {
 	f.guide = r.commit("fork: add a guide", map[string]string{
 		"guide": lines("read me"),
 		"menu":  lines("open", "filter", "guide", "close", "view", "filter", "zoom", "help", "about", "quit")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("feat: filter the menu (#25069)", map[string]string{
+	r.upstreamHas("feat: filter the menu (#25069)", map[string]string{
 		"menu": lines("open", "upstream filter", "beep", "close", "view", "zoom", "help", "about", "quit")})
-	r.git("checkout", "-q", "main")
 	return f
 }
 
@@ -173,9 +171,7 @@ func overlapFork(t *testing.T) (r *repo, dropped, kept, other string) {
 	kept = r.commit("fork: tune the filter", map[string]string{
 		"menu": lines("open", "find", "limit 20 tuned", "view", "help", "close"), "filter": lines("by name", "by date tuned", "by size"), "own": lines("a", "b")})
 	other = r.commit("fork: tail", map[string]string{"tail": lines("x", "fork tail")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("feat: filter the menu (#25069)", map[string]string{"menu": lines("limit 10", "upstream filter", "open", "find", "view", "help", "close")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("feat: filter the menu (#25069)", map[string]string{"menu": lines("limit 10", "upstream filter", "open", "find", "view", "help", "close")})
 	return r, dropped, kept, other
 }
 
@@ -249,9 +245,7 @@ func TestLossBesideAnOverlapInTheSameFile(t *testing.T) {
 			r.git("branch", "upstream")
 			r.commit(waysToDrop[way], map[string]string{"menu": lines("open", "limit 20", "view", "zoom", "filter", "help", "about", "quit")})
 			kept := r.commit("fork: tune the filter", map[string]string{"menu": lines("open", "limit 20 tuned", "view", "zoom", "filter", "help", "about", "guide", "quit")})
-			r.git("checkout", "-q", "upstream")
-			r.commit("feat: filter the menu (#25069)", map[string]string{"menu": lines("open", "limit 30", "view", "zoom", "help", "about", "quit")})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("feat: filter the menu (#25069)", map[string]string{"menu": lines("open", "limit 30", "view", "zoom", "help", "about", "quit")})
 			r.json("sync", "--onto", "upstream", "--no-publish")
 
 			rep := r.resolve(kept, map[string]string{"menu": lines("open", "limit 30", "view", "zoom", "help", "about", "quit")})
@@ -285,9 +279,7 @@ func TestOverlapOnADriverSettledPathIsANote(t *testing.T) {
 	r.git("branch", "upstream")
 	dropped := r.commit("fork: filter the menu\n\nUpstream-PR: 25069", map[string]string{"catalog": lines("{", "open,", "filter", "}"), "page": lines("filter page")})
 	guide := r.commit("fork: add a guide", map[string]string{"catalog": lines("{", "open,", "filter,", "guide", "}")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("feat: filter the menu (#25069)", map[string]string{"up": lines("upstream filter")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("feat: filter the menu (#25069)", map[string]string{"up": lines("upstream filter")})
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	if res := resultFor(t, rep, guide); res.Outcome != report.Rule || rep.OpenChecks() != 1 || len(besides(rep.FinalChecks)) != 0 {
 		t.Fatalf("guide %s, outcome %s (%s), open final checks %+v", res.Outcome, rep.Outcome, rep.Reason, openChecks(rep.FinalChecks))

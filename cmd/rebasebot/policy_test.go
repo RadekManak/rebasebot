@@ -21,9 +21,7 @@ func policyFork(t *testing.T, verify ...string) *repo {
 	r.commit("base", map[string]string{"f.txt": numbered(10, nil), ".rebasebot.yaml": policyYAML(verify...)})
 	r.git("branch", "upstream")
 	r.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: add u", map[string]string{"u.txt": lines("u")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: add u", map[string]string{"u.txt": lines("u")})
 	return r
 }
 
@@ -135,9 +133,7 @@ func TestFailingCheckOnACleanReplayBlocksReadiness(t *testing.T) {
 		"test.sh":         lines(". ./lib.sh", `got=$(cost)`, `test "$got" = 12 || { echo "cost is $got, want 12" >&2; exit 1; }`),
 		".rebasebot.yaml": policyYAML("sh test.sh"),
 	})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: return early", map[string]string{"lib.sh": lib("echo 0; return", "0")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: return early", map[string]string{"lib.sh": lib("echo 0; return", "0")})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 3 || rep.Outcome != report.VerificationFailed {
@@ -176,9 +172,7 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 		r.commit("base", map[string]string{"f.txt": lines("f")})
 		r.git("branch", "upstream")
 		r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream adds a policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
-		r.git("checkout", "-q", "main")
+		r.upstreamHas("upstream adds a policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		flags := checksNamed(rep.FinalChecks, "policy-from-destination")
 		if code != 3 || exists(marker) || len(repoChecks(rep)) != 0 || len(flags) != 1 || flags[0].Result != report.Flag || !strings.Contains(flags[0].Evidence, "adds .rebasebot.yaml") {
@@ -188,9 +182,7 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 
 	t.Run("changes the policy", func(t *testing.T) {
 		r := policyFork(t, "true")
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream changes the policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
-		r.git("checkout", "-q", "main")
+		r.upstreamHas("upstream changes the policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		cs := repoChecks(rep)
 		if code != 3 || exists(marker) || len(cs) != 1 || cs[0].Command != "true" || cs[0].Result != report.Pass {
@@ -208,9 +200,7 @@ func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 		r.git("commit", "-q", "--amend", "--no-edit")
 		r.git("branch", "upstream")
 		r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream changes the script", map[string]string{"hack/check": evil})
-		r.git("checkout", "-q", "main")
+		r.upstreamHas("upstream changes the script", map[string]string{"hack/check": evil})
 		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 		cs := repoChecks(rep)
 		if code != 3 || exists(marker) || len(cs) != 2 {
@@ -378,9 +368,7 @@ func TestSimpleCommandsStillRun(t *testing.T) {
 	})
 	r.git("branch", "upstream")
 	r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"Makefile": "check:\n\ttest -s f.txt && test -s fork.txt\n"})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"Makefile": "check:\n\ttest -s f.txt && test -s fork.txt\n"})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	cs := repoChecks(rep)
 	if code != 0 || len(cs) != 5 {
@@ -418,9 +406,7 @@ func TestInvalidPolicyFailsClosed(t *testing.T) {
 	r.commit("base", map[string]string{"f.txt": lines("f")})
 	r.git("branch", "upstream")
 	r.commit("carry adds the policy", map[string]string{".rebasebot.yaml": yaml})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"u.txt": lines("u")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"u.txt": lines("u")})
 	for _, args := range [][]string{{"sync", "--onto", "upstream", "--no-publish"}, {"plan", "--onto", "upstream"}} {
 		res := r.cli(append(args, "--json")...)
 		if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stderr, ".rebasebot.yaml line 3: verify is set twice") {
@@ -489,17 +475,13 @@ func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
 	r.commit("base", map[string]string{"up.txt": numbered(10, nil)})
 	r.git("branch", "upstream")
 	r.commit("carry: policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
-	r.git("checkout", "-q", "upstream")
-	u1 := r.commit("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
-	r.git("checkout", "-q", "main")
+	u1 := r.upstreamHas("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
 	prev := r.syncMerge("main", u1)
 	r.git("checkout", "-q", "-b", "sync1", prev)
 	r.commit("carry: policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
 	r.git("checkout", "-q", "main")
 	r.mergeNoFF("sync1", "Merge pull request #1 from bot/sync1")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream u2", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1", 5: "u2"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream u2", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1", 5: "u2"})})
 
 	for _, args := range [][]string{{"audit", "--sync", prev}, {"replay", "--sync", prev}} {
 		rep, _ := r.json(args...)

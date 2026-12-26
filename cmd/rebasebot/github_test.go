@@ -331,9 +331,7 @@ func prPolicyFork(t *testing.T, policy string) *publishFork {
 	r.commit("base", map[string]string{"f.txt": numbered(10, nil), ".rebasebot.yaml": policy})
 	r.git("branch", "upstream")
 	r.commit("carry: fork line", map[string]string{"f.txt": numbered(10, map[int]string{3: "fork"})})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: upstream line", map[string]string{"f.txt": numbered(10, map[int]string{3: "upstream"})})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: upstream line", map[string]string{"f.txt": numbered(10, map[int]string{3: "upstream"})})
 	f := &publishFork{repairFork: &repairFork{repo: r}}
 	f.remote = filepath.Join(t.TempDir(), "fork.git")
 	f.git("init", "-q", "--bare", "-b", "main", f.remote)

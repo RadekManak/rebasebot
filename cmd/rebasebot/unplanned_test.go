@@ -64,9 +64,7 @@ func TestReleaseLineWithABackportOfTheForksIsUpstream(t *testing.T) {
 	r.git("reset", "-q", "--hard", sync)
 	r.commit("carry: a", map[string]string{"a.txt": lines("a")})
 	r.commit("carry: b", map[string]string{"b.txt": lines("b")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u1", map[string]string{"u1.txt": lines("u1")})
 
 	rep, _ := r.json("plan", "--onto", "upstream")
 	if got := subjects(rep.Plan.Carries); rep.Plan.PreviousSync != sync || !slices.Equal(got, []string{"carry: a", "carry: b"}) {
@@ -90,9 +88,7 @@ func TestOlderReleaseLineThatHoldsACarryIsUpstream(t *testing.T) {
 	sync := r.botSync("main", "release-1")
 	r.git("reset", "-q", "--hard", sync)
 	r.commit("carry: a", map[string]string{"a.txt": lines("a")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: u2", map[string]string{"u2.txt": lines("u2")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: u2", map[string]string{"u2.txt": lines("u2")})
 
 	rep, _ := r.json("plan", "--onto", "upstream")
 	if got := subjects(rep.Plan.Carries); rep.Plan.PreviousSync != sync || !slices.Equal(got, []string{"carry: a"}) {
@@ -381,9 +377,7 @@ func TestShallowCloneIsRefusedUntilItIsWhole(t *testing.T) {
 		full.commit("base", map[string]string{"up.txt": lines("up"), ".rebasebot.yaml": lines("strategy: " + strategy)})
 		full.git("branch", "upstream")
 		full.commit("carry: fork file", map[string]string{"fork.txt": lines("fork")})
-		full.git("checkout", "-q", "upstream")
-		full.commit("upstream: new", map[string]string{"new.txt": lines("new")})
-		full.git("checkout", "-q", "main")
+		full.upstreamHas("upstream: new", map[string]string{"new.txt": lines("new")})
 		want := full.quietSync()
 		if want.Outcome != report.Ready {
 			t.Fatalf("%s (%s)", want.Outcome, want.Reason)
@@ -421,18 +415,14 @@ func TestMergeSyncTellsWhatItKeepsFromUpstream(t *testing.T) {
 		do func(r *repo) string
 	}{
 		"the fork reverted the last sync": {"undoes-merge", func(r *repo) string {
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: u1", map[string]string{"u1.txt": lines("u1")})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream: u1", map[string]string{"u1.txt": lines("u1")})
 			r.mergeNoFF("upstream", "Merge upstream/main into main (#1)")
 			r.tick++
 			r.git("revert", "--no-edit", "-m", "1", "HEAD")
 			return r.git("rev-parse", "HEAD")
 		}},
 		"the last sync landed as one commit": {"squashed-sync", func(r *repo) string {
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
 			r.git("merge", "-q", "--squash", "upstream")
 			r.tick++
 			r.git("commit", "-q", "-m", "Merge upstream/main into main (#1)")
@@ -441,9 +431,7 @@ func TestMergeSyncTellsWhatItKeepsFromUpstream(t *testing.T) {
 			return r.git("rev-parse", "main")
 		}},
 		"the fork picked a commit that upstream took back": {"upstream-commit", func(r *repo) string {
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream: add gone.txt", map[string]string{"gone.txt": lines("gone")})
 			r.tick++
 			r.git("cherry-pick", "upstream")
 			r.git("checkout", "-q", "upstream")

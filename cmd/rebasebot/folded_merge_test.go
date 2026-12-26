@@ -66,9 +66,7 @@ func (f *foldedFork) fold(ours, theirs []edit, merged map[int]string) {
 	f.git("reset", "-q", "--hard", "main")
 	f.mergeNoFF("bot", "Merge pull request #2 from bot")
 	f.commit("UPSTREAM: <carry>: later work", map[string]string{"later.txt": lines("later")})
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream: u1", map[string]string{"up.txt": lines("u1")})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("upstream: u1", map[string]string{"up.txt": lines("u1")})
 }
 
 // folded is the one folded carry of rep and its result.
@@ -182,9 +180,7 @@ func TestAFoldAfterAMoveToAnotherReleaseLine(t *testing.T) {
 	f.git("branch", "upstream")
 	f.git("checkout", "-q", "-b", "release")
 	f.commit("upstream: release", map[string]string{"release.txt": lines("release")})
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream: main", map[string]string{"main.txt": lines("main")})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("upstream: main", map[string]string{"main.txt": lines("main")})
 	f.commit("UPSTREAM: <carry>: old", map[string]string{"old.txt": lines("old")})
 	f.mergeNoFF("upstream", "Merge upstream/main into main")
 	f.tick++
@@ -223,9 +219,7 @@ func TestAFoldKeepsADirectoryThatBecameAFile(t *testing.T) {
 	f.tick++
 	f.merge = f.git("commit-tree", f.git("write-tree"), "-p", "main", "-p", "upstream", "-m", "Merge branch 'upstream'")
 	f.git("reset", "-q", "--hard", f.merge)
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream: u1", map[string]string{"up.txt": lines("u1")})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("upstream: u1", map[string]string{"up.txt": lines("u1")})
 
 	rep, code := f.json("replay", "--onto", "upstream")
 	c, res := f.folded(rep)
@@ -318,9 +312,7 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 			t.Parallel()
 			f := newFoldedFork(t, []edit{{"UPSTREAM: <carry>: main", map[int]string{3: "main"}}},
 				[]edit{{"UPSTREAM: 7: bot", map[int]string{3: "bot", 7: "bot"}}}, map[int]string{3: "bot", 7: "bot"})
-			f.git("checkout", "-q", "upstream")
-			f.commit("bot (#7)", map[string]string{"a.txt": numbered(9, c.upstream)})
-			f.git("checkout", "-q", "main")
+			f.upstreamHas("bot (#7)", map[string]string{"a.txt": numbered(9, c.upstream)})
 			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 			var flags []report.Check
 			for _, k := range checksNamed(rep.FinalChecks, report.CheckForkChange) {
@@ -408,9 +400,7 @@ func TestAFoldLandsAndPairs(t *testing.T) {
 				t.Errorf("audit: %s (%s) %+v", past.Outcome, past.Reason, was)
 			}
 
-			f.git("checkout", "-q", "upstream")
-			f.commit("upstream: u2", map[string]string{"up.txt": lines("u2")})
-			f.git("checkout", "-q", "main")
+			f.upstreamHas("upstream: u2", map[string]string{"up.txt": lines("u2")})
 			next, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 			i := slices.IndexFunc(next.Plan.Carries, func(c report.Carry) bool { return c.SHA == res.ReplayedSHA })
 			if next.Outcome != report.Ready || next.Version != report.Version || i < 0 || next.Plan.Carries[i].Kind != report.KindCommit {

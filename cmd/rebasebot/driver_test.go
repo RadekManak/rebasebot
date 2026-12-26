@@ -85,9 +85,7 @@ func driverFork(t *testing.T, policy string, extra map[string]string, path, base
 	change := map[string]string{path: carry}
 	maps.Copy(change, carryExtra)
 	sha := r.commit("Change "+path+" for the fork", change)
-	r.git("checkout", "-q", "upstream")
-	r.commit("Change "+path+" upstream", map[string]string{path: upstream})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Change "+path+" upstream", map[string]string{path: upstream})
 	return r, sha
 }
 
@@ -282,10 +280,8 @@ func TestDriverComesFromTheDestination(t *testing.T) {
 	r.commit("base", map[string]string{".rebasebot.yaml": catalogPolicy, "hack/catalog-merge.py": catalogMerge, "hack/catalog_lib.py": catalogLib, "i18n/en.json": catalogBase})
 	r.git("branch", "upstream")
 	carry := r.commit("fork catalog", map[string]string{"i18n/en.json": catalogFork})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream catalog and driver", map[string]string{"i18n/en.json": catalogUp,
+	r.upstreamHas("upstream catalog and driver", map[string]string{"i18n/en.json": catalogUp,
 		"hack/catalog-merge.py": evil + catalogMerge, "hack/catalog_lib.py": evil + catalogLib})
-	r.git("checkout", "-q", "main")
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
 	if exists(marker) {
@@ -360,17 +356,13 @@ func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 	r := newRepo(t)
 	r.commit("base", map[string]string{".rebasebot.yaml": policy, "hack/touch.sh": "touch '" + marker + "'\n", "i18n/en.json": catalogBase})
 	r.git("branch", "upstream")
-	r.git("checkout", "-q", "upstream")
-	u1 := r.commit("upstream u1", map[string]string{"x.txt": lines("x")})
-	r.git("checkout", "-q", "main")
+	u1 := r.upstreamHas("upstream u1", map[string]string{"x.txt": lines("x")})
 	prev := r.syncMerge("main", u1)
 	r.git("checkout", "-q", "-b", "sync1", prev)
 	r.commit("carry: catalog", map[string]string{"i18n/en.json": catalogFork})
 	r.git("checkout", "-q", "main")
 	r.mergeNoFF("sync1", "Merge pull request #1 from bot/sync1")
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream u2", map[string]string{"i18n/en.json": catalogUp})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream u2", map[string]string{"i18n/en.json": catalogUp})
 	next := r.syncMerge("main", r.git("rev-parse", "upstream"))
 	r.git("checkout", "-q", "-b", "sync2", next)
 	r.commit("carry: catalog", map[string]string{"i18n/en.json": catalog("a", "A", "b", "B", "c", "C", "m", "M", "z", "Z")})
@@ -416,12 +408,10 @@ func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testi
 	c2 := r.commit("carry 2: catalog only", map[string]string{
 		"i18n/en.json": catalog("a", "A", "c", "C", "d", "D", "m", "M", "z", "Z"),
 	})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: code and catalog", map[string]string{
+	r.upstreamHas("upstream: code and catalog", map[string]string{
 		"app.go":       lines("package app", "const mode = \"upstream\""),
 		"i18n/en.json": catalogUp,
 	})
-	r.git("checkout", "-q", "main")
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver {
@@ -525,12 +515,10 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 		"i18n/en.json": catalogFork,
 		"i18n/de.json": catalog("a", "A", "m", "M-fork", "z", "Z"),
 	})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: two catalogs", map[string]string{
+	r.upstreamHas("upstream: two catalogs", map[string]string{
 		"i18n/en.json": catalogUp,
 		"i18n/de.json": catalog("a", "A", "m", "M-upstream", "z", "Z"),
 	})
-	r.git("checkout", "-q", "main")
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res := resultFor(t, rep, carry)
@@ -577,12 +565,10 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 		"app.go":       lines("package app", "const mode = \"fork\""),
 		"i18n/en.json": catalogFork,
 	})
-	r2.git("checkout", "-q", "upstream")
-	r2.commit("upstream: code and catalog", map[string]string{
+	r2.upstreamHas("upstream: code and catalog", map[string]string{
 		"app.go":       lines("package app", "const mode = \"upstream\""),
 		"i18n/en.json": catalogUp,
 	})
-	r2.git("checkout", "-q", "main")
 
 	rep2, code2 := r2.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	res2 := resultFor(t, rep2, cBug)

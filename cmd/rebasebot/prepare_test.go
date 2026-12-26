@@ -23,9 +23,7 @@ func prepFork(t *testing.T, policy string, base, carry, upstream map[string]stri
 	r.commit("base", files)
 	r.git("branch", "upstream")
 	sha := r.commit("carry: fork change", carry)
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream change", upstream)
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream change", upstream)
 	return r, sha
 }
 
@@ -458,9 +456,7 @@ func TestCandidateCannotChangeThePreparationScripts(t *testing.T) {
 		r.git("commit", "-q", "--amend", "--no-edit")
 		r.git("branch", "upstream")
 		r.commit("carry", map[string]string{"fork.txt": lines("fork")})
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream", upstream)
-		r.git("checkout", "-q", "main")
+		r.upstreamHas("upstream", upstream)
 		return r
 	}
 
@@ -597,9 +593,7 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 		r.commit("base", map[string]string{"up.txt": numbered(10, nil)})
 		r.git("branch", "upstream")
 		r.commit("carry: policy", map[string]string{".rebasebot.yaml": policy})
-		r.git("checkout", "-q", "upstream")
-		u1 := r.commit("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
-		r.git("checkout", "-q", "main")
+		u1 := r.upstreamHas("upstream u1", map[string]string{"up.txt": numbered(10, map[int]string{2: "u1"})})
 		prev := r.syncMerge("main", u1)
 		r.git("checkout", "-q", "-b", "sync1", prev)
 		r.commit("carry: policy", map[string]string{".rebasebot.yaml": policy})

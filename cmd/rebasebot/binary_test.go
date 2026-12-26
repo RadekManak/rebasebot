@@ -16,9 +16,7 @@ func TestBinaryConflictKeepsTheCarrysBlob(t *testing.T) {
 	r.commit("base", map[string]string{"blob": "\x00base"})
 	r.git("branch", "upstream")
 	carry := r.commit("carry: change blob", map[string]string{"blob": "\x00fork"})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: change blob", map[string]string{"blob": "\x00release"})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: change blob", map[string]string{"blob": "\x00release"})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || rep.Outcome != report.NeedsResolver {

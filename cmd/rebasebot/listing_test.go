@@ -66,9 +66,7 @@ func TestStatusAllListsEverySession(t *testing.T) {
 	t.Parallel()
 	f := newRepairFork(t)
 	first, _ := f.json("sync", "--onto", "upstream", "--no-publish")
-	f.git("checkout", "-q", "upstream")
-	f.commit("upstream extra", map[string]string{"extra": "1\n"})
-	f.git("checkout", "-q", "main")
+	f.upstreamHas("upstream extra", map[string]string{"extra": "1\n"})
 	second, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	opened, _ := f.json("next", "--state-dir", second.Session.Dir)
 	if opened.Repair == nil {

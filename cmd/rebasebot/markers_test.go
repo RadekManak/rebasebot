@@ -21,9 +21,7 @@ func sizedMarkerFork(t *testing.T, attrs, f string) *repo {
 	r.commit("base", files)
 	r.git("branch", "upstream")
 	r.commit("carry: write f", map[string]string{"f": f})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: add u", map[string]string{"u": lines("upstream")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: add u", map[string]string{"u": lines("upstream")})
 	return r
 }
 
@@ -50,9 +48,7 @@ func TestConfiguredMarkerSizeIsChecked(t *testing.T) {
 	r.commit("base", map[string]string{"f": lines("base"), ".gitattributes": "f conflict-marker-size=3\n"})
 	r.git("branch", "upstream")
 	r.commit("carry: edit f", map[string]string{"f": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: edit f", map[string]string{"f": lines("upstream")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: edit f", map[string]string{"f": lines("upstream")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 2 || !strings.HasPrefix(r.git("show", rep.Head+":f"), "<<< ") {
 		t.Fatalf("conflict: exit %d, f has no size 3 markers:\n%s", code, r.git("show", rep.Head+":f"))
@@ -106,10 +102,7 @@ func TestReplayMarkersNameTheirSides(t *testing.T) {
 	r.git("branch", "upstream")
 	first := r.commit("Edit x", map[string]string{"x": lines("a", "fork", "c")})
 	second := r.commit("Edit y", map[string]string{"y": lines("a", "fork", "c")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"x": lines("a", "up", "c"), "y": lines("a", "up", "c")})
-	onto := r.git("rev-parse", "HEAD")
-	r.git("checkout", "-q", "main")
+	onto := r.upstreamHas("upstream", map[string]string{"x": lines("a", "up", "c"), "y": lines("a", "up", "c")})
 
 	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
 	for _, c := range []struct{ sha, path, ours string }{

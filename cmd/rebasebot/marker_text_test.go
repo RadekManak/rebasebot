@@ -29,9 +29,7 @@ func fixtureFork(t *testing.T, policy string, up map[int]string) *repo {
 	r.git("branch", "upstream")
 	r.commit("carry: test data", map[string]string{"f": withFixture(nil), "testdata/merge.txt": fixture})
 	r.commit("carry: edit f", map[string]string{"f": withFixture(map[int]string{15: "fork 15"})})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"f": numbered(20, up)})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"f": numbered(20, up)})
 	return r
 }
 
@@ -52,9 +50,7 @@ func markerFailures(rep report.Report) []string {
 func (r *repo) landOn(rep report.Report) {
 	r.t.Helper()
 	r.git("merge", "-q", "--ff-only", rep.Head)
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: later", map[string]string{"later": lines("later")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: later", map[string]string{"later": lines("later")})
 }
 
 var strategies = map[string]string{"rebase": "", "merge": "strategy: merge\n"}
@@ -219,9 +215,7 @@ func TestMarkerTextInARebuiltFile(t *testing.T) {
 				"rules:", "  - {paths: [gen.txt], as: generated}", "regenerate:", "  run: \""+strings.ReplaceAll(tc.run, `\`, `\\`)+"\"", "  outputs: [gen.txt]")})
 			r.git("branch", "upstream")
 			r.commit("carry: test data", map[string]string{"testdata/merge.txt": fixture, "gen.txt": numbered(20, nil) + fixture})
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream", map[string]string{"f": numbered(20, map[int]string{20: "upstream 20"}), "gen.txt": numbered(20, map[int]string{20: "upstream 20"})})
-			r.git("checkout", "-q", "main")
+			r.upstreamHas("upstream", map[string]string{"f": numbered(20, map[int]string{20: "upstream 20"}), "gen.txt": numbered(20, map[int]string{20: "upstream 20"})})
 			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 			if got := markerFailures(rep); !slices.Equal(got, tc.want) || (code == 0) != (tc.want == nil) {
 				t.Errorf("exit %d outcome %s (%s), markers in %v, want %v: %+v", code, rep.Outcome, rep.Reason, got, tc.want, failing(rep))

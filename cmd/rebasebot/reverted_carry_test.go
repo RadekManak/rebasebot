@@ -20,9 +20,7 @@ func TestRevertedCarryTakesUpstreamsLineOut(t *testing.T) {
 	r.git("branch", "upstream")
 	r.commit("UPSTREAM: 7: check the certificate", map[string]string{"tls.go": with})
 	r.commit("Revert \"UPSTREAM: 7: check the certificate\"", map[string]string{"tls.go": numbered(12, nil)})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Check the certificate (#7)", map[string]string{"tls.go": with})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Check the certificate (#7)", map[string]string{"tls.go": with})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish")
 	if r.blob(rep.Head, "tls.go") == with {
@@ -58,9 +56,7 @@ func TestSquashedSyncBringsBackWhatUpstreamRemoved(t *testing.T) {
 	r.git("merge", "-q", "--squash", "bot")
 	r.git("commit", "-q", "-m", "Merge upstream/main into main (#1)")
 	r.mergeNoFF("upstream", "Merge branch 'upstream'")
-	r.git("checkout", "-q", "upstream")
-	r.commit("remove gone.txt", map[string]string{"gone.txt": ""})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("remove gone.txt", map[string]string{"gone.txt": ""})
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish")
 	if r.git("ls-tree", rep.Head, "gone.txt") == "" {

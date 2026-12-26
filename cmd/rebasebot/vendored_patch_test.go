@@ -18,9 +18,7 @@ func TestAuditShowsAVendoredPatchThatAMergeLost(t *testing.T) {
 	bumped := vendoring("v1.1.0", nil)
 	r.commit("Move a to v1.1.0", bumped)
 	r.commit("Verify the server's certificate in a", map[string]string{moduleA[1]: bumped[moduleA[1]] + patch + "\n"})
-	r.git("checkout", "-q", "upstream")
-	r.commit("Move a to v1.2.0", vendoring("v1.2.0", nil))
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("Move a to v1.2.0", vendoring("v1.2.0", nil))
 	r.git("merge", "-q", "--no-commit", "-s", "ours", "upstream")
 	m := r.commit("Merge upstream", vendoring("v1.3.0", nil))
 

@@ -19,9 +19,7 @@ func conflictingFork(t *testing.T, files map[string]string) (*repo, string) {
 	r.commit("base", base)
 	r.git("branch", "upstream")
 	carry := r.commit("carry: edit x", map[string]string{"x": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: edit x", map[string]string{"x": lines("upstream")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: edit x", map[string]string{"x": lines("upstream")})
 	return r, carry
 }
 

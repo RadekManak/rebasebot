@@ -30,9 +30,7 @@ func newFoldFork(t *testing.T, second, fixed string) *foldFork {
 	} else {
 		f.two = r.commit("Add three", map[string]string{"three": lines("three")})
 	}
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream", map[string]string{"up": lines("up")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream", map[string]string{"up": lines("up")})
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 {
 		t.Fatalf("sync exit %d (%s)", code, rep.Reason)

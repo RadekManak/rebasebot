@@ -21,9 +21,7 @@ func sameFile(t *testing.T) (*repo, string, string) {
 	r.git("branch", "upstream")
 	a := r.commit("carry: top", map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=1")})
 	b := r.commit("carry: bottom", map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=b")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: top and bottom", map[string]string{"f": lines("t=up", "m1", "m2", "m3", "m4", "b=up")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("upstream: top and bottom", map[string]string{"f": lines("t=up", "m1", "m2", "m3", "m4", "b=up")})
 	return r, a, b
 }
 
@@ -65,9 +63,7 @@ func ruledFork(t *testing.T) (*repo, string, string) {
 	r.git("branch", "upstream")
 	a := r.commit("carry: a", map[string]string{"a.txt": lines("fork a"), "OWNERS": lines(append(append([]string{"a"}, owners...), "A")...)})
 	b := r.commit("carry: b", map[string]string{"OWNERS": lines(append(append([]string{"fork"}, owners...), "A")...), "main.go": lines("fork")})
-	r.git("checkout", "-q", "upstream")
-	r.commit("up", map[string]string{"OWNERS": lines(append([]string{"up"}, owners...)...), "main.go": lines("up"), "a.txt": lines("up a")})
-	r.git("checkout", "-q", "main")
+	r.upstreamHas("up", map[string]string{"OWNERS": lines(append([]string{"up"}, owners...)...), "main.go": lines("up"), "a.txt": lines("up a")})
 	return r, a, b
 }
 
