@@ -519,7 +519,8 @@
   "tags": [
    "tls-audit",
    "tls",
-   "judged"
+   "judged",
+   "judged-cloud-provider-aws"
   ],
   "expect": {}
  },

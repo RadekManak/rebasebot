@@ -56,7 +56,7 @@ hack/replay-corpus/replaycheck.py --repos-dir CORPUS --repo t3code=T3CODE_CLONE 
 
 `controls attribution` builds one file on a throwaway repository and checks both kinds of vanished line. A preexisting line removed only by the landed commit passes with an intent flag and fails with no finding. An upstream addition removed fails with only an intent flag and passes with a lost-line flag. A copy of a repeated line that goes or comes back needs a finding that quotes the line, and one that moves needs none.
 
-`controls runner` runs the checker on a throwaway fork whose last sync lost a carry. After a correct audit, a CLI that hangs, one that prints no JSON and a case with drifted facts must each replace the saved report and its verdict. `discover` and `pin` must take a branch name and give full object IDs.
+`controls runner` runs the checker on a throwaway fork whose last sync lost a carry. After a correct audit, a CLI that hangs, one that prints no JSON and a case with drifted facts must each replace the saved report and its verdict. `discover` and `pin` must take a branch name and give full object IDs, and each `judged-<repo>` tag must select every judged sync of its repository.
 
 `controls witness` checks that the pinned witness rebuilds dest, and that wrong witnesses are refused: two real merges from the same history (the 1.23 legacy PR and the 1.24 bridge), a root commit, and a copy of the landing with the same parents and tree that is not on dest's first-parent line.
 

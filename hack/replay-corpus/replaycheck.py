@@ -1603,6 +1603,9 @@ def runner_controls():
     report("discover-branch", True, f"\n{case['sync']}\t" in listed)
     entry = printed(cmd_pin, tip="main", sync=[case["sync"][:12]], modes="audit", tag=None, pin_pending=False)
     report("pin-branch-and-short-id", True, all(f'"{k}": "{case[k]}"' in entry for k in ("sync", "tip")))
+    for repo in sorted({j["repo"] for j in load_judged()}):
+        tagged = {c["sync"] for c in load_cases(CASES, [f"judged-{repo}"])}
+        report("judged-" + repo, [], sorted({j["sync"] for j in load_judged() if j["repo"] == repo} - tagged))
     report("discover-unknown-branch", f"'gone' is not a commit in {src}", printed(cmd_discover, tip="gone", limit=9))
     shutil.rmtree(tmp)
     return bad
