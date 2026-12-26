@@ -141,10 +141,7 @@ func (s *session) passedOver(cmd string, o PublishOptions) (*report.Report, erro
 		r.NextActions = []report.Action{old}
 		return r, nil
 	}
-	again := "rebasebot sync --no-publish"
-	if onto := s.r.Inputs.OntoArg; onto != "" {
-		again = "rebasebot sync --onto " + quote(onto) + " --no-publish"
-	}
+	again := "rebasebot sync --onto " + quote(s.r.Inputs.OntoArg) + " --no-publish"
 	return nil, &AmbiguousError{Msg: fmt.Sprintf("session %s is from before the last sync, so it is left out; nothing pushed", id),
 		Choices: []report.Action{old, {Command: again, Description: "or start over with a new sync, which can lack what was decided in that session"}}}
 }

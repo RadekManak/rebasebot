@@ -157,14 +157,9 @@ func (s branchState) replaceable(r *report.Report, pub *report.Publication, resu
 
 // changedError says how the remote moved past what the session read.
 func (s branchState) changedError(pub *report.Publication, resume string) error {
-	was, now := "no branch", "deleted"
+	was, now := "published at "+short(s.publishedHead()), "now "+short(s.head)
 	if pub.ExpectedHead != "" {
 		was = short(pub.ExpectedHead)
-	} else if h := s.publishedHead(); h != "" {
-		was = "published at " + short(h)
-	}
-	if s.head != "" {
-		now = "now " + short(s.head)
 	}
 	if s.head == pub.ExpectedHead && s.session != nil {
 		was, now = fmt.Sprintf("revision %d of its session", pub.Revision), fmt.Sprintf("now revision %d with the same head", s.session.Revision)

@@ -19,9 +19,6 @@ import (
 // first always get one, since that worktree may be bound to another.
 // Under strategy: merge it also drops the commands the session refuses.
 func ScopeActions(dir string, r *report.Report) {
-	if r == nil {
-		return
-	}
 	if r.Plan.Merge() {
 		r.NextActions = slices.DeleteFunc(r.NextActions, func(a report.Action) bool {
 			rest, ok := strings.CutPrefix(a.Command, "rebasebot ")
@@ -33,7 +30,7 @@ func ScopeActions(dir string, r *report.Report) {
 }
 
 func scopeActionList(dir string, r *report.Report, actions []report.Action) {
-	if r == nil || r.Session == nil || r.Session.Dir == "" {
+	if r.Session == nil || r.Session.Dir == "" {
 		return
 	}
 	// publish takes a session that is set aside only when it is named.
@@ -106,8 +103,6 @@ func publishedWhere(pub *report.Publication) string {
 func unpublished(r *report.Report) string {
 	pub := r.Publication
 	switch {
-	case pub == nil:
-		return ""
 	case pub.Revision == 0:
 		return "nothing is published yet"
 	case pub.SyncID != r.Session.ID:
@@ -218,8 +213,6 @@ func auditMergeActions(r *report.Report) []report.Action {
 		switch {
 		case c.Commit != "":
 			as = append(as, report.Action{Command: "git show " + short(c.Commit) + path, Description: "show what " + short(c.Commit) + " did to it"})
-		case seen[c.Name]:
-			continue
 		case c.Name == verify.CheckUpstream:
 			as = append(as, report.Action{Command: "git diff " + onto + " " + m + path, Description: "compare upstream's version with the landed merge's"})
 		case c.Name == verify.CheckIntent:

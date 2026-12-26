@@ -197,9 +197,6 @@ func sessionCommits(r *report.Report, m *manifest) []string {
 // recheck reruns every check of the published session on head, the
 // branch head it published, and decides the outcome.
 func recheck(g git.Repo, r *report.Report, head string, regenerate bool) (err error) {
-	if r.Head == "" {
-		return fmt.Errorf("the published session %s has no head; the record is damaged; nothing verified", r.Session.ID)
-	}
 	if r.FinalTree, err = g.Tree(r.Head); err != nil {
 		return err
 	}

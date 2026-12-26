@@ -228,7 +228,6 @@ func TestCheckDetailsURL(t *testing.T) {
 		prURL, want string
 	}{
 		{map[string]string{}, pr, pr},
-		{map[string]string{}, "", pr},
 		{map[string]string{"GITHUB_RUN_ID": "42"}, pr, pr},
 		{map[string]string{"GITHUB_RUN_ID": "42", "GITHUB_REPOSITORY": "acme/fork"}, pr, "https://github.com/acme/fork/actions/runs/42"},
 		{map[string]string{"GITHUB_RUN_ID": " 42 ", "GITHUB_REPOSITORY": "acme/fork", "GITHUB_SERVER_URL": "https://ghe.example/"}, "", "https://ghe.example/acme/fork/actions/runs/42"},

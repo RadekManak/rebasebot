@@ -82,8 +82,6 @@ type mapping struct {
 func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err error) {
 	cmd := "publish"
 	switch {
-	case o.PushOnly && o.PROnly:
-		return nil, errors.New("push leaves the PR alone and pr pushes nothing; choose one")
 	case o.PushOnly:
 		cmd = "push"
 	case o.PROnly:
@@ -1100,13 +1098,9 @@ func paused(r *report.Report, pub *report.Publication, pr *forge.PR, label strin
 	r.Outcome = report.Paused
 	r.Reason = fmt.Sprintf("PR #%d carries the pause label %s", pr.Number, label)
 	r.Summary = append(r.Summary, fmt.Sprintf("PR #%d (%s) carries the pause label %s, so rebasebot left the PR and %s/%s as they are. Nothing pushed.", pr.Number, pr.URL, label, pub.Remote, pub.Branch))
-	onto := r.Inputs.OntoArg
-	if onto == "" {
-		onto = r.Inputs.Onto
-	}
 	r.NextActions = []report.Action{
 		{Command: "rebasebot resume " + quote(pr.URL), Description: "work on the paused PR; publish updates it after a resume"},
-		{Command: "rebasebot sync --onto " + quote(onto) + " --to " + quote(pub.Remote+"/"+pub.Branch) + " --ignore-pause", Description: "or update the PR anyway with this sync"},
+		{Command: "rebasebot sync --onto " + quote(r.Inputs.OntoArg) + " --to " + quote(pub.Remote+"/"+pub.Branch) + " --ignore-pause", Description: "or update the PR anyway with this sync"},
 	}
 	return nil
 }
@@ -1647,9 +1641,6 @@ func fitText(text string, n int) string {
 // checkRun is the rebasebot check for head on the PR at prURL. It
 // passes only when the session is ready and no unmapped commit waits.
 func checkRun(r *report.Report, head, prURL string) forge.CheckRun {
-	if prURL == "" && r.Publication != nil {
-		prURL = r.Publication.PR
-	}
 	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: head, Conclusion: forge.Fail, Annotations: []forge.Annotation{}, DetailsURL: checkDetailsURL(prURL)}
 	us := openUnmapped(r)
 	if r.Outcome == report.Ready && len(us) == 0 {
