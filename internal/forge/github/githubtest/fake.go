@@ -4,6 +4,7 @@
 package githubtest
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -444,7 +445,7 @@ func (s *Server) listPulls(w http.ResponseWriter, r *http.Request, base string) 
 				continue
 			}
 		}
-		if st := q.Get("state"); st != "all" && st != "" && pr.State != st {
+		if st := cmp.Or(q.Get("state"), "open"); st != "all" && pr.State != st {
 			continue
 		}
 		all = append(all, pr)
