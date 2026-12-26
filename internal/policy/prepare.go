@@ -77,7 +77,7 @@ func (p Policy) RegenerateSubject(onto, dest string) (string, error) {
 	if p.Subjects != nil && p.Subjects.Regenerate != "" {
 		t = p.Subjects.Regenerate
 	}
-	return render(t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
+	return render("subject", t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
 }
 
 // RefreshSubject renders the subject of the refresh commit on a sync
@@ -87,7 +87,7 @@ func (p Policy) RefreshSubject(onto, dest string) (string, error) {
 	if p.Subjects != nil && p.Subjects.Refresh != "" {
 		t = p.Subjects.Refresh
 	}
-	return render(t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
+	return render("subject", t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
 }
 
 // commandEntry reads a regenerate or refresh mapping strictly.

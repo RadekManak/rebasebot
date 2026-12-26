@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"text/template"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -56,7 +55,7 @@ func (p Policy) PRTitle(d PRTitleData) (string, bool, error) {
 	if p.PR == nil || p.PR.Title == "" {
 		return "", false, nil
 	}
-	t, err := renderTitle(p.PR.Title, d)
+	t, err := render("title", p.PR.Title, d)
 	return t, true, err
 }
 
@@ -87,18 +86,6 @@ func (p Policy) RebuildWhenDestMoves() bool {
 	return p.PR == nil || p.PR.RebuildWhenDestMoves == nil || *p.PR.RebuildWhenDestMoves
 }
 
-func renderTitle(text string, d PRTitleData) (string, error) {
-	t, err := template.New("title").Option("missingkey=error").Parse(text)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	if err := t.Execute(&b, d); err != nil {
-		return "", err
-	}
-	return b.String(), nil
-}
-
 var prKeys = []string{"title", "pause-labels", "needs-resolver", "needs-resolver-labels", "rebuild-when-dest-moves"}
 
 func prEntries(v *yaml.Node) (*PR, error) {
@@ -114,7 +101,7 @@ func prEntries(v *yaml.Node) (*PR, error) {
 		if out.Title, err = text("pr.title", tv); err != nil {
 			return nil, err
 		}
-		got, err := renderTitle(out.Title, prSample)
+		got, err := render("title", out.Title, prSample)
 		switch {
 		case err != nil:
 			return nil, &Error{Line: tv.Line, Msg: fmt.Sprintf("pr.title is not a valid template: %v; it can use .Onto with .SHA, .Short and .Ref, and .Dest with .SHA, .Short and .Branch", err)}

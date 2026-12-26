@@ -192,7 +192,7 @@ func (p Policy) RecoveredSubject(merge, onto, dest string) (string, error) {
 	if p.Subjects == nil || p.Subjects.Recovered == "" {
 		return "", nil
 	}
-	return render(p.Subjects.Recovered, SubjectData{Merge: ref(merge), Onto: ref(onto), Dest: ref(dest)})
+	return render("subject", p.Subjects.Recovered, SubjectData{Merge: ref(merge), Onto: ref(onto), Dest: ref(dest)})
 }
 
 func ref(sha string) Ref {
@@ -203,8 +203,9 @@ func ref(sha string) Ref {
 	return Ref{SHA: sha, Short: s}
 }
 
-func render(text string, data SubjectData) (string, error) {
-	t, err := template.New("subject").Option("missingkey=error").Parse(text)
+// render fills in a template. An error about it starts with name.
+func render(name, text string, data any) (string, error) {
+	t, err := template.New(name).Parse(text)
 	if err != nil {
 		return "", err
 	}
@@ -420,7 +421,7 @@ func subjectEntries(v *yaml.Node) (*Subjects, map[string]int, error) {
 		if strings.ContainsAny(t, "\n\x00") {
 			return nil, nil, &Error{Line: val.Line, Msg: "subjects." + name + " must be one line"}
 		}
-		if _, err := render(t, sample); err != nil {
+		if _, err := render("subject", t, sample); err != nil {
 			return nil, nil, &Error{Line: val.Line, Msg: fmt.Sprintf("subjects.%s is not a valid template: %v; it can use .Merge, .Onto and .Dest with .SHA and .Short", name, err)}
 		}
 		lines[name] = val.Line
@@ -456,7 +457,7 @@ func (p Policy) checkSubjects(lines map[string]int) error {
 		if s.text == "" {
 			continue
 		}
-		subject, _ := render(s.text, sample)
+		subject, _ := render("subject", s.text, sample)
 		t := p.Tag(subject)
 		where := "no classify entry matches it"
 		switch {

@@ -126,18 +126,6 @@ func (in Inputs) vars() [][2]string {
 	return out
 }
 
-func (in Inputs) env() []string {
-	vars := in.vars()
-	if len(vars) == 0 {
-		return nil
-	}
-	out := make([]string, len(vars))
-	for i, kv := range vars {
-		out[i] = kv[0] + "=" + kv[1]
-	}
-	return out
-}
-
 func isCommitSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
@@ -227,16 +215,18 @@ type sandbox struct {
 // isolate makes a sandbox with a fresh checkout of commit, or explains
 // why it cannot.
 func isolate(g git.Repo, commit string, in Inputs) (sandbox, string) {
+	var extra []string
 	for _, kv := range in.vars() {
 		if !isCommitSHA(kv[1]) {
 			return sandbox{}, fmt.Sprintf("%s=%q is not a full commit SHA", kv[0], kv[1])
 		}
+		extra = append(extra, kv[0]+"="+kv[1])
 	}
 	root, err := os.MkdirTemp("", "rebasebot-verify-")
 	if err != nil {
 		return sandbox{}, "cannot create a temporary directory: " + err.Error()
 	}
-	box := sandbox{root: root, src: filepath.Join(root, "src"), tmp: filepath.Join(root, "tmp"), extra: in.env()}
+	box := sandbox{root: root, src: filepath.Join(root, "src"), tmp: filepath.Join(root, "tmp"), extra: extra}
 	if err := os.Mkdir(box.tmp, 0o700); err != nil {
 		return box, err.Error()
 	}
@@ -408,15 +398,11 @@ func onDisk(g git.Repo, src string, scripts []Script) (string, error) {
 // blobID hashes content as a Git blob with the repository's hash, which
 // the length of its object IDs names.
 func blobID(b []byte, hexLen int) string {
-	header := fmt.Sprintf("blob %d\x00", len(b))
-	if hexLen == 64 {
-		h := sha256.New()
-		h.Write([]byte(header))
-		h.Write(b)
-		return hex.EncodeToString(h.Sum(nil))
-	}
 	h := sha1.New()
-	h.Write([]byte(header))
+	if hexLen == 64 {
+		h = sha256.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(b))
 	h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
 }
