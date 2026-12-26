@@ -539,7 +539,7 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 	t.Run("incomplete", func(t *testing.T) {
 		setup(t)
 		r, _ := conflictFork(t)
-		r.commit("add policy", map[string]string{".rebasebot.yaml": policy})
+		r.commit("add policy", map[string]string{".rebasebot.yaml": policy + policyYAML("touch "+marker)})
 		if rep, _ := r.json("plan", "--onto", "upstream"); exists(marker) || len(rep.Preparation) != 2 || rep.Preparation[0].Status != report.PrepNotRun {
 			t.Fatalf("plan: marker %v preparation %+v", exists(marker), rep.Preparation)
 		}
@@ -551,8 +551,14 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 		if ps := prepChecks(rep); len(ps) != 2 || ps[0].Result != report.Fail {
 			t.Fatalf("checks %+v", ps)
 		}
-		v, _ := r.json("verify")
+		if cs := repoChecks(rep); len(cs) != 1 || cs[0].Kind != "not-run" || cs[0].Result != report.Fail || !strings.Contains(cs[0].Evidence, "incomplete") {
+			t.Fatalf("repository checks %+v", cs)
+		}
+		v, code := r.json("verify")
 		notRun(t, v, "incomplete")
+		if cs := repoChecks(v); code != 2 || len(cs) != 1 || cs[0].Kind != "not-run" {
+			t.Fatalf("verify exit %d checks %+v", code, cs)
+		}
 		if d, _ := r.json("drop", rep.Results[0].Carry.SHA, "--reason", "x", "--dry-run"); exists(marker) || d.Head != rep.Head {
 			t.Fatalf("drop --dry-run: marker %v", exists(marker))
 		}

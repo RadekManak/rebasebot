@@ -486,23 +486,6 @@ func TestInterruptStopsTheRunningCheck(t *testing.T) {
 	assertEmptyDir(t, tmp)
 }
 
-// Nothing runs while the candidate is incomplete, and the report says so.
-func TestIncompleteCandidateRunsNothing(t *testing.T) {
-	t.Parallel()
-	isolate(t)
-	marker := filepath.Join(t.TempDir(), "ran")
-	r, _ := conflictFork(t)
-	r.commit("add policy", map[string]string{".rebasebot.yaml": policyYAML("touch " + marker)})
-	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	cs := repoChecks(rep)
-	if code != 2 || exists(marker) || len(cs) != 1 || cs[0].Kind != "not-run" || cs[0].Result != report.Fail || !strings.Contains(cs[0].Evidence, "incomplete") {
-		t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), cs)
-	}
-	if v, code := r.json("verify"); code != 2 || exists(marker) || repoChecks(v)[0].Kind != "not-run" {
-		t.Fatalf("verify exit %d marker %v", code, exists(marker))
-	}
-}
-
 // Historical audits and replays never run repository commands, even
 // through verify. replay --onto defers them to verify.
 func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
