@@ -666,26 +666,44 @@ func (s *scanner) heredoc(st *syntax.Stmt) {
 		if r.Hdoc == nil {
 			continue
 		}
-		sc := script{text: heredocBody(s.raw(r.Hdoc), r.Word), exact: true}
+		body := r.Hdoc
+		if r.Op == syntax.DashHdoc {
+			body = untab(body)
+		}
+		text := body.Lit()
+		// The parser finds expansions behind a delimiter such as E'O'F,
+		// where bash has none.
+		sc := script{text: text, exact: text != "" || len(body.Parts) == 0}
 		// An unquoted delimiter leaves expansions in the body to the shell.
 		if d := r.Word.Lit(); d != "" && !strings.Contains(d, `\`) {
-			out, err := expand.Document(s.config(), s.hold(r.Hdoc))
+			out, err := expand.Document(s.config(), s.hold(body))
 			sc = script{text: s.marks.text(out), exact: err == nil && !marked(out)}
 		}
 		s.files[s.marks.text(target)] = sc
 	}
 }
 
-// heredocBody cuts the closing delimiter, which the parser counts as part
-// of a body with a quoted delimiter.
-func heredocBody(text string, delim *syntax.Word) string {
-	words, _ := literals([]*syntax.Word{delim})
-	end := strings.TrimRight(text, " \t\n")
-	if i := strings.LastIndex(end, "\n"); strings.TrimSpace(end[i+1:]) == strings.TrimPrefix(words[0], `\`) {
-		return text[:i+1]
+// untab drops the tabs at the start of each line, as <<- does.
+func untab(body *syntax.Word) *syntax.Word {
+	out, start := &syntax.Word{}, true
+	for _, p := range body.Parts {
+		l, ok := p.(*syntax.Lit)
+		if !ok {
+			out.Parts, start = append(out.Parts, p), false
+			continue
+		}
+		lit := *l
+		if start {
+			lit.Value = strings.TrimLeft(lit.Value, "\t")
+		}
+		lit.Value = lineTabs.ReplaceAllString(lit.Value, "\n")
+		start = strings.HasSuffix(lit.Value, "\n") || start && lit.Value == ""
+		out.Parts = append(out.Parts, &lit)
 	}
-	return text
+	return out
 }
+
+var lineTabs = regexp.MustCompile(`\n\t+`)
 
 var (
 	// wrappers run the command their arguments name.

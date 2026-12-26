@@ -448,6 +448,29 @@ func TestInlineHook(t *testing.T) {
 			t.Errorf("%s: converted as %s\n%s", name, g, c.Policy)
 		}
 	}
+	// The script ends before the delimiter, however that is written, and
+	// <<- takes the tabs off each line.
+	const lines = gen + "echo 'a\n\tb' > y.go\n" + commit
+	for _, tc := range []struct{ op, end, body string }{
+		{`<<'EOF'`, "EOF", lines}, {`<<\EOF`, "EOF", lines}, {`<<E\OF`, "EOF", lines}, {`<<"EOF"`, "EOF", lines}, {`<<'\E'`, `\E`, lines}, {`<<' E '`, " E ", lines},
+		{`<<''`, "", lines}, {`<<E'O'F`, "EOF", lines}, {`<<EOF`, "EOF", lines}, {`<<-'EOF'`, "EOF", "\t" + strings.ReplaceAll(lines, "\n", "\n\t")}, {`<<-EOF`, "\tEOF", "\t" + lines},
+	} {
+		src := "cat " + tc.op + "\n" + strings.TrimSuffix(tc.body, "\t") + tc.end + "\n"
+		out, err := exec.Command("bash", "-c", src).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.op, err)
+		}
+		cmds, err := Read("job.sh", []byte(strings.Replace(src, "cat", "cat > h.sh", 1)+"rebasebot "+base+"--post-rebase-hook h.sh"), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.op, err)
+		}
+		if got := cmds[0].files["h.sh"]; got.text != string(out) || !got.exact {
+			t.Errorf("%s: read %+v, and bash writes %q", tc.op, got, out)
+		}
+		if c, err := Convert(cmds[0]); err != nil || !strings.Contains(c.Policy, "make gen") {
+			t.Errorf("%s: the hook is not converted: %v", tc.op, err)
+		}
+	}
 	// A script that stays the maintainer's to move has to reach the
 	// repository first, and no repository holds this one.
 	_, it := where(t, convertShell(t, job("make gen\n")), "--post-rebase-hook")
