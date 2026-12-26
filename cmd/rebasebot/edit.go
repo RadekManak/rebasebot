@@ -9,18 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/openshift-eng/rebasebot/internal/engine"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// editRepair runs the editor on the repair next or edit opened, then
-// shows the session's status. The worktree and the session are saved
-// before the editor starts, so a failed or missing editor loses nothing.
+// editRepair runs the editor on the repair next or edit opened. The
+// worktree and the session are saved before the editor starts, so a
+// failed or missing editor loses nothing.
 func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout, stderr io.Writer) int {
-	if r.Repair == nil {
-		report.WriteTextWith(stdout, r, o)
-		return 0
-	}
 	wt := displayPath(dir, r.Repair.Worktree)
 	editor, err := editorCommand(dir)
 	if err != nil {
@@ -42,24 +37,14 @@ func editRepair(dir, cmd string, r *report.Report, o report.TextOptions, stdout,
 		say(stderr, "rebasebot %s: the editor %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
 		return 1
 	}
-	st, err := engine.Status(dir, r.Session.Dir)
-	if err != nil {
-		return fail(stdout, stderr, cmd, false, err)
-	}
-	engine.ScopeActions(dir, st)
-	report.WriteTextWith(stdout, st, o)
 	return 0
 }
 
 // mergetoolRepair launches git mergetool in the repair worktree opened
-// by next or edit, then shows the session's status. Backups (.orig) are
-// disabled so continue does not see untracked backup files, and a failed
-// mergetool leaves the worktree and session intact.
+// by next or edit. Backups (.orig) are disabled so continue does not see
+// untracked backup files, and a failed mergetool leaves the worktree and
+// session intact.
 func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptions, stdout, stderr io.Writer) int {
-	if r.Repair == nil {
-		report.WriteTextWith(stdout, r, o)
-		return 0
-	}
 	wt := displayPath(dir, r.Repair.Worktree)
 	unmerged := unmergedPaths(r.Repair.Worktree)
 	if len(unmerged) == 0 {
@@ -79,12 +64,6 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 		say(stderr, "rebasebot %s: git mergetool %v. The repair worktree %s keeps your edits and the session is saved; reopen it with %s, or check it with rebasebot status.\n", cmd, err, wt, reopen)
 		return 1
 	}
-	st, err := engine.Status(dir, r.Session.Dir)
-	if err != nil {
-		return fail(stdout, stderr, cmd, false, err)
-	}
-	engine.ScopeActions(dir, st)
-	report.WriteTextWith(stdout, st, o)
 	return 0
 }
 

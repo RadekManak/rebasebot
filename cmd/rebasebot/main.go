@@ -511,11 +511,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
 	engine.ScopeActions(dir, r)
-	if edit != nil && *edit {
-		return editRepair(dir, cmd, r, textOptions(dir, r, color), stdout, stderr)
-	}
-	if mergetool != nil && *mergetool {
-		return mergetoolRepair(dir, cmd, *tool, r, textOptions(dir, r, color), stdout, stderr)
+	if r.Repair != nil && edit != nil && (*edit || *mergetool) {
+		o, code := textOptions(dir, r, color), 0
+		if *edit {
+			code = editRepair(dir, cmd, r, o, stdout, stderr)
+		} else {
+			code = mergetoolRepair(dir, cmd, *tool, r, o, stdout, stderr)
+		}
+		if code != 0 {
+			return code
+		}
+		if r, err = engine.Status(dir, r.Session.Dir); err != nil {
+			return fail(stdout, stderr, cmd, false, err)
+		}
+		engine.ScopeActions(dir, r)
 	}
 	var v any = r
 	if !*full {

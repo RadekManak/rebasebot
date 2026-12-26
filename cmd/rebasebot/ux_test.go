@@ -263,3 +263,32 @@ func TestReportAndVerifyHeadersAndPublishedActions(t *testing.T) {
 		t.Fatalf("verify recommended itself:\n%s", verOut)
 	}
 }
+
+// With no carry left to repair, next --edit and next --mergetool print
+// the report and start no tool.
+func TestNextWithNothingToRepairStartsNoTool(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"notes": lines("one")})
+	r.git("branch", "upstream")
+	r.commit("Add a file", map[string]string{"extra": lines("ok")})
+	r.git("checkout", "-q", "upstream")
+	r.commit("Change the notes", map[string]string{"notes": lines("two")})
+	r.git("checkout", "-q", "main")
+	r.cli("sync", "--onto", "upstream", "--no-publish")
+	want := r.cliEnv(nil, "next")
+	if want.code != 0 || !strings.Contains(want.stdout, "Nothing needs repair.") {
+		t.Fatalf("next: exit %d\n%s\n%s", want.code, want.stdout, want.stderr)
+	}
+	editor, log := fakeEditor(t, 0)
+	r.git("config", "mergetool.fake.cmd", "'"+editor+"' \"$MERGED\"")
+	for _, args := range [][]string{{"next", "--edit"}, {"next", "--mergetool", "--tool=fake"}} {
+		got := r.cliEnv([]string{"VISUAL=" + editor}, args...)
+		if got.code != 0 || got.stdout != want.stdout || got.stderr != "" {
+			t.Errorf("%v: exit %d, want the report of next and exit 0\n%s\n%s", args, got.code, got.stdout, got.stderr)
+		}
+	}
+	if b, err := os.ReadFile(log); err == nil {
+		t.Errorf("a tool ran on %s", b)
+	}
+}
