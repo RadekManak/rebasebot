@@ -178,10 +178,6 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	if i >= len(words) {
 		return
 	}
-	if !known[i] {
-		s.fail("its command name %s is not a fixed word", source(args[i]))
-		return
-	}
 	cmd, rest := words[i], i+1
 	if slices.Contains([]string{"cd", "pushd", "popd"}, cmd) {
 		s.moved = true
@@ -331,12 +327,9 @@ func literal(w *syntax.Word) (string, bool) {
 				return "", false
 			}
 		case *syntax.SglQuoted:
-			if p.Dollar {
-				return "", false
-			}
 		case *syntax.DblQuoted:
 			for _, q := range p.Parts {
-				if _, ok := q.(*syntax.Lit); !ok || p.Dollar {
+				if _, ok := q.(*syntax.Lit); !ok {
 					return "", false
 				}
 			}

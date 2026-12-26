@@ -50,8 +50,8 @@ func Validate(pattern string) error {
 	return nil
 }
 
-// component checks one component's syntax. It accepts exactly what
-// path.Match accepts once a leading ! in a class is read as ^.
+// component checks one component's syntax. It is stricter than path.Match,
+// which also accepts a ] with no [ and a range such as z-a.
 func component(c string) error {
 	for i := 0; i < len(c); i++ {
 		switch c[i] {
@@ -80,9 +80,6 @@ func component(c string) error {
 			}
 			i = j
 		}
-	}
-	if _, err := path.Match(translate(c), ""); err != nil {
-		return errors.New("is not a valid glob")
 	}
 	return nil
 }
@@ -122,10 +119,8 @@ func translate(c string) string {
 		b.WriteByte(c[i])
 		switch c[i] {
 		case '\\':
-			if i+1 < len(c) {
-				i++
-				b.WriteByte(c[i])
-			}
+			i++
+			b.WriteByte(c[i])
 		case '[':
 			if i+1 < len(c) && c[i+1] == '!' {
 				b.WriteByte('^')

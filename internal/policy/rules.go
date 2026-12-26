@@ -86,10 +86,6 @@ type Trailer struct {
 func ParseTrailers(raw string) []Trailer {
 	var out []Trailer
 	for _, l := range strings.Split(raw, "\n") {
-		l = strings.TrimRight(l, "\r")
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
 		k, v, ok := strings.Cut(l, ":")
 		if !ok {
 			continue

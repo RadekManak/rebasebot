@@ -80,9 +80,6 @@ func pin(args []string) []string {
 	for i+1 < len(args) && args[i] == "-c" {
 		i += 2
 	}
-	if i >= len(args) {
-		return args
-	}
 	name := args[i]
 	out := slices.Clone(args)
 	if listsChanges[name] {
@@ -211,10 +208,8 @@ func (r Repo) RunEnv(env []string, stdin []byte, args []string, ok ...int) ([]by
 			return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 		}
 		code := ee.ExitCode()
-		for _, c := range ok {
-			if c == code {
-				return out.Bytes(), &Error{Args: args, Code: code, Stderr: errb.String()}
-			}
+		if slices.Contains(ok, code) {
+			return out.Bytes(), &Error{Args: args, Code: code, Stderr: errb.String()}
 		}
 		return nil, &Error{Args: args, Code: code, Stderr: errb.String()}
 	}
