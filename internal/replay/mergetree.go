@@ -34,7 +34,10 @@ type Pick struct {
 }
 
 // NewPicker starts a picker.
-func NewPicker(g git.Repo) (*Picker, error) {
+func NewPicker(g git.Repo) (*Picker, error) { return newPicker(g, &objects{g: g}) }
+
+// newPicker starts a picker that uses objs and closes them with itself.
+func newPicker(g git.Repo, objs *objects) (*Picker, error) {
 	args := []string{}
 	for _, o := range MergeOptions {
 		args = append(args, "-c", o)
@@ -44,7 +47,7 @@ func NewPicker(g git.Repo) (*Picker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Picker{g: g, proc: proc, r: bufio.NewReader(proc.Out), objs: &objects{g: g}}, nil
+	return &Picker{g: g, proc: proc, r: bufio.NewReader(proc.Out), objs: objs}, nil
 }
 
 // Close stops the picker.

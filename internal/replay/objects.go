@@ -189,6 +189,9 @@ type node struct {
 
 func (n *node) isTree() bool { return n != nil && n.mode == "40000" }
 
+// isFile is false for a submodule.
+func (n *node) isFile() bool { return n != nil && !n.isTree() && n.mode != "160000" }
+
 // load reads the entries of n. Modes become those an index can hold, as
 // git write-tree writes them.
 func (o *objects) load(n *node) error {
@@ -218,6 +221,20 @@ func (o *objects) load(n *node) error {
 		b = rest[raw:]
 	}
 	return nil
+}
+
+// lookup returns the entry at path below n, or nil when there is none.
+func (o *objects) lookup(n *node, path string) (*node, error) {
+	for name := range strings.SplitSeq(path, "/") {
+		if !n.isTree() {
+			return nil, nil
+		}
+		if err := o.load(n); err != nil {
+			return nil, err
+		}
+		n = n.entries[name]
+	}
+	return n, nil
 }
 
 // store writes the trees below n that changed, deepest first, and n

@@ -46,19 +46,27 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 
 // RunWithPrefix is Run, reusing any leading prefix of prev whose carry,
 // parent tree, fix decision and unresolved blockers match, so later
-// replays start at the first carry whose inputs changed. The caller must
-// only pass prev produced with the same policy, driver availability and
-// label function.
+// replays start at the first carry whose inputs changed. A later carry
+// whose fix decision is still none also keeps its result, moved onto the
+// new parent tree, when what changed in the parent cannot interact with
+// it. The caller must only pass prev produced with the same policy, driver
+// availability and label function, whose labels do not depend on trees.
 func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels, prev []report.Result) ([]report.Result, error) {
 	results := make([]report.Result, 0, len(carries))
 	unresolved := map[string][]string{}
 	cur := start
+	objs := &objects{g: g}
+	cm := &commuter{g: g, objs: objs, pol: pol}
 	var m *Picker
-	defer func() {
-		if m != nil {
-			_ = m.Close()
+	done := func() error {
+		if m == nil {
+			return objs.close()
 		}
-	}()
+		err := m.Close()
+		m = nil
+		return err
+	}
+	defer done()
 	reusing := len(prev) > 0
 	for i, c := range carries {
 		var f Fix
@@ -83,9 +91,22 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 			continue
 		}
+		if i < len(prev) && f.Tree == "" {
+			r, touched, ok, err := cm.reuse(prev[i], c, cur, label != nil)
+			if err != nil {
+				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+			}
+			if ok {
+				r.BlockedBy = blockersOf(unresolved, touched)
+				markUnresolved(unresolved, r, touched)
+				results = append(results, r)
+				cur = r.FinalTree
+				continue
+			}
+		}
 		if m == nil {
 			var err error
-			m, err = NewPicker(g)
+			m, err = newPicker(g, objs)
 			if err != nil {
 				return nil, err
 			}
@@ -98,14 +119,10 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 		}
 		var touched []string
-		blockers := []string{}
 		if len(unresolved) > 0 {
 			touched, err = DiffPaths(g, c.BaseTree, c.Tree)
 			if err != nil {
 				return nil, err
-			}
-			for _, p := range touched {
-				blockers = AppendNew(blockers, unresolved[p]...)
 			}
 		}
 		r := report.Result{
@@ -113,7 +130,7 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 			ParentTree: cur,
 			FinalTree:  res.Tree,
 			Conflicts:  res.Conflicts,
-			BlockedBy:  blockers,
+			BlockedBy:  blockersOf(unresolved, touched),
 			Checks:     []report.Check{},
 		}
 		if r.Conflicts == nil {
@@ -129,17 +146,8 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 			if applied := len(res.Conflicts) - len(unsettled); applied > 0 {
 				r.GitTree, r.FinalTree = res.Tree, tree
 				ruled = len(unsettled) == 0
-				if ruled {
-					r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
-						policy.File, ruleList(recs), short(res.Tree))
-				} else {
+				if !ruled {
 					r.Conflicts = unsettled
-					r.Evidence = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
-						policy.File, report.Plural(applied, "conflicted path", "conflicted paths"), ruleList(recs), report.Plural(len(unsettled), "conflicted path", "conflicted paths"),
-						map[bool]string{true: "needs", false: "need"}[len(unsettled) == 1], short(res.Tree))
-				}
-				if handed := handedToRegenerate(recs); len(handed) > 0 {
-					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
 				}
 				res.Tree = tree
 			}
@@ -156,47 +164,106 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 			// Never Empty, even when the rules leave the parent
 			// unchanged: intent-preserved must judge that.
 			r.Outcome = report.Rule
+			r.Evidence = evidence(pol, r, nil)
 		case !res.Clean:
 			r.Outcome = report.Pending
-			if why := regeneration(pol, r.Rules); why != "" {
-				r.Evidence = join(r.Evidence, why)
-			}
-			tree, paths, err := keepFork(m.objs, res.Tree, r.Conflicts)
+			tree, kept, err := keepFork(m.objs, res.Tree, r.Conflicts)
 			if err != nil {
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
-			if tree != res.Tree {
+			if tree == res.Tree {
+				kept = nil
+			} else {
 				if r.GitTree == "" {
 					r.GitTree = res.Tree
 				}
 				r.FinalTree = tree
 				res.Tree = tree
-				r.Evidence = join(r.Evidence, fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
-					strings.Join(paths, ", "), short(r.GitTree)))
 			}
-			for _, cf := range r.Conflicts {
-				unresolved[cf.Path] = AppendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
-			}
+			r.Evidence = evidence(pol, r, kept)
 		case res.Tree == cur:
 			r.Outcome = report.Empty
 			r.Evidence = "plain Git replays this change cleanly and leaves the parent tree unchanged"
 		default:
 			r.Outcome = report.Clean
 		}
-		if len(blockers) > 0 {
-			for _, p := range touched {
-				unresolved[p] = AppendNew(unresolved[p], blockers...)
-			}
-		}
+		markUnresolved(unresolved, r, touched)
 		results = append(results, r)
 		cur = res.Tree
 	}
-	if m != nil {
-		err := m.Close()
-		m = nil
-		return results, err
+	return results, done()
+}
+
+// blockersOf lists the carries that left one of the touched paths
+// unresolved.
+func blockersOf(unresolved map[string][]string, touched []string) []string {
+	blockers := []string{}
+	for _, p := range touched {
+		blockers = AppendNew(blockers, unresolved[p]...)
 	}
-	return results, nil
+	return blockers
+}
+
+// markUnresolved records what r, whose carry touched the given paths,
+// leaves unresolved for later carries.
+func markUnresolved(unresolved map[string][]string, r report.Result, touched []string) {
+	if r.Outcome == report.Pending {
+		for _, cf := range r.Conflicts {
+			unresolved[cf.Path] = AppendNew(unresolved[cf.Path], append(slices.Clone(r.BlockedBy), r.Carry.SHA)...)
+		}
+	}
+	if len(r.BlockedBy) > 0 {
+		for _, p := range touched {
+			unresolved[p] = AppendNew(unresolved[p], r.BlockedBy...)
+		}
+	}
+}
+
+// evidence says how the rules and Git's merge gave a Rule or Pending
+// result r its trees. kept lists the binary paths where r has the carry's
+// side instead of Git's.
+func evidence(pol policy.Policy, r report.Result, kept []string) string {
+	unsettled := 0
+	if r.Outcome == report.Pending {
+		unsettled = len(r.Conflicts)
+	}
+	out := ruleEvidence(r.Rules, unsettled, r.GitTree)
+	if r.Outcome != report.Pending {
+		return out
+	}
+	if why := regeneration(pol, r.Rules); why != "" {
+		out = join(out, why)
+	}
+	if len(kept) > 0 {
+		out = join(out, fmt.Sprintf("Git kept upstream's side of binary %s; this tree has the carry's side, and git_tree %s is Git's merge",
+			strings.Join(kept, ", "), short(r.GitTree)))
+	}
+	return out
+}
+
+// ruleEvidence says which paths the rules in recs settled in a carry with
+// unsettled conflicted paths left, or "" when they settled none.
+func ruleEvidence(recs []report.PathRule, unsettled int, gitTree string) string {
+	applied := 0
+	for _, r := range recs {
+		if r.Applied {
+			applied++
+		}
+	}
+	if applied == 0 {
+		return ""
+	}
+	out := fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
+		policy.File, ruleList(recs), short(gitTree))
+	if unsettled > 0 {
+		out = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
+			policy.File, report.Plural(applied, "conflicted path", "conflicted paths"), ruleList(recs), report.Plural(unsettled, "conflicted path", "conflicted paths"),
+			map[bool]string{true: "needs", false: "need"}[unsettled == 1], short(gitTree))
+	}
+	if handed := handedToRegenerate(recs); len(handed) > 0 {
+		out += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
+	}
+	return out
 }
 
 func canReusePrefix(p report.Result, c report.Carry, cur string, f Fix) bool {
@@ -218,30 +285,17 @@ func advanceUnresolved(g git.Repo, c report.Carry, p report.Result, unresolved m
 		return len(p.BlockedBy) == 0, nil
 	}
 	var touched []string
-	var blockers []string
 	if len(unresolved) > 0 {
 		var err error
 		touched, err = DiffPaths(g, c.BaseTree, c.Tree)
 		if err != nil {
 			return false, err
 		}
-		for _, path := range touched {
-			blockers = AppendNew(blockers, unresolved[path]...)
-		}
 	}
-	if !slices.Equal(blockers, p.BlockedBy) {
+	if !slices.Equal(blockersOf(unresolved, touched), p.BlockedBy) {
 		return false, nil
 	}
-	if p.Outcome == report.Pending {
-		for _, cf := range p.Conflicts {
-			unresolved[cf.Path] = AppendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
-		}
-	}
-	if len(blockers) > 0 {
-		for _, path := range touched {
-			unresolved[path] = AppendNew(unresolved[path], blockers...)
-		}
-	}
+	markUnresolved(unresolved, p, touched)
 	return true, nil
 }
 
@@ -275,24 +329,29 @@ func clonePrefixResult(p report.Result) report.Result {
 // carry's change was already dropped. Every stage stays in the conflict
 // record.
 func keepFork(o *objects, tree string, conflicts []report.Conflict) (string, []string, error) {
-	var info bytes.Buffer
-	var paths []string
+	info, paths := carrySides(conflicts)
+	if len(paths) == 0 {
+		return tree, nil, nil
+	}
+	tree, err := o.updateTree(tree, info)
+	return tree, paths, err
+}
+
+// carrySides lists the paths of the binary conflicts that the carry has a
+// blob for, with those blobs in the form updateTree takes.
+func carrySides(conflicts []report.Conflict) (info []byte, paths []string) {
 	for _, c := range conflicts {
 		if !slices.Contains(c.Types, binaryType) {
 			continue
 		}
 		for _, st := range c.Stages {
 			if st.Stage == 3 {
-				fmt.Fprintf(&info, "%s %s\t%s\x00", st.Mode, st.OID, c.Path)
+				info = fmt.Appendf(info, "%s %s\t%s\x00", st.Mode, st.OID, c.Path)
 				paths = append(paths, c.Path)
 			}
 		}
 	}
-	if len(paths) == 0 {
-		return tree, nil, nil
-	}
-	tree, err := o.updateTree(tree, info.Bytes())
-	return tree, paths, err
+	return info, paths
 }
 
 var short = git.Short
