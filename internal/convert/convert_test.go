@@ -187,6 +187,43 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+// A flag takes no part in the policy when the job adds it, or one of its
+// values, only under a condition.
+func TestConditions(t *testing.T) {
+	t.Parallel()
+	const nightly = `[ "$NIGHTLY" = yes ]`
+	job := func(always, sometimes string) string {
+		return "A=(" + base + always + ")\nif " + nightly + "; then A+=(" + sometimes + "); fi\nrebasebot \"${A[@]}\"\n"
+	}
+	for _, tc := range []struct{ always, sometimes, setting, why string }{
+		{"", "--update-go-modules", "--update-go-modules", "The job passes it only when " + nightly + "."},
+		{"--post-rebase-hook _BUILTIN_/update_go_modules.sh", "_BUILTIN_/update_go_modules_no_vendor.sh", "--post-rebase-hook",
+			"The job passes _BUILTIN_/update_go_modules_no_vendor.sh only when " + nightly + "."},
+		{"--post-rebase-hook ./a.sh", "./b.sh ./c.sh", "--post-rebase-hook", "The job passes ./b.sh and ./c.sh only when " + nightly + "."},
+		{"--exclude-commits aaaaaaa", "bbbbbbb", "--exclude-commits", "The job passes bbbbbbb only when " + nightly + "."},
+		{"--bot-emails a@x", "b@x", "--bot-emails", "The job passes b@x only when " + nightly + "."},
+		{"--title-prefix", "BUG-1", "--title-prefix", "The job passes BUG-1 only when " + nightly + "."},
+	} {
+		c := convertShell(t, job(tc.always, tc.sometimes))
+		group, it := where(t, c, tc.setting)
+		if c.Status != NeedsPerson || group != "not" || !strings.Contains(it.Why, tc.why) {
+			t.Errorf("%s and sometimes %s: status %s, group %q, %+v", tc.always, tc.sometimes, c.Status, group, it)
+		}
+		if p := checkPolicy(t, c); p.Regenerate != nil || strings.Contains(c.Policy, "BUG-1") {
+			t.Errorf("%s and sometimes %s: the policy holds it\n%s", tc.always, tc.sometimes, c.Policy)
+		}
+	}
+	c := convertShell(t, job("--always-run-hooks", "--update-go-modules"))
+	if group, it := where(t, c, "--always-run-hooks"); group != "not" || !strings.Contains(it.Why, "hooks that were not converted") {
+		t.Errorf("--always-run-hooks beside a hook under a condition is in %q: %+v", group, it)
+	}
+	// The value of a secret's flag is not repeated.
+	c = convertShell(t, job("--github-user-token", "planted"))
+	if _, it := where(t, c, "--github-user-token"); !strings.Contains(it.Why, "passes its value only when "+nightly) || strings.Contains(c.Text(), "planted") {
+		t.Errorf("a token under a condition: %+v", it)
+	}
+}
+
 func TestSourceRefs(t *testing.T) {
 	t.Parallel()
 	const rest = " --dest openshift/app:main --rebase bot/app:r"

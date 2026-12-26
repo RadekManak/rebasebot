@@ -164,9 +164,10 @@ func convert(cmd Command) (*Conversion, error) {
 			c.not(name, "The Python rebasebot refuses this flag with --sync-mode merge.", "Remove it.")
 			continue
 		}
-		if cond := c.f.conds[name]; cond != "" && !slices.Contains(onSync, name) {
-			c.not(name, "The job passes it only when "+oneLine(cond)+". "+policy.File+" has no conditions.",
-				"Decide which case the policy is for, and convert the command again with the flag always there or always gone.")
+		if c.f.when(name) != "" && !slices.Contains(onSync, name) {
+			c.not(name, "The job passes "+c.passed(name)+". "+policy.File+" has no conditions.",
+				"Decide which case the policy is for, and convert the command again with each value always there or always gone.")
+			c.leftHooks = c.leftHooks || name == "--update-go-modules" || strings.HasSuffix(name, "-hook") && name != "--source-ref-hook"
 			continue
 		}
 		c.flag(name)
@@ -245,6 +246,34 @@ func (c *converter) repositories() error {
 	return nil
 }
 
+// passed says under which conditions the job passes the flag and its values.
+func (c *converter) passed(name string) string {
+	own := c.f.conds[name]
+	var out, conds []string
+	if own != "" {
+		out = append(out, "it only when "+oneLine(own))
+	}
+	for _, w := range c.f.values[name] {
+		if w.Cond != own && w.Cond != "" {
+			conds = append(conds, w.Cond)
+		}
+	}
+	for _, cond := range dedupe(conds) {
+		var vals []string
+		for _, w := range c.f.values[name] {
+			if w.Cond == cond {
+				vals = append(vals, w.String())
+			}
+		}
+		what := list(vals)
+		if secretFlags[name] {
+			what = "its value"
+		}
+		out = append(out, what+" only when "+oneLine(cond))
+	}
+	return strings.Join(out, ", and ")
+}
+
 func (c *converter) item(name string) Item {
 	var vals []string
 	for _, w := range c.f.values[name] {
@@ -294,7 +323,7 @@ func (c *converter) suggest(format string, a ...any) {
 // addSync appends words to the sync command. A flag the old job passes
 // only under a condition is left out and named beside the command.
 func (c *converter) addSync(name string, words ...string) {
-	if cond := c.f.conds[name]; cond != "" {
+	if cond := c.f.when(name); cond != "" {
 		c.setup = append(c.setup, fmt.Sprintf("# Add %s to sync only when: %s", strings.Join(words, " "), oneLine(cond)))
 		return
 	}

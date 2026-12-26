@@ -35,7 +35,9 @@ var shortFlags = map[string]string{"-s": "--source", "-d": "--dest"}
 type flags struct {
 	order  []string
 	values map[string][]Word
-	conds  map[string]string
+	// conds holds the condition each flag itself is passed under. A value
+	// can have one of its own.
+	conds map[string]string
 	// repeated names flags given more than once; argparse keeps the last.
 	repeated map[string]bool
 	// unknown holds arguments Python's argparse has no meaning for.
@@ -50,6 +52,16 @@ func (f flags) first(name string) Word {
 		return v[0]
 	}
 	return Word{}
+}
+
+// when returns every condition the flag or one of its values is passed
+// under, or an empty string.
+func (f flags) when(name string) string {
+	conds := []string{f.conds[name]}
+	for _, w := range f.values[name] {
+		conds = append(conds, w.Cond)
+	}
+	return strings.Join(slices.DeleteFunc(dedupe(conds), func(c string) bool { return c == "" }), " && ")
 }
 
 // parseArgs reads args the way argparse reads the Python CLI's, including
