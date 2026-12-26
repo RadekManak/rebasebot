@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,20 +23,9 @@ func (f *publishFork) advanceMain(msg string, files map[string]string) string {
 // settings.
 func resolvedPR(t *testing.T) (*publishFork, *repo, report.Report) {
 	f := newPublishFork(t)
-	f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
-	b := f.clone()
-	b.json("resume", f.url)
-	opened, _ := b.json("next")
-	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCarry)
-	done, code := settle(b, "The fork keeps its five second timeout")
-	if code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue: exit %d outcome %s (%s) %+v", code, done.Outcome, done.Reason, failing(done))
-	}
+	b, done := resolved(t, f, settingsCarry)
 	if countDecisions(done, report.DecisionAccept, report.DecisionActive) == 0 {
 		t.Fatalf("no acceptance recorded: %+v", done.Decisions)
-	}
-	if pub, code := b.json("publish"); code != 0 || pub.Publish.Action != "pushed" {
-		t.Fatalf("publish: exit %d publish %+v", code, pub.Publish)
 	}
 	return f, b, done
 }

@@ -13,9 +13,10 @@ import (
 )
 
 // resolved publishes the repair fork's conflicted sync, resumes it in a
-// fresh clone, resolves the conflict there and publishes the result. It
-// returns the clone and its published report.
-func resolved(t *testing.T, f *publishFork) (*repo, report.Report) {
+// fresh clone, writes content as the resolution there, accepts the flags
+// that leaves and publishes the result. It returns the clone and its
+// published report.
+func resolved(t *testing.T, f *publishFork, content string) (*repo, report.Report) {
 	t.Helper()
 	if a, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || a.Outcome != report.NeedsResolver {
 		t.Fatalf("stage 1: exit %d (%s)", code, a.Reason)
@@ -25,8 +26,8 @@ func resolved(t *testing.T, f *publishFork) (*repo, report.Report) {
 		t.Fatalf("resume: exit %d (%s)", code, res.Reason)
 	}
 	opened, _ := b.json("next")
-	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
+	b.write(filepath.Join(opened.Repair.Worktree, settings), content)
+	if done, code := settle(b, "The fork keeps its five second timeout"); code != 0 || done.Outcome != report.Ready {
 		t.Fatalf("continue: exit %d (%s)", code, done.Reason)
 	}
 	pub, code := b.json("publish")
@@ -44,7 +45,7 @@ func resolved(t *testing.T, f *publishFork) (*repo, report.Report) {
 func TestReviewRefsFollowEachPublish(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
-	b, pub := resolved(t, f)
+	b, pub := resolved(t, f, settingsCorrect)
 
 	ref := "refs/rebasebot/review/main/" + f.first
 	resolution := f.bare("rev-parse", ref)
@@ -104,7 +105,7 @@ func TestReviewRefsFollowEachPublish(t *testing.T) {
 func TestPublishRecordsDecisionsInTheSyncMerge(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
-	b, _ := resolved(t, f)
+	b, _ := resolved(t, f, settingsCorrect)
 	if rep, code := b.json("drop", f.third[:10], "--reason", "Ship it separately"); code != 0 {
 		t.Fatalf("drop: exit %d (%s)", code, rep.Reason)
 	}
@@ -157,7 +158,7 @@ func pushFix(f *publishFork, configure ...string) string {
 func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
-	b, pub := resolved(t, f)
+	b, pub := resolved(t, f, settingsCorrect)
 	head := f.bare("rev-parse", "refs/heads/rebase-main")
 	before := f.remoteState()
 
@@ -195,7 +196,7 @@ func TestVerifyPRRechecksThePublishedHead(t *testing.T) {
 func TestVerifyPRFailsAHandPushedCommit(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
-	resolved(t, f)
+	resolved(t, f, settingsCorrect)
 	fix := pushFix(f)
 	before := f.remoteState()
 
