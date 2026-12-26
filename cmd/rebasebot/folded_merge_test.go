@@ -114,17 +114,15 @@ func TestAFoldTakesTheFewestCommits(t *testing.T) {
 	many := []edit{{"many 1", map[int]string{3: "many 1"}}, {"many 2", map[int]string{3: "many 2"}}, {"many 3", map[int]string{8: "many 3"}}}
 	for name, c := range map[string]struct {
 		ours, theirs []edit
-		merged       map[int]string
-		// first and folds are the places of commits in ours and theirs.
-		want func(f *foldedFork) (before, folds []string)
-		swap bool
+		want         func(f *foldedFork) (before, folds []string)
+		swap         bool
 	}{
-		"ours":   {one, many, map[int]string{3: "one", 8: "many 3"}, func(f *foldedFork) ([]string, []string) { return f.theirs, f.ours }, true},
-		"theirs": {many, one, map[int]string{3: "one", 8: "many 3"}, func(f *foldedFork) ([]string, []string) { return f.ours, f.theirs }, false},
+		"ours":   {one, many, func(f *foldedFork) ([]string, []string) { return f.theirs, f.ours }, true},
+		"theirs": {many, one, func(f *foldedFork) ([]string, []string) { return f.ours, f.theirs }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newFoldedFork(t, c.ours, c.theirs, c.merged)
+			f := newFoldedFork(t, c.ours, c.theirs, map[int]string{3: "one", 8: "many 3"})
 			rep, code := f.json("plan", "--onto", "upstream")
 			if code != 0 || rep.Plan.Reproduction.Result != report.Pass {
 				t.Fatalf("exit %d %+v", code, rep.Plan.Reproduction)
@@ -253,20 +251,19 @@ func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
 		subjects [2]string
 		merged   map[int]string
 		upstream string // Another commit there.
-		subject  string // Of the carry, before the merge's name.
 		outcome  report.Outcome
 		flags    []string // By kind.
 		lines    map[int]string
 	}{
-		"keeps all":  {[2]string{carry + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.VerificationFailed, []string{"merge"}, bot},
-		"omits all":  {[2]string{drop + "a", drop + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.Ready, nil, map[int]string{3: "main 3", 6: "main 6"}},
-		"omits some": {[2]string{drop + "a", carry + "b"}, bot, "", "UPSTREAM: <carry>: folded into merge ", report.VerificationFailed, []string{"policy", "merge"}, bot},
-		"omits all but the merge's change": {[2]string{drop + "a", drop + "b"}, map[int]string{3: "bot 3", 6: "both"}, "", "UPSTREAM: <carry>: folded into merge ",
+		"keeps all":  {[2]string{carry + "a", carry + "b"}, bot, "", report.VerificationFailed, []string{"merge"}, bot},
+		"omits all":  {[2]string{drop + "a", drop + "b"}, bot, "", report.Ready, nil, map[int]string{3: "main 3", 6: "main 6"}},
+		"omits some": {[2]string{drop + "a", carry + "b"}, bot, "", report.VerificationFailed, []string{"policy", "merge"}, bot},
+		"omits all but the merge's change": {[2]string{drop + "a", drop + "b"}, map[int]string{3: "bot 3", 6: "both"}, "",
 			report.VerificationFailed, []string{"policy", "merge"}, map[int]string{3: "bot 3", 6: "both"}},
-		"omits one of upstream's": {[2]string{"UPSTREAM: 12: a", carry + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
+		"omits one of upstream's": {[2]string{"UPSTREAM: 12: a", carry + "b"}, bot, "Merge pull request #12 from up/a",
 			report.VerificationFailed, []string{"policy", "merge"}, bot},
 		// Upstream's pull request 12 lacks the change that won over main's.
-		"omits all of upstream's": {[2]string{"UPSTREAM: 12: a", drop + "b"}, bot, "Merge pull request #12 from up/a", "UPSTREAM: <carry>: folded into merge ",
+		"omits all of upstream's": {[2]string{"UPSTREAM: 12: a", drop + "b"}, bot, "Merge pull request #12 from up/a",
 			report.VerificationFailed, nil, map[int]string{3: "main 3", 6: "main 6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -282,7 +279,7 @@ func TestAFoldFollowsThePolicyOfItsCommits(t *testing.T) {
 			}
 			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 			got, res := f.folded(rep)
-			if rep.Outcome != c.outcome || !strings.HasPrefix(got.Subject, c.subject) {
+			if rep.Outcome != c.outcome || !strings.HasPrefix(got.Subject, carry+"folded into merge ") {
 				t.Errorf("%s (%s) with %q", rep.Outcome, rep.Reason, got.Subject)
 			}
 			var flags []string

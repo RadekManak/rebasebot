@@ -14,7 +14,6 @@ import (
 type foldFork struct {
 	*repo
 	one, two, fix string
-	sync          report.Report
 }
 
 // newFoldFork builds it. second is what the second carry writes to
@@ -34,12 +33,11 @@ func newFoldFork(t *testing.T, second, fixed string) *foldFork {
 	r.git("checkout", "-q", "upstream")
 	r.commit("upstream", map[string]string{"up": lines("up")})
 	r.git("checkout", "-q", "main")
-	var code int
-	f.sync, code = r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 {
-		t.Fatalf("sync exit %d (%s)", code, f.sync.Reason)
+		t.Fatalf("sync exit %d (%s)", code, rep.Reason)
 	}
-	r.git("checkout", "-q", "--detach", f.sync.Head)
+	r.git("checkout", "-q", "--detach", rep.Head)
 	f.fix = r.commit("Reviewer fix", map[string]string{"one": fixed})
 	r.git("checkout", "-q", "main")
 	return f

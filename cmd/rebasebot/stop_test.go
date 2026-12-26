@@ -234,18 +234,14 @@ func TestStopAtDefersRepositoryChecks(t *testing.T) {
 	if code != 2 || rep.Stop == nil || rep.Stop.At != one || exists(runs) {
 		t.Fatalf("continue exit %d (%s) stop %+v, check ran %v", code, rep.Reason, rep.Stop, exists(runs))
 	}
-	if rep.Repair != nil {
-		args := []string{"accept"}
-		for _, c := range resultFor(t, rep, one).Checks {
-			if c.Open() {
-				args = append(args, "--flag", c.ID)
-			}
-		}
-		if out := r.cli(append(args, "--reason", "one needs more")...); len(args) == 1 || out.code != 2 {
-			t.Fatalf("%v exit %d\n%s", args, out.code, out.stderr)
-		}
-		rep, code = r.json("report")
+	args := []string{"accept"}
+	for _, c := range openChecks(resultFor(t, rep, one).Checks) {
+		args = append(args, "--flag", c.ID)
 	}
+	if out := r.cli(append(args, "--reason", "one needs more")...); len(args) == 1 || out.code != 2 {
+		t.Fatalf("%v exit %d\n%s", args, out.code, out.stderr)
+	}
+	rep, code = r.json("report")
 	if rep.Stop == nil || rep.Stop.At != two || rep.Repair != nil {
 		t.Fatalf("after the first stop: exit %d (%s) stop %+v repair %+v", code, rep.Reason, rep.Stop, rep.Repair)
 	}

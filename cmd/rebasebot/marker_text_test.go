@@ -25,11 +25,7 @@ func withFixture(over map[int]string) string {
 func fixtureFork(t *testing.T, policy string, up map[int]string) *repo {
 	t.Helper()
 	r := newRepo(t)
-	base := map[string]string{"f": numbered(20, nil)}
-	if policy != "" {
-		base[".rebasebot.yaml"] = policy
-	}
-	r.commit("base", base)
+	r.commit("base", map[string]string{"f": numbered(20, nil), ".rebasebot.yaml": policy})
 	r.git("branch", "upstream")
 	r.commit("carry: test data", map[string]string{"f": withFixture(nil), "testdata/merge.txt": fixture})
 	r.commit("carry: edit f", map[string]string{"f": withFixture(map[int]string{15: "fork 15"})})
@@ -176,7 +172,6 @@ func TestAuditFindsAConflictBesideMarkerText(t *testing.T) {
 	if rep, _ := r.json("audit", "--sync", m, "--onto", "upstream"); !slices.Equal(markerFailures(rep), []string{"f"}) {
 		t.Errorf("outcome %s (%s), markers in %v, want f", rep.Outcome, rep.Reason, markerFailures(rep))
 	}
-	r.git("reset", "-q", "--hard", "main~1")
 }
 
 // A commit that folds several carries may hold what each of them adds, also

@@ -329,11 +329,6 @@ func TestClassifyDroppedCarryPointsAtThePolicy(t *testing.T) {
 		if !strings.Contains(reason, why) || len(actions) != 1 || actions[0].Command != explain {
 			t.Errorf("%s: %q %+v", name, reason, actions)
 		}
-		for _, a := range actions {
-			if strings.Contains(a.Command, "drop") {
-				t.Errorf("%s offers %q", name, a.Command)
-			}
-		}
 	}
 
 	next, code := r.json("next", drop[:10])

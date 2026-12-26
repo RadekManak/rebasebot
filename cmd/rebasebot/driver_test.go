@@ -350,9 +350,6 @@ func TestDriverPathIsNeverShellCode(t *testing.T) {
 func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 	t.Parallel()
 	isolate(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed")
-	}
 	marker := filepath.Join(t.TempDir(), "ran")
 	policy := lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/touch.sh %A'}")
 	r := newRepo(t)

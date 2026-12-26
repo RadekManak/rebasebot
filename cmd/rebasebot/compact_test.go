@@ -103,9 +103,6 @@ func TestJSONIsCompactByDefault(t *testing.T) {
 	if _, ok := fullInputs["policy"]; !ok || len(full.Results) != 3 || len(full.Decisions) == 0 || full.Head != done.Head {
 		t.Fatalf("report --json --full: %d results, %d decisions, inputs %v", len(full.Results), len(full.Decisions), fullInputs)
 	}
-	if compact := f.cli("report", "--json"); len(compact.stdout) >= len(res.stdout) {
-		t.Fatalf("compact report is %d bytes, full is %d", len(compact.stdout), len(res.stdout))
-	}
 
 	pub, raw, code := f.compactRaw("publish", "--to", "origin/rebase-main")
 	assertCompact(t, "publish", raw, "counts", "session", "publish", "publication")

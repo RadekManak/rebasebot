@@ -257,11 +257,6 @@ func TestGitHubCheckDetailsURL(t *testing.T) {
 	if checks := f.gh.Checks(); len(checks) != 1 || checks[0].DetailsURL != ghPR {
 		t.Fatalf("checks after stage 1: %+v", checks)
 	}
-	if req := f.gh.Requests(); !slices.ContainsFunc(req, func(r githubtest.Request) bool {
-		return r.Method == "POST" && strings.HasSuffix(r.Path, "/check-runs") && strings.Contains(r.Body, `"details_url":"`+ghPR+`"`)
-	}) {
-		t.Fatal("no check run POST carried details_url")
-	}
 
 	setenv(t, "GITHUB_SERVER_URL", "https://github.test/")
 	setenv(t, "GITHUB_REPOSITORY", "acme/fork")

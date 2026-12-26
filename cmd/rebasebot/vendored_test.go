@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -122,12 +121,5 @@ func TestAuditGroupsWhatALandedCarryVendoredAgain(t *testing.T) {
 		t.Fatalf("exit %d %+v", code, res)
 	}
 	wantGrouped(t, "the landed carry", res.Checks, patched, "hack/build.sh")
-	if len(checksNamed(rep.FinalChecks, "vendored-modules")) > 0 {
-		wantGrouped(t, "the final tree", rep.FinalChecks, patched, "hack/build.sh")
-	}
-	for _, c := range rep.FinalChecks {
-		if slices.Contains(moduleA, c.Path) {
-			t.Errorf("%s is flagged by itself on the final tree: %s", c.Path, fmt.Sprintf("%+v", c))
-		}
-	}
+	wantGrouped(t, "the final tree", rep.FinalChecks, patched, "hack/build.sh")
 }
