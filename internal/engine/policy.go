@@ -154,7 +154,6 @@ func held(r *report.Report, mode checkMode) (report.Level, string) {
 	return "", ""
 }
 
-// pinnedScripts indexes the destination's pinned scripts by path.
 func pinnedScripts(p policy.Policy) map[string]policy.Script {
 	pinned := map[string]policy.Script{}
 	for _, s := range p.Scripts {

@@ -69,8 +69,6 @@ func mergetoolRepair(dir, cmd, tool string, r *report.Report, o report.TextOptio
 	return 0
 }
 
-// runMergetool runs git mergetool in wt with backups disabled so no .orig
-// files are left behind as untracked files for continue.
 func runMergetool(wt, tool string, stdout, stderr io.Writer) error {
 	args := []string{"-c", "mergetool.keepBackup=false", "mergetool", "--no-prompt"}
 	if tool != "" {

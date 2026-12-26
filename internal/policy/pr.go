@@ -28,7 +28,7 @@ type PR struct {
 }
 
 // OntoRef is the upstream commit a PR title names. Ref is the ref or
-// tag passed to --onto, or Short when that was a commit ID.
+// tag that --onto named or onto: chose, or Short when that was a commit ID.
 type OntoRef struct {
 	SHA, Short, Ref string
 }

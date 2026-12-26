@@ -22,7 +22,6 @@ var (
 	errNoLocks = errors.New("no file locks here")
 )
 
-// link creates a hard link.
 var link = os.Link
 
 // lockSessions serializes commands that change sessions in this

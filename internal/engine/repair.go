@@ -1113,7 +1113,6 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 	return i, nil
 }
 
-// focusRepair describes the open repair of carry i.
 func (s *session) focusRepair(i int) (*report.Report, error) {
 	r, rep := s.r, s.r.Repair
 	f, err := s.focus(i, false)
@@ -1183,7 +1182,6 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 	return r, nil
 }
 
-// focus collects the evidence about carry i.
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
 	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}

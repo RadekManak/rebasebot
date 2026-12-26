@@ -742,7 +742,6 @@ func (r *Report) Decide() {
 	}
 }
 
-// Counts tallies results by outcome.
 func (r *Report) Counts() map[CarryOutcome]int {
 	m := map[CarryOutcome]int{}
 	for _, res := range r.Results {

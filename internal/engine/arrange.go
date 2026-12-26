@@ -96,7 +96,6 @@ func groupsOf(r *report.Report) [][]int {
 	return replay.Groups(shapesFor(r, carries), len(r.Results))
 }
 
-// groupAt is the group that holds result i.
 func groupAt(r *report.Report, i int) []int {
 	for _, g := range groupsOf(r) {
 		if slices.Contains(g, i) {
