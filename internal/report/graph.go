@@ -119,8 +119,8 @@ func (p *printer) route() string {
 		dest = p.o.DestRef + " (" + dest + ")"
 	}
 	onto := abbrev(r.Inputs.Onto)
-	if a := r.Inputs.OntoArg; a != "" && !strings.HasPrefix(r.Inputs.Onto, a) {
-		onto = strings.TrimPrefix(strings.TrimPrefix(a, "refs/remotes/"), "refs/heads/") + " (" + onto + ")"
+	if !r.Inputs.NamesCommit() {
+		onto = RefName(r.Inputs.OntoArg) + " (" + onto + ")"
 	}
 	return dest + " → onto " + onto
 }

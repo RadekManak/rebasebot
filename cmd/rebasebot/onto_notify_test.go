@@ -36,7 +36,7 @@ func TestOntoLatestTag(t *testing.T) {
 	if code != 0 || rep.Inputs.Onto != up || rep.Inputs.OntoArg != "refs/tags/v1.10.0" {
 		t.Fatalf("sync: exit %d (%s) onto %s arg %q, want %s from refs/tags/v1.10.0", code, rep.Reason, rep.Inputs.Onto, rep.Inputs.OntoArg, up)
 	}
-	if text := r.cli("sync", "--no-publish"); text.code != 0 || !strings.Contains(text.stdout, "onto refs/tags/v1.10.0 ("+up[:7]+")") {
+	if text := r.cli("sync", "--no-publish"); text.code != 0 || !strings.Contains(text.stdout, "onto v1.10.0 ("+up[:7]+")") {
 		t.Fatalf("sync text: exit %d\n%s%s", text.code, text.stdout, text.stderr)
 	}
 	attachBareRemote(t, r)

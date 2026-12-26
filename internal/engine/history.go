@@ -301,17 +301,7 @@ func upstreamOf(g git.Repo, onto string) (string, string, error) {
 	case err != nil:
 		return "", "", fmt.Errorf("cannot resolve --onto %s: %w", name, err)
 	}
-	return c, refName(name), nil
-}
-
-// refName is a ref as people write it.
-func refName(ref string) string {
-	for _, p := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
-		if n, ok := strings.CutPrefix(ref, p); ok {
-			return n
-		}
-	}
-	return ref
+	return c, report.RefName(name), nil
 }
 
 func treesEqual(g git.Repo, a, b string) (bool, error) {
@@ -496,7 +486,7 @@ func undecided(g git.Repo, command, m string, ps []string) error {
 		}
 		for _, r := range refs {
 			as = append(as, report.Action{Command: fmt.Sprintf("rebasebot %s --sync %s --onto %s", command, short(m), quote(r)),
-				Description: fmt.Sprintf("if %s is upstream, which makes %s the destination", refName(r), short(ps[1-i]))})
+				Description: fmt.Sprintf("if %s is upstream, which makes %s the destination", report.RefName(r), short(ps[1-i]))})
 		}
 	}
 	return &AmbiguousError{Msg: fmt.Sprintf("cannot tell which parent of %s is the destination, %s or %s: it sits on its branch's own line, so only the order of its parents is left, and people make sync merges in both orders. Pass --onto <ref> to name the upstream branch",
@@ -511,7 +501,7 @@ func undecided(g git.Repo, command, m string, ps []string) error {
 func (s *pastSync) landing(g git.Repo, landed string) (*report.Landing, error) {
 	l := &report.Landing{Destination: s.why, Commits: []report.SyncCommit{}}
 	if at := s.site; at != nil {
-		l.Branch, l.Merge, l.Via = refName(at.ref), at.merge, at.via
+		l.Branch, l.Merge, l.Via = report.RefName(at.ref), at.merge, at.via
 		if at.ref == "HEAD" {
 			if b := g.Branch(); b != "" {
 				l.Branch = b
@@ -1033,7 +1023,7 @@ func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 	case len(why) > 0:
 		h.Outcome = report.VerificationFailed
 	case len(h.Syncs) == 0:
-		why = append(why, "no sync merges in the history of "+short(h.Head)+" that is not in "+refName(ref))
+		why = append(why, "no sync merges in the history of "+short(h.Head)+" that is not in "+report.RefName(ref))
 	case h.Unchecked == 0:
 		why = append(why, "every sync passed all checks")
 	case h.Unchecked < len(h.Syncs):

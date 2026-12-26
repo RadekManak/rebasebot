@@ -70,8 +70,7 @@ func WriteHistory(w io.Writer, h *History, o TextOptions) {
 	if h.Branch != "" {
 		where = h.Branch + " (" + where + ")"
 	}
-	up := strings.TrimPrefix(strings.TrimPrefix(h.OntoArg, "refs/remotes/"), "refs/heads/")
-	p.line("Found %s of %s in the history of %s.", Plural(len(h.Syncs), "sync merge", "sync merges"), up, where)
+	p.line("Found %s of %s in the history of %s.", Plural(len(h.Syncs), "sync merge", "sync merges"), RefName(h.OntoArg), where)
 	p.line("A sync landed by squash or rebase leaves no merge, so it is not listed.")
 	if len(h.Syncs) > 0 {
 		p.gap()

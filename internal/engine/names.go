@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"strings"
-
 	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -10,17 +8,10 @@ import (
 // ontoName names onto as the user did, by the ref --onto or onto: chose
 // with its short SHA, or by the short SHA alone when a commit was named.
 func ontoName(in report.Inputs) string {
-	if namesCommit(in) {
+	if in.NamesCommit() {
 		return short(in.Onto)
 	}
-	return refName(in.OntoArg) + " (" + short(in.Onto) + ")"
-}
-
-// namesCommit reports whether --onto or onto: gave the commit by its ID, whole
-// or abbreviated, or not at all. Git takes no fewer than 4 digits for an ID.
-func namesCommit(in report.Inputs) bool {
-	arg := strings.ToLower(in.OntoArg)
-	return arg == "" || len(arg) >= 4 && strings.HasPrefix(in.Onto, arg)
+	return report.RefName(in.OntoArg) + " (" + short(in.Onto) + ")"
 }
 
 // destName names the destination by its branch, when the sync ran on

@@ -511,6 +511,23 @@ type Inputs struct {
 	ExcludeCommits []string `json:"exclude_commits,omitempty"`
 }
 
+// NamesCommit reports whether --onto or onto: gave the commit by its ID, whole
+// or abbreviated, or not at all. Git takes no fewer than 4 digits for an ID.
+func (in Inputs) NamesCommit() bool {
+	arg := strings.ToLower(in.OntoArg)
+	return arg == "" || len(arg) >= 4 && strings.HasPrefix(in.Onto, arg)
+}
+
+// RefName is a ref as people write it.
+func RefName(ref string) string {
+	for _, p := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
+		if n, ok := strings.CutPrefix(ref, p); ok {
+			return n
+		}
+	}
+	return ref
+}
+
 // Preparation statuses beyond a command's own, such as failed or
 // timed-out: committed wrote a trailing commit, empty changed nothing,
 // and not-run says why the command was held back.

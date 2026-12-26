@@ -1379,8 +1379,8 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 // named or onto: chose, without refs/heads/, refs/tags/ or refs/remotes/,
 // or the short commit when that was a commit ID.
 func titleData(r *report.Report, pub *report.Publication) policy.PRTitleData {
-	ref := refName(r.Inputs.OntoArg)
-	if namesCommit(r.Inputs) {
+	ref := report.RefName(r.Inputs.OntoArg)
+	if r.Inputs.NamesCommit() {
 		ref = short(r.Inputs.Onto)
 	}
 	return policy.PRTitleData{

@@ -110,6 +110,22 @@ func TestRelLeavesPathsThatDoNotStartAWord(t *testing.T) {
 
 func sha(i int) string { return fmt.Sprintf("%07x%033d", 0xc0ffee0+i, 0) }
 
+// The header names the upstream by its ref, and by its ID alone when --onto
+// gave that. A branch can have a name that looks like the start of the ID.
+func TestGraphNamesTheUpstream(t *testing.T) {
+	for arg, want := range map[string]string{
+		"refs/tags/v1.10.0":          "v1.10.0 (3e0c04f)",
+		"3e0":                        "3e0 (3e0c04f)",
+		strings.ToUpper(ontoSHA[:8]): "3e0c04f",
+		"":                           "3e0c04f",
+	} {
+		r := &Report{Command: "sync", Inputs: Inputs{DestTip: destSHA, Onto: ontoSHA, OntoArg: arg}, Results: []Result{{Carry: CarryRef{SHA: sha(0)}, Outcome: Clean}}}
+		if out := render(r, TextOptions{}); !strings.Contains(out, " → onto "+want+"  [") {
+			t.Errorf("--onto %q: no %q in\n%s", arg, want, out)
+		}
+	}
+}
+
 // A long stack folds runs of plain clean carries into one line, and still
 // shows the first and last carry and every carry with something to say.
 func TestGraphFoldsLongCleanRuns(t *testing.T) {
