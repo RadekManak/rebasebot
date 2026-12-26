@@ -148,6 +148,11 @@ type savedVar struct {
 // holds variables the job sets outside the code. hints explains names that
 // stay unknown.
 func scanShell(src string, env map[string]string, hints map[string]Part) (*scanner, error) {
+	for _, text := range append(slices.Collect(maps.Values(env)), src) {
+		if r := anyMark.FindString(text); r != "" {
+			return nil, fmt.Errorf("it holds the character %U, which the converter uses for its own marks", []rune(r)[0])
+		}
+	}
 	m := &marks{}
 	s := &scanner{src: src, marks: m, files: map[string]script{}, funcs: map[string][]*function{},
 		env: &shellEnv{marks: m, vars: map[string]expand.Variable{}, hints: hints, exported: map[string]bool{}, read: map[string]bool{}}}
@@ -353,6 +358,11 @@ func (s *scanner) holdParts(parts []syntax.WordPart) []syntax.WordPart {
 			q := *p
 			q.Parts = s.holdParts(p.Parts)
 			out[i] = &q
+		case *syntax.SglQuoted:
+			// $'\ue000' would read as one of the converter's marks.
+			if v, _, err := expand.Format(nil, p.Value, nil); p.Dollar && err == nil && marked(v) {
+				out[i] = mark(p)
+			}
 		case *syntax.ArithmExp:
 			if s.unknownNumber(p.X) {
 				out[i] = mark(p)
