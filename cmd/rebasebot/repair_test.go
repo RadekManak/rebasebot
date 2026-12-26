@@ -521,6 +521,36 @@ func TestResetAfterABackupWasDeleted(t *testing.T) {
 	}
 }
 
+// A repair worktree that a person deleted by hand opens again, whatever the
+// session did with that repair in between.
+func TestDeletedWorktreeOpensAgain(t *testing.T) {
+	t.Parallel()
+	for name, between := range map[string]func(a, b string) [][]string{
+		"reset":  func(a, b string) [][]string { return [][]string{{"next", "--reset"}} },
+		"switch": func(a, b string) [][]string { return [][]string{{"next", b}} },
+		"drop":   func(a, b string) [][]string { return [][]string{{"drop", a, "--reason", "x"}, {"drop", "--undo", a}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, a, b := twoConflicts(t)
+			r.json("sync", "--onto", "upstream", "--no-publish")
+			opened, _ := r.json("next")
+			if err := os.RemoveAll(opened.Repair.Worktree); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range append(between(a[:12], b[:12]), []string{"next", a[:12]}) {
+				// drop exits 2, as the other conflict is still open.
+				if res := r.cli(args...); res.code != 0 && (args[0] != "drop" || res.code != 2) {
+					t.Fatalf("%v: exit %d\n%s", args, res.code, res.stderr)
+				}
+			}
+			if !exists(opened.Repair.Worktree) {
+				t.Error("the worktree is still gone")
+			}
+		})
+	}
+}
+
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {

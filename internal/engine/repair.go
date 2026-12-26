@@ -884,6 +884,11 @@ func (s *session) nestedError(rep *report.Repair, st wtState) error {
 // stays in place, with the command that removes it after leaving.
 func (s *session) remove(rep *report.Repair) error {
 	if !exists(rep.Worktree) {
+		// Whoever deleted it by hand left its registration, which would keep
+		// the path from being used again. Nothing else depends on it.
+		if reg, err := registered(s.g, rep.Worktree); err == nil && reg {
+			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", rep.Worktree})
+		}
 		return nil
 	}
 	if err := s.owned(rep); err != nil {
@@ -952,7 +957,11 @@ func (s *session) setAside(rep *report.Repair) error {
 // keeps one that holds anything the session does not. Callers save first:
 // until then the worktree may be the only place that holds the edits.
 func (s *session) close(rep *report.Repair) {
-	if rep == nil || !exists(rep.Worktree) {
+	if rep == nil {
+		return
+	}
+	if !exists(rep.Worktree) {
+		_ = s.remove(rep)
 		return
 	}
 	left := func(err error) {
