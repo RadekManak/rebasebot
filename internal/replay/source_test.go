@@ -40,6 +40,17 @@ func TestPatchSourceOfAChangeWithVeryManyPaths(t *testing.T) {
 	}
 }
 
+// Git reads one path from each line of its standard input.
+func TestPatchSourceOfAPathWithALineBreak(t *testing.T) {
+	for _, path := range []string{"a\nb", "\na", "a\r"} {
+		g, start, cs := stack(t, files{path: "a\n", "g": "a\n"}, files{path: "b\n"}, files{"g": "b\n"})
+		up := commits(t, g, start, cs[0].Tree, cs[1].Tree)
+		if got, err := PatchSource(g, start, cs[0].Tree, up[0], up[2]); err != nil || got != up[1] {
+			t.Errorf("%q: got %q %v, want %s", path, got, err, up[1])
+		}
+	}
+}
+
 // An upstream commit that makes the change and another one has another patch
 // ID, so it is no source of the change.
 func TestPatchSourceNeedsTheWholeCommitToMatch(t *testing.T) {

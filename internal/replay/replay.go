@@ -303,8 +303,13 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A carry can change more paths than fit in a command's arguments.
-	log, err := g.Run([]byte("--\n"+strings.Join(paths, "\n")+"\n"), []string{"log", "-p", "--no-merges", "--no-renames", "--format=commit %H", from + ".." + to, "--stdin"})
+	// A carry can change more paths than fit in a command's arguments. Git
+	// reads one from each line, so a line break in one needs the whole log.
+	in := "--\n" + strings.Join(paths, "\n") + "\n"
+	if strings.ContainsAny(strings.Join(paths, ""), "\r\n") {
+		in = ""
+	}
+	log, err := g.Run([]byte(in), []string{"log", "-p", "--no-merges", "--no-renames", "--format=commit %H", from + ".." + to, "--stdin"})
 	if err != nil {
 		return "", err
 	}
