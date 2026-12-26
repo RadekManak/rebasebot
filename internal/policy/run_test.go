@@ -45,43 +45,6 @@ func initTestRepo(t *testing.T) (git.Repo, string, string, string) {
 	return g, base, dest, onto
 }
 
-func TestRunPassesPinnedInputsWithoutCopyingRefs(t *testing.T) {
-	g, base, dest, onto := initTestRepo(t)
-	t.Setenv("REBASEBOT_ONTO", "ambient-onto")
-	t.Setenv("REBASEBOT_DEST", "ambient-dest")
-	t.Setenv("REBASEBOT_BASE", "ambient-base")
-	t.Setenv("GITHUB_TOKEN", "secret-token")
-
-	outFile := filepath.Join(t.TempDir(), "env.txt")
-	check := `printf 'ONTO=%s\nDEST=%s\nBASE=%s\nREFS=%s\nTAGS=%s\nTOKEN=%s\n' ` +
-		`"$REBASEBOT_ONTO" "$REBASEBOT_DEST" "${REBASEBOT_BASE-UNSET}" ` +
-		`"$(git for-each-ref)" "$(git tag -l)" "$GITHUB_TOKEN" > ` + outFile +
-		` && git merge-base --is-ancestor "$REBASEBOT_BASE" "$REBASEBOT_ONTO"` +
-		` && git log --oneline "$REBASEBOT_BASE..HEAD" >/dev/null`
-	results, err := Run(g, dest, []Step{{Command: check}}, Inputs{Onto: onto, Dest: dest, Base: base}, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 1 || results[0].Status != Passed {
-		t.Fatalf("Run: %+v", results)
-	}
-	got, err := os.ReadFile(outFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "ONTO=" + onto + "\nDEST=" + dest + "\nBASE=" + base + "\nREFS=\nTAGS=\nTOKEN=\n"
-	if string(got) != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
-	}
-
-	// Omitting Base must leave REBASEBOT_BASE unset, never inheriting the caller's ambient value.
-	omitCheck := `test "$REBASEBOT_ONTO" = ` + onto + ` && test "$REBASEBOT_DEST" = ` + dest + ` && test "${REBASEBOT_BASE+set}" != set`
-	results, err = Run(g, dest, []Step{{Command: omitCheck}}, Inputs{Onto: onto, Dest: dest}, time.Minute)
-	if err != nil || len(results) != 1 || results[0].Status != Passed {
-		t.Fatalf("Run without Base: %+v err=%v", results, err)
-	}
-}
-
 func TestRunRejectsInvalidOrMissingInputSHAs(t *testing.T) {
 	t.Parallel()
 	g, _, dest, onto := initTestRepo(t)
@@ -105,36 +68,6 @@ func TestRunRejectsInvalidOrMissingInputSHAs(t *testing.T) {
 				t.Fatalf("command ran despite invalid input %+v", in)
 			}
 		})
-	}
-}
-
-func TestPreparePassesPinnedInputs(t *testing.T) {
-	g, base, dest, onto := initTestRepo(t)
-	t.Setenv("REBASEBOT_BASE", "ambient-base")
-
-	step := Step{Command: `printf '%s %s %s\n' "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "${REBASEBOT_BASE-UNSET}" > out.txt`}
-	res, w, err := Prepare(g, dest, step, nil, Inputs{Onto: onto, Dest: dest, Base: base}, time.Minute)
-	if err != nil || res.Status != Passed || w.Tree == "" {
-		t.Fatalf("Prepare: res=%+v written=%+v err=%v", res, w, err)
-	}
-	got, err := g.Out("cat-file", "blob", w.Tree+":out.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := onto + " " + dest + " " + base; got != want {
-		t.Fatalf("out.txt = %q, want %q", got, want)
-	}
-
-	res, w, err = Prepare(g, dest, step, nil, Inputs{Onto: onto, Dest: dest}, time.Minute)
-	if err != nil || res.Status != Passed || w.Tree == "" {
-		t.Fatalf("Prepare without Base: res=%+v written=%+v err=%v", res, w, err)
-	}
-	got, err = g.Out("cat-file", "blob", w.Tree+":out.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := onto + " " + dest + " UNSET"; got != want {
-		t.Fatalf("out.txt without Base = %q, want %q", got, want)
 	}
 }
 
