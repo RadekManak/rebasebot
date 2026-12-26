@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -975,23 +976,40 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if err != nil {
 		return st, "", err
 	}
-	if len(st.unmerged) == 0 && len(st.links) == 0 {
+	if len(st.links) == 0 {
 		// Fast path: diff-files uses the stat cache and parallel preloadIndex
 		// to find only tracked paths that differ from the index, avoiding a
 		// full index scan and rewrite when few or no files changed.
 		changed, derr := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "-z", "--name-only"})
-		switch {
-		case derr == nil && len(changed) == 0:
-			st.tree = st.index
-		case derr == nil:
-			litEnv := append(slices.Clone(env), "GIT_LITERAL_PATHSPECS=1")
-			if _, err := wg.RunEnv(litEnv, changed, []string{"-c", "core.autocrlf=" + crlf, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
-				return st, "", err
+		if derr == nil {
+			var paths bytes.Buffer
+			seen := map[string]bool{}
+			for _, p := range strings.Split(string(changed), "\x00") {
+				if p != "" && !seen[p] {
+					seen[p] = true
+					paths.WriteString(p)
+					paths.WriteByte(0)
+				}
 			}
-			if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-				return st, "", err
+			for _, p := range st.unmerged {
+				if p != "" && !seen[p] {
+					seen[p] = true
+					paths.WriteString(p)
+					paths.WriteByte(0)
+				}
 			}
-		default:
+			if paths.Len() == 0 {
+				st.tree = st.index
+			} else {
+				litEnv := append(slices.Clone(env), "GIT_LITERAL_PATHSPECS=1")
+				if _, err := wg.RunEnv(litEnv, paths.Bytes(), []string{"-c", "core.autocrlf=" + crlf, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
+					return st, "", err
+				}
+				if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
+					return st, "", err
+				}
+			}
+		} else {
 			if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
 				return st, "", err
 			}
