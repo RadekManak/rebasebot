@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -75,9 +76,6 @@ var (
 // shared base, then a carry and an upstream commit that change path.
 func driverFork(t *testing.T, policy string, extra map[string]string, path, base, upstream, carry string, carryExtra map[string]string) (*repo, string) {
 	t.Helper()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed")
-	}
 	files := map[string]string{".rebasebot.yaml": policy, "hack/catalog-merge.py": catalogMerge, "hack/catalog_lib.py": catalogLib, path: base}
 	for p, c := range extra {
 		files[p] = c
@@ -101,6 +99,9 @@ func driverFork(t *testing.T, policy string, extra map[string]string, path, base
 // passes.
 func TestDriverMergesAFlatCatalog(t *testing.T) {
 	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
 	tmp := isolate(t)
 	r, carry := driverFork(t, catalogPolicy, nil, "i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -139,6 +140,9 @@ func TestDriverMergesAFlatCatalog(t *testing.T) {
 // pending with Git's markers and the driver's reason.
 func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
 	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
 	isolate(t)
 	r, carry := driverFork(t, catalogPolicy, nil, "i18n/en.json", catalogBase,
 		catalog("a", "A", "m", "M-upstream", "z", "Z"), catalog("a", "A", "m", "M-fork", "z", "Z"), nil)
@@ -252,7 +256,11 @@ func TestDriverThatCannotRunIsAToolError(t *testing.T) {
 			}
 			r, _ := driverFork(t, lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: '"+c.driver+"'}"), extra,
 				"i18n/en.json", catalogBase, catalogUp, catalogFork, nil)
+			start := time.Now()
 			res := r.cli("sync", "--onto", "upstream", "--no-publish", "--exit-code", "--json")
+			if took := time.Since(start); took > 45*time.Second {
+				t.Errorf("the sync waited %s for the driver", took)
+			}
 			if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stderr, "the merge driver on .rebasebot.yaml line 2") ||
 				!strings.Contains(res.stderr, c.want) {
 				t.Fatalf("exit %d\nstdout %s\nstderr %s", res.code, res.stdout, res.stderr)
