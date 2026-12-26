@@ -545,11 +545,10 @@ func (s *session) base(i int) (string, error) {
 		return start, err
 	}
 	msg := fmt.Sprintf("rebasebot base of %s\n\nThe tree %s replays onto. An arrangement folds the carries before it into %s.\n", short(res.Carry.SHA), short(res.ParentTree), short(start))
-	out, err := s.g.RunEnv(committerEnv(r), []byte(msg), []string{"commit-tree", res.ParentTree, "-p", start})
+	base, err := sessionCommit(s.g, r, res.ParentTree, msg, start)
 	if err != nil {
 		return "", err
 	}
-	base := strings.TrimSpace(string(out))
 	if _, err := s.g.Run(nil, []string{"update-ref", "refs/rebasebot/saved/" + r.Session.ID + "/base-" + short(res.Carry.SHA), base}); err != nil {
 		return "", err
 	}
@@ -1381,9 +1380,10 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err != nil {
 			return nil, err
 		}
+		rules, _ := preservedRules(s.g, r.Results[i].Rules, r.Results[i].FinalTree, st.tree)
 		r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: rep.Carry, Subject: rep.Subject,
 			ParentTree: rep.ParentTree, Tree: st.tree, Saved: saved, Actor: who, Status: report.DecisionActive, FoldedIn: rep.FoldedIn,
-			Rules: preservedRules(s.g, r.Results[i], st.tree)})
+			Rules: rules})
 	}
 	before := slices.Clone(r.Results)
 	if err := replayAll(s.g, r, before); err != nil {
@@ -1462,23 +1462,27 @@ func reopened(before, after []report.Result, decisions []report.Decision) []stri
 	return out
 }
 
-// preservedRules returns the applied path rules from res whose path has
-// the same tree entry in tree as in res.FinalTree, so resolving another
-// conflict in the same carry keeps credit and verification scope for
-// paths a rule already settled.
-func preservedRules(g git.Repo, res report.Result, tree string) []report.PathRule {
+// preservedRules returns the applied rules whose path has the same entry in
+// the trees was and tree, so resolving another conflict in the same carry
+// keeps credit and verification scope for paths a rule already settled. A
+// rule whose entries Git cannot read is left out, and the first such failure
+// is returned with the rest.
+func preservedRules(g git.Repo, rules []report.PathRule, was, tree string) ([]report.PathRule, error) {
 	var kept []report.PathRule
-	for _, pr := range res.Rules {
+	var failed error
+	for _, pr := range rules {
 		if !pr.Applied {
 			continue
 		}
-		a, errA := policy.Entry(g, res.FinalTree, pr.Path)
+		a, errA := policy.Entry(g, was, pr.Path)
 		b, errB := policy.Entry(g, tree, pr.Path)
-		if errA == nil && errB == nil && a == b {
+		if err := cmp.Or(errA, errB); err != nil {
+			failed = cmp.Or(failed, err)
+		} else if a == b {
 			kept = append(kept, pr)
 		}
 	}
-	return kept
+	return kept, failed
 }
 
 // outside lists paths tree changes against the carry's parent that the

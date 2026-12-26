@@ -308,15 +308,8 @@ func writeManifest(g git.Repo, r *report.Report, m *manifest, content string) (s
 	if err != nil {
 		return "", err
 	}
-	c := r.Inputs.Committer
-	env := []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
-		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
 	msg := fmt.Sprintf("rebasebot session %s revision %d\n\nBranch: %s\nBase: %s\nHead: %s\nContent: %s\n", m.SyncID, m.Revision, m.Branch, m.Base, m.PublishedHead, content)
-	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", strings.TrimSpace(string(tree))})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return sessionCommit(g, r, strings.TrimSpace(string(tree)), msg)
 }
 
 // contentOf reads the content hash a manifest commit records.
@@ -1553,7 +1546,7 @@ func settledPaths(r *report.Report) []string {
 		}
 		if res.Outcome == report.Proposed {
 			by := "a saved resolution"
-			if d := resolver(r, res.Carry.SHA); d != nil {
+			if d := activeDecision(r, report.DecisionResolve, res.Carry.SHA); d != nil {
 				by = fmt.Sprintf("resolver %s (%s), decision %s", codeSpan(d.Actor.Name), d.Actor.Kind, d.ID)
 			}
 			var cs []string

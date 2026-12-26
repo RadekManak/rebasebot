@@ -762,9 +762,10 @@ func takeReplacement(g git.Repo, r *report.Report, published, observed string) (
 	if err != nil {
 		return "", "", err
 	}
+	rules, _ := preservedRules(g, res.Rules, res.FinalTree, tree)
 	r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: res.Carry.SHA, Subject: res.Carry.Subject,
 		ParentTree: res.ParentTree, Tree: tree, Saved: saved, Actor: report.Actor{Name: name, Email: email, Kind: "person"}, Status: report.DecisionActive,
-		Reason: "pushed merge " + short(m) + " to the PR branch", Rules: preservedRules(g, res, tree)})
+		Reason: "pushed merge " + short(m) + " to the PR branch", Rules: rules})
 	if err := replayAll(g, r, slices.Clone(r.Results)); err != nil {
 		return "", "", err
 	}

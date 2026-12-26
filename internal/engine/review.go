@@ -92,11 +92,11 @@ func reviews(g git.Repo, r *report.Report, base string, pushed map[string]string
 			}
 			merged = pick.Tree
 		}
-		conflicts, err := reviewCommit(g, r, merged, parent, conflictsMessage(r, res, parent))
+		conflicts, err := sessionCommit(g, r, merged, conflictsMessage(r, res, parent), parent)
 		if err != nil {
 			return nil, err
 		}
-		resolution, err := reviewCommit(g, r, res.FinalTree, conflicts, resolutionMessage(r, res))
+		resolution, err := sessionCommit(g, r, res.FinalTree, resolutionMessage(r, res), conflicts)
 		if err != nil {
 			return nil, err
 		}
@@ -105,13 +105,14 @@ func reviews(g git.Repo, r *report.Report, base string, pushed map[string]string
 	return out, nil
 }
 
-// reviewCommit writes tree on parent with the pinned committer as author
+// sessionCommit writes tree on parents with the pinned committer as author
 // and committer.
-func reviewCommit(g git.Repo, r *report.Report, tree, parent, msg string) (string, error) {
-	c := r.Inputs.Committer
-	env := []string{"GIT_AUTHOR_NAME=" + c.Name, "GIT_AUTHOR_EMAIL=" + c.Email, "GIT_AUTHOR_DATE=" + c.Date,
-		"GIT_COMMITTER_NAME=" + c.Name, "GIT_COMMITTER_EMAIL=" + c.Email, "GIT_COMMITTER_DATE=" + c.Date}
-	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", tree, "-p", parent})
+func sessionCommit(g git.Repo, r *report.Report, tree, msg string, parents ...string) (string, error) {
+	args := []string{"commit-tree", tree}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	out, err := g.RunEnv(committerEnv(r), []byte(msg), args)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +142,7 @@ func resolutionMessage(r *report.Report, res report.Result) string {
 			fmt.Fprintf(&b, "Rule: %s settled %s\n", pr.Rule, quiet(pr.Path))
 		}
 	}
-	if d := resolver(r, res.Carry.SHA); d != nil {
+	if d := activeDecision(r, report.DecisionResolve, res.Carry.SHA); d != nil {
 		fmt.Fprintf(&b, "Resolver: %s (%s), decision %s\n", quiet(d.Actor.Name), d.Actor.Kind, d.ID)
 	}
 	for _, c := range res.Checks {
@@ -150,17 +151,6 @@ func resolutionMessage(r *report.Report, res report.Result) string {
 		}
 	}
 	return b.String()
-}
-
-// resolver is the active resolution decision for carry, or nil.
-func resolver(r *report.Report, carry string) *report.Decision {
-	for i := range r.Decisions {
-		d := &r.Decisions[i]
-		if d.Kind == report.DecisionResolve && d.Status == report.DecisionActive && d.Carry == carry {
-			return d
-		}
-	}
-	return nil
 }
 
 // reviewUpdates compares the review refs under base's prefix on the

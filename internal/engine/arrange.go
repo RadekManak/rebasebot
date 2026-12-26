@@ -143,11 +143,7 @@ func writeSteps(g git.Repo, r *report.Report) (string, error) {
 		return "", err
 	}
 	msg := fmt.Sprintf("rebasebot steps of session %s\n\nThe trees between the carries an arrangement folds into one commit.\n", r.Session.ID)
-	out, err := g.RunEnv(committerEnv(r), []byte(msg), []string{"commit-tree", strings.TrimSpace(string(tree))})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return sessionCommit(g, r, strings.TrimSpace(string(tree)), msg)
 }
 
 // committerEnv pins a written commit's author and committer to the

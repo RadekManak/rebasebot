@@ -99,24 +99,10 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 				note: fmt.Sprintf("changes before this carry overlap decision %s on %s; its tree is kept in %s", d.ID, strings.Join(limit(paths, 5), ", "), d.Saved)}
 			return replay.Fix{}
 		}
-		var kept []report.PathRule
-		for _, pr := range d.Rules {
-			if !pr.Applied {
-				continue
-			}
-			a, err := policy.Entry(g, d.Tree, pr.Path)
-			if err != nil {
-				t.err = err
-				return replay.Fix{}
-			}
-			b, err := policy.Entry(g, pick.Tree, pr.Path)
-			if err != nil {
-				t.err = err
-				return replay.Fix{}
-			}
-			if a == b {
-				kept = append(kept, pr)
-			}
+		kept, err := preservedRules(g, d.Rules, d.Tree, pick.Tree)
+		if err != nil {
+			t.err = err
+			return replay.Fix{}
 		}
 		t.applied[c.SHA], t.carried[c.SHA] = d.ID, d.ParentTree
 		return replay.Fix{Tree: pick.Tree, Rules: kept,
@@ -645,9 +631,14 @@ func classifyOmitted(r *report.Report, c report.Carry) (string, report.Action) {
 }
 
 func activeDrop(r *report.Report, sha string) *report.Decision {
+	return activeDecision(r, report.DecisionDrop, sha)
+}
+
+// activeDecision is the active decision of kind on carry sha, or nil.
+func activeDecision(r *report.Report, kind, sha string) *report.Decision {
 	for k := range r.Decisions {
 		d := &r.Decisions[k]
-		if d.Kind == report.DecisionDrop && d.Status == report.DecisionActive && d.Carry == sha {
+		if d.Kind == kind && d.Status == report.DecisionActive && d.Carry == sha {
 			return d
 		}
 	}
