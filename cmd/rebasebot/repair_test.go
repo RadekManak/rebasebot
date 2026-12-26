@@ -401,6 +401,31 @@ func TestExcludeCommitsRecordsADrop(t *testing.T) {
 	}
 }
 
+// A destination that already contains onto replays nothing, so an exclusion
+// there is refused. The command that the refusal offers applies it.
+func TestExcludeCommitsOnAnUpToDateDestination(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"a": lines("a")})
+	r.git("branch", "upstream")
+	carry := r.commit("carry: g", map[string]string{"g": lines("g")})
+	for _, command := range [][]string{{"sync", "--no-publish"}, {"replay"}} {
+		args := append(command, "--onto", "upstream", "--reason", "Replaced upstream", "--exclude-commits", carry)
+		r.refuses("--exclude-commits omits nothing", args...)
+		_, as := failure(t, r.cli(append(args, "--json")...))
+		if len(as) != 1 {
+			t.Fatalf("%s offers %+v", command[0], as)
+		}
+		if res := r.sh(as[0].Command); res.code != 0 {
+			t.Fatalf("%s: exit %d\n%s", as[0].Command, res.code, res.stderr)
+		}
+		rep, _ := r.json("report")
+		if d := decisionFor(rep, report.DecisionDrop, carry); d == nil || d.Reason != "Replaced upstream" || r.git("ls-tree", "--name-only", rep.Head) != "a" {
+			t.Errorf("after %s: decisions %+v", as[0].Command, rep.Decisions)
+		}
+	}
+}
+
 // continue never takes or loses work silently. An unchanged worktree is
 // refused, an untracked file is left out and kept, a deleted worktree
 // is recreated by next, and next --reset saves edits to a backup ref.

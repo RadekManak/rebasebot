@@ -167,7 +167,7 @@ If upstream fixed a problem differently, a maintainer can retire the workaround 
 
 `drop [<carry>] --reason <text>` selects one original commit in this session. Keep its identity, actor, reason and diff. Recompute the suffix of the stack, including preparation and final checks. `drop --undo <carry>` restores its original position and repeats those checks before publication. Keep the decision through local retries and, once published, fresh resumes of this PR. After the PR lands, the next replay starts with the surviving carries. A later commit with the same subject remains eligible.
 
-For a one-run exclusion before replay, `sync --exclude-commits d280039db,7366cf5b6 --reason "Replaced by regeneration"` records a decision for each selected carry. `replay` accepts the same flags. Resolve each SHA or prefix against the original plan. Reject unknown or ambiguous selections and show candidates. Use `classify` for recurring conventions. Merge strategy rejects carry exclusions and directs the maintainer to revert the change in an ordinary PR.
+For a one-run exclusion before replay, `sync --exclude-commits d280039db,7366cf5b6 --reason "Replaced by regeneration"` records a decision for each selected carry. `replay` accepts the same flags. Resolve each SHA or prefix against the original plan. Reject unknown or ambiguous selections and show candidates. When the destination already contains upstream, nothing is replayed, so refuse the exclusion and offer it with `sync --force-rebase`. Use `classify` for recurring conventions. Merge strategy rejects carry exclusions and directs the maintainer to revert the change in an ordinary PR.
 
 ### Accepting flags
 

@@ -134,6 +134,11 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		defer func() { dropStaging(g, r) }()
 	}
 	if done, err := upToDate(g, r, o.Force); err != nil || done {
+		if err == nil && len(o.Exclude) > 0 {
+			return nil, &AmbiguousError{Msg: "the destination already contains onto, so nothing is replayed and --exclude-commits omits nothing; nothing changed",
+				Choices: []report.Action{{Command: "rebasebot sync --force-rebase --onto " + quote(r.Inputs.Onto) + " --no-publish --exclude-commits " + quote(strings.Join(o.Exclude, ",")) + " --reason " + quote(o.Reason),
+					Description: "replay the carries onto it anyway, without those"}}}
+		}
 		// Only refresh can find work on a destination that already
 		// contains onto, and only a sync runs it.
 		if err != nil || command != "sync" {
