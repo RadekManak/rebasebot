@@ -401,6 +401,15 @@ func (s *scanner) hold(w *syntax.Word) *syntax.Word {
 	return &syntax.Word{Parts: s.holdParts(w.Parts)}
 }
 
+func singleQuoted(p *syntax.SglQuoted) (string, error) {
+	if !p.Dollar {
+		return p.Value, nil
+	}
+	// Format writes to its config. Passing nil shares a buffer across scans.
+	text, _, err := expand.Format(&expand.Config{}, p.Value, nil)
+	return text, err
+}
+
 func (s *scanner) holdParts(parts []syntax.WordPart) []syntax.WordPart {
 	out := make([]syntax.WordPart, len(parts))
 	mark := func(n syntax.Node) *syntax.Lit {
@@ -415,7 +424,7 @@ func (s *scanner) holdParts(parts []syntax.WordPart) []syntax.WordPart {
 			out[i] = &q
 		case *syntax.SglQuoted:
 			// $'\ue000' would read as one of the converter's marks.
-			if v, _, err := expand.Format(nil, p.Value, nil); p.Dollar && err == nil && marked(v) {
+			if v, err := singleQuoted(p); p.Dollar && err == nil && marked(v) {
 				out[i] = mark(p)
 			}
 		case *syntax.ArithmExp:

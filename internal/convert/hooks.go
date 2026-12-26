@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -553,12 +552,8 @@ func literals(words []*syntax.Word) ([]string, bool) {
 			case *syntax.Lit:
 				b.WriteString(unescape(p.Value, escaped))
 			case *syntax.SglQuoted:
-				text := p.Value
-				if p.Dollar { // $'...' has escapes of its own
-					var err error
-					text, _, err = expand.Format(nil, text, nil)
-					fixed = fixed && err == nil
-				}
+				text, err := singleQuoted(p)
+				fixed = fixed && err == nil
 				b.WriteString(text)
 			case *syntax.DblQuoted:
 				for _, q := range p.Parts {

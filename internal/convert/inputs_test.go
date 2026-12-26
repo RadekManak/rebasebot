@@ -16,6 +16,22 @@ func words(c Command) []string {
 	return out
 }
 
+func TestConcurrentShellQuotes(t *testing.T) {
+	for _, name := range []string{"upstream", "downstream"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := "rebasebot --source $'" + name + "\\x2fmain'"
+			cmds, err := Read("job", []byte(src), nil)
+			if err != nil || len(cmds) != 1 {
+				t.Fatalf("read %q: %d commands, %v", src, len(cmds), err)
+			}
+			if got := words(cmds[0]); !slices.Equal(got, []string{"--source", name + "/main"}) {
+				t.Errorf("read %q as %q", src, got)
+			}
+		})
+	}
+}
+
 func TestShellArguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
