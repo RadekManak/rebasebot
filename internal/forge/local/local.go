@@ -32,17 +32,14 @@ type Forge struct {
 
 // Open returns the forge for repo. An empty dir means repo/rebasebot-forge.
 func Open(repo, dir string) (*Forge, error) {
-	repo, err := filepath.Abs(repo)
-	if err != nil {
-		return nil, err
-	}
 	if !IsBare(repo) {
 		return nil, fmt.Errorf("%s is not a bare Git repository", repo)
 	}
 	if dir == "" {
 		dir = filepath.Join(repo, DirName)
 	}
-	if dir, err = filepath.Abs(dir); err != nil {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
 		return nil, err
 	}
 	return &Forge{Repo: repo, Dir: dir}, nil
@@ -90,20 +87,14 @@ func URL(repo string, n int) string {
 // ParseURL splits a local PR URL into its repository and number.
 func ParseURL(u string) (string, int, error) {
 	rest, ok := strings.CutPrefix(u, Scheme)
-	if !ok {
-		return "", 0, fmt.Errorf("%q is not a local PR URL; this build reads %s<bare-repo>/pull/<n>", u, Scheme)
+	if i := strings.LastIndex(rest, "/pull/"); ok && i >= 0 {
+		repo := rest[:i]
+		n, err := strconv.Atoi(rest[i+len("/pull/"):])
+		if err == nil && n > 0 && filepath.IsAbs(repo) {
+			return filepath.Clean(repo), n, nil
+		}
 	}
-	i := strings.LastIndex(rest, "/pull/")
-	ok = i >= 0
-	repo, num := rest, ""
-	if ok {
-		repo, num = rest[:i], rest[i+len("/pull/"):]
-	}
-	n, err := strconv.Atoi(num)
-	if !ok || err != nil || n <= 0 || !filepath.IsAbs(repo) {
-		return "", 0, fmt.Errorf("%q is not a local PR URL; this build reads %s<bare-repo>/pull/<n>", u, Scheme)
-	}
-	return filepath.Clean(repo), n, nil
+	return "", 0, fmt.Errorf("%q is not a local PR URL; this build reads %s<bare-repo>/pull/<n>", u, Scheme)
 }
 
 func (f *Forge) pullPath(n int) string {
@@ -124,13 +115,9 @@ func (f *Forge) read(n int) (*forge.PR, error) {
 		return nil, fmt.Errorf("local forge PR %s is damaged: %w", f.pullPath(n), err)
 	}
 	if pr.State == forge.Open {
-		// An open PR's head is whatever its branch holds now.
-		sha, err := git.Repo{Dir: f.Repo}.Out("rev-parse", "--verify", "-q", "refs/heads/"+pr.HeadBranch)
-		if err == nil {
-			pr.HeadSHA = sha
-		} else {
-			pr.HeadSHA = ""
-		}
+		// An open PR's head is whatever its branch holds now, or empty when
+		// the branch is gone.
+		pr.HeadSHA, _ = git.Repo{Dir: f.Repo}.Out("rev-parse", "--verify", "-q", "refs/heads/"+pr.HeadBranch)
 	}
 	return &pr, nil
 }
@@ -170,7 +157,6 @@ func (f *Forge) numbers() ([]int, error) {
 	return ns, nil
 }
 
-// PRs lists the PRs whose head is branch in repo, oldest first.
 func (f *Forge) PRs(repo, branch string) ([]forge.PR, error) {
 	ns, err := f.numbers()
 	if err != nil {
@@ -189,7 +175,6 @@ func (f *Forge) PRs(repo, branch string) ([]forge.PR, error) {
 	return out, nil
 }
 
-// Get returns the PR a local URL names.
 func (f *Forge) Get(url string) (*forge.PR, error) {
 	repo, n, err := ParseURL(url)
 	if err != nil {
@@ -232,7 +217,6 @@ func (f *Forge) Create(pr forge.PR) (*forge.PR, error) {
 	return f.read(pr.Number)
 }
 
-// Update changes an open PR from was to want.
 func (f *Forge) Update(was, want forge.PR) (*forge.PR, error) {
 	cur, err := f.read(want.Number)
 	if err != nil {
@@ -269,7 +253,6 @@ func (f *Forge) SetState(n int, s forge.State) error {
 	return f.write(*cur)
 }
 
-// Check returns the named check on head, or nil.
 func (f *Forge) Check(head, name string) (*forge.CheckRun, error) {
 	b, err := os.ReadFile(f.checkPath(head, name))
 	if errors.Is(err, os.ErrNotExist) {
@@ -285,7 +268,6 @@ func (f *Forge) Check(head, name string) (*forge.CheckRun, error) {
 	return &c, nil
 }
 
-// PostCheck stores c on its head.
 func (f *Forge) PostCheck(c forge.CheckRun) error {
 	p := f.checkPath(c.HeadSHA, c.Name)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
