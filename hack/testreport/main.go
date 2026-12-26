@@ -63,10 +63,67 @@ func (p *results) reason(test string) string {
 	return b.String()
 }
 
+func (p *results) log(e event) {
+	p.output = append(p.output, e)
+	text := strings.TrimSpace(e.Output)
+	if e.Test != "" && (strings.HasPrefix(text, "--- PASS: ") || strings.HasPrefix(text, "--- SKIP: ")) {
+		p.hidden[e.Test] = len(p.output)
+	}
+}
+
+type run struct {
+	out             io.Writer
+	optional        *regexp.Regexp
+	open            map[string]*results
+	passed          map[string]bool
+	skips, problems []string
+}
+
+func (r *run) record(e event) {
+	if e.Action == "build-output" {
+		fmt.Fprint(r.out, e.Output)
+	}
+	if e.Package == "" {
+		return
+	}
+	p := r.open[e.Package]
+	if p == nil {
+		p = &results{hidden: map[string]int{}}
+		r.open[e.Package] = p
+	}
+	switch {
+	case e.Action == "output":
+		p.log(e)
+	case e.Test == "":
+		r.finishPackage(e, p)
+	case e.Action == "pass":
+		p.passed++
+		r.passed[e.Test] = true
+	case e.Action == "skip":
+		r.skips = append(r.skips, fmt.Sprintf("SKIP %s %s:%s", e.Package, e.Test, p.reason(e.Test)))
+		if !r.optional.MatchString(e.Test) {
+			r.problems = append(r.problems, e.Test+" was skipped but has to run")
+		}
+	}
+}
+
+func (r *run) finishPackage(e event, p *results) {
+	switch e.Action {
+	case "pass", "skip":
+		if p.passed > 0 {
+			fmt.Fprintf(r.out, "ok   %s: %d passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
+		}
+	case "fail":
+		fmt.Fprintf(r.out, "%sFAIL %s after %.1fs\n", p.failureOutput(), e.Package, e.Elapsed)
+		r.problems = append(r.problems, e.Package+" failed")
+	default:
+		return
+	}
+	delete(r.open, e.Package)
+}
+
 func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []string) bool {
-	open := map[string]*results{}
-	passed := map[string]bool{}
-	var skips, problems []string
+	r := run{out: out, optional: optional, open: map[string]*results{}, passed: map[string]bool{}}
 	lines := bufio.NewReader(in)
 	for {
 		line, err := lines.ReadString('\n')
@@ -74,70 +131,36 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 			var e event
 			if json.Unmarshal([]byte(line), &e) != nil {
 				fmt.Fprint(out, line)
-				problems = append(problems, "go test printed a line that is not JSON: "+strings.TrimSpace(line))
-				continue
-			}
-			if e.Action == "build-output" {
-				fmt.Fprint(out, e.Output)
-			}
-			if e.Package == "" {
-				continue
-			}
-			p := open[e.Package]
-			if p == nil {
-				p = &results{hidden: map[string]int{}}
-				open[e.Package] = p
-			}
-			switch {
-			case e.Action == "output":
-				p.output = append(p.output, e)
-				if text := strings.TrimSpace(e.Output); e.Test != "" && (strings.HasPrefix(text, "--- PASS: ") || strings.HasPrefix(text, "--- SKIP: ")) {
-					p.hidden[e.Test] = len(p.output)
-				}
-			case e.Test != "" && e.Action == "pass":
-				p.passed++
-				passed[e.Test] = true
-			case e.Test != "" && e.Action == "skip":
-				skips = append(skips, fmt.Sprintf("SKIP %s %s:%s", e.Package, e.Test, p.reason(e.Test)))
-				if !optional.MatchString(e.Test) {
-					problems = append(problems, e.Test+" was skipped but has to run")
-				}
-			case e.Test == "" && (e.Action == "pass" || e.Action == "skip"):
-				if p.passed > 0 {
-					fmt.Fprintf(out, "ok   %s: %d passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
-				}
-				delete(open, e.Package)
-			case e.Test == "" && e.Action == "fail":
-				fmt.Fprintf(out, "%sFAIL %s after %.1fs\n", p.failureOutput(), e.Package, e.Elapsed)
-				problems = append(problems, e.Package+" failed")
-				delete(open, e.Package)
+				r.problems = append(r.problems, "go test printed a line that is not JSON: "+strings.TrimSpace(line))
+			} else {
+				r.record(e)
 			}
 		}
 		if err != nil {
 			if err != io.EOF {
-				problems = append(problems, err.Error())
+				r.problems = append(r.problems, err.Error())
 			}
 			break
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(open)) {
-		fmt.Fprint(out, open[name].failureOutput())
-		problems = append(problems, name+" did not finish")
+	for _, name := range slices.Sorted(maps.Keys(r.open)) {
+		fmt.Fprint(out, r.open[name].failureOutput())
+		r.problems = append(r.problems, name+" did not finish")
 	}
-	if len(passed) == 0 {
-		problems = append(problems, "no test passed")
+	if len(r.passed) == 0 {
+		r.problems = append(r.problems, "no test passed")
 	}
 	for _, test := range required {
-		if !passed[test] {
-			problems = append(problems, "required test "+test+" did not pass")
+		if !r.passed[test] {
+			r.problems = append(r.problems, "required test "+test+" did not pass")
 		}
 	}
-	fmt.Fprintf(out, "%d skipped\n", len(skips))
-	for _, s := range skips {
+	fmt.Fprintf(out, "%d skipped\n", len(r.skips))
+	for _, s := range r.skips {
 		fmt.Fprintln(out, s)
 	}
-	for _, p := range problems {
+	for _, p := range r.problems {
 		fmt.Fprintln(out, "PROBLEM", p)
 	}
-	return len(problems) == 0
+	return len(r.problems) == 0
 }
