@@ -99,12 +99,20 @@ func TestShellArguments(t *testing.T) {
 		}
 	}
 	// Each call with other arguments is a command of its own, and a function
-	// that sets a variable under a condition leaves it unknown.
+	// that sets a variable under a condition leaves it unknown. A local
+	// variable has no value at first. What one function that nobody calls sets
+	// says nothing about another.
 	for src, want := range map[string][]string{
-		"go() { rebasebot --source $1; }\ngo a\ngo b":                               {"--source a", "--source b"},
-		"if $X; then go() { rebasebot --a; }; else go() { rebasebot --b; }; fi\ngo": {"--a", "--b"},
-		"S=a\nf() { S=b; }\n$X && f\nrebasebot --source $S":                         {"--source $S"},
-		"A=(--a)\nf() { A+=(--b); }\n$X && f\nrebasebot \"${A[@]}\"":                {"--a --b"},
+		"S=a\nf() { local S; rebasebot --source ${S:-b}; }\nf\nrebasebot --dest $S":           {"--source b", "--dest a"},
+		"S=a\nf() { if false; then local S; fi; rebasebot --source ${S:-b}; }\nf":             {"--source ${S:-b}"},
+		"A=(--a)\nf() { local -a A; A+=(--b); local A; rebasebot \"${A[@]}\"; }\nf":           {"--b"},
+		"S=a\nf() { local S=\"$S\"; rebasebot --source $S; }\nf":                              {"--source a"},
+		"S=a\nf() { declare -g S=b; declare -p S; }\nf\nrebasebot --source $S":                {"--source b"},
+		"clean() { S=b; }\nf() { rebasebot --source $S; }\nS=a\ntrap clean EXIT\n\"$ACTION\"": {"--source a"},
+		"go() { rebasebot --source $1; }\ngo a\ngo b":                                         {"--source a", "--source b"},
+		"if $X; then go() { rebasebot --a; }; else go() { rebasebot --b; }; fi\ngo":           {"--a", "--b"},
+		"S=a\nf() { S=b; }\n$X && f\nrebasebot --source $S":                                   {"--source $S"},
+		"A=(--a)\nf() { A+=(--b); }\n$X && f\nrebasebot \"${A[@]}\"":                          {"--a --b"},
 	} {
 		cmds, err := Read("job", []byte(src), nil)
 		var got []string
@@ -114,7 +122,7 @@ func TestShellArguments(t *testing.T) {
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s\n%q, %v, want %q", src, got, err, want)
 		}
-		if last := cmds[len(cmds)-1].Args; strings.Contains(src, "A+=") && last[len(last)-1].Cond != "$X" {
+		if last := cmds[len(cmds)-1].Args; strings.Contains(src, "$X && f") && strings.Contains(src, "A+=") && last[len(last)-1].Cond != "$X" {
 			t.Errorf("%s\nthe flag has the condition %q", src, last[len(last)-1].Cond)
 		}
 	}

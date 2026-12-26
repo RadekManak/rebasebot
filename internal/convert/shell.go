@@ -169,10 +169,12 @@ func scanShell(src string, env map[string]string, hints map[string]Part) (*scann
 	s.notes(f)
 	s.stmts(f.Stmts, "")
 	// Something the scanner does not follow, such as a trap, can call the
-	// functions that are left. Following one can declare more.
+	// functions that are left, in any order. Following one can declare more.
+	vars := s.env.vars
 	for i := 0; i < len(s.declared); i++ {
 		if fn := s.declared[i]; !fn.read {
 			s.run(fn, nil, nil, "")
+			s.env.vars = vars
 		}
 	}
 	return s, nil
@@ -248,13 +250,15 @@ func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, 
 	s.src, s.line, s.saved, s.env.params = src, line, saved, before
 }
 
-// save keeps a variable that is local to the current function call.
-func (s *scanner) save(name string) {
+// save keeps a variable that is local to the current function call. It
+// reports whether it was not local yet.
+func (s *scanner) save(name string) bool {
 	if _, ok := s.saved[name]; ok || s.saved == nil {
-		return
+		return false
 	}
 	v, ok := s.env.vars[name]
 	s.saved[name] = savedVar{value: v, set: ok, exported: s.env.exported[name]}
+	return true
 }
 
 // notes records the variables f reads.
@@ -474,12 +478,17 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 		}
 		s.call(c, cond)
 	case *syntax.DeclClause:
+		options := ""
 		for _, a := range c.Args {
 			if a.Name == nil {
+				options += s.value(a.Value)
 				continue
 			}
-			if c.Variant.Value != "export" && c.Variant.Value != "readonly" {
-				s.save(a.Name.Value)
+			// These options print, name a function or set the global variable.
+			if c.Variant.Value != "export" && c.Variant.Value != "readonly" && !strings.ContainsAny(options, "pfFg") {
+				if s.save(a.Name.Value) && a.Naked {
+					s.empty(a.Name.Value, cond)
+				}
 			}
 			if !a.Naked {
 				s.assign(a, cond)
@@ -642,19 +651,29 @@ func (s *scanner) unset(args []string, cond string) {
 			return
 		}
 		name, _, element := strings.Cut(arg, "[")
-		old, had := s.env.vars[name]
+		_, had := s.env.vars[name]
 		switch {
 		case element && had:
 			s.setList(name, nil, false)
-		case !syntax.ValidName(name) || element || !had && cond != "": // -v is no name
-		case cond != "" && old.Kind != expand.Indexed:
-			s.set(name, s.marks.part(Part{Text: "$" + name, Var: name, Why: name + " is unset under a condition (" + oneLine(cond) + ")"}))
+		case !syntax.ValidName(name) || element: // -v is no name
 		default:
-			s.setList(name, s.otherwise(name, old.List, cond), true)
+			s.empty(name, cond)
 			if cond == "" {
 				delete(s.env.exported, name)
 			}
 		}
+	}
+}
+
+// empty takes the value of a variable away under cond.
+func (s *scanner) empty(name, cond string) {
+	old, had := s.env.vars[name]
+	switch {
+	case !had && cond != "":
+	case cond != "" && old.Kind != expand.Indexed:
+		s.set(name, s.marks.part(Part{Text: "$" + name, Var: name, Why: name + " is unset under a condition (" + oneLine(cond) + ")"}))
+	default:
+		s.setList(name, s.otherwise(name, old.List, cond), true)
 	}
 }
 
