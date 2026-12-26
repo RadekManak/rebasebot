@@ -551,6 +551,25 @@ func TestDeletedWorktreeOpensAgain(t *testing.T) {
 	}
 }
 
+// continue leaves an untracked file out, so status counts no edit for it.
+func TestStatusWithOnlyAnUntrackedFile(t *testing.T) {
+	t.Parallel()
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	f.write(filepath.Join(opened.Repair.Worktree, "scratch.txt"), lines("x"))
+	out := f.cli("status").stdout
+	for _, want := range []string{"No edits yet", "untracked scratch.txt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	f.write(filepath.Join(opened.Repair.Worktree, settings), lines("edit"))
+	if out := f.cli("status").stdout; !strings.Contains(out, "1 changed file in the worktree not yet saved") {
+		t.Errorf("after an edit:\n%s", out)
+	}
+}
+
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {

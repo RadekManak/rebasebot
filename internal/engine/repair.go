@@ -2077,7 +2077,7 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	case !exists(rep.Worktree):
 		r.Summary = append(r.Summary, "The repair worktree is gone. The session and its decisions are saved.")
 		r.NextActions = []report.Action{{Command: "rebasebot next", Description: "recreate the worktree for " + short(rep.Carry)}}
-	case len(f.Unsaved) > 0 || len(f.Untracked) > 0:
+	case len(f.Unsaved) > 0:
 		r.Summary = append(r.Summary, fmt.Sprintf("%s in the worktree not yet saved to the session.", capital(plural(len(f.Unsaved), "changed file", "changed files"))))
 		r.NextActions = []report.Action{{Command: "rebasebot continue", Description: "save and verify your edits when the files are right"}}
 	default:
