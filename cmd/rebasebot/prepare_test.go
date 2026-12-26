@@ -313,6 +313,21 @@ func refreshPolicy(run string) string {
 	return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
 }
 
+// One flag takes one acceptance, also when its ID is given twice.
+func TestAcceptAFlagNamedTwice(t *testing.T) {
+	t.Parallel()
+	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt && echo stray > stray.txt"))
+	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
+	bad := failing(rep)
+	if len(bad) != 1 || bad[0].Result != report.Flag {
+		t.Fatalf("findings %+v", bad)
+	}
+	rep, code := r.json("accept", "--flag", bad[0].ID, "--flag", bad[0].ID, "--reason", "on purpose")
+	if code != 0 || rep.Outcome != report.Ready || len(rep.Decisions) != 1 {
+		t.Errorf("exit %d %s, decisions %+v", code, rep.Outcome, rep.Decisions)
+	}
+}
+
 // A refresh commit that already landed on the destination is one
 // classify drops, so the next refresh may replace its change without
 // losing the fork's intent. A change of the fork's own to the same file

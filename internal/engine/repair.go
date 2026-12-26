@@ -1818,7 +1818,10 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 	}
 	var picked []sel
 	if len(flags) > 0 {
-		for _, id := range flags {
+		for k, id := range flags {
+			if slices.Contains(flags[:k], id) {
+				continue
+			}
 			found := false
 			for i, res := range r.Results {
 				for _, c := range res.Checks {
