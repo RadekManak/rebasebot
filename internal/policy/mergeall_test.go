@@ -185,3 +185,155 @@ func TestMergeAllReportsTheFirstError(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// mark makes a driver note when it starts and ends, and peak reads the
+// largest number that ran at once. The marks go beside the checkout.
+const mark = `
+echo start >> ../marks; sleep 0.3; cat "$3" > "$2"; echo end >> ../marks
+`
+
+func peak(t *testing.T, d *Drivers) int {
+	t.Helper()
+	f := filepath.Join(d.box.root, "marks")
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	now, most := 0, 0
+	for _, l := range strings.Fields(string(b)) {
+		if l == "start" {
+			now++
+		} else {
+			now--
+		}
+		most = max(most, now)
+	}
+	return most
+}
+
+func mustMerge(t *testing.T, d *Drivers, b repoBlobs, jobs []Job, want ...string) {
+	t.Helper()
+	ms, err := d.MergeAll(b, jobs)
+	if got := contents(t, b, ms); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %q %v, want %q", got, err, want)
+	}
+}
+
+// A driver runs alone only the first time. Later calls run every job at
+// once, and still notice a write to the checkout.
+func TestMergeAllWarmsUpADriverOnce(t *testing.T) {
+	d, b, jobs, runs := mergeAllFixture(t, `
+[ "$(cat "$3")" = write ] && echo x > left
+[ -e left ] && [ "$(cat "$3")" = look ] && { printf saw > "$2"; exit 0; }`+mark,
+		"a", "b", "c", "d", "e", "f", "g", "write", "look", "h")
+	mustMerge(t, d, b, jobs[:4], "a", "b", "c", "d")
+	if got := peak(t, d); got != 3 {
+		t.Fatalf("%d drivers at once in the first call, want 3 after one alone", got)
+	}
+	box, watch := d.box, d.watch
+	mustMerge(t, d, b, jobs[4:7], "e", "f", "g")
+	if got := peak(t, d); got != 3 {
+		t.Fatalf("%d drivers at once in the second call, want all 3", got)
+	}
+	if d.box != box || d.watch != watch || d.serial {
+		t.Fatal("the second call did not reuse the checkout and its watch")
+	}
+	before := runs()
+	mustMerge(t, d, b, jobs[7:], "write", "saw", "h")
+	if !d.serial || d.box == box {
+		t.Fatal("a write in a later call went unnoticed")
+	}
+	if got := peak(t, d); got != 1 {
+		t.Fatalf("%d drivers at once after a write, want 1", got)
+	}
+	if got := runs() - before; got != 6 {
+		t.Fatalf("%d driver runs, want 3 at once and 3 again", got)
+	}
+}
+
+// A second driver has a first run of its own, whatever calls came before,
+// so a file it writes once does not make later runs serial.
+func TestMergeAllWarmsUpEachDriver(t *testing.T) {
+	for _, single := range []bool{false, true} {
+		d, b, jobs, _ := mergeAllFixture(t, `
+[ "$5" = second ] && { [ -e cached ] || echo x > cached; }`+mark,
+			"a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
+		for i := 3; i < 7; i++ {
+			jobs[i].Rule.Driver = "./hack/merge %O %A %B %P second"
+		}
+		mustMerge(t, d, b, jobs[:3], "a", "b", "c")
+		peak(t, d)
+		if single {
+			mustMerge(t, d, b, jobs[3:4], "d")
+			mustMerge(t, d, b, jobs[7:], "h", "i", "j")
+			if d.serial {
+				t.Fatal("the first write of a single job made later drivers serial")
+			}
+			continue
+		}
+		mustMerge(t, d, b, jobs[3:7], "d", "e", "f", "g")
+		if got := peak(t, d); got != 3 || d.serial {
+			t.Fatalf("%d of the second driver at once, serial %v, want 3 after one alone", got, d.serial)
+		}
+		mustMerge(t, d, b, jobs[7:], "h", "i", "j")
+		if got := peak(t, d); got != 3 || d.serial {
+			t.Fatalf("%d at once back on the first driver, serial %v, want 3", got, d.serial)
+		}
+	}
+}
+
+func TestWatchNoticesChanges(t *testing.T) {
+	for name, change := range map[string]func(root string) error{
+		"nothing":            func(string) error { return nil },
+		"added file":         func(r string) error { return os.WriteFile(filepath.Join(r, "a/b/new"), nil, 0o644) },
+		"added directory":    func(r string) error { return os.Mkdir(filepath.Join(r, "a/empty/new"), 0o755) },
+		"removed file":       func(r string) error { return os.Remove(filepath.Join(r, "a/b/file")) },
+		"removed directory":  func(r string) error { return os.Remove(filepath.Join(r, "a/empty")) },
+		"changed size":       func(r string) error { return os.WriteFile(filepath.Join(r, "a/b/file"), []byte("longer"), 0o644) },
+		"same size":          func(r string) error { return os.WriteFile(filepath.Join(r, "a/b/file"), []byte("new"), 0o644) },
+		"file mode":          func(r string) error { return os.Chmod(filepath.Join(r, "a/b/file"), 0o755) },
+		"directory mode":     func(r string) error { return os.Chmod(filepath.Join(r, "a/empty"), 0o700) },
+		"directory time":     func(r string) error { return os.Chtimes(filepath.Join(r, "a/empty"), time.Now(), time.Now()) },
+		"file in the root":   func(r string) error { return os.WriteFile(filepath.Join(r, "new"), nil, 0o644) },
+		"replaced dead link": func(r string) error { l := filepath.Join(r, "link"); os.Remove(l); return os.Symlink("elsewhere", l) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, err := range []error{
+				os.MkdirAll(filepath.Join(root, "a/b"), 0o755),
+				os.Mkdir(filepath.Join(root, "a/empty"), 0o755),
+				os.WriteFile(filepath.Join(root, "a/b/file"), []byte("old"), 0o644),
+				os.Symlink("nowhere", filepath.Join(root, "link")),
+			} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			past := time.Now().Add(-time.Hour)
+			for _, p := range []string{"a/b/file", "a/b", "a/empty", "a", "."} {
+				if err := os.Chtimes(filepath.Join(root, p), past, past); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w, err := newWatch(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(w.paths) != 6 || len(w.seen) != 6 {
+				t.Fatalf("watched %q", w.paths)
+			}
+			if err := change(root); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := w.changed(), name != "nothing"; got != want {
+				t.Fatalf("changed = %v, want %v", got, want)
+			}
+		})
+	}
+	if _, err := newWatch(filepath.Join(t.TempDir(), "none")); err == nil {
+		t.Fatal("no error for a missing directory")
+	}
+}
