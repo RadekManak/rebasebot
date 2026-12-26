@@ -400,28 +400,33 @@ func linear(g git.Repo, r *report.Report) (string, map[string]string, error) {
 }
 
 // reparentCommit writes a commit with sha's tree, author and message on
-// parent, using c as committer.
+// parent, using c as committer. It copies the author line as it is, since
+// Git takes no early date and no empty name from the environment.
 func reparentCommit(g git.Repo, sha, parent string, c report.Committer) (string, error) {
 	raw, err := g.Run(nil, []string{"cat-file", "commit", sha})
 	if err != nil {
 		return "", err
 	}
-	head, msg, _ := strings.Cut(string(raw), "\n\n")
-	var env []string
-	for _, l := range strings.Split(head, "\n") {
-		if a, ok := strings.CutPrefix(l, "author "); ok {
-			name, rest, _ := strings.Cut(a, " <")
-			email, date, _ := strings.Cut(rest, "> ")
-			env = append(env, "GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+date)
-		}
-	}
-	env = append(env, "GIT_COMMITTER_NAME="+c.Name, "GIT_COMMITTER_EMAIL="+c.Email, "GIT_COMMITTER_DATE="+c.Date)
-	out, err := g.RunEnv(env, []byte(msg), []string{"commit-tree", sha + "^{tree}", "-p", parent})
+	tree, err := g.Tree(sha)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	head, msg, _ := strings.Cut(string(raw), "\n\n")
+	_, author, _ := strings.Cut(head, "\nauthor ")
+	author, _, _ = strings.Cut(author, "\n")
+	return writeCommit(g, tree, parent, author, c, msg)
 }
+
+// writeCommit writes tree on parent as a commit with author, a raw author
+// line, and the committer c.
+func writeCommit(g git.Repo, tree, parent, author string, c report.Committer, msg string) (string, error) {
+	raw := fmt.Sprintf("tree %s\nparent %s\nauthor %s\ncommitter %s\n\n%s", tree, parent, author, identLine(c), msg)
+	out, err := g.Run([]byte(raw), []string{"hash-object", "-t", "commit", "-w", "--stdin"})
+	return strings.TrimSpace(string(out)), err
+}
+
+// identLine is c as a commit names it.
+func identLine(c report.Committer) string { return fmt.Sprintf("%s <%s> %s", c.Name, c.Email, c.Date) }
 
 // pushedSHA is the commit the branch carries for a replayed commit: the
 // replayed commit itself, or its linear counterpart.

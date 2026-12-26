@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -517,6 +518,54 @@ func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
 	}
 	if again, _ := f.json("push"); again.Publish.Action != "unchanged" {
 		t.Fatalf("push again: %+v", again.Publish)
+	}
+}
+
+// A linear push keeps the author line of each carry as a plain push does,
+// also one that Git writes but would not take from a person.
+func TestPushLinearKeepsUnusualAuthors(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"f": lines("base")})
+	r.git("branch", "upstream")
+	authors := []string{
+		"Dev <dev@example.com> 1700000000 +0100",
+		"Dev <dev@example.com> 0 +0000",
+		"Dev <dev@example.com> 94694400 +0000",
+		" <dev@example.com> 1700000000 +0000",
+		"<dev@example.com> 1700000000 +0000",
+		`"Q" Name. <dev@example.com> 1700000000 +0000`,
+	}
+	for i, author := range authors {
+		name := fmt.Sprint("fork", i)
+		r.commit("carry: "+name, map[string]string{name: lines("fork")})
+		r.write("raw", "tree "+r.git("rev-parse", "HEAD^{tree}")+"\nparent "+r.git("rev-parse", "HEAD~1")+
+			"\nauthor "+author+"\ncommitter Bot <bot@example.com> 1700000000 +0000\n\ncarry: "+name+"\n")
+		r.git("reset", "-q", "--hard", r.git("hash-object", "--literally", "-t", "commit", "-w", "raw"))
+	}
+	r.upstreamHas("upstream: u", map[string]string{"u": lines("u")})
+	f := attachBareRemote(t, r)
+	if rep, code := f.json("sync", "--onto", "upstream", "--no-publish", "--exit-code"); code != 0 {
+		t.Fatalf("sync: exit %d (%s)", code, rep.Reason)
+	}
+	pushed := func(args ...string) []string {
+		t.Helper()
+		if rep, code := f.json(append([]string{"push"}, args...)...); code != 0 {
+			t.Fatalf("push %v: exit %d (%s)", args, code, rep.Reason)
+		}
+		var got []string
+		for _, sha := range strings.Fields(f.bare("rev-list", "--reverse", "--no-merges", "upstream.."+strings.TrimPrefix(args[1], "origin/"), "^main")) {
+			for _, l := range strings.Split(f.bare("cat-file", "commit", sha), "\n") {
+				if author, ok := strings.CutPrefix(l, "author "); ok {
+					got = append(got, author)
+				}
+			}
+		}
+		return got
+	}
+	plain, linear := pushed("--to", "origin/plain"), pushed("--to", "origin/linear", "--shape", "linear")
+	if len(plain) != len(authors) || !slices.Equal(linear, plain) {
+		t.Errorf("the linear push has the authors\n%q\nwant\n%q", linear, plain)
 	}
 }
 
