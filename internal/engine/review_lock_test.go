@@ -24,7 +24,7 @@ func TestLockIsOneForEverySystem(t *testing.T) {
 	done := 0
 	for _, p := range ps {
 		if err := p.Wait(); err != nil {
-			t.Logf("%v: %s", err, p.out)
+			t.Errorf("a drop: %v: %s", err, p.out)
 		} else {
 			done++
 		}
