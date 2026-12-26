@@ -911,16 +911,23 @@ func (s *session) remove(rep *report.Repair) error {
 // forget unregisters a repair worktree that a person deleted by hand. Its
 // registration would keep the path from being used again, and holds the
 // index, so a version found only there is backed up first.
-func (s *session) forget(rep *report.Repair) error {
+func (s *session) forget(rep *report.Repair) (err error) {
 	dir, err := s.adminDir(rep.Worktree)
 	if err != nil || dir == "" {
 		return err
 	}
-	// Git reads the index only from a worktree that is there.
+	// Git reads the index only from a worktree that is there. One left by a
+	// failure would pass for an open repair whose files are all deleted.
+	link := filepath.Join(rep.Worktree, ".git")
+	defer func() {
+		if err != nil {
+			_, _ = os.Remove(link), os.Remove(rep.Worktree)
+		}
+	}()
 	if err := os.MkdirAll(rep.Worktree, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(rep.Worktree, ".git"), []byte("gitdir: "+dir+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(link, []byte("gitdir: "+dir+"\n"), 0o644); err != nil {
 		return err
 	}
 	st, err := state(rep)

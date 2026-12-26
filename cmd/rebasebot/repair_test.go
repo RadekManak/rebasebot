@@ -572,6 +572,29 @@ func TestDeletedWorktreeOpensAgain(t *testing.T) {
 	}
 }
 
+// A deleted worktree that Git refuses to unregister is not taken for an open
+// repair by the next try.
+func TestDeletedWorktreeThatIsLockedOpensAfterUnlock(t *testing.T) {
+	t.Parallel()
+	r, _, _ := twoConflicts(t)
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("next")
+	wt := opened.Repair.Worktree
+	r.stage(wt, "a", lines("staged"))
+	r.git("worktree", "lock", wt)
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	r.refuses("locked", "next")
+	if exists(wt) {
+		t.Error("the refused command left a worktree without its files")
+	}
+	r.git("worktree", "unlock", wt)
+	if rep, code := r.json("next"); code != 0 || !exists(filepath.Join(wt, "a")) || !exists(filepath.Join(wt, "b")) {
+		t.Errorf("next after the unlock: exit %d %s", code, rep.Reason)
+	}
+}
+
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {
