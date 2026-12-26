@@ -190,7 +190,7 @@ func (r Repo) command(ctx context.Context, env []string, args ...string) (*exec.
 }
 
 // Run executes git with optional stdin and returns stdout. A non-zero exit
-// is an *Error, unless the code is listed in ok.
+// is an *Error. For a code listed in ok, stdout comes with it.
 func (r Repo) Run(stdin []byte, args []string, ok ...int) ([]byte, error) {
 	return r.RunEnv(nil, stdin, args, ok...)
 }

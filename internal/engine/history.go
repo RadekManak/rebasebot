@@ -1131,7 +1131,7 @@ func syncMerges(g git.Repo, head, up string) ([]foundSync, error) {
 		// that lands a PR. A PR's branch left the fork's own history, and a
 		// release branch left upstream's.
 		out, err := g.Run(nil, []string{"merge-base", "--all", c.parents[0], c.parents[1]}, 1)
-		if err != nil {
+		if err != nil && git.ExitCode(err) != 1 {
 			return nil, err
 		}
 		met := strings.Fields(string(out))

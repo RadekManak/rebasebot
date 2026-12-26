@@ -156,6 +156,21 @@ func TestAuditFindsReplaySyncsOfReleaseBranches(t *testing.T) {
 	}
 }
 
+// A fork can take in a history that shares no commit with its own. That
+// merge is no sync, and the audit still finds the ones there are.
+func TestAuditPassesOverAnUnrelatedHistory(t *testing.T) {
+	t.Parallel()
+	f := newReplayFork(t)
+	f.upstream("upstream", 4, "up 4")
+	m := f.sync("upstream", nil)
+	tree := f.git("rev-parse", "HEAD^{tree}")
+	start := f.git("commit-tree", tree, "-m", "fresh start")
+	f.git("reset", "-q", "--hard", f.git("commit-tree", tree, "-p", "HEAD", "-p", start, "-m", "Merge the fresh start"))
+	if h, code := f.history("--onto", "upstream"); code != 0 || !slices.Equal(syncIDs(h), []string{m}) {
+		t.Errorf("exit %d %+v", code, h)
+	}
+}
+
 // A release branch that merged main holds main's later work too. An audit
 // there still ends the sync where its PR landed.
 func TestReplaySyncFromABranchThatMergedMain(t *testing.T) {
