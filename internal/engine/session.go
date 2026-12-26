@@ -414,7 +414,7 @@ func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, w
 				break
 			}
 		}
-		ft := finishedTree(wt)
+		ft, _ := finishedTrees(wt)
 		rep := &report.Repair{Carry: e.Name(), Worktree: wt, Start: head, InitialTree: ft}
 		if res != nil {
 			rep.Carry, rep.Subject, rep.ParentTree, rep.InitialTree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
@@ -432,7 +432,7 @@ func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, w
 			remaining++
 			continue
 		}
-		clean := len(st.untracked) == 0 && ((ft != "" && ft == st.tree) ||
+		clean := len(st.untracked) == 0 && (finished(wt, st) ||
 			(len(st.staged) == 0 && res != nil && (st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
 		if !clean {
 			if _, _, err := s.backup(rep, st); err != nil {

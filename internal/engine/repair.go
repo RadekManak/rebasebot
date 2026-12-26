@@ -346,7 +346,7 @@ func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 	}
 	// A next that was stopped between adding the worktree and filling it
 	// leaves it empty.
-	clean := len(st.untracked) == 0 && (finishedTree(path) == st.tree ||
+	clean := len(st.untracked) == 0 && (finished(path, st) ||
 		(len(st.staged) == 0 && (st.tree == empty || st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
 	return rep, clean, nil
 }
@@ -415,28 +415,38 @@ func (s *session) savedAnywhere(carry, tree string) bool {
 
 const finishedMarkerFile = "rebasebot-finished"
 
-// markFinished records tree inside wt's private git directory when close
-// had to leave a finished worktree on disk because the caller ran inside
-// it, so a later command run outside wt can remove it safely.
-func markFinished(wt, tree string) {
+// markFinished records what wt holds, st, inside wt's private git directory
+// when close had to leave a finished worktree on disk because the caller ran
+// inside it, so a later command run outside wt can remove it safely.
+func markFinished(wt string, st wtState) {
 	d, err := git.Repo{Dir: wt}.WorktreeGitDir()
 	if err != nil {
 		return
 	}
-	_ = writeAtomic(filepath.Join(d, finishedMarkerFile), []byte(tree+"\n"))
+	_ = writeAtomic(filepath.Join(d, finishedMarkerFile), []byte(st.tree+"\n"+st.index+"\n"))
 }
 
-// finishedTree returns the tree markFinished recorded for wt, or "".
-func finishedTree(wt string) string {
+// finishedTrees returns the trees of the files and of the index that
+// markFinished recorded for wt, or "". Older builds recorded no index.
+func finishedTrees(wt string) (tree, index string) {
 	d, err := git.Repo{Dir: wt}.WorktreeGitDir()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	b, err := os.ReadFile(filepath.Join(d, finishedMarkerFile))
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(string(b))
+	tree, index, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
+	return tree, index
+}
+
+// finished reports whether wt, which holds st, is as markFinished found it:
+// all of it is saved. What next wrote to the index may still be there, and
+// differs from the saved files, but nobody staged it.
+func finished(wt string, st wtState) bool {
+	tree, index := finishedTrees(wt)
+	return tree == st.tree && (index == st.index || len(st.staged) == 0)
 }
 
 // sweepFinished removes repair worktrees of this session that no repair
@@ -988,7 +998,7 @@ func (s *session) close(rep *report.Repair) {
 		return
 	}
 	if s.inside(rep.Worktree) {
-		markFinished(rep.Worktree, st.tree)
+		markFinished(rep.Worktree, st)
 	}
 	if err := s.remove(rep); err != nil {
 		left(err)

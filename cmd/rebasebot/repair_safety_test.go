@@ -586,3 +586,62 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 		}
 	})
 }
+
+// A version staged in a finished repair worktree exists nowhere else. No
+// command removes that worktree without a backup.
+func TestFinishedWorktreeKeepsAStagedVersion(t *testing.T) {
+	t.Parallel()
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	wt := opened.Repair.Worktree
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+	if done, code := f.jsonIn(wt, "continue"); code != 0 || !exists(wt) {
+		t.Fatalf("continue inside the worktree: exit %d (%s)", code, done.Reason)
+	}
+	blob := f.stage(wt, settings, lines("precious staged version"))
+	f.write(filepath.Join(wt, settings), settingsCorrect)
+
+	refused, code := f.json("next", f.first[:8])
+	if code != 1 || !hasAction(refused.NextActions, "rebasebot next "+f.first[:12]+" --reset") {
+		t.Errorf("next on the same carry: exit %d (%s) %+v", code, refused.Reason, refused.NextActions)
+	}
+	if rep, code := f.json("next", f.third[:8]); code != 0 {
+		t.Fatalf("next on another carry: exit %d (%s)", code, rep.Reason)
+	}
+	if !exists(wt) || f.git("-C", wt, "rev-parse", ":"+settings) != blob {
+		t.Fatal("the only copy of the staged version is gone")
+	}
+	if rep, code := f.json("next", f.first[:8], "--reset"); code != 0 {
+		t.Fatalf("next --reset: exit %d (%s)", code, rep.Reason)
+	}
+	ref := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/")
+	if got := f.git("rev-parse", ref+"^2:"+settings); got != blob {
+		t.Errorf("backup %s^2 holds %s, want the staged version %s", ref, got, blob)
+	}
+}
+
+// The index of a repair worktree still has the carry as next wrote it when
+// the files on disk are saved. Nobody staged that, so a finished worktree
+// is replaced without --reset.
+func TestFinishedEditIsReopenedWithoutReset(t *testing.T) {
+	t.Parallel()
+	r, carry := prepFork(t, lines("strategy: replay"), map[string]string{"f.txt": lines("x")},
+		map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
+	r.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := r.json("edit", carry)
+	wt := opened.Repair.Worktree
+	r.write(filepath.Join(wt, "fork.txt"), lines("fork", "more"))
+	inside := *r
+	inside.dir = wt
+	if done, code := settle(&inside, "more of the fork"); code != 0 || done.Repair != nil || !exists(wt) {
+		t.Fatalf("continue inside the worktree: exit %d (%s) %+v", code, done.Reason, done.Repair)
+	}
+	again, code := r.json("edit", carry)
+	if code != 0 || again.Repair == nil || again.Repair.Worktree != wt {
+		t.Fatalf("edit again: exit %d (%s)", code, again.Reason)
+	}
+	if refs := r.git("for-each-ref", "refs/rebasebot/backup/"); refs != "" {
+		t.Errorf("saved files got a backup: %s", refs)
+	}
+}

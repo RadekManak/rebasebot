@@ -778,6 +778,53 @@ func TestPruneSupersededCleansLeftoverWorktrees(t *testing.T) {
 		}
 	})
 
+	// backup is the one backup of the old session once resume --onto has
+	// removed that session and its worktree.
+	backup := func(t *testing.T, f *publishFork, old report.Report, wt string) string {
+		t.Helper()
+		f.advanceUpstream()
+		moved, code := f.json("resume", f.url, "--onto", "upstream")
+		if code != 0 || !sessionGone(f.repo, old) || exists(wt) {
+			t.Fatalf("resume --onto: exit %d sessionGone=%v worktree=%v summary=%q", code, sessionGone(f.repo, old), exists(wt), moved.Summary)
+		}
+		ref := f.git("for-each-ref", "--format=%(refname)", "refs/rebasebot/backup/"+old.Session.ID+"/")
+		if ref == "" || strings.Contains(ref, "\n") {
+			t.Fatalf("want one backup of %s, got %q", wt, ref)
+		}
+		return ref
+	}
+
+	t.Run("staged only", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		blob := f.stage(wt, settings, lines("precious staged version"))
+		f.write(filepath.Join(wt, settings), settingsCorrect)
+		if got := f.git("rev-parse", backup(t, f, old, wt)+"^2:"+settings); got != blob {
+			t.Fatalf("the backup holds %s, want the staged version %s", got, blob)
+		}
+	})
+
+	t.Run("emptied", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		f.git("-C", wt, "rm", "-q", "-r", "-f", ".")
+		ref := backup(t, f, old, wt)
+		if files := f.git("ls-tree", "-r", "--name-only", ref); files != "" {
+			t.Fatalf("the backup of an emptied worktree holds %s", files)
+		}
+	})
+
+	t.Run("matches no carry", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		other := filepath.Join(filepath.Dir(wt), "renamed")
+		f.git("worktree", "move", wt, other)
+		f.write(filepath.Join(other, "scratch-note.txt"), "keep me\n")
+		if got := f.git("show", backup(t, f, old, other)+":scratch-note.txt"); got != "keep me" {
+			t.Fatalf("the backup holds %q", got)
+		}
+	})
+
 	t.Run("unremovable", func(t *testing.T) {
 		t.Parallel()
 		f, old, wt := setup(t)
