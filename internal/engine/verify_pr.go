@@ -107,6 +107,9 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 	if err := checkSavedPolicy(g, r); err != nil {
 		return nil, err
 	}
+	if err := plannedTrees(g, r); err != nil {
+		return nil, err
+	}
 	if o.Regenerate && r.Inputs.Policy.Regenerate == nil {
 		return nil, fmt.Errorf("the destination's %s sets no regenerate command, so verify --regenerate has nothing to rerun", policy.File)
 	}

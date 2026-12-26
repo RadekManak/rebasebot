@@ -451,6 +451,9 @@ func TestAFoldResumesInAnotherClone(t *testing.T) {
 		t.Fatalf("publish: exit %d", code)
 	}
 	c := &foldedFork{repo: pub.clone(), merge: f.merge}
+	if got, code := c.json("verify", "--pr", rep.Publish.PR.URL, "--dry-run"); code != 0 || got.Outcome != report.Ready {
+		t.Fatalf("verify --pr: exit %d, %s (%s)", code, got.Outcome, got.Reason)
+	}
 	got, code := c.json("resume", rep.Publish.PR.URL)
 	if code != 0 || got.Outcome != report.Ready {
 		t.Fatalf("resume: exit %d, %s (%s)", code, got.Outcome, got.Reason)

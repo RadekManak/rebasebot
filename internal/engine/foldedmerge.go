@@ -90,7 +90,7 @@ func originalOf(v *verify.Verifier, c report.Carry) (verify.Change, error) {
 
 // plannedTrees makes the trees that a plan starts carries from and that no
 // commit has: Git's own merge for a recovered merge, and the replayed tree
-// for a folded one. A clone that resumes a published session lacks them.
+// for a folded one. A clone that reads a published session lacks them.
 func plannedTrees(g git.Repo, r *report.Report) error {
 	var ids []string
 	for _, c := range r.Plan.Carries {
