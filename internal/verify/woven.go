@@ -42,7 +42,9 @@ func stretches(q *quad) []stretch {
 	var out []stretch
 	var lo [4]int
 	for _, hi := range append(cuts, [4]int{len(q.b), len(q.c), len(q.p), len(q.r)}) {
-		out = append(out, stretch{b: q.b[lo[0]:hi[0]], c: q.c[lo[1]:hi[1]], p: q.p[lo[2]:hi[2]], r: q.r[lo[3]:hi[3]]})
+		if hi[0] > lo[0] || hi[1] > lo[1] || hi[2] > lo[2] || hi[3] > lo[3] {
+			out = append(out, stretch{b: q.b[lo[0]:hi[0]], c: q.c[lo[1]:hi[1]], p: q.p[lo[2]:hi[2]], r: q.r[lo[3]:hi[3]]})
+		}
 		for k := range hi {
 			lo[k] = hi[k] + 1
 		}
@@ -87,6 +89,9 @@ func woven(q *quad) bool {
 // place, either may come first, and lines that both put there may stand
 // once. Blank lines do not count.
 func (s stretch) woven() bool {
+	if len(s.b) == 0 && len(s.c) == 0 && len(s.p) == 0 && len(s.r) == 0 {
+		return true
+	}
 	gone := make([]bool, len(s.b))
 	put := map[int]*[2][]string{}
 	for side, v := range [2][]string{s.c, s.p} {

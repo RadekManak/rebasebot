@@ -1339,11 +1339,17 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 		mine = q.claims(orig)
 	}
 	// short counts the copies the result misses that no deletion of the
-	// original explains.
-	short := counts(q.p)
-	for _, m := range []bag{counts(q.r), origDel} {
-		for s, n := range m {
-			short[s] -= n
+	// original explains. Only whole checks read it, and counts(p)-counts(r)
+	// equals the net deletion across rep's hunks.
+	var short bag
+	if whole {
+		short = removedLines(q.p, rep)
+		for _, m := range []bag{addedLines(q.r, rep), origDel} {
+			for s, n := range m {
+				if _, ok := short[s]; ok {
+					short[s] -= n
+				}
+			}
 		}
 	}
 	var lost, resurrected, dropped []int
@@ -1443,21 +1449,57 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 // of a file's.
 func followedMove(path string, q *quad, found []report.Check) []report.Check {
 	bare := func(s string) string { return strings.TrimSuffix(s, "\r") }
-	folded := func(ls []string) bag {
-		m := bag{}
-		for _, s := range ls {
-			m[bare(s)]++
+	up := q.diff(0, 2)
+	if len(up) == 0 {
+		return nil
+	}
+	upDel := map[string]bool{}
+	for _, u := range up {
+		for i := u.OldStart; i < u.OldEnd; i++ {
+			if s := bare(q.b[i]); !blank(s) {
+				upDel[s] = true
+			}
+		}
+	}
+	if len(upDel) == 0 {
+		return nil
+	}
+	rep := q.diff(2, 3)
+	if len(rep) == 0 {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, k := range found {
+		for _, s := range k.Lines {
+			named[bare(s)] = true
+		}
+	}
+	var candIdx []int
+	cand := map[string]bool{}
+	for _, g := range rep {
+		for i := g.NewStart; i < g.NewEnd; i++ {
+			if s := bare(q.r[i]); !blank(s) && upDel[s] && q.added[s]+q.added[s+"\r"] == 0 && !named[s] {
+				candIdx = append(candIdx, i)
+				cand[s] = true
+			}
+		}
+	}
+	if len(candIdx) == 0 {
+		return nil
+	}
+	countCand := func(ls []string) bag {
+		m := make(bag, len(cand))
+		for _, l := range ls {
+			if s := bare(l); cand[s] {
+				m[s]++
+			}
 		}
 		return m
 	}
-	named := bag{}
-	for _, k := range found {
-		named.join(folded(k.Lines))
-	}
-	b, c, p := folded(q.b), folded(q.c), folded(q.p)
+	b, c, p := countCand(q.b), countCand(q.c), countCand(q.p)
 	var at []int
-	for i, l := range q.r {
-		if s := bare(l); !blank(s) && b[s] == 1 && c[s] == 1 && p[s] == 0 && q.added[s]+q.added[s+"\r"] == 0 && named[s] == 0 {
+	for _, i := range candIdx {
+		if s := bare(q.r[i]); b[s] == 1 && c[s] == 1 && p[s] == 0 {
 			at = append(at, i)
 		}
 	}
@@ -1534,10 +1576,14 @@ func editsPresent(path string, q *quad) []report.Check {
 	cs := lineEditsPresent(path, q)
 	if len(cs) > 0 && woven(q) {
 		// Upstream may have moved lines the original took out altogether.
-		left := counts(q.c)
-		cs = slices.DeleteFunc(cs, func(c report.Check) bool {
-			return c.Kind != "lost-deletion" || !slices.ContainsFunc(c.Lines, func(s string) bool { return left[s] == 0 })
-		})
+		if slices.ContainsFunc(cs, func(c report.Check) bool { return c.Kind == "lost-deletion" }) {
+			left := counts(q.c)
+			cs = slices.DeleteFunc(cs, func(c report.Check) bool {
+				return c.Kind != "lost-deletion" || !slices.ContainsFunc(c.Lines, func(s string) bool { return left[s] == 0 })
+			})
+		} else {
+			cs = nil
+		}
 	}
 	if len(cs) == 0 && q.e[1].mode != q.e[0].mode && q.e[3].mode != q.e[1].mode {
 		cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "lost-kind",
@@ -1549,29 +1595,35 @@ func editsPresent(path string, q *quad) []report.Check {
 func lineEditsPresent(path string, q *quad) []report.Check {
 	orig := q.diff(0, 1)
 	rep := q.diff(2, 3)
-	at := placement{q.diff(0, 2), rep, q.diff(1, 3)}
+	up := q.diff(0, 2)
+	at := placement{up, rep, q.diff(1, 3)}
 	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
-	cb, cc, cp, cr := counts(q.b), counts(q.c), counts(q.p), counts(q.r)
+	repAdd, repDel := addedLines(q.r, rep), removedLines(q.p, rep)
+	upAdd, upDel := addedLines(q.p, up), removedLines(q.b, up)
+	cb := sync.OnceValue(func() bag { return counts(q.b) })
+	cc := sync.OnceValue(func() bag { return counts(q.c) })
+	cr := sync.OnceValue(func() bag { return counts(q.r) })
 	openAdd := sync.OnceValue(func() map[string]bool {
-		return unsettled(orig, func(h hunk) []string { return q.c[h.NewStart:h.NewEnd] }, cc, cb,
+		return unsettled(orig, func(h hunk) []string { return q.c[h.NewStart:h.NewEnd] }, cc(), cb(),
 			func(h hunk, _ []string) bool { return at.placed(q.c, h, q.r) })
 	})
 	openDel := sync.OnceValue(func() map[string]bool {
-		return unsettled(orig, func(h hunk) []string { return q.b[h.OldStart:h.OldEnd] }, cb, cc,
+		crMap := cr()
+		return unsettled(orig, func(h hunk) []string { return q.b[h.OldStart:h.OldEnd] }, cb(), cc(),
 			func(_ hunk, own []string) bool {
-				return !slices.ContainsFunc(own, func(s string) bool { return cr[s] > 0 })
+				return !slices.ContainsFunc(own, func(s string) bool { return crMap[s] > 0 })
 			})
 	})
 	moved := func(s string) bool { return origAdd[s] > 0 && origDel[s] > 0 }
 	stayed := sync.OnceValue(func() map[string]bool { return inPlace(q, orig, moved) })
 	var missingAdd, missingDel []string
-	for _, s := range slices.Sorted(maps.Keys(cc)) {
-		if cc[s]-cb[s] > max(0, cr[s]-cp[s])+max(0, cp[s]-cb[s]) && openAdd()[s] {
+	for _, s := range slices.Sorted(maps.Keys(origAdd)) {
+		if origAdd[s]-origDel[s] > max(0, repAdd[s]-repDel[s])+max(0, upAdd[s]-upDel[s]) && openAdd()[s] {
 			missingAdd = append(missingAdd, s)
 		}
 	}
-	for _, s := range slices.Sorted(maps.Keys(cb)) {
-		if cb[s]-cc[s] > max(0, cp[s]-cr[s])+max(0, cb[s]-cp[s]) && openDel()[s] ||
+	for _, s := range slices.Sorted(maps.Keys(origDel)) {
+		if origDel[s]-origAdd[s] > max(0, repDel[s]-repAdd[s])+max(0, upDel[s]-upAdd[s]) && openDel()[s] ||
 			moved(s) && stayed()[s] {
 			missingDel = append(missingDel, s)
 		}
@@ -1695,9 +1747,18 @@ func (at placement) placed(c []string, h hunk, r []string) bool {
 	if untouched(at.kept, around(c, h.NewStart, -1), around(c, h.NewEnd-1, 1)+1) {
 		return true
 	}
-	lo := mapPos(mapPos(h.OldStart, at.upstream, false), at.replay, false)
-	hi := mapPos(mapPos(h.OldEnd, at.upstream, true), at.replay, true)
-	return slices.ContainsFunc(occurrences(block, r), func(i int) bool { return lo <= i && i+len(block) <= hi })
+	lo := max(0, mapPos(mapPos(h.OldStart, at.upstream, false), at.replay, false))
+	hi := min(len(r), mapPos(mapPos(h.OldEnd, at.upstream, true), at.replay, true))
+	if lo+len(block) > hi {
+		return false
+	}
+	sub := r[lo:hi]
+	for i := 0; i+len(block) <= len(sub); i++ {
+		if slices.Equal(sub[i:i+len(block)], block) {
+			return true
+		}
+	}
+	return false
 }
 
 // around is the index of the nearest non-blank line beyond i in
