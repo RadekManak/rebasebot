@@ -616,6 +616,13 @@ func TestConvertRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ args, want string }{
 		{"sync --onto main", "a command of the Go CLI"},
+		{"show", "a command of the Go CLI"},
+		{"continue", "a command of the Go CLI"},
+		{"edit 1", "a command of the Go CLI"},
+		{"drop 1 --reason x", "a command of the Go CLI"},
+		{"accept 1 --reason x", "a command of the Go CLI"},
+		{"arrange", "a command of the Go CLI"},
+		{"version", "a command of the Go CLI"},
 		{"--dest o/a:m --rebase b/a:r", "needs --source or --source-repo"},
 		{"--source u/a:m", "needs --dest and --rebase"},
 		{"--source u/a:m --source-repo u/a --source-ref-hook x --dest o/a:m --rebase b/a:r", "not both"},

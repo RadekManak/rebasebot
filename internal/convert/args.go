@@ -133,7 +133,8 @@ func flagName(given string) (string, bool) {
 }
 
 // goCommands are subcommands of the Go CLI, which takes no conversion.
-var goCommands = []string{"sync", "plan", "replay", "resume", "publish", "verify", "status", "report", "init", "audit", "next", "pr", "push", "help"}
+var goCommands = []string{"sync", "plan", "replay", "resume", "publish", "verify", "status", "report", "init", "audit", "show",
+	"next", "continue", "edit", "drop", "accept", "arrange", "pr", "push", "help", "version"}
 
 // check refuses a command line the Python CLI refuses for lack of a
 // required flag, since there is nothing to convert it to.
