@@ -216,36 +216,44 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	case cmd == "." || cmd == "source":
 		s.script(args, words, known, rest, redirs, "source")
 	case slices.Contains(shells, base):
-		for j := rest; j < len(words); j++ {
+		// More options can follow -c. The code is the first word after them.
+		code := false
+		j := rest
+	options:
+		for ; j < len(words); j++ {
 			switch {
+			case !known[j] && code:
+				s.fail("%s -c runs %s, which is not a fixed word", cmd, source(args[j]))
+				return
 			case !known[j]:
 				s.fail("%s is given %s, which is not a fixed word", cmd, source(args[j]))
 				return
 			case shellCode.MatchString(words[j]):
-				if j+1 >= len(words) {
-					s.fail("%s -c has no code", cmd)
-					return
-				}
-				if !known[j+1] {
-					s.fail("%s -c runs %s, which is not a fixed word", cmd, source(args[j+1]))
-					return
-				}
-				s.code(words[j+1], depth+1)
-				return
+				code = true
 			case words[j] == "-o" || words[j] == "+o":
 				j++
 			case words[j] == "--":
-				s.script(args, words, known, j+1, redirs, cmd)
-				return
+				j++
+				break options
 			case words[j] == "-s" || !strings.HasPrefix(words[j], "-") && !strings.HasPrefix(words[j], "+"):
-				s.script(args, words, known, j, redirs, cmd)
-				return
+				break options
 			case !shellFlags.MatchString(words[j]):
 				s.fail("%s option %s is not supported", cmd, words[j])
 				return
 			}
 		}
-		s.script(args, words, known, len(words), redirs, cmd)
+		switch {
+		case !code:
+			s.script(args, words, known, j, redirs, cmd)
+		case j >= len(words):
+			s.fail("%s -c has no code", cmd)
+		case !known[j]:
+			s.fail("%s -c runs %s, which is not a fixed word", cmd, source(args[j]))
+		case words[j] == "-s":
+			s.fail("%s option -s is not supported with -c", cmd)
+		default:
+			s.code(words[j], depth+1)
+		}
 	case python.MatchString(base):
 		for j := rest; j < len(words); j++ {
 			switch {
