@@ -499,6 +499,14 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
+	// lost reports whether carry has a check of this level on lines of
+	// upstream's that path lost.
+	lost := func(rep report.Report, carry, path string, level report.Level) bool {
+		t.Helper()
+		return slices.ContainsFunc(checksNamed(resultFor(t, rep, carry).Checks, "upstream-preserved"), func(c report.Check) bool {
+			return c.Path == path && c.Result == level && c.Kind == "lost"
+		})
+	}
 	r := newRepo(t)
 	r.commit("base", map[string]string{
 		".rebasebot.yaml":       catalogPolicy,
@@ -544,9 +552,7 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if code != 3 || resDe.Outcome != report.VerificationFailed {
 		t.Fatalf("declined catalog drop should flag: exit %d outcome %s checks %+v", code, resDe.Outcome, resultFor(t, resDe, carry).Checks)
 	}
-	if !slices.ContainsFunc(checksNamed(resultFor(t, resDe, carry).Checks, "upstream-preserved"), func(c report.Check) bool {
-		return c.Path == "i18n/de.json" && c.Result == report.Flag && c.Kind == "lost"
-	}) {
+	if !lost(resDe, carry, "i18n/de.json", report.Flag) {
 		t.Fatalf("declined catalog drop was not flagged: %+v", resultFor(t, resDe, carry).Checks)
 	}
 
@@ -578,13 +584,7 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if code2 != 2 || res2.Outcome != report.Pending {
 		t.Fatalf("buggy partial: exit %d outcome %s", code2, res2.Outcome)
 	}
-	var notedCatalog bool
-	for _, c := range checksNamed(res2.Checks, "upstream-preserved") {
-		if c.Path == "i18n/en.json" && c.Result == report.Note && c.Kind == "lost" {
-			notedCatalog = true
-		}
-	}
-	if !notedCatalog {
+	if !lost(rep2, cBug, "i18n/en.json", report.Note) {
 		t.Fatalf("buggy driver output on i18n/en.json was not reported as a note while app.go was pending: %+v", res2.Checks)
 	}
 	nextText := r2.cli("next")
@@ -600,9 +600,7 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if code2 != 0 || done2.Outcome != report.Ready {
 		t.Fatalf("continue after resolving app.go: exit %d outcome %s (%s) failing %+v", code2, done2.Outcome, done2.Reason, failing(done2))
 	}
-	if !slices.ContainsFunc(checksNamed(resultFor(t, done2, cBug).Checks, "upstream-preserved"), func(c report.Check) bool {
-		return c.Path == "i18n/en.json" && c.Result == report.Note
-	}) {
+	if !lost(done2, cBug, "i18n/en.json", report.Note) {
 		t.Fatalf("driver note lost after resolving app.go: %+v", resultFor(t, done2, cBug).Checks)
 	}
 	// Manually editing i18n/en.json drops driver credit, so the lost key flags.
@@ -615,9 +613,7 @@ func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	if code2 != 3 || flagged2.Outcome != report.VerificationFailed {
 		t.Fatalf("manual edit to catalog should flag: exit %d outcome %s", code2, flagged2.Outcome)
 	}
-	if !slices.ContainsFunc(checksNamed(resultFor(t, flagged2, cBug).Checks, "upstream-preserved"), func(c report.Check) bool {
-		return c.Path == "i18n/en.json" && c.Result == report.Flag && c.Kind == "lost"
-	}) {
+	if !lost(flagged2, cBug, "i18n/en.json", report.Flag) {
 		t.Fatalf("manual catalog edit was not flagged: %+v", resultFor(t, flagged2, cBug).Checks)
 	}
 }

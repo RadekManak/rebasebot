@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -186,13 +185,10 @@ func TestAConflictThatALaterCommitSettledIsEditedOnce(t *testing.T) {
 	if rep.Outcome != report.VerificationFailed || r.blob(rep.Head, "a.txt") != settled || !slices.Equal(markerFailures(rep), []string{"a.txt"}) {
 		t.Fatalf("%s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
 	}
-	resolveWith(t, r, []string{"edit", m[:12]}, "a.txt", settled)
-	rep, _ = r.json("report")
-	if rep.Outcome == report.NeedsResolver {
-		resolveWith(t, r, []string{"next"}, "a.txt", settled)
-		rep, _ = r.json("report")
-	}
-	if len(markerFailures(rep)) > 0 || r.blob(rep.Head, "a.txt") != settled {
+	opened, _ := r.json("edit", m[:12])
+	r.write(filepath.Join(opened.Repair.Worktree, "a.txt"), settled)
+	rep, code := r.json("continue")
+	if code == 1 || len(markerFailures(rep)) > 0 || r.blob(rep.Head, "a.txt") != settled {
 		t.Errorf("%s (%s) after the edit, with %s: %+v", rep.Outcome, rep.Reason, last[:7], failing(rep))
 	}
 }
@@ -252,22 +248,6 @@ func TestAConflictInACommitIsNamed(t *testing.T) {
 				t.Errorf("report does not show it:\n%s", out)
 			}
 		})
-	}
-}
-
-// resolveWith opens a carry with a command, writes its file in the repair
-// worktree and continues.
-func resolveWith(t *testing.T, r *repo, open []string, path, text string) {
-	t.Helper()
-	rep, _ := r.json(open...)
-	if rep.Focus == nil || rep.Focus.Worktree == "" {
-		t.Fatalf("%v opened nothing: %+v", open, rep)
-	}
-	if err := os.WriteFile(filepath.Join(rep.Focus.Worktree, path), []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if res := r.cli("continue"); res.code == 1 {
-		t.Fatalf("continue: %s", res.stderr)
 	}
 }
 
