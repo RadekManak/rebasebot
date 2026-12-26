@@ -222,3 +222,24 @@ func TestJoinKeepsThePublishedArrangement(t *testing.T) {
 		t.Errorf("want d1 active and d2 stale, got %+v", r.Decisions)
 	}
 }
+
+// Two sessions can each drop a carry that the PR then no longer replays. Once
+// the carry is back, one drop applies, and undoing it does not bring the
+// other one back.
+func TestAnUndoneDropLeavesNoOlderOne(t *testing.T) {
+	t.Parallel()
+	drop := func(id string) report.Decision {
+		return report.Decision{ID: id, Kind: report.DecisionDrop, Status: report.DecisionStale, Carry: "aaaa111111111111"}
+	}
+	ds := []report.Decision{drop("d1"), drop("d2")}
+	carries := []report.Carry{{SHA: "aaaa111111111111"}}
+	fitPlan(ds, nil, carries)
+	if ds[0].Status != report.DecisionSuperseded || ds[1].Status != report.DecisionActive {
+		t.Fatalf("want d1 superseded and d2 active, got %+v", ds)
+	}
+	ds[1].Status = report.DecisionUndone
+	fitPlan(ds, nil, carries)
+	if ds[0].Status == report.DecisionActive {
+		t.Errorf("d1 applies again: %+v", ds)
+	}
+}

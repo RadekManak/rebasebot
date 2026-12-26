@@ -569,7 +569,7 @@ func joinDecisions(r *report.Report, pub []report.Decision, mine *report.Report,
 			j.added = append(j.added, d.ID)
 		}
 		if r != nil {
-			fitPlan(j.decisions, j.added, r.Plan.Carries)
+			fitPlan(j.decisions, j.decisions[len(pub):], r.Plan.Carries)
 		}
 		return j
 	}
@@ -582,7 +582,7 @@ func joinDecisions(r *report.Report, pub []report.Decision, mine *report.Report,
 		j.added = append(j.added, d.ID)
 	}
 	if r != nil {
-		fitPlan(j.decisions, j.added, r.Plan.Carries)
+		fitPlan(j.decisions, j.decisions[len(pub):], r.Plan.Carries)
 	}
 	// One arrangement applies: a local one appended after the published
 	// one replaces it.
@@ -600,9 +600,10 @@ func joinDecisions(r *report.Report, pub []report.Decision, mine *report.Report,
 
 // fitPlan sets aside each drop and arrangement among added, decisions a
 // resumed session takes over, that is about none of carries, the ones the
-// session replays. One set aside earlier applies again when its carry is
-// there, unless another replaced it.
-func fitPlan(decisions []report.Decision, added []string, carries []report.Carry) {
+// session replays. added are the last ones of decisions. The latest one set
+// aside earlier applies again when its carry is there, and replaces the ones
+// before it, unless another already applies.
+func fitPlan(decisions, added []report.Decision, carries []report.Carry) {
 	fits := func(d report.Decision) bool {
 		return slices.ContainsFunc(carries, func(c report.Carry) bool {
 			if d.Kind == report.DecisionDrop {
@@ -615,17 +616,22 @@ func fitPlan(decisions []report.Decision, added []string, carries []report.Carry
 	about := func(d report.Decision, status string) bool {
 		return note[d.Kind] != "" && d.Status == status && (d.Kind != report.DecisionArrange || d.Arrangement != nil)
 	}
-	for k := range decisions {
-		if d := &decisions[k]; about(*d, report.DecisionActive) && !byExclude(*d) && slices.Contains(added, d.ID) && !fits(*d) {
+	for k := range added {
+		if d := &added[k]; about(*d, report.DecisionActive) && !byExclude(*d) && !fits(*d) {
 			d.Status, d.Note = report.DecisionStale, note[d.Kind]
 		}
 	}
 	for k := range slices.Backward(decisions) {
 		d := &decisions[k]
-		if about(*d, report.DecisionStale) && fits(*d) && !slices.ContainsFunc(decisions, func(o report.Decision) bool {
-			return o.Kind == d.Kind && o.Carry == d.Carry && o.Status == report.DecisionActive
-		}) {
-			d.Status, d.Note = report.DecisionActive, ""
+		if !about(*d, report.DecisionStale) || !fits(*d) {
+			continue
+		}
+		d.Status, d.Note = report.DecisionActive, ""
+		// Left stale, it would apply once a person undoes the other.
+		if k := slices.IndexFunc(decisions, func(o report.Decision) bool {
+			return o.Kind == d.Kind && o.Carry == d.Carry && o.ID != d.ID && o.Status == report.DecisionActive
+		}); k >= 0 {
+			d.Status, d.Note = report.DecisionSuperseded, "decision "+decisions[k].ID+" applies instead"
 		}
 	}
 }
@@ -746,7 +752,7 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 		return nil, nil, err
 	}
 	r.Decisions = slices.Clone(old.Decisions)
-	fitPlan(r.Decisions, nil, r.Plan.Carries)
+	fitPlan(r.Decisions, r.Decisions, r.Plan.Carries)
 	r.Publication, r.Published = old.Publication, true
 	prev, err := localWork(g, r, seen)
 	if err != nil {

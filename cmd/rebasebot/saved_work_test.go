@@ -121,8 +121,17 @@ func TestDecisionsThatNoPRShowsNeedAPerson(t *testing.T) {
 
 			p := f.clone()
 			p.git("fetch", "-q", "origin")
-			if rep, code := p.json(strings.Fields(strings.TrimPrefix(rep.NextActions[0].Command, "rebasebot "))...); code != 0 {
-				t.Fatalf("%s: exit %d %s", rep.NextActions[0].Command, code, rep.Reason)
+			taken, code := p.json(strings.Fields(strings.TrimPrefix(rep.NextActions[0].Command, "rebasebot "))...)
+			if code != 0 {
+				t.Fatalf("%s: exit %d %s", rep.NextActions[0].Command, code, taken.Reason)
+			}
+			// The merged PR brought the carry back as another commit, so the
+			// drop is set aside and the person drops that one.
+			if c.name == "decided after the PR was merged" {
+				if n := countDecisions(taken, report.DecisionDrop, report.DecisionStale); n != 1 {
+					t.Errorf("%d drops are set aside, want 1", n)
+				}
+				p.json("drop", taken.Plan.Carries[2].SHA, "--reason", "nobody uses it")
 			}
 			pub, code := p.json("publish")
 			if code != 0 || pub.Publish.PR == nil || pub.Publish.PR.Action != "created" || countDecisions(pub, report.DecisionDrop, report.DecisionActive) != 1 {

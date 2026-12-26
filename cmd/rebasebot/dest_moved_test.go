@@ -182,6 +182,33 @@ func TestResumeDestReopensResolutionOnRewrittenDest(t *testing.T) {
 	}
 }
 
+// A drop does not follow the session to a destination that no longer has the
+// carry. Left active, it would count as a resolver's work on the PR.
+func TestResumeDestSetsADropOfAMissingCarryAside(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	r.commit("base", map[string]string{"base": lines("b")})
+	r.git("branch", "upstream")
+	one := r.commit("carry: one", map[string]string{"one": lines("1")})
+	two := r.commit("carry: two", map[string]string{"two": lines("2")})
+	r.upstreamHas("upstream: u", map[string]string{"u": lines("u")})
+	f := attachBareRemote(t, r)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	f.json("drop", two, "--reason", "x")
+	if pub, code := f.json("publish", "--to", "origin/rebase-main"); code != 0 {
+		t.Fatalf("publish: exit %d (%s)", code, pub.Reason)
+	}
+	f.git("push", "-q", "-f", "origin", one+":refs/heads/main")
+	moved, code := f.json("resume", f.url, "--dest", one)
+	if d := decisionFor(moved, report.DecisionDrop, two); code != 0 || d == nil || d.Status != report.DecisionStale {
+		t.Fatalf("resume --dest: exit %d (%s), the drop is %+v", code, moved.Reason, d)
+	}
+	f.json("publish")
+	if rec := record(t, f.pr(1)); rec.DestTip != one || rec.HasResolverWork {
+		t.Errorf("the PR is on %s, resolver work %v", rec.DestTip, rec.HasResolverWork)
+	}
+}
+
 // resume --dest --onto moves both inputs at once and carries the
 // resolution forward onto its new parent.
 func TestResumeDestAndOntoTogether(t *testing.T) {
