@@ -157,7 +157,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	if old != nil {
-		joined := joinDecisions(r.Decisions, old, pub.Manifest)
+		joined := joinDecisions(r, r.Decisions, old, pub.Manifest)
 		_, known := staleCount(r)
 		if old.Repair != nil && exists(old.Repair.Worktree) && slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Carry.SHA == old.Repair.Carry }) {
 			r.Repair = old.Repair
@@ -490,7 +490,7 @@ func localWork(g git.Repo, r *report.Report, seen map[string]bool) (*report.Repo
 		}
 		seen[id] = true
 		if work != nil {
-			s = &report.Report{Decisions: joinDecisions(work.Decisions, s, "").decisions}
+			s = &report.Report{Decisions: joinDecisions(nil, work.Decisions, s, "").decisions}
 		}
 		work = s
 	}
@@ -516,8 +516,9 @@ type joined struct {
 // local session. When mine started from the same published manifest and
 // continues its list, the local list is the newer one. Otherwise each local
 // decision the published session lacks is appended with a new ID. One that
-// either side undid stays undone, since only a person undoes one.
-func joinDecisions(pub []report.Decision, mine *report.Report, manifest string) joined {
+// either side undid stays undone, since only a person undoes one. r is the
+// session the decisions are for, whose plan fitPlan fits them to, or nil.
+func joinDecisions(r *report.Report, pub []report.Decision, mine *report.Report, manifest string) joined {
 	var j joined
 	pair := pairDecisions(pub, mine.Decisions)
 	j.decisions = slices.Clone(pub)
@@ -549,6 +550,9 @@ func joinDecisions(pub []report.Decision, mine *report.Report, manifest string) 
 		for _, d := range mine.Decisions[len(pub):] {
 			j.added = append(j.added, d.ID)
 		}
+		if r != nil {
+			fitPlan(j.decisions, j.added, r.Plan.Carries)
+		}
 		return j
 	}
 	for k, d := range mine.Decisions {
@@ -558,6 +562,9 @@ func joinDecisions(pub []report.Decision, mine *report.Report, manifest string) 
 		d.ID = fmt.Sprintf("d%d", len(j.decisions)+1)
 		j.decisions = append(j.decisions, d)
 		j.added = append(j.added, d.ID)
+	}
+	if r != nil {
+		fitPlan(j.decisions, j.added, r.Plan.Carries)
 	}
 	// One arrangement applies: a local one appended after the published
 	// one replaces it.
@@ -571,6 +578,38 @@ func joinDecisions(pub []report.Decision, mine *report.Report, manifest string) 
 		}
 	}
 	return j
+}
+
+// fitPlan sets aside each drop and arrangement among added, decisions a
+// resumed session takes over, that is about none of carries, the ones the
+// session replays. One set aside earlier applies again when its carry is
+// there, unless another replaced it.
+func fitPlan(decisions []report.Decision, added []string, carries []report.Carry) {
+	fits := func(d report.Decision) bool {
+		return slices.ContainsFunc(carries, func(c report.Carry) bool {
+			if d.Kind == report.DecisionDrop {
+				return c.SHA == d.Carry
+			}
+			return slices.ContainsFunc(d.Arrangement.Entries, func(e report.ArrangeEntry) bool { return e.Carry == c.SHA })
+		})
+	}
+	note := map[string]string{report.DecisionDrop: "this session does not replay the carry", report.DecisionArrange: "this session replays none of its carries"}
+	about := func(d report.Decision, status string) bool {
+		return note[d.Kind] != "" && d.Status == status && (d.Kind != report.DecisionArrange || d.Arrangement != nil)
+	}
+	for k := range decisions {
+		if d := &decisions[k]; about(*d, report.DecisionActive) && !byExclude(*d) && slices.Contains(added, d.ID) && !fits(*d) {
+			d.Status, d.Note = report.DecisionStale, note[d.Kind]
+		}
+	}
+	for k := range slices.Backward(decisions) {
+		d := &decisions[k]
+		if about(*d, report.DecisionStale) && fits(*d) && !slices.ContainsFunc(decisions, func(o report.Decision) bool {
+			return o.Kind == d.Kind && o.Carry == d.Carry && o.Status == report.DecisionActive
+		}) {
+			d.Status, d.Note = report.DecisionActive, ""
+		}
+	}
 }
 
 // lines says what joining changed, once r has replayed the decisions. name
@@ -689,6 +728,7 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 		return nil, nil, err
 	}
 	r.Decisions = slices.Clone(old.Decisions)
+	fitPlan(r.Decisions, nil, r.Plan.Carries)
 	r.Publication, r.Published = old.Publication, true
 	prev, err := localWork(g, r, seen)
 	if err != nil {
@@ -696,7 +736,7 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 	}
 	var local joined
 	if prev != nil {
-		local = joinDecisions(r.Decisions, prev, old.Publication.Manifest)
+		local = joinDecisions(r, r.Decisions, prev, old.Publication.Manifest)
 		r.Decisions = local.decisions
 		if prev.Repair != nil && exists(prev.Repair.Worktree) {
 			r.Repair = prev.Repair

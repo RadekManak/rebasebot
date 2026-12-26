@@ -189,6 +189,66 @@ func TestResumeAgainKeepsAnAcceptedRefresh(t *testing.T) {
 	}
 }
 
+// A drop or an arrangement that was made here does not apply to a refresh,
+// which replays no carry. It is no work of a resolver on that PR, and applies
+// again once the PR moves to an upstream that the carries replay onto.
+func TestResumeOfARefreshSetsOlderChoicesAside(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{report.DecisionDrop, report.DecisionArrange} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			r.commit("base", map[string]string{"deps.txt": lines("v1"), ".rebasebot.yaml": refreshPolicy("echo v2 > deps.txt")})
+			r.git("branch", "upstream")
+			one := r.commit("carry: one", map[string]string{"one": lines("1")})
+			two := r.commit("carry: two", map[string]string{"two": lines("2")})
+			r.upstreamHas("upstream: u", map[string]string{"u": lines("u")})
+			f := attachBareRemote(t, r)
+			f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+			b := f.clone()
+			b.json("resume", f.url)
+			args := []string{"drop", two, "--reason", "not now"}
+			if kind == report.DecisionArrange {
+				todo := filepath.Join(t.TempDir(), "todo")
+				b.write(todo, lines("pick "+one, "squash "+two))
+				args = []string{"arrange", "--file", todo}
+			}
+			if rep, code := b.json(args...); code != 0 {
+				t.Fatalf("%v: exit %d (%s)", args, code, rep.Reason)
+			}
+
+			f.git("merge", "-q", "-m", "Merge upstream", "upstream")
+			f.git("push", "-q", "origin", "main")
+			if pub, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || pub.RefreshCommit == "" || pub.SyncMerge != "" {
+				t.Fatalf("sync after the merge: exit %d (%s) refresh %q", code, pub.Reason, pub.RefreshCommit)
+			}
+			status := func(rep report.Report) string {
+				t.Helper()
+				if len(rep.Decisions) != 1 || rep.Decisions[0].Kind != kind {
+					t.Fatalf("want one %s, got %+v", kind, rep.Decisions)
+				}
+				return string(rep.Decisions[0].Status)
+			}
+			res, _ := b.json("resume", f.url)
+			if got := status(res); res.Outcome != report.Ready || got != string(report.DecisionStale) || strings.Contains(strings.Join(res.Summary, " "), "Reapplied") {
+				t.Errorf("resume: outcome %s, the %s is %s, summary %q", res.Outcome, kind, got, res.Summary)
+			}
+			b.json("publish")
+			if pr := f.pr(1); record(t, pr).HasResolverWork {
+				t.Errorf("the PR of a refresh holds resolver work:\n%s", pr.Body)
+			}
+
+			moved, _ := b.json("resume", f.url, "--onto", f.advanceUpstream())
+			if got := status(moved); got != string(report.DecisionActive) || len(moved.Results) != 2 {
+				t.Fatalf("resume --onto: the %s is %s with %d carries, summary %q", kind, got, len(moved.Results), moved.Summary)
+			}
+			if last := resultFor(t, moved, two); last.Outcome != report.Dropped && last.SquashedInto == "" {
+				t.Errorf("resume --onto did not apply the %s: %+v", kind, last)
+			}
+		})
+	}
+}
+
 // A resolution that was made here for a sync of the same branch does not
 // apply to the refresh that has replaced that sync there.
 func TestResumeOfARefreshSetsAnOlderResolutionAside(t *testing.T) {

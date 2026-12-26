@@ -197,7 +197,7 @@ func TestJoinDecisions(t *testing.T) {
 		if c.same {
 			mine.Publication.Manifest = "this"
 		}
-		j := joinDecisions(c.pub, mine, "this")
+		j := joinDecisions(nil, c.pub, mine, "this")
 		var got []string
 		for _, d := range j.decisions {
 			got = append(got, strings.TrimSpace(strings.Join([]string{d.ID, d.Kind, d.Status, d.Tree}, " ")))
@@ -205,5 +205,20 @@ func TestJoinDecisions(t *testing.T) {
 		if s, a := strings.Join(got, ", "), strings.Join(j.added, " "); s != c.want || a != c.added {
 			t.Errorf("%s: %s, added %q; want %s, added %q", c.name, s, a, c.want, c.added)
 		}
+	}
+}
+
+// An arrangement made here for carries that the session does not replay
+// leaves the published arrangement in force.
+func TestJoinKeepsThePublishedArrangement(t *testing.T) {
+	t.Parallel()
+	arrange := func(carry string) report.Decision {
+		return report.Decision{ID: "d1", Kind: report.DecisionArrange, Status: report.DecisionActive, Arrangement: &report.Arrangement{Entries: []report.ArrangeEntry{{Op: report.ArrangePick, Carry: carry}}}}
+	}
+	r := &report.Report{Decisions: []report.Decision{arrange("aaaa111111111111")}}
+	r.Plan.Carries = []report.Carry{{SHA: "aaaa111111111111"}}
+	r.Decisions = joinDecisions(r, r.Decisions, &report.Report{Decisions: []report.Decision{arrange("bbbb222222222222")}}, "this").decisions
+	if d := activeArrangement(r); d == nil || d.ID != "d1" || len(r.Decisions) != 2 || r.Decisions[1].Status != report.DecisionStale {
+		t.Errorf("want d1 active and d2 stale, got %+v", r.Decisions)
 	}
 }
