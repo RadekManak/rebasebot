@@ -5,7 +5,6 @@
 # make, Go and Python, and the PR goes to a local forge.
 set -euo pipefail
 [ $# = 1 ] || { echo "usage: hack/try-image.sh <image>" >&2; exit 2; }
-cd "$(dirname "$0")/.."
 
 exec "${CONTAINER_TOOL:-podman}" run --rm -i --network none --read-only \
     --user "$((10000 + RANDOM)):0" --cap-drop all --security-opt no-new-privileges \

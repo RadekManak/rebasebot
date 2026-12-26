@@ -5,37 +5,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-mkdir -p .scratch/try-publish/repo
-trial=$(mktemp -d "$PWD/.scratch/try-publish/repo/trial.XXXXXX")
-go build -o "$trial/bin/rebasebot" ./cmd/rebasebot
-
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# CI holds the fork's history and upstream's newer commit.
+. hack/trial.sh try-publish ci "Example CI" ci@example.invalid
 remote="$trial/remote.git"
 git init -q --bare -b fork "$remote"
-
-# CI holds the fork's history and upstream's newer commit.
-git init -q -b upstream "$trial/ci"
-cd "$trial/ci"
-git config user.name "Example CI"
-git config user.email ci@example.invalid
-settings='service settings.ini'
-printf 'timeout=5\nlog=on\nport=80\n' >"$settings"
-echo 'Release checklist' >notes
-git add "$settings" notes
-git commit -qm 'Configure the service'
-git switch -qc fork
-printf 'timeout=5\nretries=3\nlog=on\nport=80\n' >"$settings"
-git commit -qam 'Retry slow requests'
-printf 'timeout=5\nretries=3\nlog=on\nport=8080\n' >"$settings"
-git commit -qam 'Use an unprivileged port'
-echo 'GET /health' >probe
-git add probe
-git commit -qm 'Add a health probe'
-git switch -q upstream
-printf 'timeout=10\nlog=on\nport=80\n' >"$settings"
-git commit -qam 'Give slow requests ten seconds to finish'
-git switch -q fork
 git remote add origin "$remote"
 git push -q origin fork upstream
 git fetch -q origin
