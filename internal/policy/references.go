@@ -133,25 +133,31 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 		words[i], known[i] = literal(a)
 	}
 	i := 0
+	// Where sh is bash, NAME+=value is an assignment and time is a keyword
+	// that assignments can follow. In POSIX sh all of them are ordinary words.
+	assigns := true
 	for i < len(words) {
 		if !known[i] {
 			s.fail("its command name %s is not a fixed word", source(args[i]))
 			return
 		}
-		// In POSIX sh, bash's NAME+=value is an ordinary word.
-		if k, _, ok := strings.Cut(words[i], "+="); ok && syntax.ValidName(k) {
-			if slices.Contains(riskyEnv, k) {
+		if k, _, ok := strings.Cut(words[i], "="); ok && assigns && syntax.ValidName(strings.TrimSuffix(k, "+")) {
+			if k = strings.TrimSuffix(k, "+"); slices.Contains(riskyEnv, k) {
 				s.fail("setting %s can redirect what commands run", k)
 				return
 			}
 			i++
 			continue
 		}
-		w, ok := wrappers[words[i]]
+		name := words[i]
+		assigns = assigns && name == "time"
+		if path.IsAbs(name) {
+			name = path.Base(name)
+		}
+		w, ok := wrappers[name]
 		if !ok {
 			break
 		}
-		name := words[i]
 		i++
 		for i < len(words) && known[i] && (strings.HasPrefix(words[i], "-") || name == "env" && strings.Contains(words[i], "=")) {
 			if words[i] == "--" {
