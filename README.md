@@ -151,6 +151,19 @@ Exit 0 means every setting was converted, 2 means at least one needs a person, a
 
 ## Development
 
-Run `go test ./...` for the local Git fixtures. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression. The [historical replay runner](hack/replay-corpus/README.md) checks 36 cases against local Git history.
+You need Go 1.26 or later, Git 2.49 or later and Python 3. `hack/check.sh` runs the same checks for contributors and CI.
+
+```sh
+hack/check.sh quick    # while you work: formatting, vet, architecture and a few tests of each layer
+hack/check.sh          # before you send a change: all Go tests and the offline replay controls
+hack/check.sh deep     # crash recovery, sessions or publication: the race detector and every crash case
+hack/check.sh corpus --repos-dir CORPUS --repo t3code=T3CODE_CLONE   # planning, replay or verification
+```
+
+`deep` needs a C compiler for the race detector. `corpus` replays 36 pinned syncs from local clones. The [historical replay runner](hack/replay-corpus/README.md) describes the repositories it needs and how to run single cases.
+
+Each profile lists the Go tests it skipped, and fails if it needed one of them. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the packages and the rules on their imports. [AGENTS.md](AGENTS.md) has the invariants a change must keep and the evidence to give with it.
 
 The [design](docs/design/design.md) describes the target workflow. See [remaining work](docs/remaining-work.md) for missing features and the [work log](docs/work-log.tsv) for test results.
