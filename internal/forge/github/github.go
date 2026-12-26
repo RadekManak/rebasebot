@@ -42,7 +42,7 @@ type ghPR struct {
 	State    string  `json:"state"`
 	Draft    bool    `json:"draft"`
 	Title    string  `json:"title"`
-	Body     *string `json:"body"`
+	Body     string  `json:"body"`
 	MergedAt *string `json:"merged_at"`
 	Labels   []struct {
 		Name string `json:"name"`
@@ -61,12 +61,9 @@ type ghPR struct {
 
 func (p ghPR) pr() forge.PR {
 	out := forge.PR{URL: p.HTMLURL, Number: p.Number, HeadBranch: p.Head.Ref, BaseBranch: p.Base.Ref, HeadSHA: p.Head.SHA,
-		Draft: p.Draft, Title: p.Title, Labels: []string{}}
+		Draft: p.Draft, Title: p.Title, Body: p.Body, Labels: []string{}}
 	if p.Head.Repo != nil {
 		out.HeadRepo = p.Head.Repo.FullName
-	}
-	if p.Body != nil {
-		out.Body = *p.Body
 	}
 	switch {
 	case p.MergedAt != nil:
@@ -154,13 +151,7 @@ func (f *Forge) siblingPRs(repo, branch string) ([]forge.PR, error) {
 				continue
 			}
 			pr := forge.PR{URL: n.URL, Number: n.Number, HeadRepo: n.HeadRepository.NameWithOwner, HeadBranch: n.HeadRefName, BaseBranch: n.BaseRefName, HeadSHA: n.HeadRefOid,
-				State: forge.Closed, Draft: n.IsDraft, Title: n.Title, Body: n.Body, Labels: []string{}}
-			switch n.State {
-			case "OPEN":
-				pr.State = forge.Open
-			case "MERGED":
-				pr.State = forge.Merged
-			}
+				State: forge.State(strings.ToLower(n.State)), Draft: n.IsDraft, Title: n.Title, Body: n.Body, Labels: []string{}}
 			for _, l := range n.Labels.Nodes {
 				pr.Labels = append(pr.Labels, l.Name)
 			}
@@ -290,12 +281,28 @@ func (f *Forge) Update(was, want forge.PR) (*forge.PR, error) {
 type ghCheckRun struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
-	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	ExternalID string `json:"external_id"`
+	DetailsURL string `json:"details_url"`
+	HTMLURL    string `json:"html_url"`
 	Output     struct {
+		Title   string `json:"title"`
 		Summary string `json:"summary"`
 	} `json:"output"`
+}
+
+type ghCheckRuns struct {
+	CheckRuns []ghCheckRun `json:"check_runs"`
+}
+
+type ghStatuses struct {
+	Statuses []struct {
+		Context     string `json:"context"`
+		State       string `json:"state"`
+		Description string `json:"description"`
+		TargetURL   string `json:"target_url"`
+	} `json:"statuses"`
 }
 
 // statusAnchor ends a commit status's target URL with the digest of the
@@ -307,9 +314,7 @@ const statusAnchor = "#rebasebot-"
 // digest of what rebasebot posted.
 func (f *Forge) Check(head, name string) (*forge.CheckRun, error) {
 	if !f.statuses {
-		var runs struct {
-			CheckRuns []ghCheckRun `json:"check_runs"`
-		}
+		var runs ghCheckRuns
 		q := url.Values{"check_name": {name}, "filter": {"latest"}}
 		err := f.c.do("GET", f.path("/commits/"+head+"/check-runs?"+q.Encode()), nil, &runs)
 		if err != nil && status(err) != 403 {
@@ -329,14 +334,7 @@ func (f *Forge) Check(head, name string) (*forge.CheckRun, error) {
 			return c, nil
 		}
 	}
-	var combined struct {
-		Statuses []struct {
-			Context     string `json:"context"`
-			State       string `json:"state"`
-			Description string `json:"description"`
-			TargetURL   string `json:"target_url"`
-		} `json:"statuses"`
-	}
+	var combined ghStatuses
 	if err := f.c.do("GET", f.path("/commits/"+head+"/status"), nil, &combined); err != nil {
 		return nil, err
 	}

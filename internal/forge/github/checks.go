@@ -20,19 +20,7 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 	q := url.Values{"filter": {"latest"}, "per_page": {"100"}}
 	runs := f.path("/commits/" + head + "/check-runs?" + q.Encode())
 	err := f.c.list(runs, func(raw []byte) error {
-		var page struct {
-			CheckRuns []struct {
-				Name       string  `json:"name"`
-				Status     string  `json:"status"`
-				Conclusion *string `json:"conclusion"`
-				DetailsURL string  `json:"details_url"`
-				HTMLURL    string  `json:"html_url"`
-				Output     struct {
-					Title   string `json:"title"`
-					Summary string `json:"summary"`
-				} `json:"output"`
-			} `json:"check_runs"`
-		}
+		var page ghCheckRuns
 		if err := json.Unmarshal(raw, &page); err != nil {
 			return fmt.Errorf("GitHub GET %s: unexpected response: %w", runs, err)
 		}
@@ -40,12 +28,9 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 			if r.Name == forge.CheckName {
 				continue
 			}
-			c := forge.CICheck{Name: r.Name, Status: r.Status, URL: r.DetailsURL, Summary: summary(r.Output.Title, r.Output.Summary)}
+			c := forge.CICheck{Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, URL: r.DetailsURL, Summary: summary(r.Output.Title, r.Output.Summary)}
 			if c.URL == "" {
 				c.URL = r.HTMLURL
-			}
-			if r.Conclusion != nil {
-				c.Conclusion = *r.Conclusion
 			}
 			out = append(out, c)
 		}
@@ -56,14 +41,7 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 	}
 	statuses := f.path("/commits/" + head + "/status?" + url.Values{"per_page": {"100"}}.Encode())
 	err = f.c.list(statuses, func(raw []byte) error {
-		var page struct {
-			Statuses []struct {
-				Context     string `json:"context"`
-				State       string `json:"state"`
-				Description string `json:"description"`
-				TargetURL   string `json:"target_url"`
-			} `json:"statuses"`
-		}
+		var page ghStatuses
 		if err := json.Unmarshal(raw, &page); err != nil {
 			return fmt.Errorf("GitHub GET %s: unexpected response: %w", statuses, err)
 		}
