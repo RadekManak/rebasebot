@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +15,7 @@ import (
 func conflictingFork(t *testing.T, files map[string]string) (*repo, string) {
 	r := newRepo(t)
 	base := map[string]string{"x": lines("base")}
-	for p, c := range files {
-		base[p] = c
-	}
+	maps.Copy(base, files)
 	r.commit("base", base)
 	r.git("branch", "upstream")
 	carry := r.commit("carry: edit x", map[string]string{"x": lines("fork")})

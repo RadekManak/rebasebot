@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -25,9 +26,7 @@ func vendoring(a string, more map[string]string) map[string]string {
 	for _, p := range moduleA {
 		files[p] = lines("package a", "", "// "+p+" is as released in "+a+".")
 	}
-	for p, c := range more {
-		files[p] = c
-	}
+	maps.Copy(files, more)
 	return files
 }
 

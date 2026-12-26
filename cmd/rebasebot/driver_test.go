@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,16 +78,12 @@ var (
 func driverFork(t *testing.T, policy string, extra map[string]string, path, base, upstream, carry string, carryExtra map[string]string) (*repo, string) {
 	t.Helper()
 	files := map[string]string{".rebasebot.yaml": policy, "hack/catalog-merge.py": catalogMerge, "hack/catalog_lib.py": catalogLib, path: base}
-	for p, c := range extra {
-		files[p] = c
-	}
+	maps.Copy(files, extra)
 	r := newRepo(t)
 	r.commit("base", files)
 	r.git("branch", "upstream")
 	change := map[string]string{path: carry}
-	for p, c := range carryExtra {
-		change[p] = c
-	}
+	maps.Copy(change, carryExtra)
 	sha := r.commit("Change "+path+" for the fork", change)
 	r.git("checkout", "-q", "upstream")
 	r.commit("Change "+path+" upstream", map[string]string{path: upstream})

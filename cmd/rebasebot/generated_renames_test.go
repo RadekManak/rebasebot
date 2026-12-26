@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os/exec"
 	"path"
 	"slices"
@@ -33,9 +34,7 @@ func vendorFork(t *testing.T, base, upstream, fork []string, more map[string]str
 			files["mods/"+m] = lines("module " + m)
 			files["vendor/"+m] = license(m)
 		}
-		for p, c := range more {
-			files[p] = c
-		}
+		maps.Copy(files, more)
 		r.git("rm", "-rqf", "--ignore-unmatch", "vendor", "mods")
 		return r.commit(msg, files)
 	}
