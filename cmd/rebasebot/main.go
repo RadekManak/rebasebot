@@ -320,8 +320,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, fs.Arg(0))
 		rest = fs.Args()[1:]
 	}
+	if len(notifyCmds) > 0 && *dryRun {
+		fmt.Fprintf(stderr, "rebasebot sync: --dry-run sends no notifications; skipping %s\n", report.Plural(len(notifyCmds), "notify command", "notify commands"))
+		notifyCmds = nil
+	}
+	var r *report.Report
+	var err error
+	if len(notifyCmds) > 0 {
+		// After the report is out, whatever the outcome. Every return below
+		// that a sync can reach sets err.
+		defer func() { notify(notifyCmds, cmd, r, err, stderr) }()
+	}
 	if *full && !*asJSON {
-		return fail(stdout, stderr, cmd, false, errFullNeedsJSON)
+		err = errFullNeedsJSON
+		return fail(stdout, stderr, cmd, false, err)
 	}
 	color, err := colorOn(*colorMode, *asJSON, stdout)
 	if err != nil {
@@ -334,7 +346,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	takes := map[string]bool{"next": true, "edit": true, "show": true, "drop": true, "accept": true, "resume": true}
 	if len(pos) > 1 || len(pos) == 1 && !takes[cmd] {
-		fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
+		err = fmt.Errorf("unexpected argument %q", pos[len(pos)-1])
+		fmt.Fprintln(stderr, err)
 		fs.Usage()
 		return 1
 	}
@@ -408,7 +421,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, cmd, *asJSON, errors.New("--replays limits an audit of the branch's history; --sync already names the one sync to check"))
 	}
 
-	var r *report.Report
 	codes := true
 	switch cmd {
 	case "arrange":
@@ -422,10 +434,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "sync":
 		o := engine.SyncOptions{Force: *force, Exclude: exclude, Reason: *reason}
-		if *dryRun && len(notifyCmds) > 0 {
-			fmt.Fprintf(stderr, "rebasebot sync: --dry-run sends no notifications; skipping %s\n", report.Plural(len(notifyCmds), "notify command", "notify commands"))
-			notifyCmds = nil
-		}
 		switch {
 		case *noPublish && *to != "":
 			err = errors.New("use either --to to publish or --no-publish to keep the result local, not both")
@@ -508,10 +516,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		codes = false
 		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun,
 			PushOnly: cmd == "push", PROnly: cmd == "pr", GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}})
-	}
-	if len(notifyCmds) > 0 {
-		// After the report is out, whatever the outcome.
-		defer func() { notify(notifyCmds, cmd, r, err, stderr) }()
 	}
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)

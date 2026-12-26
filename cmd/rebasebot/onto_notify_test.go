@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -195,6 +196,31 @@ func TestNotifyOnError(t *testing.T) {
 	usage := filepath.Join(t.TempDir(), "usage.json")
 	if res := r.cli("sync", "--onto", "upstream", "--notify", "cat > "+usage); res.code != 1 || readReport(t, usage)["outcome"] != "error" {
 		t.Fatalf("usage error: exit %d\n%s", res.code, res.stderr)
+	}
+}
+
+// A sync that is refused before it reads the repository notifies too.
+func TestNotifyOnEarlyError(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	bin := t.TempDir()
+	program(t, filepath.Join(bin, "git"), "#!/bin/sh\necho 'git version 2.47.3'\n")
+	for _, c := range []struct {
+		why, path string
+		args      []string
+	}{
+		{why: "rebasebot needs Git", path: bin + string(os.PathListSeparator), args: []string{"--json"}},
+		{why: "--full requires --json", args: []string{"--full"}},
+		{why: "--color takes auto, always or never", args: []string{"--color", "sometimes"}},
+		{why: `unexpected argument "main"`, args: []string{"main"}},
+	} {
+		got := filepath.Join(t.TempDir(), "report.json")
+		cmd := exec.Command(binary, append([]string{"sync", "--onto", "upstream", "--no-publish", "--notify", "cat > " + got}, c.args...)...)
+		cmd.Env = append(r.env(), "PATH="+c.path+os.Getenv("PATH"))
+		res := r.run(cmd)
+		if m := readReport(t, got); res.code != 1 || m["outcome"] != "error" || !strings.Contains(m["reason"].(string), c.why) {
+			t.Errorf("sync %v: exit %d, notify got %v\n%s", c.args, res.code, m, res.stderr)
+		}
 	}
 }
 
