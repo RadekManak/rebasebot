@@ -438,11 +438,8 @@ func Arrange(dir, stateDir string, o ArrangeOptions) (out *report.Report, err er
 		}
 	}
 	if o.DryRun {
-		restore, err := keepRefs(s.g, "refs/rebasebot/")
-		if err != nil {
-			return nil, err
-		}
-		defer restore()
+		// Nothing is saved, so no record will claim the new commits.
+		defer dropStaging(s.g, r)
 	} else if rep := r.Repair; rep != nil {
 		if err := s.setAside(rep); err != nil {
 			return nil, err

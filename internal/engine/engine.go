@@ -187,40 +187,6 @@ func refuseUnderMerge(o SyncOptions) error {
 	return nil
 }
 
-// keepRefs records the refs under prefix and returns a function that
-// puts them back as they were, for a dry run that must leave the
-// saved sessions unchanged.
-func keepRefs(g git.Repo, prefix string) (func(), error) {
-	before, err := g.Lines("for-each-ref", "--format=%(objectname) %(refname)", prefix)
-	if err != nil {
-		return nil, err
-	}
-	was := map[string]string{}
-	for _, l := range before {
-		sha, ref, _ := strings.Cut(l, " ")
-		was[ref] = sha
-	}
-	return func() {
-		after, err := g.Lines("for-each-ref", "--format=%(objectname) %(refname)", prefix)
-		if err != nil {
-			return
-		}
-		var cmds strings.Builder
-		for _, l := range after {
-			sha, ref, _ := strings.Cut(l, " ")
-			switch old, ok := was[ref]; {
-			case !ok:
-				fmt.Fprintf(&cmds, "delete %s %s\n", ref, sha)
-			case old != sha:
-				fmt.Fprintf(&cmds, "update %s %s %s\n", ref, old, sha)
-			}
-		}
-		if cmds.Len() > 0 {
-			g.Run([]byte(cmds.String()), []string{"update-ref", "--no-deref", "--stdin"})
-		}
-	}, nil
-}
-
 // ReplaySync replays a historical sync from its own inputs. It compares
 // each carry of a replay sync with the commit that landed, and the merge
 // of a merge sync with the landed merge.
