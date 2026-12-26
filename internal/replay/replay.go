@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -44,9 +45,8 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 	return RunWithPrefix(g, start, carries, fix, pol, drv, label, nil)
 }
 
-// RunWithPrefix is Run, reusing any leading prefix of prev whose carry,
-// parent tree, fix decision and unresolved blockers match, so later
-// replays start at the first carry whose inputs changed. A later carry
+// RunWithPrefix is Run, reusing the results in prev whose carry, parent
+// tree and fix decision match, with BlockedBy worked out again. A carry
 // whose fix decision is still none also keeps its result, moved onto the
 // new parent tree, when what changed in the parent cannot interact with
 // it. The caller must only pass prev produced with the same policy, driver
@@ -56,7 +56,7 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 	unresolved := map[string][]string{}
 	cur := start
 	objs := &objects{g: g}
-	cm := &commuter{g: g, objs: objs, pol: pol}
+	cm := &commuter{objs: objs, pol: pol}
 	var m *Picker
 	done := func() error {
 		if m == nil {
@@ -67,28 +67,37 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 		return err
 	}
 	defer done()
-	reusing := len(prev) > 0
+	// touches lists the paths c changes, when any of them can be unresolved.
+	touches := func(c report.Carry) ([]string, error) {
+		if len(unresolved) == 0 {
+			return nil, nil
+		}
+		cs, err := cm.changes(c.BaseTree, c.Tree)
+		if err != nil {
+			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+		}
+		return changedPaths(cs), nil
+	}
 	for i, c := range carries {
 		var f Fix
 		if fix != nil {
 			f = fix(i, cur)
 		}
-		if reusing {
-			if i < len(prev) && canReusePrefix(prev[i], c, cur, f) {
-				if ok, err := advanceUnresolved(g, c, prev[i], unresolved); err != nil {
-					return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
-				} else if ok {
-					r := clonePrefixResult(prev[i])
-					results = append(results, r)
-					cur = r.FinalTree
-					continue
-				}
-			}
-			reusing = false
-		}
 		if f.Drop {
 			results = append(results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
 				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
+			continue
+		}
+		if i < len(prev) && canReuse(prev[i], c, cur, f) {
+			touched, err := touches(c)
+			if err != nil {
+				return nil, err
+			}
+			r := clonePrefixResult(prev[i])
+			r.BlockedBy = blockersOf(unresolved, touched)
+			markUnresolved(unresolved, r, touched)
+			results = append(results, r)
+			cur = r.FinalTree
 			continue
 		}
 		if i < len(prev) && f.Tree == "" {
@@ -118,12 +127,9 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 		if err != nil {
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 		}
-		var touched []string
-		if len(unresolved) > 0 {
-			touched, err = DiffPaths(g, c.BaseTree, c.Tree)
-			if err != nil {
-				return nil, err
-			}
+		touched, err := touches(c)
+		if err != nil {
+			return nil, err
 		}
 		r := report.Result{
 			Carry:      report.CarryRef{SHA: c.SHA, Subject: c.Subject},
@@ -266,37 +272,35 @@ func ruleEvidence(recs []report.PathRule, unsettled int, gitTree string) string 
 	return out
 }
 
-func canReusePrefix(p report.Result, c report.Carry, cur string, f Fix) bool {
-	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree != cur || p.FinalTree == "" || p.Outcome == "" {
+// canReuse reports whether replaying c onto cur with the decision f gives p
+// again, apart from BlockedBy.
+func canReuse(p report.Result, c report.Carry, cur string, f Fix) bool {
+	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree != cur || p.FinalTree == "" || lossyPaths(p) {
 		return false
 	}
-	switch {
-	case f.Drop:
-		return p.Outcome == report.Dropped && p.FinalTree == cur && p.Evidence == f.Evidence
-	case f.Tree != "":
+	if f.Tree != "" {
 		return p.Outcome == report.Proposed && p.FinalTree == f.Tree && p.Evidence == f.Evidence && slices.Equal(p.Rules, f.Rules)
-	default:
-		return p.Outcome != report.Dropped && p.Outcome != report.Proposed
 	}
+	return undecided(p)
 }
 
-func advanceUnresolved(g git.Repo, c report.Carry, p report.Result, unresolved map[string][]string) (bool, error) {
-	if p.Outcome == report.Dropped {
-		return len(p.BlockedBy) == 0, nil
+// undecided reports whether p is what replay gives a carry without a fix.
+func undecided(p report.Result) bool {
+	switch p.Outcome {
+	case report.Clean, report.Rule, report.Pending:
+		return true
+	case report.Empty:
+		return p.FinalTree == p.ParentTree
 	}
-	var touched []string
-	if len(unresolved) > 0 {
-		var err error
-		touched, err = DiffPaths(g, c.BaseTree, c.Tree)
-		if err != nil {
-			return false, err
-		}
-	}
-	if !slices.Equal(blockersOf(unresolved, touched), p.BlockedBy) {
-		return false, nil
-	}
-	markUnresolved(unresolved, p, touched)
-	return true, nil
+	return false
+}
+
+// lossyPaths reports whether p can have lost a path's bytes: a saved report
+// cannot hold a path that is not UTF-8.
+func lossyPaths(p report.Result) bool {
+	lossy := func(path string) bool { return strings.ContainsRune(path, utf8.RuneError) }
+	return slices.ContainsFunc(p.Conflicts, func(c report.Conflict) bool { return lossy(c.Path) }) ||
+		slices.ContainsFunc(p.Rules, func(r report.PathRule) bool { return lossy(r.Path) })
 }
 
 func clonePrefixResult(p report.Result) report.Result {

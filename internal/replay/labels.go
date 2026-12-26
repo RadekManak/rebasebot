@@ -3,7 +3,10 @@ package replay
 import (
 	"bytes"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -13,42 +16,60 @@ import (
 // Theirs the change. Git labels each side with the tree ID it was given.
 type Labels struct{ Ours, Base, Theirs string }
 
+// maxLanes bounds the files relabel works on at once. Git spends most of
+// the time compressing them, so each lane has its own processes.
+const maxLanes = 8
+
 // relabel rewrites the marker labels in tree's conflicted files from the
 // tree IDs base, ours and theirs to l's names, and returns the new tree.
 func relabel(o *objects, tree, base, ours, theirs string, l Labels, conflicts []report.Conflict) (string, error) {
 	sides := map[byte][2]string{'<': {ours, l.Ours}, '|': {base, l.Base}, '>': {theirs, l.Theirs}}
+	root := &node{mode: "40000", oid: tree}
 	var paths []string
+	var blobs []*node
 	for _, c := range conflicts {
-		paths = append(paths, c.Path)
-	}
-	got, err := o.g.Entries(tree, paths)
-	if err != nil {
-		return "", err
-	}
-	var info bytes.Buffer
-	for path, e := range got {
-		f := strings.Fields(e)
-		if len(f) != 3 || f[1] != "blob" {
-			continue
-		}
-		b, err := o.ReadBlob(f[2])
+		n, err := o.lookup(root, c.Path)
 		if err != nil {
 			return "", err
 		}
-		nb, changed := relabelMarkers(b, sides)
-		if !changed {
-			continue
+		if n.isFile() {
+			paths = append(paths, c.Path)
+			blobs = append(blobs, n)
 		}
-		oid, err := o.WriteBlob(nb)
+	}
+	entries := make([]string, len(blobs))
+	errs := make([]error, len(blobs))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := range min(len(blobs), runtime.GOMAXPROCS(0), maxLanes) {
+		lane := o.lane(w)
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(blobs); i = int(next.Add(1)) - 1 {
+				b, err := lane.ReadBlob(blobs[i].oid)
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				nb, changed := relabelMarkers(b, sides)
+				if !changed {
+					continue
+				}
+				oid, err := lane.WriteBlob(nb)
+				entries[i], errs[i] = fmt.Sprintf("%s %s\t%s\x00", blobs[i].mode, oid, paths[i]), err
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&info, "%s %s\t%s\x00", f[0], oid, path)
 	}
-	if info.Len() == 0 {
+	info := strings.Join(entries, "")
+	if info == "" {
 		return tree, nil
 	}
-	return o.updateTree(tree, info.Bytes())
+	return o.updateTree(tree, []byte(info))
 }
 
 // relabelMarkers replaces the label of each marker line, a run of one

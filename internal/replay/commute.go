@@ -6,10 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
-	"unicode/utf8"
 
-	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
@@ -22,27 +19,13 @@ type change struct {
 	newOID           string
 }
 
-// treeChanges lists what turns tree a into tree b, without renames.
-func treeChanges(g git.Repo, a, b string) ([]change, error) {
-	if a == b {
-		return nil, nil
+// changedPaths lists the paths of cs.
+func changedPaths(cs []change) []string {
+	var ps []string
+	for _, c := range cs {
+		ps = append(ps, c.path)
 	}
-	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", a, b})
-	if err != nil {
-		return nil, err
-	}
-	var cs []change
-	for rest := string(out); rest != ""; {
-		meta, after, ok := strings.Cut(rest, "\x00")
-		name, next, ok2 := strings.Cut(after, "\x00")
-		f := strings.Fields(strings.TrimPrefix(meta, ":"))
-		if !ok || !ok2 || len(f) != 5 {
-			return nil, fmt.Errorf("git diff-tree: unexpected entry %q", meta)
-		}
-		cs = append(cs, change{path: name, status: f[4], oldMode: f[0], newMode: f[1], newOID: f[3]})
-		rest = next
-	}
-	return cs, nil
+	return ps
 }
 
 // plainFile reports whether c adds, deletes or modifies a file that is no
@@ -74,8 +57,8 @@ type delta struct {
 	usable bool
 }
 
-func newDelta(g git.Repo, o *objects, from, to string) (*delta, error) {
-	cs, err := treeChanges(g, from, to)
+func newDelta(o *objects, from, to string) (*delta, error) {
+	cs, err := o.treeChanges(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +87,28 @@ func newDelta(g git.Repo, o *objects, from, to string) (*delta, error) {
 // commuter moves the results of unchanged carries onto a new parent tree
 // without merging again.
 type commuter struct {
-	g    git.Repo
 	objs *objects
 	pol  policy.Policy
 	d    *delta
+	// diffs holds the answers of changes by its two trees.
+	diffs map[[2]string][]change
+}
+
+// changes is treeChanges, which reads each pair of trees only once.
+func (m *commuter) changes(a, b string) ([]change, error) {
+	k := [2]string{a, b}
+	if cs, ok := m.diffs[k]; ok {
+		return cs, nil
+	}
+	cs, err := m.objs.treeChanges(a, b)
+	if err != nil {
+		return nil, err
+	}
+	if m.diffs == nil {
+		m.diffs = map[[2]string][]change{}
+	}
+	m.diffs[k] = cs
+	return cs, nil
 }
 
 // reuse is p, the earlier result of c, as a replay onto cur would give it,
@@ -116,16 +117,7 @@ type commuter struct {
 // labeled says that conflict markers have labels that do not depend on the
 // parent.
 func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bool) (r report.Result, touched []string, ok bool, err error) {
-	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree == "" || p.FinalTree == "" || p.ParentTree == cur {
-		return r, nil, false, nil
-	}
-	switch p.Outcome {
-	case report.Clean, report.Rule, report.Pending:
-	case report.Empty:
-		if p.FinalTree != p.ParentTree {
-			return r, nil, false, nil
-		}
-	default:
+	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree == "" || p.FinalTree == "" || p.ParentTree == cur || !undecided(p) || lossyPaths(p) {
 		return r, nil, false, nil
 	}
 	// Without labels the markers name the parent tree.
@@ -140,7 +132,7 @@ func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bo
 		}
 	}
 	if m.d == nil || m.d.from != p.ParentTree || m.d.to != cur {
-		if m.d, err = newDelta(m.g, m.objs, p.ParentTree, cur); err != nil {
+		if m.d, err = newDelta(m.objs, p.ParentTree, cur); err != nil {
 			return r, nil, false, err
 		}
 	}
@@ -154,14 +146,8 @@ func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bo
 		pairs = append(pairs, [2]string{p.ParentTree, p.GitTree})
 	}
 	diffs := make([][]change, len(pairs))
-	errs := make([]error, len(pairs))
-	var wg sync.WaitGroup
 	for i, t := range pairs {
-		wg.Go(func() { diffs[i], errs[i] = treeChanges(m.g, t[0], t[1]) })
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
+		if diffs[i], err = m.changes(t[0], t[1]); err != nil {
 			return r, nil, false, err
 		}
 	}
@@ -196,10 +182,7 @@ func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bo
 		r.Evidence = evidence(m.pol, r, kept)
 	}
 	m.d = &delta{from: p.FinalTree, to: r.FinalTree, changes: d.changes, info: d.info, usable: true}
-	for _, ch := range diffs[0] {
-		touched = append(touched, ch.path)
-	}
-	return r, touched, true, nil
+	return r, changedPaths(diffs[0]), true, nil
 }
 
 // disjoint reports whether d shares no path with the changes own of a
@@ -221,14 +204,13 @@ func (d *delta) disjoint(own []change, p report.Result) bool {
 			return false
 		}
 	}
-	// A saved report cannot hold a path that is not UTF-8.
 	for _, c := range p.Conflicts {
-		if !add(c.Path) || strings.ContainsRune(c.Path, utf8.RuneError) {
+		if !add(c.Path) {
 			return false
 		}
 	}
 	for _, r := range p.Rules {
-		if !add(r.Path) || strings.ContainsRune(r.Path, utf8.RuneError) {
+		if !add(r.Path) {
 			return false
 		}
 	}
