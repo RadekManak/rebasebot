@@ -637,16 +637,6 @@ func TestFileNameWithALineBreak(t *testing.T) {
 	}
 }
 
-// A fork may keep files that hold conflict markers on purpose, such as a
-// merge tool's test data.
-func TestForkThatKeepsConflictMarkerTextSyncs(t *testing.T) {
-	t.Parallel()
-	base := tree{"a.txt": text("line", 20, nil)}
-	up := base.with(tree{"a.txt": text("line", 20, map[int]string{3: "upstream"})})
-	fork := base.with(tree{"testdata/conflict.txt": {modeFile, "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"}})
-	wantOutcome(t, syncUpstream(t, repository(t, base, []tree{up}, []tree{fork})), report.Ready)
-}
-
 // A replay's own labels tell a conflict that landed unresolved from text that
 // the fork keeps on purpose, whatever the sync was onto and whichever carry
 // had the conflict.

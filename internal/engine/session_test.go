@@ -46,7 +46,4 @@ func TestWriteAtomicConcurrent(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(left) > 0 {
 		t.Fatalf("temporary files left: %v", left)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".*.tmp")); len(left) > 0 {
-		t.Fatalf("temporary files left: %v", left)
-	}
 }

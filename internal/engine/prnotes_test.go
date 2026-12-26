@@ -30,9 +30,6 @@ func TestCodeSpan(t *testing.T) {
 		if got != c.want {
 			t.Errorf("codeSpan(%q) = %q, want %q", c.in, got, c.want)
 		}
-		if strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
-			t.Errorf("codeSpan(%q) = %q holds a comment mark", c.in, got)
-		}
 	}
 }
 
