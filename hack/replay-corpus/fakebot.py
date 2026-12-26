@@ -183,9 +183,6 @@ def audit(sync):
                 # The CLI saw only resurrected lines on aws.go, never the TLS loss itself.
                 if MUTATION == "audit-tls-resurrected" and tls:
                     checks[-1].update(kind="resurrected", evidence=f"{len(lost)} deleted upstream lines back in the result")
-                if MUTATION == "audit-tls-resurrected-unkinded" and tls:
-                    del checks[-1]["kind"]
-                    checks[-1]["evidence"] = f"{len(lost)} deleted upstream lines back in the result"
                 # The lost helper is counted among vendored files whose module moved.
                 if MUTATION == "audit-tls-grouped" and tls:
                     checks[-1] = {"name": "vendored-modules", "result": "flag", "paths": [p], "evidence": "1 finding in 1 file"}

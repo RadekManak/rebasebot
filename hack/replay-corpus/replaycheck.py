@@ -413,22 +413,11 @@ def loss_sample(lost, paths):
                      for p in paths[:4]) + (f"; and {len(paths) - 4} more paths" if len(paths) > 4 else "")
 
 
-# Only these checks are evidence that the CLI saw lost upstream lines. A marker, intent or inventory finding
-# on the same path says the path needs review, not that the loss was found.
-LOSS_CHECKS = {"upstream-preserved"}
-# upstream-preserved also reports deleted upstream lines that came back (kind "resurrected"). That is a
-# different defect, so only kind "lost" counts. Without a kind the evidence must say lines are missing.
-MISSING = re.compile(r"\b(missing|lost)\b", re.I)
-RESURRECTED = re.compile(r"back in the result|resurrect", re.I)
-
-
 def loss_evidence(c):
-    if c.get("name") not in LOSS_CHECKS:
-        return False
-    if "kind" in c:
-        return c["kind"] == "lost"
-    ev = str(c.get("evidence") or "")
-    return bool(MISSING.search(ev)) and not RESURRECTED.search(ev)
+    """Whether check c shows that the CLI saw lost upstream lines. A marker, intent or inventory finding on
+    the same path says the path needs review, not that the loss was found. upstream-preserved also reports
+    deleted upstream lines that came back (kind "resurrected"), a different defect, so only kind "lost" counts."""
+    return c.get("name") == "upstream-preserved" and c.get("kind") == "lost"
 
 
 def flagged_paths(checks, loss_only=True):
@@ -549,7 +538,7 @@ def check_losses(v, where, counted, checks, grouped=()):
     other = [p for p in unflagged if p in review]
     v.counts["lost_paths_other_finding_only"] += len(other)
     if unflagged:
-        v.fail("unflagged_loss", f"{where}: upstream lines lost with no {'/'.join(sorted(LOSS_CHECKS))} lost-line flag"
+        v.fail("unflagged_loss", f"{where}: upstream lines lost with no upstream-preserved lost-line flag"
                                  + (f" ({len(other)} have only another finding)" if other else "")
                                  + f": {loss_sample(lost, unflagged)}")
 
@@ -1281,7 +1270,6 @@ CONTROLS = [
     ("tls-audit", "audit-miss-tls-other-flag", {"judged_miss", "unflagged_loss"}),
     ("tls-audit", "audit-tls-wrong-text", {"judged_text"}),
     ("tls-audit", "audit-tls-resurrected", {"judged_miss", "unflagged_loss"}),
-    ("tls-audit", "audit-tls-resurrected-unkinded", {"judged_miss", "unflagged_loss"}),
     ("tls-audit", "audit-judged-stale-original", {"pairing", "judged_original"}),
     ("tls-audit", "audit-drop-carry", {"unmatched"}),
     ("tls-audit", "audit-original-form", set()),
