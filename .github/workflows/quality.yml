@@ -1,0 +1,97 @@
+name: Quality
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GOTOOLCHAIN: local
+      GIT_TERMINAL_PROMPT: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Choose coverage
+        id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          git --version
+          go version
+          git_version=$(git version | cut -d' ' -f3)
+          dpkg --compare-versions "$git_version" ge 2.49.0
+          python3 hack/ci.py
+          python3 hack/ci.py plan | tee -a "$GITHUB_OUTPUT"
+
+      - name: Enforce changed-line lint and complexity limits
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+        run: |
+          hack/lint.sh "$BASE"
+          hack/budget.sh "$BASE"
+
+      - name: Check formatting, package boundaries and focused tests
+        run: hack/check.sh quick
+
+      - name: Build and verify release archives
+        if: steps.plan.outputs.profile != 'quick'
+        run: |
+          hack/release.sh "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check SHA256SUMS
+
+      - name: Prepare historical repositories
+        if: steps.plan.outputs.history == 'true'
+        env:
+          T3CODE: ${{ vars.REBASEBOT_CORPUS_T3CODE }}
+        run: |
+          if [[ -z "$T3CODE" ]]; then
+            echo "::warning::Historical replay disabled. Set REBASEBOT_CORPUS_T3CODE to a public owner/repo with the pinned history."
+            exit 0
+          fi
+          [[ $T3CODE =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$ ]] || exit 1
+          dir="$RUNNER_TEMP/histories"
+          mkdir "$dir"
+          for repo in cloud-provider-aws cloud-provider-azure cloud-provider-gcp kubernetes-autoscaler; do
+            git clone --bare --no-tags "https://github.com/openshift/$repo.git" "$dir/$repo.git"
+          done
+          git clone --bare --no-tags "https://github.com/$T3CODE.git" "$dir/t3code.git"
+          echo "REBASEBOT_AWS_REPO=$dir/cloud-provider-aws.git" >> "$GITHUB_ENV"
+
+      - name: Run ${{ steps.plan.outputs.profile }} checks
+        if: steps.plan.outputs.profile != 'quick'
+        env:
+          PROFILE: ${{ steps.plan.outputs.profile }}
+        run: hack/check.sh "$PROFILE"
+
+      - name: Replay pinned histories
+        if: steps.plan.outputs.history == 'true' && vars.REBASEBOT_CORPUS_T3CODE != ''
+        run: |
+          dir="$RUNNER_TEMP/histories"
+          hack/check.sh corpus --repos-dir "$dir" --repo "t3code=$dir/t3code.git" --work "$RUNNER_TEMP/corpus"
