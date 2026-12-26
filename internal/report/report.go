@@ -683,9 +683,6 @@ func Worst(checks []Check) Level {
 // only place that turns findings into a verdict, so no caller can report
 // ready while work is pending or a check is not clear.
 func (r *Report) Decide() {
-	if r.Outcome == Error {
-		return
-	}
 	// Up to date means nothing was planned. Once a plan or a replay ran,
 	// only its findings decide.
 	if r.Outcome == UpToDate && r.Plan.Reproduction.Name == "" && len(r.Results) == 0 {
@@ -699,11 +696,7 @@ func (r *Report) Decide() {
 		return n > 0
 	}
 	tally([]Check{r.Plan.Reproduction})
-	results := r.Results
-	if r.Comparison != nil {
-		results = append(slices.Clip(results), r.Comparison.UnmatchedLanded...)
-	}
-	for _, res := range results {
+	for _, res := range r.Results {
 		if res.Outcome == Pending {
 			pending = append(pending, res.Carry.SHA)
 		}
