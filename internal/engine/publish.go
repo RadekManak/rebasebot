@@ -236,9 +236,10 @@ func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest,
 }
 
 // checkNames refuses a manifest that names a ref outside the namespaces
-// of its own session, or an object by anything but its ID. Whoever can push
-// to the remote can edit a manifest. resume moves the refs it names, and Git
-// would read an ID that starts with a dash as an option.
+// of its own session, an object by anything but its ID, or a committer that no
+// commit can have. Whoever can push to the remote can edit a manifest. resume
+// moves the refs it names, Git would read an ID that starts with a dash as an
+// option, and what follows a line break in the committer as a command.
 func (m *manifest) checkNames() error {
 	sess := m.Session.Session
 	if !validSessionID(sess.ID) || sess.Ref != sessionRefs+sess.ID {
@@ -268,8 +269,14 @@ func (m *manifest) checkNames() error {
 			return fmt.Errorf("names %q, which is not an object ID", id)
 		}
 	}
+	if c := m.Session.Inputs.Committer; strings.ContainsAny(c.Name+c.Email, "<>\n\x00") || !commitDate.MatchString(c.Date) {
+		return fmt.Errorf("names the committer %q, which no commit can have", identLine(c))
+	}
 	return nil
 }
+
+// commitDate is a date as a commit holds it.
+var commitDate = regexp.MustCompile(`^[0-9]+ [+-][0-9]{4}$`)
 
 // published is the session as a manifest stores it: nothing local to
 // one checkout, nothing that changes with the command that ran and nothing

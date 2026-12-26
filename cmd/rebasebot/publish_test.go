@@ -377,6 +377,12 @@ func (f *publishFork) alterRecord(edit func(manifest, session map[string]any)) {
 // its own session is refused before anything here changes.
 func TestResumeRefusesARecordThatNamesOtherRefs(t *testing.T) {
 	t.Parallel()
+	// inject adds commands for git fast-import, which reads the committer. They
+	// move victim.
+	inject := func(s map[string]any, field, onto string) {
+		c := s["inputs"].(map[string]any)["committer"].(map[string]any)
+		c[field] = c[field].(string) + "\ncommitter a <b> 1 +0000\ndata 0\n\nreset refs/heads/victim\nfrom " + onto + "\n\ncheckpoint\n\n"
+	}
 	for name, edit := range map[string]func(m, s map[string]any, onto string){
 		"session ref": func(_, s map[string]any, _ string) { s["session"].(map[string]any)["ref"] = "refs/heads/victim" },
 		"no session ref": func(_, s map[string]any, _ string) {
@@ -392,7 +398,10 @@ func TestResumeRefusesARecordThatNamesOtherRefs(t *testing.T) {
 		"resolution of a decision": func(_, s map[string]any, onto string) {
 			s["decisions"] = []any{map[string]any{"id": "d1", "kind": "resolve", "status": "stale", "carry": onto, "saved": "refs/heads/victim"}}
 		},
-		"head": func(_, s map[string]any, _ string) { s["head"] = "refs/heads/victim" },
+		"head":            func(_, s map[string]any, _ string) { s["head"] = "refs/heads/victim" },
+		"committer name":  func(_, s map[string]any, onto string) { inject(s, "name", onto) },
+		"committer email": func(_, s map[string]any, onto string) { inject(s, "email", onto) },
+		"committer date":  func(_, s map[string]any, onto string) { inject(s, "date", onto) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
