@@ -10,55 +10,13 @@ The Python CLI has 29 flags, no subcommands and no structured output. Both a con
 
 The Git layer works offline on a local repo and pinned inputs. The forge layer fetches those inputs and publishes results to GitHub or the [local forge](design.md#5-a-fresh-general-purpose-rebasebot-in-go). Both use the same saved session.
 
-`rebasebot` shows common commands and examples. `rebasebot help --all` also lists the lower-level commands. Output defaults to readable text. Every command accepts `--json` for a compact, versioned response with the outcome, carry counts, open checks, session, repair, focus and next actions, and the same exit status. `--json --full` adds the plan, every result, final check and decision. `plan --json` keeps the plan, since the plan is its result. Normal use requires no interactive prompts.
-
-```text
-Porcelain
-
-  Run a sync (CI, stage 1)
-    rebasebot sync       replay, publish and update the PR (--no-publish stops before publishing)
-
-  Resolve (stage 2: agent or human)
-    rebasebot resume     rebuild state from a sync PR, or its branch, in any fresh checkout (--onto <new> moves an open PR onto newer upstream, --dest <new> onto a newer destination)
-    rebasebot status     show saved progress, local edits and the next safe command
-    rebasebot next       open the next unresolved carry in a worktree
-    rebasebot show       inspect a carry, its diff, checks and advisory notes
-    rebasebot continue   submit the worktree and recheck affected carries
-    rebasebot edit       amend any carry or fold a reviewer's fix into it
-    rebasebot drop       omit a carry from this sync or undo that decision
-    rebasebot accept     record a reason for accepting specific flags
-    rebasebot publish    update the remembered PR with a lease
-
-  Onboard
-    rebasebot init       write a commented skeleton .rebasebot.yaml (upstream, onto); infers nothing
-    rebasebot audit      find past syncs in the branch and check what each one lost or brought back
-                         (--sync <merge> checks one past sync of either strategy)
-
-Plumbing
-
-    rebasebot plan       what would be replayed, classified, and which rules apply (--explain for why)
-    rebasebot replay     replay every carry without stopping, or the one merge under strategy: merge
-                         (--sync <merge> replays a past sync and diffs it against what landed)
-    rebasebot verify     rerun the checks (--regenerate reruns regenerate and diffs its output;
-                         --pr <url> checks the current head against the published session)
-    rebasebot push       write the chain's commits and push (--shape linear omits the synthetic merge)
-    rebasebot pr         open or update the PR and its check run from the report
-    rebasebot report     render the report as Markdown or JSON
-```
+`rebasebot help` lists every command and shows examples. `rebasebot help --all` adds each command's flags, examples and exit codes. Output defaults to readable text. Every command accepts `--json` for a compact, versioned response with the outcome, carry counts, open checks, session, repair, focus and next actions, and the same exit status. `--json --full` adds the plan, every result, final check and decision. `plan --json` keeps the plan, since the plan is its result. Normal use requires no interactive prompts.
 
 `sync` prepares and verifies a result, then runs the publication steps when needed. `publish` uses the saved result, subject to the same checks. `verify --pr` retrieves the [published session](design.md#published-sessions) as `resume` does. It needs read access to the inputs and permission to write the check. `replay --sync` and `audit --sync` take the merge that started a past sync: the synthetic merge with the upstream tree, or the one merge of a [merge sync](#past-merge-syncs).
 
 ### First local run
 
-From a downstream checkout with a local upstream ref, try a sync without a config file, credentials or a push. This example has a remote named `rebase` for publishing.
-
-```console
-$ rebasebot sync --onto refs/remotes/upstream/main --no-publish
-Replayed 3 commits onto upstream/main. All built-in checks passed.
-No repository checks configured. Nothing pushed.
-Inspect the result with rebasebot report
-To publish to the rebase remote, run rebasebot publish --to rebase/main
-```
+From a downstream checkout with a local upstream ref, `rebasebot sync --onto refs/remotes/upstream/main --no-publish` tries a sync without a config file, credentials or a push.
 
 Use the current branch tip as dest. Without `.rebasebot.yaml`, default to replay, keep unclassified commits, and apply the built-in checks. Assume no path ownership or preparation commands. If the upstream is unknown, show available local refs and a command using `--onto`. `init` can write a starter config when the maintainer wants recurring policy. Local runs need a target only at publication.
 
@@ -207,23 +165,6 @@ After each repair, print `rebasebot next` if another carry needs work. Offer `re
 
 If upstream fixed a problem differently, a maintainer can retire the workaround without editing configuration. A bare `drop` previews the active commit, its diff and affected dependents. It prints the command that records the decision.
 
-```console
-$ rebasebot drop
-Would omit this commit from this sync only.
-72e44a5 · Work around the old service API
-Original change in pkg/service/client.go
--    client.Connect()
-+    client.ConnectLegacy()
-One later commit uses the affected file. Nothing changed.
-To omit it, run rebasebot drop --reason "explain why"
-To keep it, edit the file and run rebasebot continue
-
-$ rebasebot drop --reason "Upstream now handles this case"
-Dropped 72e44a5 locally. Replayed and verified the remaining commits.
-Undo with rebasebot drop --undo 72e44a5
-Preview the PR update with rebasebot publish --dry-run
-```
-
 `drop [<carry>] --reason <text>` selects one original commit in this session. Keep its identity, actor, reason and diff. Recompute the suffix of the stack, including preparation and final checks. `drop --undo <carry>` restores its original position and repeats those checks before publication. Keep the decision through local retries and, once published, fresh resumes of this PR. After the PR lands, the next replay starts with the surviving carries. A later commit with the same subject remains eligible.
 
 For a one-run exclusion before replay, `sync --exclude-commits d280039db 7366cf5b6 --reason "Replaced by regeneration"` records a decision for each selected carry. `replay` accepts the same flags. Resolve each SHA or prefix against the original plan. Reject unknown or ambiguous selections and show candidates. Use `classify` for recurring conventions. Merge strategy rejects carry exclusions and directs the maintainer to revert the change in an ordinary PR.
@@ -348,9 +289,7 @@ Give a Git user who has never used rebasebot a conflicted test PR and a checkout
 
 ## 3. Features: keep, replace or drop
 
-The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who uses each Python flag. Jobs [migrate](design.md#6-migration-in-units-that-each-prove-themselves) to subcommands and structured results. A few options retain their names.
-
-`rebasebot-convert`, a separate program, applies this table to an existing job. It reads the job's shell, workflow or ci-operator config without running it, and writes the `.rebasebot.yaml`, the `sync` command and a report. The report starts with the steps no flag stands for, which the first sync fails without: a new image, a new permission and the end of the Python job's branch. It then places every flag under converted exactly, converted with a behaviour difference, or not converted. A value only the running job knows is reported, never guessed. A value that can be a secret is left out, because a report gets pasted into PRs. The core has no code for Python's flags, so the converter can be removed once no job needs it.
+The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who uses each Python flag. Jobs [migrate](design.md#6-migration-in-units-that-each-prove-themselves) to subcommands and structured results. A few options retain their names. `rebasebot-convert` [applies this table to an existing job](design.md#6-migration-in-units-that-each-prove-themselves).
 
 | Today | New path | Why |
 |---|---|---|
@@ -390,7 +329,7 @@ The [consumer survey](research/consumers-and-needs.md#2-flag-usage) records who 
 
 ## 4. Repo configuration
 
-Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); on paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes while `no-new-markers` remains a failure and format-aware guarantees belong in `verify`. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run as the job's user in an isolated checkout without copied refs or tags and without credentials in their environment, [which does not keep them from the credentials](design.md#credentials-and-repository-commands). They commit under the job's Git name and email, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
+Recurring policy lives in `.rebasebot.yaml` on dest. This example follows OpenShift's conventions. Path rules apply per conflicted path (first match wins); [advisory findings](#advisory-findings) says what a `driver` rule changes in the checks. Each preparation command declares `run` and the `outputs` it may change. The verifier flags writes outside those paths. Regenerate rebuilds its outputs after the replay or merge, so their `upstream-preserved` and `intent-preserved` checks run once, on the final tree it wrote, while each carry and the merge still check them for markers. A semantic file listed in `outputs`, such as `go.mod`, keeps its normal checks there, so `as: union` followed by `go mod tidy` is judged on the tidied file. Omit either command if the repo does not need it. `verify`, `regenerate` and `refresh` commands run as the job's user in an isolated checkout without copied refs or tags and without credentials in their environment, [which does not keep them from the credentials](design.md#credentials-and-repository-commands). They commit under the job's Git name and email, and receive the sync's pinned commit SHAs in `REBASEBOT_ONTO` (upstream), `REBASEBOT_DEST` (dest tip) and `REBASEBOT_BASE` (previous upstream commit the plan reproduced on), each set only when that input exists and verified to resolve in the checkout.
 
 A preparation command's commit holds what it wrote, taken from the files it left, not from its own commits. A file that `.gitignore` matches is in it if `outputs` names it: `vendor/**` takes an ignored `vendor/x/bin/`, as hooks that run `git add --force vendor/` expect. A pattern of wildcards alone, such as `**`, names nothing, so it allows any change without committing build caches. Keep directories that hold caches out of `outputs`. An ignored file that no pattern names stays out. The report and the PR name those that look meant for the repository: files the command added to Git itself, and files in a directory with tracked ones. Whole ignored directories, such as `bin/` or `node_modules/`, are not mentioned.
 
