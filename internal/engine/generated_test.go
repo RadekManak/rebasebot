@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +38,16 @@ const normalSeeds = 60
 // REBASEBOT_KEEP=<dir> writes each history below dir and keeps it. A long
 // run needs go test's -timeout raised past its duration.
 func TestGeneratedHistories(t *testing.T) {
-	var tally tally
-	defer func() { t.Log(tally.String()) }()
-	first, last := uint64(1), uint64(normalSeeds)
+	var seen counts
+	defer func() { t.Log(seen.String()) }()
+	runSeeds(t, normalSeeds, "REBASEBOT_HISTORIES", func(t *testing.T, n uint64) { checkHistory(t, n, &seen) })
+}
+
+// runSeeds runs check for seeds 1 to ordinary, or for the one in
+// REBASEBOT_SEED. If the variable holds a duration, it runs new seeds for
+// that long, starting at that seed or after the ordinary ones.
+func runSeeds(t *testing.T, ordinary uint64, variable string, check func(*testing.T, uint64)) {
+	first, last := uint64(1), ordinary
 	seed := os.Getenv("REBASEBOT_SEED")
 	if seed != "" {
 		n, err := strconv.ParseUint(seed, 10, 64)
@@ -50,63 +56,41 @@ func TestGeneratedHistories(t *testing.T) {
 		}
 		first, last = n, n
 	}
-	if long := os.Getenv("REBASEBOT_HISTORIES"); long != "" {
+	if long := os.Getenv(variable); long != "" {
 		d, err := time.ParseDuration(long)
 		if err != nil {
 			t.Fatal(err)
 		}
-		end := time.Now().Add(d)
-		for n := first; time.Now().Before(end); n++ {
-			t.Run(fmt.Sprint(n), func(t *testing.T) { checkHistory(t, n, &tally) })
-			if (n-first)%500 == 499 {
-				t.Logf("%s", tally.String())
-			}
+		if seed == "" {
+			first = ordinary + 1
 		}
+		end, next := time.Now().Add(d), make(chan uint64)
+		go func() {
+			defer close(next)
+			for n := first; time.Now().Before(end); n++ {
+				next <- n
+			}
+		}()
+		t.Run("new", func(t *testing.T) {
+			for i := range 4 {
+				t.Run(fmt.Sprint("worker", i), func(t *testing.T) {
+					t.Parallel()
+					for n := range next {
+						t.Run(fmt.Sprint(n), func(t *testing.T) { check(t, n) })
+					}
+				})
+			}
+		})
 		return
 	}
 	t.Run("seeds", func(t *testing.T) {
 		for n := first; n <= last; n++ {
 			t.Run(fmt.Sprint(n), func(t *testing.T) {
 				t.Parallel()
-				checkHistory(t, n, &tally)
+				check(t, n)
 			})
 		}
 	})
-}
-
-// tally counts what the histories covered and how their syncs ended.
-type tally struct {
-	mu             sync.Mutex
-	n              int
-	shapes, events map[string]int
-}
-
-func (c *tally) add(h *history, events map[string]int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.shapes == nil {
-		c.shapes, c.events = map[string]int{}, map[string]int{}
-	}
-	c.n++
-	for s := range h.shapes {
-		c.shapes[s]++
-	}
-	for e, n := range events {
-		c.events[e] += n
-	}
-}
-
-func (c *tally) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d histories\n", c.n)
-	for _, m := range []map[string]int{c.shapes, c.events} {
-		for _, k := range slices.Sorted(maps.Keys(m)) {
-			fmt.Fprintf(&b, "%8d  %s\n", m[k], k)
-		}
-	}
-	return b.String()
 }
 
 // digits and hexes blank out what differs between two runs' messages.
@@ -122,7 +106,7 @@ type checker struct {
 	rng    *rand.Rand
 	leaves *rand.Rand // decides when a repair leaves a conflict in
 	dir    string
-	events map[string]int
+	seen   *counts
 }
 
 // checkHistory builds the history of seed and checks that:
@@ -143,10 +127,13 @@ type checker struct {
 //   - a second repository with other Git settings gives the same commits
 //     and flag IDs, verify agrees with the sync, and audit agrees with
 //     both once the result landed.
-func checkHistory(t *testing.T, seed uint64, tally *tally) {
+func checkHistory(t *testing.T, seed uint64, seen *counts) {
 	h := generate(seed)
-	c := &checker{t: t, h: h, rng: rand.New(rand.NewPCG(seed, 2)), leaves: rand.New(rand.NewPCG(seed, 11)), events: map[string]int{}}
-	defer tally.add(h, c.events)
+	c := &checker{t: t, h: h, rng: rand.New(rand.NewPCG(seed, 2)), leaves: rand.New(rand.NewPCG(seed, 11)), seen: seen}
+	seen.add("(histories)")
+	for s := range h.shapes {
+		seen.add(s)
+	}
 	root := t.TempDir()
 	if keep := os.Getenv("REBASEBOT_KEEP"); keep != "" {
 		root = filepath.Join(keep, fmt.Sprint(seed))
@@ -192,7 +179,7 @@ func (c *checker) errorf(format string, args ...any) {
 	c.t.Errorf("seed %d (%s): %s", c.h.seed, strings.Join(slices.Sorted(maps.Keys(c.h.shapes)), " "), fmt.Sprintf(format, args...))
 }
 
-func (c *checker) saw(event string) { c.events["= "+event]++ }
+func (c *checker) saw(event string) { c.seen.add("= " + event) }
 
 func (c *checker) outcome(command string, r *report.Report) {
 	c.saw(command + ": " + string(r.Outcome) + ": " + digits.ReplaceAllString(r.Reason, "N"))
@@ -1345,7 +1332,7 @@ const otherSettings = `[merge]
 // settings differ, and again in this one.
 func (c *checker) repeated(root string, r *report.Report) {
 	c.t.Helper()
-	other := &checker{t: c.t, h: c.h, rng: c.rng, events: c.events, dir: filepath.Join(root, "other")}
+	other := &checker{t: c.t, h: c.h, rng: c.rng, seen: c.seen, dir: filepath.Join(root, "other")}
 	mkdir(c.t, other.dir)
 	c.h.write(c.t, other.dir)
 	cfg, err := os.OpenFile(filepath.Join(other.dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)

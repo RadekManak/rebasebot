@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,52 +53,9 @@ const publishingSeeds = 10
 // publishingSeeds. REBASEBOT_SEED=<n> runs one seed, and
 // REBASEBOT_PUBLISHING=<time> runs new seeds for that long, starting there.
 func TestPublishing(t *testing.T) {
-	first, last := uint64(1), uint64(publishingSeeds)
-	seed := os.Getenv("REBASEBOT_SEED")
-	if seed != "" {
-		n, err := strconv.ParseUint(seed, 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		first, last = n, n
-	}
 	var seen counts
 	defer func() { t.Log(seen.String()) }()
-	if long := os.Getenv("REBASEBOT_PUBLISHING"); long != "" {
-		d, err := time.ParseDuration(long)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seed == "" {
-			first = publishingSeeds + 1
-		}
-		end, next := time.Now().Add(d), make(chan uint64)
-		go func() {
-			defer close(next)
-			for n := first; time.Now().Before(end); n++ {
-				next <- n
-			}
-		}()
-		t.Run("new", func(t *testing.T) {
-			for i := range 4 {
-				t.Run(fmt.Sprint("worker", i), func(t *testing.T) {
-					t.Parallel()
-					for n := range next {
-						t.Run(fmt.Sprint(n), func(t *testing.T) { tell(t, n, &seen) })
-					}
-				})
-			}
-		})
-		return
-	}
-	t.Run("seeds", func(t *testing.T) {
-		for n := first; n <= last; n++ {
-			t.Run(fmt.Sprint(n), func(t *testing.T) {
-				t.Parallel()
-				tell(t, n, &seen)
-			})
-		}
-	})
+	runSeeds(t, publishingSeeds, "REBASEBOT_PUBLISHING", func(t *testing.T, n uint64) { tell(t, n, &seen) })
 }
 
 // counts says how often each event happened.
