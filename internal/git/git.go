@@ -19,14 +19,20 @@ import (
 
 // Timeout bounds every git command and long-lived git process. A process
 // that runs past it is killed with its children. REBASEBOT_GIT_TIMEOUT
-// overrides it with a Go duration such as 90s.
+// overrides it with a Go duration such as 90s. Supported refuses an invalid
+// value, so a typo never goes unnoticed.
 var Timeout = 20 * time.Minute
+
+var errTimeout error
 
 func init() {
 	if v := os.Getenv("REBASEBOT_GIT_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			Timeout = d
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errTimeout = fmt.Errorf("REBASEBOT_GIT_TIMEOUT=%q is not a positive duration such as 90s", v)
+			return
 		}
+		Timeout = d
 	}
 }
 

@@ -75,10 +75,15 @@ func TestWorkingTreeAttributesAreIgnored(t *testing.T) {
 	}
 }
 
-// A git command that outlives the timeout is killed and reported.
+// A git command that outlives the timeout is killed and reported, and a
+// timeout that does not parse is refused.
 func TestGitTimeoutIsAnError(t *testing.T) {
 	t.Parallel()
 	r, _ := conflictingFork(t, nil)
+	for _, v := range []string{"90", "soon", "-5s", "0"} {
+		setenv(t, "REBASEBOT_GIT_TIMEOUT", v)
+		r.refuses(`REBASEBOT_GIT_TIMEOUT="`+v+`" is not a positive duration such as 90s`, "sync", "--onto", "upstream", "--no-publish")
+	}
 	setenv(t, "REBASEBOT_GIT_TIMEOUT", "1ns")
 	res := r.cli("sync", "--onto", "upstream", "--no-publish", "--json")
 	if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stdout, "timed out") {

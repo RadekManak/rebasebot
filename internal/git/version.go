@@ -19,8 +19,12 @@ const oldestMajor, oldestMinor = 2, 49
 var numbered = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
 
 // Supported fails unless the git on PATH is one rebasebot works with. An
-// older one would hang, or fail with a message that names no cause.
+// older one would hang, or fail with a message that names no cause. It also
+// refuses a REBASEBOT_GIT_TIMEOUT that sets no limit.
 func Supported() error {
+	if errTimeout != nil {
+		return errTimeout
+	}
 	need := fmt.Sprintf("rebasebot needs Git %d.%d or newer on PATH", oldestMajor, oldestMinor)
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
