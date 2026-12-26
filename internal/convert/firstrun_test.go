@@ -45,6 +45,10 @@ func TestBeforeFirstRun(t *testing.T) {
 	if group, it := where(t, convertShell(t, "rebasebot "+base+"--rebase openshift/app:main"), "--rebase"); group != "not" {
 		t.Errorf("a rebase branch that is the destination's is in %s: %+v", group, it)
 	}
+	c := convertShell(t, "args=("+base+")\nif [[ $OWN == yes ]]; then args+=(--rebase openshift/app:main); fi\nrebasebot \"${args[@]}\"\n")
+	if steps := firstRun(c); strings.Contains(steps, "delete") || !strings.Contains(steps, "Stop the Python job, and merge or close its open PR.") {
+		t.Errorf("a condition on the destination's branch: the steps are\n%s", steps)
+	}
 }
 
 func TestJobLogLink(t *testing.T) {

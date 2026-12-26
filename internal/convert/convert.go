@@ -110,15 +110,16 @@ type converter struct {
 
 	upstream    Word // the source repository as a URL
 	repo        Word // the same as owner/name
+	ref         Word // the ref --source names, if any
 	dest, base  Word
 	rebase      Word // rebase repository as owner/name
+	branch      Word // the branch --rebase names
 	to          string
 	onto        string
 	title       string
 	merge       bool
 	regenerates bool // --update-go-modules or a hook became regenerate
 	leftHooks   bool // some hook was not converted
-	ownBranch   bool // --rebase names the destination branch itself
 	setup       []string
 	sync        []string
 }
@@ -219,19 +220,18 @@ func (c *converter) repositories() error {
 	if c.dest, c.base, err = split("--dest"); err != nil {
 		return err
 	}
-	var branch Word
-	if c.rebase, branch, err = split("--rebase"); err != nil {
+	if c.rebase, c.branch, err = split("--rebase"); err != nil {
 		return err
 	}
 	remote := "rebase"
 	if c.rebase.String() == c.dest.String() {
 		remote = "origin"
 	}
-	c.to = Word{Parts: append(known(remote+"/"), branch.Parts...)}.Shell()
+	c.to = Word{Parts: append(known(remote+"/"), c.branch.Parts...)}.Shell()
 	if c.f.has("--source") {
 		// A wholly unknown source is reported on --source.
 		if w := c.f.first("--source"); w.Why() == "" || strings.Contains(w.String(), ":") {
-			if c.repo, _, err = split("--source"); err != nil && w.Why() == "" {
+			if c.repo, c.ref, err = split("--source"); err != nil && w.Why() == "" {
 				return err
 			}
 		}
@@ -393,8 +393,8 @@ func (c *converter) source() {
 		c.setup = append(c.setup, "# Set onto to the upstream ref to replay onto.")
 		return
 	}
-	_, ref, _ := c.f.first(name).TrimPrefix("https://github.com/").Cut(":")
 	c.pol.upstreamFlag, c.pol.upstreamURL = name, c.upstream.String()
+	ref := c.ref
 	if s, ok := ref.Static(); ok {
 		if o, err := policy.ParseOnto(s); err == nil && o.Kind == "" {
 			c.pol.ontoRef = s
@@ -462,9 +462,7 @@ func (c *converter) sourceHook() {
 
 func (c *converter) rebaseTarget() {
 	const name = "--rebase"
-	_, branch, _ := c.f.first(name).TrimPrefix("https://github.com/").Cut(":")
-	if c.rebase.String() == c.dest.String() && branch.String() == c.base.String() {
-		c.ownBranch = true
+	if c.rebase.String() == c.dest.String() && c.branch.String() == c.base.String() {
 		c.not(name, "It is the destination branch itself, and the Go CLI writes its result only to a branch of its own.",
 			"Pass --to origin/<another branch> to sync.")
 		return
@@ -745,11 +743,7 @@ func (c *converter) alwaysRunHooks() {
 // prTitle writes the title Python gave its PRs. A ref the input does not
 // give is named by the Go CLI's own reference.
 func (c *converter) prTitle() {
-	ref := Word{}
-	if c.f.has("--source") {
-		_, ref, _ = c.f.first("--source").TrimPrefix("https://github.com/").Cut(":")
-	}
-	s, static := ref.Static()
+	s, static := c.ref.Static()
 	from := c.upstream.String()
 	switch {
 	case c.merge && static && s != "":

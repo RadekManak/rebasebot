@@ -42,12 +42,11 @@ func (c *converter) beforeFirstRun() {
 	add("Give " + who + " write access to checks or commit statuses on " + c.dest.String() +
 		". Python did not need it. The Go CLI posts its result there, and each sync ends in an error until it can.")
 
-	_, branch, _ := c.f.first("--rebase").TrimPrefix("https://github.com/").Cut(":")
-	if to := c.rebase.String() + ":" + branch.String(); c.ownBranch || to == c.f.first("--source").TrimPrefix("https://github.com/").String() {
+	if to := c.rebase.String() + ":" + c.branch.String(); to == c.out.Dest || to == c.f.first("--source").TrimPrefix("https://github.com/").String() {
 		add("Stop the Python job, and merge or close its open PR.")
 		return
 	}
-	add("Stop the Python job. Merge or close its open PR, then delete the branch " + branch.String() + " in " + c.rebase.String() +
+	add("Stop the Python job. Merge or close its open PR, then delete the branch " + c.branch.String() + " in " + c.rebase.String() +
 		". The Go CLI never overwrites a branch it did not publish, so the first sync stops there, even when the old PR has merged.")
 }
 
