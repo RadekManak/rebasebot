@@ -64,34 +64,9 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 		return nil, fmt.Errorf("the PR branch %s is gone from %s; nothing to verify", branch, remote)
 	}
 	recSHA := refs[recordRef(branch)]
-	if recSHA == "" {
-		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of PR #%d cannot be identified; nothing verified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, pr.Number)
-	}
-	m, err := readManifest(g, ep.env, remote, recordRef(branch), recSHA)
+	m, err := publishedSession(g, ep, recSHA, branch, base, fmt.Sprintf("PR #%d", pr.Number), "verify", "verified")
 	if err != nil {
 		return nil, err
-	}
-	if m.Branch != branch || m.Base != base {
-		return nil, fmt.Errorf("the published session targets %s into %s, but PR #%d is %s into %s; nothing verified", m.Branch, m.Base, pr.Number, branch, base)
-	}
-	pinned, err := lsRemote(g, ep.env, remote, syncPrefix(m.SyncID)+"*")
-	if err != nil {
-		return nil, err
-	}
-	var missing []string
-	for _, ref := range report.SortedKeys(m.Inputs) {
-		if pinned[ref] != m.Inputs[ref] {
-			missing = append(missing, ref)
-		}
-	}
-	if len(missing) > 0 {
-		return nil, &AmbiguousError{
-			Msg: fmt.Sprintf("the published session of PR #%d is incomplete: %s %s missing from %s; nothing verified and nothing passes on incomplete evidence",
-				pr.Number, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote),
-			Choices: []report.Action{
-				{Command: "rebasebot publish", Description: "restore the refs from a checkout that still holds session " + m.SyncID + ", then verify again"},
-				{Command: "git push " + quote(remote) + " " + m.Inputs[missing[0]] + ":" + missing[0], Description: "or push the commit back by hand from a checkout that has it"},
-			}}
 	}
 
 	// The session lands in a namespace of its own, so the refs of a

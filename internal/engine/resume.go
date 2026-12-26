@@ -30,6 +30,45 @@ type ResumeOptions struct {
 	GitHub   github.Credentials
 }
 
+// publishedSession reads the record commit rec of the session published on
+// branch and refuses it unless it targets base and the remote still has
+// every input it pins. The errors call the target name, the command verb
+// and what it did not do done. The inputs are listed by the session's own
+// prefix, since a remote keeps those of many syncs.
+func publishedSession(g git.Repo, ep *endpoint, rec, branch, base, name, verb, done string) (*manifest, error) {
+	remote := ep.remote
+	if rec == "" {
+		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of %s cannot be identified; nothing %s; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, name, done)
+	}
+	m, err := readManifest(g, ep.env, remote, recordRef(branch), rec)
+	if err != nil {
+		return nil, err
+	}
+	if m.Branch != branch || m.Base != base {
+		return nil, fmt.Errorf("the published session targets %s into %s, but %s is %s into %s; nothing %s", m.Branch, m.Base, name, branch, base, done)
+	}
+	pinned, err := lsRemote(g, ep.env, remote, syncPrefix(m.SyncID)+"*")
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, ref := range report.SortedKeys(m.Inputs) {
+		if pinned[ref] != m.Inputs[ref] {
+			missing = append(missing, ref)
+		}
+	}
+	if len(missing) == 0 {
+		return m, nil
+	}
+	return nil, &AmbiguousError{
+		Msg: fmt.Sprintf("the published session of %s is incomplete: %s %s missing from %s; nothing %s and nothing passes on incomplete evidence",
+			name, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote, done),
+		Choices: []report.Action{
+			{Command: "rebasebot publish", Description: "restore the refs from a checkout that still holds session " + m.SyncID + ", then " + verb + " again"},
+			{Command: "git push " + quote(remote) + " " + m.Inputs[missing[0]] + ":" + missing[0], Description: "or push the commit back by hand from a checkout that has it"},
+		}}
+}
+
 // maxUnmappedDiff bounds the diff resume shows for each unmapped commit.
 const maxUnmappedDiff = 8 << 10
 
@@ -70,7 +109,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 			return nil, fmt.Errorf("PR #%d has no rebasebot record, so rebasebot did not publish it; nothing to resume", pr.Number)
 		}
 	}
-	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), branchRef(base), recordRef(branch), notesRef(base), "refs/rebasebot/sync/*")
+	refs, err := lsRemote(g, ep.env, remote, branchRef(branch), branchRef(base), recordRef(branch), notesRef(base))
 	if err != nil {
 		return nil, err
 	}
@@ -78,30 +117,9 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	if observed == "" {
 		return nil, fmt.Errorf("the branch %s is gone from %s; nothing to resume", branch, remote)
 	}
-	if recSHA == "" {
-		return nil, fmt.Errorf("the session record %s is missing from %s, so the published session of %s cannot be identified; run rebasebot publish from a checkout that still holds the session to restore it", recordRef(branch), remote, name)
-	}
-	m, err := readManifest(g, ep.env, remote, recordRef(branch), recSHA)
+	m, err := publishedSession(g, ep, recSHA, branch, base, name, "resume", "resumed")
 	if err != nil {
 		return nil, err
-	}
-	if m.Branch != branch || m.Base != base {
-		return nil, fmt.Errorf("the published session targets %s into %s, but %s is %s into %s; nothing resumed", m.Branch, m.Base, name, branch, base)
-	}
-	var missing []string
-	for _, ref := range report.SortedKeys(m.Inputs) {
-		if refs[ref] != m.Inputs[ref] {
-			missing = append(missing, ref)
-		}
-	}
-	if len(missing) > 0 {
-		return nil, &AmbiguousError{
-			Msg: fmt.Sprintf("the published session of %s is incomplete: %s %s missing from %s; nothing resumed and nothing passes on incomplete evidence",
-				name, strings.Join(missing, ", "), map[bool]string{true: "is", false: "are"}[len(missing) == 1], remote),
-			Choices: []report.Action{
-				{Command: "rebasebot publish", Description: "restore the refs from a checkout that still holds session " + m.SyncID + ", then resume again"},
-				{Command: "git push " + quote(remote) + " " + m.Inputs[missing[0]] + ":" + missing[0], Description: "or push the commit back by hand from a checkout that has it"},
-			}}
 	}
 	pub := &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: ep.repo, BaseRepo: to.baseRepo, ForgeDir: o.ForgeDir,
 		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, ExpectedHead: observed, Shape: m.Shape}
