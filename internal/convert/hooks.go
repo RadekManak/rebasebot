@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -538,6 +539,15 @@ var (
 
 func unescape(s string, escape *regexp.Regexp) string {
 	return escape.ReplaceAllStringFunc(s, func(m string) string { return strings.TrimPrefix(m[1:], "\n") })
+}
+
+func singleQuoted(p *syntax.SglQuoted) (string, error) {
+	if !p.Dollar {
+		return p.Value, nil
+	}
+	// Format writes to its config. Passing nil shares a buffer across scans.
+	text, _, err := expand.Format(&expand.Config{}, p.Value, nil)
+	return text, err
 }
 
 // literals returns the words' text as the shell reads it, and whether all
