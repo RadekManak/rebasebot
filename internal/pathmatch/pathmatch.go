@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // Validate reports why pattern is not a valid pattern, or nil.
@@ -90,14 +91,15 @@ func component(c string) error {
 // and the range's upper bound. The caller has already checked the body
 // with path.Match, so every item is well formed.
 func backwards(body string) bool {
-	char := func(i int) (byte, int) {
+	char := func(i int) (rune, int) {
 		if body[i] == '\\' && i+1 < len(body) {
 			i++
 		}
-		return body[i], i + 1
+		r, n := utf8.DecodeRuneInString(body[i:])
+		return r, i + n
 	}
 	for i := 0; i < len(body); {
-		var lo, hi byte
+		var lo, hi rune
 		lo, i = char(i)
 		if i+1 < len(body) && body[i] == '-' {
 			hi, i = char(i + 1)

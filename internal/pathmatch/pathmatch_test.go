@@ -26,6 +26,7 @@ func TestMatch(t *testing.T) {
 		{`lit\*`, []string{"lit*"}, []string{"litx"}},
 		{`[a-z\-0]`, []string{"m", "-", "0"}, []string{"M", "9"}},
 		{`[\--0]`, []string{"-", ".", "0"}, []string{"a"}},
+		{"[а-ё][!é-ü]", []string{"бa"}, []string{"бö", "zа"}},
 		{".gitignore", []string{".gitignore"}, []string{"a/.gitignore"}},
 	} {
 		if err := Validate(c.pattern); err != nil {
@@ -61,6 +62,8 @@ func TestValidateFailsClosed(t *testing.T) {
 		{"[z-a]", "invalid class"},
 		{`[\z-a]`, "invalid class"},
 		{`[a-\-]`, "invalid class"},
+		{"[ü-é]", "invalid class"},
+		{"[а-ёя-а]", "invalid class"},
 		{"[0-9z-a]", "invalid class"},
 		{"[a-z-0]", "invalid class"},
 		{`end\`, "unescaped backslash"},
