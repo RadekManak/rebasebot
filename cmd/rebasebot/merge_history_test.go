@@ -229,6 +229,39 @@ func TestAuditFlagsForkLinesAFollowUpDeleted(t *testing.T) {
 	}
 }
 
+// A sync's PR can add refresh: or regenerate: and hold what that command
+// made. The policy before the sync has no such command, so its declared
+// outputs are unknown there.
+func TestAuditMergeSyncWhosePRAddsItsPreparation(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"refresh", "regenerate"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := cleanPastFork(t)
+			f.git("checkout", "-q", "-b", "sync")
+			m := f.mergeNoFF("upstream", "Merge upstream/main into main")
+			f.commit("Add the policy", map[string]string{".rebasebot.yaml": "strategy: merge\n" + name + ":\n  run: 'echo made > made.txt'\n  outputs: [made.txt]\n"})
+			f.write(filepath.Join(f.dir, "made.txt"), lines("made"))
+			f.git("add", "made.txt")
+			f.git("commit", "-q", "-m", "rebasebot: "+name, "-m", "Written by rebasebot from the policy's "+name+" command:")
+			made := f.git("rev-parse", "HEAD")
+			f.land("sync", "Merge pull request #1 from dev/sync")
+
+			rep, code := f.json("audit", "--sync", m)
+			if bad := failing(rep); code != 3 || len(bad) != 1 || bad[0].Name != "policy-from-destination" || !slices.Contains(kinds(rep.Landing), name+" "+made) {
+				t.Fatalf("exit %d (%s), commits %v, findings %+v; want only the new policy", code, rep.Reason, kinds(rep.Landing), bad)
+			}
+			notes := checksNamed(rep.FinalChecks, "declared-outputs")
+			if len(notes) != 1 || notes[0].Result != report.Note || notes[0].Commit != made {
+				t.Errorf("checks of the outputs %+v", notes)
+			}
+			if h, code := f.history("--onto", "upstream"); code != 3 || !slices.Equal(syncIDs(h), []string{m}) || h.Syncs[0].Findings != 1 {
+				t.Errorf("audit without --sync: exit %d %+v", code, h)
+			}
+		})
+	}
+}
+
 // People made conflicted merges on a branch of upstream, so upstream is
 // the first parent. The branch the PR landed on tells which parent is the
 // destination, and each loss is charged to the right side.

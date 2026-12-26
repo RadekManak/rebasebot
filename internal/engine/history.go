@@ -770,7 +770,13 @@ func auditMerge(g git.Repo, s *pastSync, l *report.Landing) (*report.Report, err
 		if lc.Kind == report.SyncRefresh {
 			cmd = r.Inputs.Policy.Refresh
 		}
-		if lc.Kind != report.SyncRegenerate && lc.Kind != report.SyncRefresh || cmd.Run == "" {
+		if lc.Kind != report.SyncRegenerate && lc.Kind != report.SyncRefresh {
+			continue
+		}
+		if cmd == nil || cmd.Run == "" {
+			// The sync itself can add the command to the policy.
+			r.FinalChecks = append(r.FinalChecks, report.Check{Name: verify.CheckOutputs, Result: report.Note, Commit: lc.SHA,
+				Evidence: "the destination's policy before this sync has no " + lc.Kind + " command, so the files this commit wrote were not compared with its outputs"})
 			continue
 		}
 		parent, err := g.Tree(lc.SHA + "^")
