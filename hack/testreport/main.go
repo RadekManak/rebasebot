@@ -16,18 +16,35 @@ import (
 )
 
 func main() {
-	optional := flag.String("optional", "", "regular expression for the full names of tests that may be skipped")
-	require := flag.String("require", "", "comma-separated tests that must pass")
+	optional := flag.String("optional", "", "regular expression for package:test names that may be skipped")
+	require := flag.String("require", "", "comma-separated package:test names that must pass")
 	flag.Parse()
-	may, err := regexp.Compile("^(" + *optional + ")$")
-	if err != nil || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: go test -json ... | testreport [-optional <regexp>] [-require <test>,...]")
+	usage := func() {
+		fmt.Fprintln(os.Stderr, "usage: go test -json ... | testreport [-optional <regexp>] [-require <package>:<test>,...]")
 		os.Exit(2)
 	}
+	may, err := regexp.Compile("^(" + *optional + ")$")
+	if err != nil || flag.NArg() > 0 {
+		usage()
+	}
 	required := strings.FieldsFunc(*require, func(r rune) bool { return r == ',' })
+	for _, id := range required {
+		if !validTestID(id) {
+			usage()
+		}
+	}
 	if !summarize(os.Stdin, os.Stdout, may, required) {
 		os.Exit(1)
 	}
+}
+
+func testID(pkg, test string) string {
+	return pkg + ":" + test
+}
+
+func validTestID(id string) bool {
+	pkg, test, ok := strings.Cut(id, ":")
+	return ok && pkg != "" && test != ""
 }
 
 type event struct {
@@ -73,15 +90,22 @@ func (p *results) log(e event) {
 
 type run struct {
 	out             io.Writer
+	writeErr        error
 	optional        *regexp.Regexp
 	open            map[string]*results
 	passed          map[string]bool
 	skips, problems []string
 }
 
+func (r *run) printf(format string, args ...any) {
+	if r.writeErr == nil {
+		_, r.writeErr = fmt.Fprintf(r.out, format, args...)
+	}
+}
+
 func (r *run) record(e event) {
 	if e.Action == "build-output" {
-		fmt.Fprint(r.out, e.Output)
+		r.printf("%s", e.Output)
 	}
 	if e.Package == "" {
 		return
@@ -98,11 +122,12 @@ func (r *run) record(e event) {
 		r.finishPackage(e, p)
 	case e.Action == "pass":
 		p.passed++
-		r.passed[e.Test] = true
+		r.passed[testID(e.Package, e.Test)] = true
 	case e.Action == "skip":
-		r.skips = append(r.skips, fmt.Sprintf("SKIP %s %s:%s", e.Package, e.Test, p.reason(e.Test)))
-		if !r.optional.MatchString(e.Test) {
-			r.problems = append(r.problems, e.Test+" was skipped but has to run")
+		id := testID(e.Package, e.Test)
+		r.skips = append(r.skips, fmt.Sprintf("SKIP %s:%s", id, p.reason(e.Test)))
+		if !r.optional.MatchString(id) {
+			r.problems = append(r.problems, id+" was skipped but has to run")
 		}
 	}
 }
@@ -111,10 +136,10 @@ func (r *run) finishPackage(e event, p *results) {
 	switch e.Action {
 	case "pass", "skip":
 		if p.passed > 0 {
-			fmt.Fprintf(r.out, "ok   %s: %d passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
+			r.printf("ok   %s: %d passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
 		}
 	case "fail":
-		fmt.Fprintf(r.out, "%sFAIL %s after %.1fs\n", p.failureOutput(), e.Package, e.Elapsed)
+		r.printf("%sFAIL %s after %.1fs\n", p.failureOutput(), e.Package, e.Elapsed)
 		r.problems = append(r.problems, e.Package+" failed")
 	default:
 		return
@@ -130,7 +155,7 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 		if line != "" {
 			var e event
 			if json.Unmarshal([]byte(line), &e) != nil {
-				fmt.Fprint(out, line)
+				r.printf("%s", line)
 				r.problems = append(r.problems, "go test printed a line that is not JSON: "+strings.TrimSpace(line))
 			} else {
 				r.record(e)
@@ -144,7 +169,7 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.open)) {
-		fmt.Fprint(out, r.open[name].failureOutput())
+		r.printf("%s", r.open[name].failureOutput())
 		r.problems = append(r.problems, name+" did not finish")
 	}
 	if len(r.passed) == 0 {
@@ -155,12 +180,12 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 			r.problems = append(r.problems, "required test "+test+" did not pass")
 		}
 	}
-	fmt.Fprintf(out, "%d skipped\n", len(r.skips))
+	r.printf("%d skipped\n", len(r.skips))
 	for _, s := range r.skips {
-		fmt.Fprintln(out, s)
+		r.printf("%s\n", s)
 	}
 	for _, p := range r.problems {
-		fmt.Fprintln(out, "PROBLEM", p)
+		r.printf("PROBLEM %s\n", p)
 	}
-	return len(r.problems) == 0
+	return len(r.problems) == 0 && r.writeErr == nil
 }

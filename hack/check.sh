@@ -101,51 +101,94 @@ controls() {
     python3 hack/replay-corpus/replaycheck.py controls safety attribution runner
 }
 
+join_by() {
+    local IFS=$1
+    shift
+    printf '%s' "$*"
+}
+
 unset REBASEBOT_CRASHES REBASEBOT_SEED REBASEBOT_HISTORIES REBASEBOT_PUBLISHING
 unset REBASEBOT_REPLAY_FUZZ REBASEBOT_REPLAY_SEED MARKER_MERGES REBASEBOT_KEEP
 
-allowed_skips='TestReuseMatchesFullRunOnRandomCarries/rounds/[0-9]+'
+need go git
+mod=github.com/openshift-eng/rebasebot
+engine=$mod/internal/engine
+
+allowed_skips=(
+    "\Q$mod/internal/replay:TestReuseMatchesFullRunOnRandomCarries/rounds/\E[0-9]+"
+)
 if [[ -z ${REBASEBOT_AWS_REPO:-} ]]; then
-    allowed_skips+='|TestAWSHistory'
+    allowed_skips+=("\Q$mod/cmd/rebasebot:TestAWSHistory\E")
 else
     REBASEBOT_AWS_REPO=$(absolute "$REBASEBOT_AWS_REPO")
 fi
 if (( EUID == 0 )); then
-    allowed_skips+='|TestFailedWriteKeepsTheSession'
+    allowed_skips+=("\Q$engine:TestFailedWriteKeepsTheSession\E")
 fi
 
-need go git
 focus=(
-    TestArchitecture TestArchitectureNamesEachViolation TestSummarize TestSummarizeRefusesOutputThatStops
-    TestVerifyImportsThePathMatcher TestCarryEditMissingFromTheReplayIsFlagged
-    TestUpstreamLinesAreCheckedWhereUpstreamChangedThem
-    TestPreviousSync TestAppliedReadsEmptyCarries
-    TestUpdateTreeMatchesGit TestRunWithPrefixMatchesFullRun
-    TestParseFailsClosed TestReferences TestReadmeListsTheSettings
-    TestCleanSyncAcrossARenameHasNoFlags TestLossAcrossARenameIsFlagged
-    TestHelpListsEveryCommand TestSyncFirstRunReplaysCleanCarries
+    "$mod:TestArchitecture"
+    "$mod:TestArchitectureNamesEachViolation"
+    "$mod/hack/testreport:TestSummarize"
+    "$mod/hack/testreport:TestSummarizeRefusesOutputThatStops"
+    "$mod/hack/testreport:TestCheckProfiles"
+    "$mod/internal/verify:TestVerifyImportsThePathMatcher"
+    "$mod/internal/verify:TestCarryEditMissingFromTheReplayIsFlagged"
+    "$mod/internal/verify:TestUpstreamLinesAreCheckedWhereUpstreamChangedThem"
+    "$mod/internal/plan:TestPreviousSync"
+    "$mod/internal/plan:TestAppliedReadsEmptyCarries"
+    "$mod/internal/replay:TestUpdateTreeMatchesGit"
+    "$mod/internal/replay:TestRunWithPrefixMatchesFullRun"
+    "$mod/internal/policy:TestParseFailsClosed"
+    "$mod/internal/policy:TestReferences"
+    "$mod/internal/policy:TestReadmeListsTheSettings"
+    "$engine:TestCleanSyncAcrossARenameHasNoFlags"
+    "$engine:TestLossAcrossARenameIsFlagged"
+    "$mod/cmd/rebasebot:TestHelpListsEveryCommand"
+    "$mod/cmd/rebasebot:TestSyncFirstRunReplaysCleanCarries"
 )
-names=$(IFS='|' && echo "${focus[*]}")
-required=${names//|/,}
+short_crashes=(
+    first_sync next next_from_pool next_--reset continue drop arrange verify
+    publish_over_an_older_session resume_in_a_fresh_clone
+)
+extended_crashes=(
+    sync_again_with_a_decision stopping_replay continue_with_a_finding
+    continue_past_the_last_stop accept undo_a_drop publish resume_onto_a_newer_upstream
+)
+crash=$engine:TestCrashRecovery
+required=("${focus[@]}")
+
 case $profile in
 quick)
     lint
-    tests '' "$required" -run "^($names)\$" ./...
+    names=$(join_by '|' "${focus[@]#*:}")
+    tests '' "$(join_by ',' "${required[@]}")" -run "^($names)\$" ./...
     ;;
 full | deep)
     need python3
     lint
     controls
-    required+=,TestCrashRecovery,TestCrashRecovery/first_sync,TestGeneratedHistories,TestGeneratedVendoredMerges,TestPublishing
+    required+=(
+        "$crash" "${short_crashes[@]/#/$crash/}"
+        "$engine:TestGeneratedHistories"
+        "$engine:TestGeneratedVendoredMerges"
+        "$engine:TestPublishing"
+        "$engine:TestGeneratedHistories/seeds/"{1..60}
+        "$engine:TestGeneratedVendoredMerges/"{0..23}
+        "$engine:TestPublishing/seeds/"{1..10}
+    )
     if [[ -n ${REBASEBOT_AWS_REPO:-} ]]; then
-        required+=,TestAWSHistory
+        required+=("$mod/cmd/rebasebot:TestAWSHistory")
     fi
     if [[ $profile == deep ]]; then
         export REBASEBOT_CRASHES=all
-        required+=,TestCrashRecovery/resume_onto_a_newer_upstream
-        tests "$allowed_skips" "$required" -run . -race -timeout 2h ./...
+        required+=("${extended_crashes[@]/#/$crash/}")
+        tests "$(join_by '|' "${allowed_skips[@]}")" "$(join_by ',' "${required[@]}")" -run . -race -timeout 2h ./...
     else
-        tests "$allowed_skips|TestCrashRecovery/.+" "$required" -run . -timeout 30m ./...
+        for id in "${extended_crashes[@]}"; do
+            allowed_skips+=("\Q$crash/$id\E")
+        done
+        tests "$(join_by '|' "${allowed_skips[@]}")" "$(join_by ',' "${required[@]}")" -run . -timeout 30m ./...
     fi
     ;;
 corpus)
