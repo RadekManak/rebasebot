@@ -45,20 +45,28 @@ func remoteURLs(g git.Repo, remote string) (configured, contacted string, err er
 	return "", "", fmt.Errorf("no Git remote named %q; add it with git remote add %s <url>", remote, quote(remote))
 }
 
+// githubRepo is the GitHub repository behind the URLs of a remote. The one
+// that Git contacts names it. The configured one does only while the other is
+// no GitHub URL, as with a mirror.
+func githubRepo(configured, contacted string) (github.Repo, bool) {
+	if r, ok := github.ParseRemote(contacted); ok {
+		return r, true
+	}
+	return github.ParseRemote(configured)
+}
+
 // resolveRemote finds the forge behind a remote name, URL or path.
 func resolveRemote(g git.Repo, remote string, creds github.Credentials) (*endpoint, error) {
 	configured, contacted, err := remoteURLs(g, remote)
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range []string{configured, contacted} {
-		if r, ok := github.ParseRemote(u); ok {
-			env, err := github.GitEnv(contacted, r, creds)
-			if err != nil {
-				return nil, err
-			}
-			return &endpoint{remote: remote, repo: r.FullName(), env: env, gh: &r}, nil
+	if r, ok := githubRepo(configured, contacted); ok {
+		env, err := github.GitEnv(contacted, r, creds)
+		if err != nil {
+			return nil, err
 		}
+		return &endpoint{remote: remote, repo: r.FullName(), env: env, gh: &r}, nil
 	}
 	top, err := g.Out("rev-parse", "--show-toplevel")
 	if err != nil {
@@ -92,12 +100,8 @@ func baseRepo(g git.Repo, e *endpoint, base, dest string) string {
 		if err != nil {
 			return github.Repo{}, false
 		}
-		for _, u := range []string{configured, contacted} {
-			if r, ok := github.ParseRemote(u); ok && strings.EqualFold(r.Host, e.gh.Host) {
-				return r, true
-			}
-		}
-		return github.Repo{}, false
+		r, ok := githubRepo(configured, contacted)
+		return r, ok && strings.EqualFold(r.Host, e.gh.Host)
 	}
 	if remote, err := g.Out("config", "--get", "branch."+base+".remote"); err == nil && remote != "" && remote != "." {
 		if r, ok := same(remote); ok {
@@ -237,10 +241,8 @@ func githubRemote(g git.Repo, repo github.Repo, creds github.Credentials) (*endp
 		if err != nil {
 			continue
 		}
-		for _, u := range []string{configured, contacted} {
-			if r, ok := github.ParseRemote(u); ok && r.Same(repo) {
-				return resolveRemote(g, n, creds)
-			}
+		if r, ok := githubRepo(configured, contacted); ok && r.Same(repo) {
+			return resolveRemote(g, n, creds)
 		}
 	}
 	return resolveRemote(g, repo.CloneURL(), creds)

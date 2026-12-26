@@ -181,7 +181,8 @@ func appKey(v string) (*rsa.PrivateKey, error) {
 // remoteURL, the URL git contacts. For HTTPS it adds an Authorization
 // header scoped to that host through GIT_CONFIG_COUNT, after any the
 // caller already set, and turns off prompts. It writes no config file.
-// Other transports use the caller's own keys and get nothing.
+// Other transports use the caller's own keys and get nothing. Neither does
+// another host than repo's, such as a mirror that insteadOf names.
 func GitEnv(remoteURL string, repo Repo, creds Credentials) ([]string, error) {
 	scheme, rest, ok := strings.Cut(remoteURL, "://")
 	if !ok || !strings.EqualFold(scheme, "https") {
@@ -193,6 +194,9 @@ func GitEnv(remoteURL string, repo Repo, creds Credentials) ([]string, error) {
 	}
 	if i := strings.LastIndexByte(host, '@'); i >= 0 {
 		host = host[i+1:]
+	}
+	if !strings.EqualFold(host, repo.Host) {
+		return nil, nil
 	}
 	token, err := Token(repo, creds)
 	if err != nil {

@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
@@ -155,6 +158,29 @@ func TestGitHubPublishResumeRepublish(t *testing.T) {
 		if req.Auth != "Bearer "+ghToken {
 			t.Fatalf("%s %s sent %q", req.Method, req.Path, req.Auth)
 		}
+	}
+}
+
+// An insteadOf rule can send Git to a mirror that is not GitHub. The mirror
+// does not get the GitHub token.
+func TestMirrorGetsNoGitHubToken(t *testing.T) {
+	t.Parallel()
+	f := newGitHubFork(t)
+	var asked, withToken atomic.Int32
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			withToken.Add(1)
+		}
+		http.NotFound(w, r)
+	}))
+	defer mirror.Close()
+	setenv(t, "GIT_SSL_NO_VERIFY", "1")
+	f.git("config", "--unset", "url."+f.remote+".insteadOf")
+	f.git("config", "url."+mirror.URL+"/.insteadOf", "https://github.test/")
+	f.refuses("cannot read the refs of origin", "sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if asked.Load() == 0 || withToken.Load() != 0 {
+		t.Fatalf("the mirror got %d requests, %d with credentials", asked.Load(), withToken.Load())
 	}
 }
 

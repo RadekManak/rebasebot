@@ -443,7 +443,7 @@ func TestGitEnvScopesTheTokenToOneProcess(t *testing.T) {
 	if env, _ := GitEnv("https://user@github.com/a/b", repo, Credentials{}); env[0] != "GIT_CONFIG_COUNT=4" || env[1] != "GIT_CONFIG_KEY_2=http.https://github.com/.extraheader" || env[2] != "GIT_CONFIG_VALUE_2=" || env[3] != "GIT_CONFIG_KEY_3=http.https://github.com/.extraheader" {
 		t.Fatalf("%q", env)
 	}
-	for _, u := range []string{"git@github.com:a/b.git", "ssh://git@github.com/a/b", "/srv/b.git"} {
+	for _, u := range []string{"git@github.com:a/b.git", "ssh://git@github.com/a/b", "/srv/b.git", "https://mirror.example.com/a/b.git", "https://github.com:8443/a/b.git"} {
 		if env, err := GitEnv(u, repo, Credentials{}); env != nil || err != nil {
 			t.Errorf("%s: %q %v", u, env, err)
 		}
