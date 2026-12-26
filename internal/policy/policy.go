@@ -21,7 +21,6 @@ import (
 	"io"
 	pathpkg "path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -234,13 +233,6 @@ func Load(g git.Repo, commit string) (Policy, error) {
 	if typ != "blob" || (mode != "100644" && mode != "100755") {
 		return Policy{File: File}, &Error{Msg: fmt.Sprintf("is not a regular file (mode %s %s)", mode, typ)}
 	}
-	size, err := g.Out("cat-file", "-s", oid)
-	if err != nil {
-		return Policy{File: File}, err
-	}
-	if n, _ := strconv.Atoi(size); n > maxSize {
-		return Policy{File: File}, &Error{Msg: fmt.Sprintf("is %d bytes; this build reads at most %d", n, maxSize)}
-	}
 	data, err := g.Run(nil, []string{"cat-file", "blob", oid})
 	if err != nil {
 		return Policy{File: File}, err
@@ -250,33 +242,26 @@ func Load(g git.Repo, commit string) (Policy, error) {
 		return p, err
 	}
 	p.Entry = entry
-	var named [][]string
+	var paths []string
 	for _, c := range p.Commands() {
-		paths, _ := References(c)
-		named = append(named, paths)
+		named, _ := References(c)
+		paths = append(paths, named...)
 	}
 	for _, r := range p.Rules {
 		if r.As == RuleDriver {
-			paths, _ := DriverScripts(r.Driver)
-			named = append(named, paths)
+			named, _ := DriverScripts(r.Driver)
+			paths = append(paths, named...)
 		}
 	}
-	seen := map[string]bool{}
-	for _, paths := range named {
-		for _, path := range paths {
-			if seen[path] {
-				continue
-			}
-			seen[path] = true
-			chain, err := Resolve(g, commit, path)
-			if err != nil {
-				// Left unpinned, so any command that runs it is refused.
-				continue
-			}
-			p.Scripts = append(p.Scripts, Script{Path: path, Chain: chain})
+	slices.Sort(paths)
+	for _, path := range slices.Compact(paths) {
+		chain, err := Resolve(g, commit, path)
+		if err != nil {
+			// Left unpinned, so any command that runs it is refused.
+			continue
 		}
+		p.Scripts = append(p.Scripts, Script{Path: path, Chain: chain})
 	}
-	slices.SortFunc(p.Scripts, func(a, b Script) int { return strings.Compare(a.Path, b.Path) })
 	return p, nil
 }
 

@@ -30,6 +30,18 @@ func TestParseAcceptsTheSupportedSettings(t *testing.T) {
 	}
 }
 
+func TestParseRefusesALargePolicy(t *testing.T) {
+	t.Parallel()
+	largest := "#" + strings.Repeat("x", maxSize-1)
+	if _, err := Parse([]byte(largest)); err != nil {
+		t.Errorf("%d bytes: %v", len(largest), err)
+	}
+	var pe *Error
+	if _, err := Parse([]byte(largest + "x")); !errors.As(err, &pe) || !strings.Contains(err.Error(), "is 1048577 bytes; this build reads at most 1048576") {
+		t.Errorf("%d bytes: got %v", len(largest)+1, err)
+	}
+}
+
 // Every input that could drop or change a requirement is refused with
 // the line to fix.
 func TestParseFailsClosed(t *testing.T) {
