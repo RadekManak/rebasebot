@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,5 +188,31 @@ func TestResumeAgainKeepsAnAcceptedRefresh(t *testing.T) {
 	}
 	if got := f.bare("show", "refresh-main:fork.txt"); got != "fork" {
 		t.Fatalf("the published branch holds fork.txt = %q", got)
+	}
+}
+
+// A resolution that was made here for a sync of the same branch does not
+// apply to the refresh that has replaced that sync there.
+func TestResumeOfARefreshSetsAnOlderResolutionAside(t *testing.T) {
+	t.Parallel()
+	r, carry := conflictingFork(t, map[string]string{"deps.txt": lines("v1"), ".rebasebot.yaml": refreshPolicy("echo v2 > deps.txt")})
+	f := attachBareRemote(t, r)
+	if s, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || s.Outcome != report.NeedsResolver {
+		t.Fatalf("sync: exit %d outcome %s (%s)", code, s.Outcome, s.Reason)
+	}
+	b := f.clone()
+	b.json("resume", f.url)
+	b.resolve(carry, map[string]string{"x": lines("both")})
+
+	f.git("merge", "-q", "-X", "ours", "-m", "Merge upstream", "upstream")
+	f.git("push", "-q", "origin", "main")
+	pub, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	if code != 0 || pub.RefreshCommit == "" || pub.SyncMerge != "" {
+		t.Fatalf("sync after the merge: exit %d (%s) refresh %q merge %q", code, pub.Reason, pub.RefreshCommit, pub.SyncMerge)
+	}
+	res, _ := b.json("resume", f.url)
+	applies := func(d report.Decision) bool { return d.Status != report.DecisionStale }
+	if res.Outcome != report.Ready || res.Head != pub.Head || len(res.Decisions) == 0 || slices.ContainsFunc(res.Decisions, applies) {
+		t.Fatalf("resume: outcome %s (%s) head %s, want ready at %s; decisions %+v", res.Outcome, res.Reason, res.Head, pub.Head, res.Decisions)
 	}
 }

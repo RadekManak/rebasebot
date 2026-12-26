@@ -168,11 +168,14 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 			r.Decisions = joined.decisions
 			if r.SyncMerge != "" {
 				err = replayAll(g, r, r.Results)
-			} else if err = applyAcceptances(g, r); err == nil {
+			} else {
 				// A refresh on an up-to-date destination replays nothing, so
-				// its head stays.
-				r.Outcome, r.Reason = "", ""
-				r.Decide()
+				// its head stays and no resolution applies.
+				markResolutions(r, nil, &fixTrace{})
+				if err = applyAcceptances(g, r); err == nil {
+					r.Outcome, r.Reason = "", ""
+					r.Decide()
+				}
 			}
 			if err != nil {
 				return nil, err
