@@ -1,10 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -188,16 +185,7 @@ func TestInitRefusesARepairWorktree(t *testing.T) {
 	wt := rep.Repair.Worktree
 	before := f.git("-C", wt, "status", "--porcelain", "--untracked-files=all")
 	for _, args := range [][]string{{"init"}, {"init", "--onto", "upstream", "--force"}, {"init", "--dry-run"}} {
-		cmd := exec.Command(binary, args...)
-		cmd.Dir, cmd.Env = wt, f.env()
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		err := cmd.Run()
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) {
-			t.Fatalf("%v: %v", args, err)
-		}
-		res := result{out.String(), errb.String(), ee.ExitCode()}
+		res := f.in(wt, args...)
 		want := "cd " + f.dir + " && rebasebot " + strings.Join(args, " ")
 		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "repair worktree") || !strings.Contains(res.stderr, want) {
 			t.Fatalf("%v in the repair worktree: exit %d\n%s%s", args, res.code, res.stdout, res.stderr)

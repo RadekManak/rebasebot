@@ -161,9 +161,18 @@ type result struct {
 
 func (r *repo) cli(args ...string) result {
 	r.t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = r.dir
-	cmd.Env = r.env()
+	return r.run(exec.Command(binary, args...))
+}
+
+// run runs cmd, by default in the repo's directory and environment.
+func (r *repo) run(cmd *exec.Cmd) result {
+	r.t.Helper()
+	if cmd.Dir == "" {
+		cmd.Dir = r.dir
+	}
+	if cmd.Env == nil {
+		cmd.Env = r.env()
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()

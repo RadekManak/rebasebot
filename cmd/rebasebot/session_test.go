@@ -255,18 +255,8 @@ func TestSuggestedCommandsQuotePaths(t *testing.T) {
 func (r *repo) sh(line string) result {
 	r.t.Helper()
 	cmd := exec.Command("sh", "-c", line)
-	cmd.Dir = r.dir
 	cmd.Env = append(r.env(), "PATH="+filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var out, errb strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		r.t.Fatal(err)
-	}
-	return result{out.String(), errb.String(), code}
+	return r.run(cmd)
 }
 
 // A repository path with glob characters still finds its session.

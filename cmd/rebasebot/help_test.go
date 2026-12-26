@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -151,30 +150,23 @@ func TestOldGitIsRefused(t *testing.T) {
 	r := newRepo(t)
 	bin := t.TempDir()
 	program(t, filepath.Join(bin, "git"), "#!/bin/sh\necho 'git version 2.47.3'\n")
-	old := func(args ...string) result {
-		cmd := exec.Command(binary, args...)
-		cmd.Dir, cmd.Env = r.dir, append(r.env(), "PATH="+bin)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		cmd.Run()
-		return result{out.String(), errb.String(), cmd.ProcessState.ExitCode()}
-	}
+	setenv(t, "PATH", bin)
 	want := "rebasebot needs Git 2.49 or newer on PATH; " + filepath.Join(bin, "git") + " is 2.47.3"
 	for _, c := range commands {
 		args := []string{c}
 		if c == "edit" || c == "resume" {
 			args = append(args, "local:///srv/fork.git/pull/1")
 		}
-		if res := old(args...); res.code != 1 || res.stdout != "" || res.stderr != "rebasebot "+c+": "+want+"\n" {
+		if res := r.cli(args...); res.code != 1 || res.stdout != "" || res.stderr != "rebasebot "+c+": "+want+"\n" {
 			t.Errorf("%s = %d, stdout %q, stderr %q", c, res.code, res.stdout, res.stderr)
 		}
 	}
 	var rep struct{ Outcome, Reason string }
-	if res := old("sync", "--json"); res.code != 1 || json.Unmarshal([]byte(res.stdout), &rep) != nil || rep.Outcome != "error" || rep.Reason != want {
+	if res := r.cli("sync", "--json"); res.code != 1 || json.Unmarshal([]byte(res.stdout), &rep) != nil || rep.Outcome != "error" || rep.Reason != want {
 		t.Errorf("sync --json = %d:\n%s", res.code, res.stdout)
 	}
 	for _, args := range [][]string{{"version"}, {"help"}, {"help", "--all"}} {
-		if res := old(args...); res.code != 0 || res.stdout == "" {
+		if res := r.cli(args...); res.code != 0 || res.stdout == "" {
 			t.Errorf("%v = %d, stderr %q", args, res.code, res.stderr)
 		}
 	}

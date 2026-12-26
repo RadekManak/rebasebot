@@ -77,17 +77,9 @@ func (r *repo) snapshot() string {
 // in runs the CLI from another directory, such as a repair worktree.
 func (r *repo) in(dir string, args ...string) result {
 	r.t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
-	cmd.Env = r.env()
-	out, err := cmd.Output()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		r.t.Fatal(err)
-	}
-	return result{stdout: string(out), code: code}
+	there := *r
+	there.dir = dir
+	return there.cli(args...)
 }
 
 func (r *repo) savedRecord(rep report.Report) string {

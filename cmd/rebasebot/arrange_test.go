@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,19 +66,8 @@ func (r *repo) arrangeFile(todo string, args ...string) (report.Report, int) {
 func (r *repo) cliStdin(stdin string, args ...string) result {
 	r.t.Helper()
 	cmd := exec.Command(binary, args...)
-	cmd.Dir = r.dir
-	cmd.Env = r.env()
 	cmd.Stdin = strings.NewReader(stdin)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		r.t.Fatal(err)
-	}
-	return result{out.String(), errb.String(), code}
+	return r.run(cmd)
 }
 
 // log lists the messages of the commits a session writes after its

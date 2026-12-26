@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,18 +13,8 @@ import (
 func (r *repo) cliEnv(env []string, args ...string) result {
 	r.t.Helper()
 	cmd := exec.Command(binary, args...)
-	cmd.Dir = r.dir
 	cmd.Env = append(append(r.env(), "VISUAL=", "EDITOR=", "GIT_EDITOR=", "NO_COLOR=", "TERM=xterm"), env...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		r.t.Fatal(err)
-	}
-	return result{out.String(), errb.String(), code}
+	return r.run(cmd)
 }
 
 // program writes an executable for a test to run. No process may start while

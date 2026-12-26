@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -200,12 +199,9 @@ func TestUndoDryRunOnlyPreviews(t *testing.T) {
 // jsonIn runs the CLI with --json --full from dir and decodes the report.
 func (r *repo) jsonIn(dir string, args ...string) (report.Report, int) {
 	r.t.Helper()
-	res := r.in(dir, append(args, "--json", "--full")...)
-	var rep report.Report
-	if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
-		r.t.Fatalf("rebasebot %v in %s: %v\n%s", args, dir, err, res.stdout)
-	}
-	return rep, res.code
+	there := *r
+	there.dir = dir
+	return there.json(args...)
 }
 
 // leaveAction is the command that removes a worktree left in place.
