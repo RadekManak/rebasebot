@@ -5,8 +5,10 @@ import (
 	"io"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -50,6 +52,9 @@ type shellEnv struct {
 	// exported and read name the variables the code exports and reads. The
 	// code can read one in a place the scanner does not evaluate.
 	exported, read map[string]bool
+	// params are the values of $1 and on. They are nil outside a function
+	// whose call the code shows, where the input does not give them.
+	params []string
 }
 
 func (e *shellEnv) Get(name string) expand.Variable {
@@ -59,11 +64,43 @@ func (e *shellEnv) Get(name string) expand.Variable {
 	if name == "IFS" {
 		return expand.Variable{}
 	}
+	if v, ok := e.param(name); ok {
+		return v
+	}
 	p, ok := e.hints[name]
 	if !ok {
 		p = Part{Text: "$" + name, Var: name, Why: "$" + name + " is not set in the input"}
 	}
 	return expand.Variable{Set: true, Kind: expand.String, Str: e.marks.part(p)}
+}
+
+// param returns the value of $@, $*, $# or $1 and on. ok is false for a
+// value the input does not give.
+func (e *shellEnv) param(name string) (v expand.Variable, ok bool) {
+	// A "$@" among the values stands for any number of them.
+	open := slices.IndexFunc(e.params, func(p string) bool {
+		w, _ := e.marks.word(p)
+		return len(w.Parts) == 1 && (w.Parts[0].Var == "@" || w.Parts[0].Var == "*")
+	})
+	known := e.params != nil && open < 0
+	if name == "@" || name == "*" {
+		list := e.params
+		if list == nil {
+			list = []string{e.marks.part(Part{Text: "$" + name, Var: name, Why: "$" + name + " is not set in the input"})}
+		}
+		return expand.Variable{Set: true, Kind: expand.Indexed, List: list}, true
+	}
+	if name == "#" {
+		return expand.Variable{Set: true, Kind: expand.String, Str: strconv.Itoa(len(e.params))}, known
+	}
+	n, err := strconv.Atoi(name)
+	switch {
+	case err != nil || n < 1:
+		return v, false
+	case n <= len(e.params) && (open < 0 || n <= open):
+		return expand.Variable{Set: true, Kind: expand.String, Str: e.params[n-1]}, true
+	}
+	return v, known
 }
 
 func (e *shellEnv) Each(func(string, expand.Variable) bool) {}
@@ -81,8 +118,33 @@ type scanner struct {
 	env   *shellEnv
 	files map[string]script
 	found []invocation
-	// depth counts the shell strings this code is nested in.
-	depth int
+	// funcs holds the functions a name can stand for, more than one when
+	// they are declared under conditions. declared has all of them in order.
+	funcs    map[string][]*function
+	declared []*function
+	// saved holds the variables to restore when the current call returns.
+	saved map[string]savedVar
+	// effects is set while a body is followed only for what it assigns.
+	effects bool
+	// depth counts the shell strings this code is nested in, and line is
+	// the line of the outermost one.
+	depth, line int
+}
+
+// function is a declared function. Its body reads the variables as they are
+// when it is called.
+type function struct {
+	body *syntax.Stmt
+	src  string // the code that body is part of
+	line int    // the line of that code when a string holds it
+	cond string // the condition it is declared under
+	// read is set once the body was followed, or can no longer be called.
+	read, running bool
+}
+
+type savedVar struct {
+	value         expand.Variable
+	set, exported bool
 }
 
 // scanShell parses src as bash and follows it to its rebasebot calls. env
@@ -90,7 +152,7 @@ type scanner struct {
 // stay unknown.
 func scanShell(src string, env map[string]string, hints map[string]Part) (*scanner, error) {
 	m := &marks{}
-	s := &scanner{src: src, marks: m, files: map[string]script{},
+	s := &scanner{src: src, marks: m, files: map[string]script{}, funcs: map[string][]*function{},
 		env: &shellEnv{marks: m, vars: map[string]expand.Variable{}, hints: hints, exported: map[string]bool{}, read: map[string]bool{}}}
 	for k, v := range env {
 		s.env.vars[k], s.env.exported[k] = expand.Variable{Set: true, Kind: expand.String, Str: v}, true
@@ -104,7 +166,90 @@ func scanShell(src string, env map[string]string, hints map[string]Part) (*scann
 	}
 	s.notes(f)
 	s.stmts(f.Stmts, "")
+	// Something the scanner does not follow, such as a trap, can call the
+	// functions that are left. Following one can declare more.
+	for i := 0; i < len(s.declared); i++ {
+		if fn := s.declared[i]; !fn.read {
+			s.run(fn, nil, nil, "")
+		}
+	}
 	return s, nil
+}
+
+// declare records a function. One declared under a condition leaves an
+// earlier one of its name possible.
+func (s *scanner) declare(c *syntax.FuncDecl, cond string) {
+	fn := &function{body: c.Body, src: s.src, line: s.line, cond: cond}
+	name := c.Name.Value
+	if cond == "" {
+		for _, old := range s.funcs[name] {
+			old.read = true
+		}
+		s.funcs[name] = nil
+	}
+	s.funcs[name] = append(s.funcs[name], fn)
+	s.declared = append(s.declared, fn)
+}
+
+// run follows a call of fn with params as $1 and on, or nil when the input
+// does not give them. assigns are variables set for this call alone. Inside
+// the body, what it assigns is certain even when the call has a condition.
+func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, cond string) {
+	if fn.running {
+		return
+	}
+	found, vars := len(s.found), s.env.vars
+	if cond == "" || !s.effects {
+		s.env.vars = maps.Clone(vars)
+		s.body(fn, params, assigns, "")
+	}
+	if cond != "" {
+		calls, effects := s.found, s.effects
+		s.env.vars, s.effects = vars, true
+		s.body(fn, params, assigns, cond)
+		s.found, s.effects = calls, effects
+	}
+	// Two calls that pass the same, as in run || run, are one to convert.
+	for i := len(s.found) - 1; i >= found; i-- {
+		inv := s.found[i]
+		if slices.ContainsFunc(s.found[:i], func(o invocation) bool {
+			return o.line == inv.line && reflect.DeepEqual(o.args, inv.args) && reflect.DeepEqual(o.env, inv.env)
+		}) {
+			s.found = slices.Delete(s.found, i, i+1)
+		}
+	}
+}
+
+func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, cond string) {
+	src, line, saved, before := s.src, s.line, s.saved, s.env.params
+	s.saved = map[string]savedVar{}
+	for _, a := range assigns {
+		s.save(a.Name.Value)
+		s.assign(a, "")
+		s.env.exported[a.Name.Value] = true
+	}
+	s.src, s.line, s.env.params = fn.src, fn.line, params
+	fn.read, fn.running = true, true
+	s.stmt(fn.body, cond)
+	fn.running = false
+	for name, v := range s.saved {
+		s.env.exported[name] = v.exported
+		if v.set {
+			s.env.vars[name] = v.value
+		} else {
+			delete(s.env.vars, name)
+		}
+	}
+	s.src, s.line, s.saved, s.env.params = src, line, saved, before
+}
+
+// save keeps a variable that is local to the current function call.
+func (s *scanner) save(name string) {
+	if _, ok := s.saved[name]; ok || s.saved == nil {
+		return
+	}
+	v, ok := s.env.vars[name]
+	s.saved[name] = savedVar{value: v, set: ok, exported: s.env.exported[name]}
 }
 
 // notes records the variables f reads.
@@ -292,8 +437,8 @@ func (s *scanner) fields(words []*syntax.Word) []string {
 }
 
 func and(a, b string) string {
-	if a == "" {
-		return b
+	if a == "" || b == "" {
+		return a + b
 	}
 	return a + " && " + b
 }
@@ -317,11 +462,14 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 			}
 			return
 		}
-		s.call(c)
+		s.call(c, cond)
 	case *syntax.DeclClause:
 		for _, a := range c.Args {
 			if a.Name == nil {
 				continue
+			}
+			if c.Variant.Value != "export" && c.Variant.Value != "readonly" {
+				s.save(a.Name.Value)
 			}
 			if !a.Naked {
 				s.assign(a, cond)
@@ -358,7 +506,7 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 	case *syntax.Subshell:
 		s.stmts(c.Stmts, cond)
 	case *syntax.FuncDecl:
-		s.stmt(c.Body, cond)
+		s.declare(c, cond)
 	case *syntax.TimeClause:
 		s.stmt(c.Stmt, cond)
 	}
@@ -495,14 +643,30 @@ var (
 
 // call records a rebasebot call: rebasebot itself, or a command that runs
 // it, such as podman run with a rebasebot image, python3 -m rebasebot or
-// bash -c with a string that calls it.
-func (s *scanner) call(c *syntax.CallExpr) {
+// bash -c with a string that calls it. It follows calls of the code's own
+// functions, shift and set --.
+func (s *scanner) call(c *syntax.CallExpr, cond string) {
 	args := s.fields(c.Args)
 	if len(args) == 0 { // such as $PRE when PRE is empty
 		return
 	}
-	if code, ok := s.nested(args); ok {
-		s.scan(code, int(c.Pos().Line()))
+	found := len(s.found)
+	for _, fn := range s.funcs[args[0]] {
+		s.run(fn, args[1:], c.Assigns, and(cond, fn.cond))
+	}
+	switch {
+	case len(s.found) > found:
+		return
+	case args[0] == "shift":
+		s.shift(args[1:], cond)
+	case args[0] == "set" && len(args) > 1 && args[1] == "--":
+		s.env.params = args[2:]
+		if cond != "" {
+			s.env.params = nil
+		}
+	}
+	if code, params, ok := s.nested(args); ok {
+		s.scan(code, params, int(c.Pos().Line()))
 		return
 	}
 	words := make([]Word, len(args))
@@ -522,7 +686,28 @@ func (s *scanner) call(c *syntax.CallExpr) {
 	if at < 0 || at == len(args)-1 || at > 0 && (slices.Contains(printers, first) || !isPythonFlag(words[at+1]) && !slices.Contains(wrappers, first)) {
 		return
 	}
-	s.found = append(s.found, invocation{line: int(c.Pos().Line()), files: s.files, args: words[at+1:], env: s.exports(c.Assigns, args[:at])})
+	line := int(c.Pos().Line())
+	if s.line > 0 {
+		line = s.line
+	}
+	s.found = append(s.found, invocation{line: line, files: s.files, args: words[at+1:], env: s.exports(c.Assigns, args[:at])})
+}
+
+// shift drops the first parameters, or all that is known about them when
+// the input does not say how many go.
+func (s *scanner) shift(args []string, cond string) {
+	n := 1
+	if len(args) > 0 {
+		var err error
+		if n, err = strconv.Atoi(args[0]); err != nil || n < 0 {
+			cond = "unknown"
+		}
+	}
+	if _, ok := s.env.param(strconv.Itoa(max(n, 1))); !ok || cond != "" {
+		s.env.params = nil
+	} else if n <= len(s.env.params) {
+		s.env.params = s.env.params[n:]
+	}
 }
 
 func isRebasebot(w Word) bool {
@@ -545,25 +730,26 @@ func PythonFlag(arg string) (string, bool) {
 }
 
 // nested returns the shell code a call runs from its arguments, as sh -c
-// and eval do.
-func (s *scanner) nested(args []string) (string, bool) {
+// and eval do, and the parameters it runs with.
+func (s *scanner) nested(args []string) (string, []string, bool) {
 	name := path.Base(args[0])
 	if name == "eval" {
-		return strings.Join(args[1:], " "), true
+		return strings.Join(args[1:], " "), s.env.params, true
 	}
 	for i, a := range args {
 		if shellName.MatchString(path.Base(a)) && i+2 < len(args) {
 			if j := slices.IndexFunc(args[i+1:], shellCode.MatchString); j >= 0 && i+j+2 < len(args) {
-				return args[i+j+2], true
+				// The word after the code is its $0.
+				return args[i+j+2], append([]string{}, args[min(i+j+4, len(args)):]...), true
 			}
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // scan follows shell code held in a string. Its calls get line, the line
 // of the string.
-func (s *scanner) scan(code string, line int) {
+func (s *scanner) scan(code string, params []string, line int) {
 	if s.depth > 4 || !strings.Contains(code, "rebasebot") {
 		return
 	}
@@ -571,14 +757,15 @@ func (s *scanner) scan(code string, line int) {
 	if err != nil {
 		return
 	}
-	in := *s
-	in.src, in.found, in.depth = code, nil, s.depth+1
+	in, outer := *s, s.env.params
+	s.env.params = params
+	in.src, in.depth = code, s.depth+1
+	if in.depth == 1 {
+		in.line = line
+	}
 	in.notes(f)
 	in.stmts(f.Stmts, "")
-	for _, inv := range in.found {
-		inv.line = line
-		s.found = append(s.found, inv)
-	}
+	s.env.params, s.declared, s.found = outer, in.declared, in.found
 }
 
 // exports returns the environment of a call: what the code exported before

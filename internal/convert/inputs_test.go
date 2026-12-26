@@ -39,6 +39,23 @@ func TestShellArguments(t *testing.T) {
 		{"pipeline", "set +e\nrebasebot --a 2>&1 | tee log", []string{"--a"}},
 		{"condition", "if ! rebasebot --a; then exit 1; fi", []string{"--a"}},
 		{"function", "go() { rebasebot --a; }\ngo", []string{"--a"}},
+		{"function called after an assignment", "S=old\ngo() { rebasebot --source \"$S\"; }\nS=new\ngo \"$@\"", []string{"--source", "new"}},
+		{"function with arguments", "go() { rebasebot --source \"$1\" --dest ${2:-d} \"${@:3}\"; }\ngo a '' --dry-run", []string{"--source", "a", "--dest", "d", "--dry-run"}},
+		{"function that shifts", "go() { local s=$1; shift; rebasebot --source $s \"$@\"; }\ngo a --dry-run", []string{"--source", "a", "--dry-run"}},
+		{"function with the script's arguments", "go() { rebasebot --source \"$1\" --dest \"$2\" \"$@\"; }\ngo a \"$@\"", []string{"--source", "a", "--dest", "$2", "a", "$@"}},
+		{"function with a local variable", "S=a\nf() { local S=b; }\nf\nrebasebot --source $S", []string{"--source", "a"}},
+		{"function that sets a variable", "f() { S=b; }\nS=a\nf\nrebasebot --source $S", []string{"--source", "b"}},
+		{"function called with a variable", "S=a\ngo() { rebasebot --source $S; }\nS=b go", []string{"--source", "b"}},
+		{"function called under a condition", "go() { S=b; rebasebot --source $S; }\nif $X; then go; fi", []string{"--source", "b"}},
+		{"function called by another", "go() { rebasebot --source $1; }\nmain() { go \"$S\"; }\nS=a\nmain", []string{"--source", "a"}},
+		{"function called again when it fails", "go() { rebasebot --source a; }\ngo || go", []string{"--source", "a"}},
+		{"function called by a trap", "go() { rebasebot --source $S $1; }\ntrap go EXIT\nS=a", []string{"--source", "a", "$1"}},
+		{"function that runs its arguments", "run() { echo \"+ $*\"; \"$@\"; }\nrun rebasebot --source a", []string{"--source", "a"}},
+		{"function named rebasebot", "rebasebot() { podman run img/rebasebot \"$@\"; }\nrebasebot --source a", []string{"--source", "a"}},
+		{"function that calls itself", "go() { rebasebot --source a; go; }\ngo", []string{"--source", "a"}},
+		{"the script's arguments", "rebasebot --source a \"$@\"", []string{"--source", "a", "$@"}},
+		{"set --", "set -- --source a\nrebasebot \"$@\"", []string{"--source", "a"}},
+		{"nested shell with arguments", "sh -c 'rebasebot --source $1 $2' sh a", []string{"--source", "a"}},
 		{"arithmetic", "N=2\nrebasebot --a $((N+1))", []string{"--a", "3"}},
 		{"unknown arithmetic", "M=$(date +%u)\nrebasebot --a $((M+1)) --b $((U+1))", []string{"--a", "$((M+1))", "--b", "$((U+1))"}},
 		{"image after its name", "podman run --name rebasebot -e A=b quay.io/org/rebasebot:latest --source b", []string{"--source", "b"}},
@@ -57,6 +74,26 @@ func TestShellArguments(t *testing.T) {
 		}
 		if got := words(cmds[0]); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// Each call with other arguments is a command of its own, and a function
+	// that sets a variable under a condition leaves it unknown.
+	for src, want := range map[string][]string{
+		"go() { rebasebot --source $1; }\ngo a\ngo b":                               {"--source a", "--source b"},
+		"if $X; then go() { rebasebot --a; }; else go() { rebasebot --b; }; fi\ngo": {"--a", "--b"},
+		"S=a\nf() { S=b; }\n$X && f\nrebasebot --source $S":                         {"--source $S"},
+		"A=(--a)\nf() { A+=(--b); }\n$X && f\nrebasebot \"${A[@]}\"":                {"--a --b"},
+	} {
+		cmds, err := Read("job", []byte(src), nil)
+		var got []string
+		for _, c := range cmds {
+			got = append(got, strings.Join(words(c), " "))
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s\n%q, %v, want %q", src, got, err, want)
+		}
+		if last := cmds[len(cmds)-1].Args; strings.Contains(src, "A+=") && last[len(last)-1].Cond != "$X" {
+			t.Errorf("%s\nthe flag has the condition %q", src, last[len(last)-1].Cond)
 		}
 	}
 	// The error says that there is no call, or where rebasebot is named.

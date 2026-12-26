@@ -231,6 +231,7 @@ func TestSourceRefs(t *testing.T) {
 		{"rebasebot --source up/app:v1.2.3" + rest, "exact", "onto: v1.2.3\n", "", ""},
 		{"rebasebot --source up/app:release/1.2" + rest, "exact", "/tree/release%2F1.2 ({{", "", ""},
 		{"V=main\nrebasebot --source https://github.com/up/app:${V}" + rest, "exact", "onto: main\n", "", ""},
+		{"SRC=up/app:release-1\nmain() { rebasebot --source \"$SRC\"" + rest + "; }\nSRC=up/app:main\nmain \"$@\"", "exact", "onto: main\n", "", ""},
 		{"V=$(git ls-remote --heads https://github.com/up/app 'refs/heads/release-*' | tail -n1)\nrebasebot --source up/app:$V" + rest, "not",
 			"upstream: https://github.com/up/app\n\n", `# Set V as the old job does.|--onto "refs/remotes/upstream/$V"`, "latest-branch:release-*"},
 		{"V=$(git ls-remote --tags https://github.com/up/app | tail -n1)\nrebasebot --source up/app:$V" + rest, "not", "/tree/{{.Onto.Ref}}", `--onto "refs/tags/$V"`, ""},
