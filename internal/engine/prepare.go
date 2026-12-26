@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
@@ -126,16 +125,8 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 func ignoredFiles(w policy.Written) string {
 	var out string
 	add := func(why string, paths []string) {
-		if len(paths) == 0 {
-			return
-		}
-		var names []string
-		for _, p := range limit(paths, 5) {
-			names = append(names, quoted(p))
-		}
-		out += report.IgnoredMark + why + strings.Join(names, ", ")
-		if n := len(paths) - len(names); n > 0 {
-			out += fmt.Sprintf(" and %d more", n)
+		if len(paths) > 0 {
+			out += report.IgnoredMark + why + report.OneLine(report.Some(paths, 5))
 		}
 	}
 	add("Committed because outputs: names them, although .gitignore matches them: ", w.Ignored)
@@ -468,32 +459,4 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	c.Evidence = fmt.Sprintf("rerunning regenerate from %s in a fresh checkout differs from %s in %s: %s",
 		short(pr.Parent), saved, plural(len(paths), "path", "paths"), strings.Join(limit(paths, 10), ", "))
 	return c, nil
-}
-
-// plain keeps text that the tool did not write on one line of ordinary
-// characters. It drops control and formatting characters, which could move
-// a terminal's cursor or reorder a line, and folds white space.
-func plain(s string) string {
-	s = strings.Map(func(c rune) rune {
-		switch {
-		case unicode.IsSpace(c):
-			return ' '
-		case unicode.IsControl(c), unicode.Is(unicode.Cf, c):
-			return -1
-		}
-		return c
-	}, strings.ToValidUTF8(s, "\uFFFD"))
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// quoted names a value in a reason, cut short.
-func quoted(s string) string {
-	s = plain(s)
-	if rs := []rune(s); len(rs) > 100 {
-		s = string(rs[:100]) + "..."
-	}
-	if s == "" {
-		return "(empty)"
-	}
-	return s
 }

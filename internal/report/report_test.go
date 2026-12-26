@@ -38,3 +38,14 @@ func TestDecideKeepsAStoppedReplayOpen(t *testing.T) {
 		t.Fatalf("pending stop: %s (%s)", r.Outcome, r.Reason)
 	}
 }
+
+func TestSome(t *testing.T) {
+	for _, c := range []struct {
+		n    int
+		want string
+	}{{2, "a, b and 1 more"}, {3, "a, b, c"}, {4, "a, b, c"}} {
+		if got := Some([]string{"a", "b", "c"}, c.n); got != c.want {
+			t.Errorf("Some(%d) = %q, want %q", c.n, got, c.want)
+		}
+	}
+}

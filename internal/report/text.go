@@ -182,10 +182,7 @@ func (p *printer) landedMerge() {
 		p.line("The replayed merge has the same tree as %s, the merge that landed.", m)
 		return
 	}
-	s := fmt.Sprintf("The landed merge %s differs from the replayed one in %s: %s", m, Plural(len(paths), "path", "paths"), strings.Join(limit(paths, 8), ", "))
-	if n := len(paths) - 8; n > 0 {
-		s += fmt.Sprintf(" and %d more", n)
-	}
+	s := fmt.Sprintf("The landed merge %s differs from the replayed one in %s: %s", m, Plural(len(paths), "path", "paths"), Some(paths, 8))
 	open := 0
 	for _, c := range res.Conflicts {
 		for _, d := range paths {

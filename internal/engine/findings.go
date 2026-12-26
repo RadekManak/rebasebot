@@ -117,15 +117,10 @@ func shownLines(c report.Check) []string {
 // place names what a finding is about: its path, or the first of several.
 func place(c report.Check, show func(string) string) string {
 	var out []string
-	ps := about(c)
-	for _, p := range limit(ps, maxFindingLines) {
+	for _, p := range about(c) {
 		out = append(out, show(p))
 	}
-	s := strings.Join(out, ", ")
-	if n := len(ps) - len(out); n > 0 {
-		s += fmt.Sprintf(" and %d more", n)
-	}
-	return s
+	return report.Some(out, maxFindingLines)
 }
 
 // asWritten shows a path in a review note, which is plain text.

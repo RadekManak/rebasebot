@@ -504,12 +504,8 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		found = append(found, report.Check{Name: CheckMarkers, Result: report.Fail, Path: c.Path, Line: left[0] + 1, Evidence: ev})
 		marked[c.Path] = true
 	}
-	if n := len(own); n > 0 {
-		more := ""
-		if n > 3 {
-			own, more = own[:3], fmt.Sprintf(" and %d more", n-3)
-		}
-		passEvidence += fmt.Sprintf("; in %s%s, lines that look like markers are text that the fork itself adds", strings.Join(own, ", "), more)
+	if len(own) > 0 {
+		passEvidence += fmt.Sprintf("; in %s, lines that look like markers are text that the fork itself adds", report.Some(own, 3))
 	}
 	return append(orPass(found, CheckMarkers, passEvidence), notes...), marked, nil
 }

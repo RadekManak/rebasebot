@@ -363,7 +363,7 @@ func (f *folder) add(d *folding, s step) error {
 			}
 			return err
 		}
-		d.refused = fmt.Errorf("merge %s differs from the commits before it in %s, which no commit that conflicts there changes", short(s.sha), some(other))
+		d.refused = fmt.Errorf("merge %s differs from the commits before it in %s, which no commit that conflicts there changes", short(s.sha), report.Some(other, 3))
 		return nil
 	}
 	for _, x := range c.Folds {
@@ -507,15 +507,6 @@ func (s pathSet) has(p string) bool {
 		}
 	}
 	return false
-}
-
-// some names a few of paths and counts the rest.
-func some(paths []string) string {
-	const n = 3
-	if len(paths) <= n {
-		return strings.Join(paths, ", ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(paths[:n], ", "), len(paths)-n)
 }
 
 // MergeOnly lists the paths of a folded carry whose result is the merge's

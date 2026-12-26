@@ -768,6 +768,14 @@ func SortedKeys[V any](m map[string]V) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
+// Some joins the first n of xs and counts the rest.
+func Some(xs []string, n int) string {
+	if len(xs) <= n {
+		return strings.Join(xs, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(xs[:n], ", "), len(xs)-n)
+}
+
 // Plural counts n things: "1 path" or "3 paths".
 func Plural(n int, one, many string) string {
 	if n == 1 {

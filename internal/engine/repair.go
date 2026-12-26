@@ -1134,12 +1134,8 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 			}
 		}
 		if len(settled) > 0 {
-			list := strings.Join(limit(settled, 5), ", ")
-			if len(settled) > 5 {
-				list += fmt.Sprintf(", and %d more", len(settled)-5)
-			}
 			r.Summary = append(r.Summary, fmt.Sprintf("Policy rules already settled %s in this worktree: %s.",
-				plural(len(settled), "other conflicted path", "other conflicted paths"), list))
+				plural(len(settled), "other conflicted path", "other conflicted paths"), report.Some(settled, 5)))
 		}
 	case needsWork(res):
 		r.Summary = append(r.Summary, "It replayed, and its findings need a fix or a decision.")
