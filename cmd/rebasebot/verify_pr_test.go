@@ -265,6 +265,28 @@ func TestVerifyPRFailsClosed(t *testing.T) {
 	}
 }
 
+// An audit of a sync that landed runs no command of the policy. A record that
+// says it is one does not keep verify --pr from running them.
+func TestVerifyPRRunsTheChecksOfARecordThatSaysItLanded(t *testing.T) {
+	t.Parallel()
+	f := prFork(t, "verify:", "  - echo broken >&2; exit 1")
+	f.sync()
+	verdict := func() (report.Outcome, string) {
+		rep, _ := f.clone().json("verify", "--pr", f.url, "--dry-run")
+		return rep.Outcome, rep.Reason
+	}
+	outcome, reason := verdict()
+	if outcome != report.VerificationFailed {
+		t.Fatalf("%s (%s)", outcome, reason)
+	}
+	f.alterRecord(func(_, s map[string]any) {
+		s["comparison"] = map[string]any{"sync_merge": s["sync_merge"], "landed_tip": s["head"]}
+	})
+	if o, r := verdict(); o != outcome || r != reason {
+		t.Errorf("%s (%s), want %s (%s)", o, r, outcome, reason)
+	}
+}
+
 // Only a refresh on an up-to-date destination has no tree for regenerate to
 // rebuild. A record that leaves out regenerate, or the carries as well, does
 // not pass for one.

@@ -272,14 +272,15 @@ func (m *manifest) checkNames() error {
 }
 
 // published is the session as a manifest stores it: nothing local to
-// one checkout and nothing that changes with the command that ran.
+// one checkout, nothing that changes with the command that ran and nothing
+// about a sync that landed, which has fewer checks.
 func published(r *report.Report) *report.Report {
 	c := *r
 	sess := *r.Session
 	sess.Dir = ""
 	c.Session = &sess
 	c.Command, c.Summary, c.Focus, c.Repair, c.Publish, c.Publication = "", nil, nil, nil, nil, nil
-	c.Published = false
+	c.Published, c.Comparison, c.Landing = false, nil, nil
 	c.NextActions = []report.Action{}
 	return &c
 }
