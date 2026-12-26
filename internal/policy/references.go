@@ -136,6 +136,8 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	// Where sh is bash, NAME+=value is an assignment and time is a keyword
 	// that assignments can follow. In POSIX sh all of them are ordinary words.
 	assigns := true
+	// xargs adds words of its input to the command it is given.
+	xargs, fromInput := false, false
 	for i < len(words) {
 		if !known[i] {
 			s.fail("its command name %s is not a fixed word", source(args[i]))
@@ -159,13 +161,17 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			break
 		}
 		i++
-		for i < len(words) && known[i] && (strings.HasPrefix(words[i], "-") || name == "env" && strings.Contains(words[i], "=")) {
-			if words[i] == "--" {
-				i++
-				break
-			}
+		fromInput = xargs
+		if name == "xargs" {
+			xargs, redirs = true, nil
+		}
+		// Assignments can follow the -- of env.
+		ended := false
+		for i < len(words) && known[i] && (!ended && strings.HasPrefix(words[i], "-") || name == "env" && strings.Contains(words[i], "=")) {
 			switch {
-			case name == "env" && !strings.HasPrefix(words[i], "-"):
+			case words[i] == "--":
+				ended = true
+			case name == "env" && (ended || !strings.HasPrefix(words[i], "-")):
 				if k, _, ok := strings.Cut(words[i], "="); ok && slices.Contains(riskyEnv, k) {
 					s.fail("setting %s can redirect what commands run", k)
 					return
@@ -193,6 +199,9 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 		}
 	}
 	if i >= len(words) {
+		if fromInput {
+			s.fail("xargs reads the command to run from standard input")
+		}
 		return
 	}
 	cmd, rest := words[i], i+1
