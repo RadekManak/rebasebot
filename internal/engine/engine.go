@@ -710,17 +710,20 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	if err := buildPlan(g, r); err != nil {
 		return err
 	}
-	excluded, err := resolveCarries(r.Plan.Carries, exclude)
-	if err != nil {
-		return err
-	}
-	for _, c := range excluded {
+	var excluded []report.Carry
+	for _, a := range exclude {
+		c, err := findCarry(r.Plan.Carries, a)
+		if err != nil {
+			return err
+		}
+		excluded = append(excluded, c)
 		r.Inputs.ExcludeCommits = appendNew(r.Inputs.ExcludeCommits, c.SHA)
 	}
 	slices.Sort(r.Inputs.ExcludeCommits)
 	if err := resolveStop(r); err != nil {
 		return err
 	}
+	var err error
 	if r.Session, err = sessionFor(g, r.Inputs, syncMerge); err != nil {
 		return err
 	}

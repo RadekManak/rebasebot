@@ -731,21 +731,7 @@ func changeDiff(g git.Repo, c report.Carry) (string, error) {
 	return string(out), nil
 }
 
-// resolveCarries maps SHAs or unique prefixes to planned carries.
-func resolveCarries(carries []report.Carry, args []string) ([]report.Carry, error) {
-	var out []report.Carry
-	for _, a := range args {
-		c, err := findCarry(carries, a)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.ContainsFunc(out, func(x report.Carry) bool { return x.SHA == c.SHA }) {
-			out = append(out, c)
-		}
-	}
-	return out, nil
-}
-
+// findCarry maps a SHA or a unique prefix to a planned carry.
 func findCarry(carries []report.Carry, arg string) (report.Carry, error) {
 	arg = strings.ToLower(strings.TrimSpace(arg))
 	if len(arg) < 4 {
