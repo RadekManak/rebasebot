@@ -127,10 +127,18 @@ type converter struct {
 // upstreamRemote is the job's remote for the source. A second remote for
 // the destination's own URL would make the policy's onto: ambiguous.
 func (c *converter) upstreamRemote() string {
-	if c.repo.String() == c.dest.String() {
+	if sameRepo(c.repo, c.dest) {
 		return "origin"
 	}
 	return "upstream"
+}
+
+// sameRepo reports whether a and b name one repository. GitHub ignores the
+// case of a name, and the shell does not ignore that of a variable.
+func sameRepo(a, b Word) bool {
+	s, known := a.Static()
+	t, both := b.Static()
+	return a.String() == b.String() || known && both && strings.EqualFold(s, t)
 }
 
 // Convert maps one command to the Go CLI's policy and command line. No
@@ -225,7 +233,7 @@ func (c *converter) repositories() error {
 		return err
 	}
 	remote := "rebase"
-	if c.rebase.String() == c.dest.String() {
+	if sameRepo(c.rebase, c.dest) {
 		remote = "origin"
 	}
 	c.to = Word{Parts: append(known(remote+"/"), c.branch.Parts...)}.Shell()
@@ -491,7 +499,7 @@ func (c *converter) sourceHook() {
 
 func (c *converter) rebaseTarget() {
 	const name = "--rebase"
-	if c.rebase.String() == c.dest.String() && c.branch.String() == c.base.String() {
+	if sameRepo(c.rebase, c.dest) && c.branch.String() == c.base.String() {
 		c.not(name, "It is the destination branch itself, and the Go CLI writes its result only to a branch of its own.",
 			"Pass --to origin/<another branch> to sync.")
 		return
@@ -750,7 +758,7 @@ func (c *converter) finish() error {
 // sameBranch reports a configuration whose source is its destination. It
 // replays nothing and exists to run hooks.
 func (c *converter) sameBranch() bool {
-	return c.f.first("--source").TrimPrefix("https://github.com/").String() == c.out.Dest
+	return sameRepo(c.repo, c.dest) && c.ref.String() == c.base.String()
 }
 
 func (c *converter) alwaysRunHooks() {
@@ -819,7 +827,7 @@ func (c *converter) commands() {
 		}
 		setup = append(setup, "git remote add upstream "+up)
 	}
-	if c.rebase.String() != c.dest.String() {
+	if !sameRepo(c.rebase, c.dest) {
 		setup = append(setup, "git remote add rebase "+repoURL(c.rebase))
 	}
 	setup = append(setup, "git fetch --tags "+c.upstreamRemote())

@@ -83,7 +83,7 @@ func (c *converter) locate(w Word) hook {
 		h := hook{path: p, repo: "https://" + loc}
 		if len(parts) == 4 {
 			h.repo, h.branch = parts[1]+"/"+parts[2], parts[3]
-			h.inDest = parts[0] == "github.com" && h.repo == c.dest.String()
+			h.inDest = parts[0] == "github.com" && sameRepo(literal(h.repo), c.dest)
 			if parts[0] != "github.com" {
 				h.repo = "https://" + parts[0] + "/" + h.repo
 			}

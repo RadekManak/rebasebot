@@ -29,6 +29,9 @@ func TestBeforeFirstRun(t *testing.T) {
 		{"--rebase openshift/app:$B", []string{"delete the branch $B in openshift/app."}},
 		// Nobody may be told to delete a branch that others need.
 		{"--rebase openshift/app:main", []string{"!delete", "Stop the Python job, and merge or close its open PR."}},
+		{"--rebase OpenShift/App:main", []string{"!delete", "Stop the Python job, and merge or close its open PR."}},
+		{"--rebase Up/app:main", []string{"!delete", "Stop the Python job, and merge or close its open PR."}},
+		{"--rebase openshift/app:Main", []string{"delete the branch Main in openshift/app."}},
 		{"--rebase up/app:main", []string{"!delete", "Stop the Python job, and merge or close its open PR."}},
 	} {
 		c := convertShell(t, "rebasebot "+base+tc.args)

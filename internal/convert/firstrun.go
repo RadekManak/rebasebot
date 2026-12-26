@@ -42,7 +42,7 @@ func (c *converter) beforeFirstRun() {
 	add("Give " + who + " write access to checks or commit statuses on " + c.dest.String() +
 		". Python did not need it. The Go CLI posts its result there, and each sync ends in an error until it can.")
 
-	if to := c.rebase.String() + ":" + c.branch.String(); to == c.out.Dest || to == c.f.first("--source").TrimPrefix("https://github.com/").String() {
+	if branch := c.branch.String(); sameRepo(c.rebase, c.dest) && branch == c.base.String() || sameRepo(c.rebase, c.repo) && branch == c.ref.String() {
 		add("Stop the Python job, and merge or close its open PR.")
 		return
 	}
