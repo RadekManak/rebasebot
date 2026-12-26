@@ -3,8 +3,8 @@
 package report
 
 import (
+	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -753,12 +753,7 @@ func (r *Report) Counts() map[CarryOutcome]int {
 
 // SortedKeys returns map keys in order.
 func SortedKeys[V any](m map[string]V) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
+	return slices.Sorted(maps.Keys(m))
 }
 
 func plural(n int, one, many string) string {

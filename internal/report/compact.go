@@ -1,7 +1,5 @@
 package report
 
-import "slices"
-
 // CompactInputs are the inputs a reader needs to identify a run. The
 // policy, committer, merge options and Git version stay in the full
 // report.
@@ -66,7 +64,7 @@ func Compact(r *Report) CompactReport {
 			Onto:           r.Inputs.Onto,
 			OntoArg:        r.Inputs.OntoArg,
 			ForceRebase:    r.Inputs.ForceRebase,
-			ExcludeCommits: slices.Clone(r.Inputs.ExcludeCommits),
+			ExcludeCommits: r.Inputs.ExcludeCommits,
 		},
 		OpenChecks:    r.OpenChecks(),
 		Leaving:       r.leaves(),
@@ -91,8 +89,7 @@ func Compact(r *Report) CompactReport {
 		NextActions:   r.NextActions,
 	}
 	if r.Command == "plan" {
-		p := r.Plan
-		c.Plan = &p
+		c.Plan = &r.Plan
 	}
 	if len(r.Results) > 0 {
 		c.Counts = r.Counts()
