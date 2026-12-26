@@ -517,7 +517,7 @@ func (p *printer) findings() {
 		for _, pr := range res.Rules {
 			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
-		p.checks(res.Checks)
+		p.checks(withLevel(res.Checks, Flag, Fail), "finding")
 	}
 	p.finalChecks()
 }
@@ -548,22 +548,20 @@ func (p *printer) finalChecks() {
 	} else {
 		p.line("Final tree %s", abbrev(r.FinalTree))
 	}
-	p.checks(r.FinalChecks)
+	p.checks(withLevel(r.FinalChecks, Flag, Fail), "finding")
 }
 
-func (p *printer) checks(cs []Check) {
-	n, total := 0, 0
-	for _, c := range cs {
-		if c.Result == Flag || c.Result == Fail {
-			total++
-		}
-	}
-	for _, c := range cs {
-		if c.Result != Flag && c.Result != Fail {
-			continue
-		}
-		if n++; n > 8 {
-			p.line("  ... and %d more; --json lists every finding", total-8)
+// withLevel returns the checks whose result is one of levels.
+func withLevel(cs []Check, levels ...Level) []Check {
+	return slices.DeleteFunc(slices.Clone(cs), func(c Check) bool { return !slices.Contains(levels, c.Result) })
+}
+
+// checks writes the first of cs. The line that counts the others calls
+// them by noun.
+func (p *printer) checks(cs []Check, noun string) {
+	for i, c := range cs {
+		if i == 8 {
+			p.line("  ... and %d more; --json lists every %s", len(cs)-i, noun)
 			return
 		}
 		loc := c.Path
@@ -582,11 +580,14 @@ func (p *printer) checks(cs []Check) {
 		}
 		label := string(c.Result)
 		st := red
-		if c.Result == Flag {
+		switch c.Result {
+		case Flag:
 			st = yellow
 			if c.ID != "" {
 				label += " " + c.ID
 			}
+		case Note:
+			st = dim
 		}
 		if c.Accepted != nil {
 			label, st = "accepted "+c.ID, dim
@@ -629,49 +630,6 @@ func (p *printer) excerpt(c Check) {
 	}
 	if more > 0 {
 		p.write(fmt.Sprintf("    | ... %d more", more))
-	}
-}
-
-func hasNotes(cs []Check) bool {
-	for _, c := range cs {
-		if c.Result == Note {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *printer) notes(cs []Check) {
-	n, total := 0, 0
-	for _, c := range cs {
-		if c.Result == Note {
-			total++
-		}
-	}
-	for _, c := range cs {
-		if c.Result != Note {
-			continue
-		}
-		if n++; n > 8 {
-			p.line("  ... and %d more; --json lists every note", total-8)
-			return
-		}
-		loc := c.Path
-		if c.Line > 0 {
-			loc = fmt.Sprintf("%s:%d", c.Path, c.Line)
-		}
-		kind := c.Name
-		if c.Kind != "" {
-			kind += " (" + c.Kind + ")"
-		}
-		if c.Command != "" {
-			loc = strconv.Quote(c.Command)
-		}
-		if loc != "" {
-			loc = " " + loc
-		}
-		p.write("  " + p.paint("note", dim) + " " + p.prose(fmt.Sprintf("%s%s: %s", kind, loc, c.Evidence)))
-		p.excerpt(c)
 	}
 }
 
@@ -817,12 +775,12 @@ func (p *printer) focus(f *Focus) {
 			p.line("Pre-edit findings on %s are omitted while unsaved edits are in the worktree; run rebasebot continue to verify your changes.", abbrev(f.Carry))
 		} else {
 			p.line("Findings on %s:", abbrev(f.Carry))
-			p.checks(f.Checks)
+			p.checks(withLevel(f.Checks, Flag, Fail), "finding")
 		}
 	}
-	if r.Command != "status" && hasNotes(f.Checks) {
+	if notes := withLevel(f.Checks, Note); r.Command != "status" && len(notes) > 0 {
 		p.line("Advisory notes on %s:", abbrev(f.Carry))
-		p.notes(f.Checks)
+		p.checks(notes, "note")
 	}
 	if r.Command == "status" || r.Command == "next" || r.Command == "edit" {
 		return

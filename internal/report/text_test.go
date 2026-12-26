@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -218,5 +219,11 @@ func TestShowAndNextPrintAdvisoryNotes(t *testing.T) {
 	r.Command = "status"
 	if out := render(r, TextOptions{Cwd: "/w"}); strings.Contains(out, "Advisory notes on") {
 		t.Errorf("status should stay concise and omit advisory notes:\n%s", out)
+	}
+
+	r.Command = "show"
+	r.Focus.Checks = append(r.Focus.Checks, slices.Repeat(r.Focus.Checks[1:], 9)...)
+	if out := render(r, TextOptions{Cwd: "/w"}); strings.Count(out, "  note upstream-preserved") != 8 || !strings.Contains(out, "\n  ... and 2 more; --json lists every note\n") {
+		t.Errorf("show does not count the notes it leaves out:\n%s", out)
 	}
 }
