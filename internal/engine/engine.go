@@ -1136,6 +1136,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 							recordErr(i, out, err)
 							return
 						}
+						if !r.Plan.Merge() && c.Kind != report.KindFolded && (orig.Base != c.BaseTree || orig.Tree != c.Tree) {
+							out.mismatch = true
+						}
 						if out.checks, err = wv.Empty(orig, res.ParentTree); err != nil {
 							recordErr(i, out, err)
 							return
@@ -1161,24 +1164,27 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 								out.mismatch = true
 							}
 						}
+						wv, err := openV()
+						if err != nil {
+							recordErr(i, out, err)
+							return
+						}
+						orig, err := original(wv, r, c)
+						if err != nil {
+							recordErr(i, out, err)
+							return
+						}
+						if !r.Plan.Merge() && c.Kind != report.KindFolded && (orig.Base != c.BaseTree || orig.Tree != c.Tree) {
+							out.mismatch = true
+						}
 						reused := false
 						if !out.mismatch {
-							if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
+							if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, orig.Base, orig.Tree, pe.parent, pe.tree, parent, tree) {
 								out.checks = slices.Clone(pe.checks)
 								reused = true
 							}
 						}
 						if !reused {
-							wv, err := openV()
-							if err != nil {
-								recordErr(i, out, err)
-								return
-							}
-							orig, err := original(wv, r, c)
-							if err != nil {
-								recordErr(i, out, err)
-								return
-							}
 							wv.DriverSettled = driverSettledPaths(res)
 							out.checks, err = wv.Carry(orig, parent, tree)
 							wv.DriverSettled = nil
@@ -1510,8 +1516,8 @@ func checksDigest(r *report.Report, results []report.Result) string {
 //   - Case 2: every path in delta is an in-place mode-preserving modification
 //     of a non-submodule file that already exists with compatible file type in
 //     orig.Base.
-func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newParent, newTree string) bool {
-	if oldParent == newParent || c.BaseTree == "" || c.Tree == "" {
+func canReuseCarryChecks(g git.Repo, origBase, origTree, oldParent, oldTree, newParent, newTree string) bool {
+	if oldParent == newParent || origBase == "" || origTree == "" {
 		return false
 	}
 	oldRep, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", oldParent, oldTree})
@@ -1585,7 +1591,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		}
 		allCarryPaths = append(allCarryPaths, p)
 	}
-	origRaw, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", c.BaseTree, c.Tree})
+	origRaw, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", origBase, origTree})
 	if err != nil {
 		return false
 	}
@@ -1644,7 +1650,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 			}
 		}
 		if len(repModPaths) > 0 {
-			es, err := g.Entries(c.BaseTree, repModPaths)
+			es, err := g.Entries(origBase, repModPaths)
 			if err != nil {
 				return false
 			}
@@ -1660,7 +1666,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 	// only in-place mode-preserving modifications of non-submodule files that
 	// already exist with compatible file kind in orig.Base.
 	if deltaOnlyM {
-		es, err := g.Entries(c.BaseTree, deltaList)
+		es, err := g.Entries(origBase, deltaList)
 		if err != nil {
 			return false
 		}

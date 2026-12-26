@@ -107,7 +107,7 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 	_, parentC1 := commitFiles(t, g, nil, ".github/x.txt")
 	_, treeC1 := commitFiles(t, g, map[string]string{"apps/a.txt": "a2\n"})
-	if !canReuseCarryChecks(g, carryMod, baseTree, modTree, parentC1, treeC1) {
+	if !canReuseCarryChecks(g, carryMod.BaseTree, carryMod.Tree, baseTree, modTree, parentC1, treeC1) {
 		t.Fatalf("Case 1: expected reuse for modify-only carry with unrelated deletion")
 	}
 	assertCarryChecksEqual(t, g, carryMod, baseTree, modTree, parentC1, treeC1)
@@ -128,7 +128,7 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 	_, parentMod := commitFiles(t, g, map[string]string{"docs/b.txt": "b2\n"})
 	_, treeMod := commitFiles(t, g, map[string]string{"apps/a.txt": "a2\n", "apps/new.txt": "n1\n"})
-	if !canReuseCarryChecks(g, carryAdd, baseTree, carryTree, parentMod, treeMod) {
+	if !canReuseCarryChecks(g, carryAdd.BaseTree, carryAdd.Tree, baseTree, carryTree, parentMod, treeMod) {
 		t.Fatalf("Case 2: expected reuse when delta only modifies docs/b.txt in place")
 	}
 	assertCarryChecksEqual(t, g, carryAdd, baseTree, carryTree, parentMod, treeMod)
@@ -144,7 +144,7 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 	_, newParentFile := commitFiles(t, g, map[string]string{"dirpath": "file2\n"})
 	_, newTreeFile := commitFiles(t, g, map[string]string{"apps/a.txt": "a2\n", "apps/new.txt": "n1\n"})
-	if canReuseCarryChecks(g, carryAdd, oldParentFile, oldTreeFile, newParentFile, newTreeFile) {
+	if canReuseCarryChecks(g, carryAdd.BaseTree, carryAdd.Tree, oldParentFile, oldTreeFile, newParentFile, newTreeFile) {
 		t.Fatalf("Case 2: must refuse reuse when delta path was a directory in orig.Base")
 	}
 
@@ -154,7 +154,7 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 	_, parentDel := commitFiles(t, g, nil, ".github/x.txt")
 	_, treeDel := commitFiles(t, g, map[string]string{"apps/a.txt": "a2\n", "apps/new.txt": "n1\n"})
-	if canReuseCarryChecks(g, carryAdd, baseTree, carryTree, parentDel, treeDel) {
+	if canReuseCarryChecks(g, carryAdd.BaseTree, carryAdd.Tree, baseTree, carryTree, parentDel, treeDel) {
 		t.Fatalf("must refuse reuse when delta deletes a file and carry adds a file")
 	}
 
@@ -164,7 +164,7 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 	_, parentAttr := commitFiles(t, g, map[string]string{".gitattributes": "* text=auto\n"})
 	_, treeAttr := commitFiles(t, g, map[string]string{"apps/a.txt": "a2\n", "apps/new.txt": "n1\n"})
-	if canReuseCarryChecks(g, carryAdd, baseTree, carryTree, parentAttr, treeAttr) {
+	if canReuseCarryChecks(g, carryAdd.BaseTree, carryAdd.Tree, baseTree, carryTree, parentAttr, treeAttr) {
 		t.Fatalf("must refuse reuse when delta touches .gitattributes")
 	}
 
@@ -785,5 +785,130 @@ func TestResumeVerifyDropTamperedReplayedSHARecomputesChecks(t *testing.T) {
 	}
 	if !hasDiffersFlag(dropped.Results[1].Checks) {
 		t.Fatalf("Drop reused mismatched Verify pass instead of flagging differs-from-git on carry 1: %+v", dropped.Results[1].Checks)
+	}
+}
+
+func TestResumeVerifyUndoDropTamperedBaseTreeReportsDiffersFromGit(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", origin).CombinedOutput(); err != nil {
+		t.Fatalf("init bare: %v: %s", err, out)
+	}
+	forgeDir := filepath.Join(origin, local.DirName)
+
+	// Base has y.txt. Upstream adds u.txt.
+	// Carry A adds x.txt.
+	// Carry B deletes x.txt and modifies y.txt.
+	// Carry C restores x.txt with identical content.
+	g := initTestRepo(t)
+	_, baseTree := commitFiles(t, g, map[string]string{"y.txt": "y1\n"})
+	if _, err := g.Run(nil, []string{"branch", "upstream"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run(nil, []string{"checkout", "-q", "upstream"}); err != nil {
+		t.Fatal(err)
+	}
+	commitFiles(t, g, map[string]string{"u.txt": "u1\n"})
+	if _, err := g.Run(nil, []string{"checkout", "-q", "main"}); err != nil {
+		t.Fatal(err)
+	}
+	cA, _ := commitFiles(t, g, map[string]string{"x.txt": "x1\n"})
+	commitFiles(t, g, map[string]string{"y.txt": "y2\n"}, "x.txt")
+	commitFiles(t, g, map[string]string{"x.txt": "x1\n"})
+
+	if _, err := g.Run(nil, []string{"remote", "add", "origin", origin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run(nil, []string{"push", "-q", "origin", "main", "upstream"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(g.Dir, "upstream", "sync", SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drop(g.Dir, "", cA, "drop A", false, false); err != nil {
+		t.Fatalf("Drop A: %v", err)
+	}
+	if _, err := Publish(g.Dir, "", PublishOptions{To: "origin/sync", Base: "main", ForgeDir: forgeDir}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	// Tamper carry B's manifest BaseTree to A's parent tree (baseTree), leaving
+	// B's SHA and replayed trees intact.
+	og := git.Repo{Dir: origin}
+	recSHA, err := og.Commit(recordRef("sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := og.Run(nil, []string{"cat-file", "blob", recSHA + ":manifest.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Session.Plan.Carries[1].BaseTree = baseTree
+	tampered, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobOut, err := og.Run(append(tampered, '\n'), []string{"hash-object", "-w", "--stdin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := strings.TrimSpace(string(blobOut))
+	treeOut, err := og.Run([]byte("100644 blob "+blob+"\tmanifest.json\n"), []string{"mktree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.TrimSpace(string(treeOut))
+	commitEnv := []string{
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+	}
+	commitOut, err := og.RunEnv(commitEnv, []byte("tampered base_tree manifest\n"), []string{"commit-tree", tree, "-p", recSHA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRec := strings.TrimSpace(string(commitOut))
+	if _, err := og.Run(nil, []string{"update-ref", recordRef("sync"), newRec}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh clone: Resume -> Verify -> undo Drop A.
+	other := filepath.Join(root, "other")
+	if out, err := exec.Command("git", "clone", "-q", origin, other).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := (git.Repo{Dir: other}).Run(nil, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed, err := Resume(other, "origin/sync", ResumeOptions{ForgeDir: forgeDir})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if _, err := Verify(other, "", false); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if prov := readProvenance(resumed.Session.Dir); prov != nil && prov.ChecksGit != "" {
+		t.Fatalf("Verify granted reusable ChecksGit %q despite tampered plan BaseTree", prov.ChecksGit)
+	}
+	undone, err := Drop(other, "", cA, "", true, false)
+	if err != nil {
+		t.Fatalf("Undo Drop A: %v", err)
+	}
+	found := false
+	for _, ch := range undone.Results[1].Checks {
+		if ch.Name == verify.CheckIntent && ch.Result == report.Flag && ch.Kind == "differs-from-git" && ch.Path == "x.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected differs-from-git flag on x.txt for carry B after undoing drop A, got %+v", undone.Results[1].Checks)
 	}
 }
