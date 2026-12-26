@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -696,12 +697,7 @@ func state(rep *report.Repair) (wtState, error) {
 	if st.index != st.tree {
 		// Compare with what rebasebot wrote into the index: the fold when
 		// edit --fold-in applied one, else the saved files.
-		wrote := rep.InitialTree
-		if rep.FoldTree != "" {
-			wrote = rep.FoldTree
-		}
-		st.staged, err = stagedOnly(wg, st, wrote)
-		if err != nil {
+		if st.staged, err = stagedOnly(wg, st, cmp.Or(rep.FoldTree, rep.InitialTree)); err != nil {
 			return st, err
 		}
 	}
@@ -1316,10 +1312,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	var unresolved []string
 	// A path is unresolved while it is unmerged and still as next or
 	// edit --fold-in wrote it.
-	wrote := rep.InitialTree
-	if rep.FoldTree != "" {
-		wrote = rep.FoldTree
-	}
+	wrote := cmp.Or(rep.FoldTree, rep.InitialTree)
 	for _, p := range rep.Conflicted {
 		if !slices.Contains(st.unmerged, p) {
 			continue
@@ -1505,13 +1498,7 @@ func (s *session) outside(i int, tree string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, p := range got {
-		if !slices.Contains(orig, p) {
-			out = append(out, p)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(got, func(p string) bool { return slices.Contains(orig, p) }), nil
 }
 
 // acceptAll is one command accepting every open flag on carry i (or on
@@ -1544,13 +1531,7 @@ func acceptAll(r *report.Report, i int) (report.Action, bool) {
 }
 
 func openChecks(cs []report.Check) []report.Check {
-	var out []report.Check
-	for _, c := range cs {
-		if c.Open() {
-			out = append(out, c)
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(cs), func(c report.Check) bool { return !c.Open() })
 }
 
 // openLine counts open findings: unaccepted flags when every one is a
@@ -1715,18 +1696,16 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		s.progress()
 		return r, nil
 	}
-	if res.Outcome != report.Dropped {
-		if ks := kept(r, groupAt(r, i)); len(ks) > 1 && ks[0] == i {
-			var names []string
-			for _, k := range ks[1:] {
-				names = append(names, short(r.Results[k].Carry.SHA)+" ("+r.Results[k].ArrangeOp+")")
-			}
-			return nil, &AmbiguousError{Msg: fmt.Sprintf("%s heads the commit that the arrangement folds %s into, so dropping it would change what that commit says; rearrange first; nothing changed", sha, strings.Join(names, ", ")),
-				Choices: []report.Action{
-					{Command: "rebasebot arrange", Description: "make another carry the head of that commit, or pick the folded carries on their own, then drop " + sha},
-					{Command: "rebasebot arrange --reset", Description: "undo the arrangement, then drop " + sha},
-				}}
+	if ks := kept(r, groupAt(r, i)); len(ks) > 1 && ks[0] == i {
+		var names []string
+		for _, k := range ks[1:] {
+			names = append(names, short(r.Results[k].Carry.SHA)+" ("+r.Results[k].ArrangeOp+")")
 		}
+		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s heads the commit that the arrangement folds %s into, so dropping it would change what that commit says; rearrange first; nothing changed", sha, strings.Join(names, ", ")),
+			Choices: []report.Action{
+				{Command: "rebasebot arrange", Description: "make another carry the head of that commit, or pick the folded carries on their own, then drop " + sha},
+				{Command: "rebasebot arrange --reset", Description: "undo the arrangement, then drop " + sha},
+			}}
 	}
 	if !write {
 		f, err := s.focus(i, true)
@@ -1734,34 +1713,27 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 			return nil, err
 		}
 		r.Focus = f
-		if activeDrop(r, res.Carry.SHA) != nil {
-			r.Summary = append(r.Summary, fmt.Sprintf("%s is already dropped in this sync. Nothing changed.", sha))
-			r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
-			return r, nil
-		}
-		why := reason
-		if why == "" {
-			why = "explain why"
-		}
+	}
+	if activeDrop(r, res.Carry.SHA) != nil {
+		r.Summary = append(r.Summary, fmt.Sprintf("%s is already dropped in this sync. Nothing changed.", sha))
+		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
+		return r, nil
+	}
+	if !write {
 		r.Summary = append(r.Summary, fmt.Sprintf("Would omit %s · %s from this sync only. Nothing changed.", sha, res.Carry.Subject))
-		switch n := len(f.Dependents); n {
+		switch n := len(r.Focus.Dependents); n {
 		case 0:
 			r.Summary = append(r.Summary, "No later commit touches its files.")
 		default:
-			r.Summary = append(r.Summary, fmt.Sprintf("%s its files and will replay without it: %s.", capital(plural(n, "later commit touches", "later commits touch")), strings.Join(limit(f.Dependents, 5), "; ")))
+			r.Summary = append(r.Summary, fmt.Sprintf("%s its files and will replay without it: %s.", capital(plural(n, "later commit touches", "later commits touch")), strings.Join(limit(r.Focus.Dependents, 5), "; ")))
 		}
-		cmd := "rebasebot drop " + quote(sha) + " --reason " + quote(why)
+		cmd := "rebasebot drop " + quote(sha) + " --reason " + quote(cmp.Or(reason, "explain why"))
 		r.NextActions = []report.Action{{Command: cmd, Description: "omit it, keeping your reason in the session"}}
 		if r.Repair != nil && r.Repair.Carry == res.Carry.SHA {
 			r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot continue", Description: "keep it instead, after editing the files in " + r.Repair.Worktree})
 		} else {
 			r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot next " + sha, Description: "keep it and open it in a repair worktree instead"})
 		}
-		return r, nil
-	}
-	if activeDrop(r, res.Carry.SHA) != nil {
-		r.Summary = append(r.Summary, fmt.Sprintf("%s is already dropped in this sync. Nothing changed.", sha))
-		r.NextActions = []report.Action{{Command: "rebasebot drop --undo " + sha, Description: "restore it"}}
 		return r, nil
 	}
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
@@ -1912,11 +1884,7 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 			}
 			cmd += " --flag " + p.c.ID
 		}
-		why := reason
-		if why == "" {
-			why = "explain why"
-		}
-		r.NextActions = []report.Action{{Command: cmd + " --reason " + quote(why), Description: "record the acceptance with your reason"}}
+		r.NextActions = []report.Action{{Command: cmd + " --reason " + quote(cmp.Or(reason, "explain why")), Description: "record the acceptance with your reason"}}
 		return r, nil
 	}
 	who, err := actor(s.g)
@@ -1924,9 +1892,11 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		return nil, err
 	}
 	var ids []string
+	pickedCarry := map[int]bool{}
 	for _, p := range picked {
 		d := report.Decision{ID: nextDecisionID(r), Kind: report.DecisionAccept, Carry: "final", Subject: "final tree", Reason: reason, Actor: who, Status: report.DecisionActive}
 		if p.i >= 0 {
+			pickedCarry[p.i] = true
 			res := r.Results[p.i]
 			d.Carry, d.Subject, d.ParentTree, d.Tree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
 		} else {
@@ -1946,12 +1916,6 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 	}
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
-	pickedCarry := map[int]bool{}
-	for _, p := range picked {
-		if p.i >= 0 {
-			pickedCarry[p.i] = true
-		}
-	}
 	if r.Stop != nil && r.Stop.At != "" {
 		if j := s.index(r.Stop.At); j >= 0 && pickedCarry[j] && !needsWork(r.Results[j]) {
 			if err := s.step(j); err != nil {
