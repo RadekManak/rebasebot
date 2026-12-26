@@ -203,7 +203,7 @@ func ReplaySync(dir string, o PastOptions) (*report.Report, error) {
 			return nil, err
 		}
 		tip = l.Tip
-	} else if tip, err = landingTip(g, s.merge, o.Landed); err != nil {
+	} else if tip, err = landingTip(g, s, o.Landed); err != nil {
 		return nil, err
 	}
 	unlock, err := lockSessions(g)
@@ -295,7 +295,7 @@ func auditSync(g git.Repo, s *pastSync, landed string) (*report.Report, error) {
 		}
 		return auditMerge(g, s, l)
 	}
-	tip, err := landingTip(g, s.merge, landed)
+	tip, err := landingTip(g, s, landed)
 	if err != nil {
 		return nil, err
 	}
@@ -1434,9 +1434,13 @@ func sessionID(in report.Inputs, syncMerge string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// landingTip finds the head of the sync PR that landed m: the second
-// parent of the first first-parent merge on a local branch that contains m.
-func landingTip(g git.Repo, m, explicit string) (string, error) {
+// landingTip finds the last commit of the sync s: the head of the PR that
+// landed its merge. A branch that merged main has the landing merge further
+// in, so landingTip follows the sync merge into each PR in turn. It stops
+// where that would leave out carries: a sync merge can enter its own PR by a
+// merge too, with the carries on top.
+func landingTip(g git.Repo, s *pastSync, explicit string) (string, error) {
+	m := s.merge
 	if explicit != "" {
 		tip, err := g.Commit(explicit)
 		if err != nil {
@@ -1454,26 +1458,86 @@ func landingTip(g git.Repo, m, explicit string) (string, error) {
 		return "", err
 	}
 	for _, ref := range append([]string{"HEAD"}, refs...) {
-		merges, err := parentRows(g, "--reverse", "--first-parent", "--merges", m+".."+ref)
+		_, tip, err := broughtIn(g, m, ref)
 		if err != nil {
+			return "", err
+		}
+		if tip == "" {
 			continue
 		}
-		for _, h := range merges {
-			ps := h[1:]
-			in2, err := g.IsAncestor(m, ps[1])
+		for {
+			merge, inner, err := broughtIn(g, m, tip)
 			if err != nil {
 				return "", err
 			}
-			in1, err := g.IsAncestor(m, ps[0])
-			if err != nil {
+			if inner == "" {
+				return tip, nil
+			}
+			if on, err := s.carriesAfter(g, inner, merge, tip); err != nil {
 				return "", err
+			} else if on {
+				return tip, nil
 			}
-			if in2 && !in1 {
-				return ps[1], nil
-			}
+			tip = inner
 		}
 	}
 	return "", fmt.Errorf("no branch merges %s as a pull request; pass the landed PR head with --landed <commit>", short(m))
+}
+
+// broughtIn finds the merge on tip's own line that brought in m, and that
+// merge's second parent. Both are empty when no merge there did.
+func broughtIn(g git.Repo, m, tip string) (merge, head string, err error) {
+	merges, err := parentRows(g, "--reverse", "--first-parent", "--merges", m+".."+tip)
+	if err != nil {
+		return "", "", err
+	}
+	for _, h := range merges {
+		in2, err := g.IsAncestor(m, h[2])
+		if err != nil {
+			return "", "", err
+		}
+		in1, err := g.IsAncestor(m, h[1])
+		if err != nil {
+			return "", "", err
+		}
+		if in2 && !in1 {
+			return h[0], h[2], nil
+		}
+	}
+	return "", "", nil
+}
+
+// carriesAfter reports whether a commit between merge and the next merge on
+// tip's own line replays a carry of s that did not land up to inner.
+func (s *pastSync) carriesAfter(g git.Repo, inner, merge, tip string) (bool, error) {
+	line, err := parentRows(g, "--reverse", "--first-parent", merge+".."+tip)
+	if err != nil {
+		return false, err
+	}
+	last := merge
+	for _, r := range line {
+		if len(r) != 2 {
+			break
+		}
+		last = r[0]
+	}
+	if last == merge {
+		return false, nil
+	}
+	own, err := landedCommits(g, s.onto, s.dest)
+	if err != nil {
+		return false, err
+	}
+	landed, err := landedCommits(g, s.merge, inner)
+	if err != nil {
+		return false, err
+	}
+	after, err := landedCommits(g, merge, last)
+	if err != nil {
+		return false, err
+	}
+	carry, done := replaysOf(own), replaysOf(landed)
+	return slices.ContainsFunc(after, func(c landedCommit) bool { return carry(c) && !done(c) }), nil
 }
 
 func limit[T any](xs []T, n int) []T { return xs[:min(n, len(xs))] }

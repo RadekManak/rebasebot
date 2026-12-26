@@ -43,6 +43,19 @@ func landedCommits(g git.Repo, m, tip string) ([]landedCommit, error) {
 	return ls, nil
 }
 
+// replaysOf returns whether a landed commit has the author of one of own and
+// also its date or subject.
+func replaysOf(own []landedCommit) func(landedCommit) bool {
+	keys := map[string]bool{}
+	for _, c := range own {
+		keys[c.subject+"\x00"+c.email] = true
+		keys[c.date+"\x00"+c.email] = true
+	}
+	return func(c landedCommit) bool {
+		return keys[c.subject+"\x00"+c.email] || keys[c.date+"\x00"+c.email]
+	}
+}
+
 // noOriginal is the evidence on a landed commit that replays no single
 // original carry.
 const noOriginal = "landed with no original carry of the same author and date, or the same author and subject"

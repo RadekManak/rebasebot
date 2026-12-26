@@ -155,3 +155,60 @@ func TestAuditFindsReplaySyncsOfReleaseBranches(t *testing.T) {
 		t.Errorf("exit %d %s", code, h.Reason)
 	}
 }
+
+// A release branch that merged main holds main's later work too. An audit
+// there still ends the sync where its PR landed.
+func TestReplaySyncFromABranchThatMergedMain(t *testing.T) {
+	t.Parallel()
+	f := newReplayFork(t)
+	f.git("branch", "release")
+	f.upstream("upstream", 4, "up 4")
+	m := f.sync("upstream", nil)
+	f.commit("later work on main", map[string]string{"later.txt": lines("later")})
+	f.git("checkout", "-q", "release")
+	f.commit("release only", map[string]string{"release.txt": lines("release")})
+	f.mergeNoFF("main", "Merge main into release")
+
+	f.wantLandedCarries(m, f.carries[1])
+	if h, code := f.history("--onto", "upstream"); code != 0 || !slices.Equal(syncIDs(h), []string{m}) {
+		t.Errorf("audit without --sync: exit %d %+v", code, h)
+	}
+}
+
+// A sync merge can enter its own PR by a merge, with the carries on top.
+// They belong to the sync on main and on a branch that merged main.
+func TestReplaySyncMergedIntoItsPR(t *testing.T) {
+	t.Parallel()
+	f := newReplayFork(t)
+	f.git("branch", "release")
+	f.upstream("upstream", 4, "up 4")
+	m := f.syncMerge("main", "upstream")
+	f.git("checkout", "-q", "-b", "sync", "main")
+	f.mergeNoFF(m, "Start the sync")
+	for _, c := range f.carries {
+		f.git("cherry-pick", c)
+	}
+	tip := f.git("rev-parse", "HEAD")
+	f.land("sync", "Merge pull request #1 from bot/sync")
+	f.commit("later work on main", map[string]string{"later.txt": lines("later")})
+	f.wantLandedCarries(m, tip)
+
+	f.git("checkout", "-q", "release")
+	f.commit("release only", map[string]string{"release.txt": lines("release")})
+	f.mergeNoFF("main", "Merge main into release")
+	f.wantLandedCarries(m, tip)
+}
+
+// wantLandedCarries checks that the replay sync m ends at tip and landed
+// both carries and nothing else.
+func (f *replayFork) wantLandedCarries(m, tip string) {
+	f.t.Helper()
+	rep, code := f.json("audit", "--sync", m, "--onto", "upstream")
+	if code != 0 || rep.Outcome != report.Ready || rep.Head != tip || len(rep.Results) != 2 {
+		f.t.Errorf("audit: exit %d %s (%s), head %s, want %s; %d results", code, rep.Outcome, rep.Reason, rep.Head, tip, len(rep.Results))
+	}
+	rep, code = f.json("replay", "--sync", m, "--onto", "upstream")
+	if c := rep.Comparison; code != 0 || c == nil || c.LandedTip != tip || c.Matched != 2 || len(c.UnmatchedLanded) != 0 {
+		f.t.Errorf("replay: exit %d %+v", code, c)
+	}
+}

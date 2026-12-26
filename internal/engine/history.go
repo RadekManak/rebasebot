@@ -410,20 +410,15 @@ func strategyOf(g git.Repo, s *pastSync, landed string, recorded bool) (string, 
 	if tip == "" {
 		return policy.StrategyMerge, nil
 	}
-	carries := map[string]bool{}
 	own, err := landedCommits(g, s.onto, s.dest)
 	if err != nil {
 		return "", err
-	}
-	for _, c := range own {
-		carries[c.subject+"\x00"+c.email] = true
-		carries[c.date+"\x00"+c.email] = true
 	}
 	after, err := landedCommits(g, s.merge, tip)
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(after, func(c landedCommit) bool { return carries[c.subject+"\x00"+c.email] || carries[c.date+"\x00"+c.email] }) {
+	if slices.ContainsFunc(after, replaysOf(own)) {
 		return policy.StrategyReplay, nil
 	}
 	return policy.StrategyMerge, nil
@@ -522,7 +517,7 @@ func (s *pastSync) landing(g git.Repo, landed string) (*report.Landing, error) {
 	}
 	switch {
 	case landed != "":
-		tip, err := landingTip(g, s.merge, landed)
+		tip, err := landingTip(g, s, landed)
 		if err != nil {
 			return nil, err
 		}
