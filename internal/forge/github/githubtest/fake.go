@@ -21,7 +21,6 @@ import (
 	"time"
 )
 
-// PR is one pull request the fake holds.
 type PR struct {
 	Base     string // owner/name of the base repository
 	Number   int
@@ -39,7 +38,6 @@ type PR struct {
 	HeadSHA string
 }
 
-// CheckRun is one check run posted to the fake.
 type CheckRun struct {
 	ID         int64
 	Repo       string
@@ -56,12 +54,10 @@ type CheckRun struct {
 	Annotations []map[string]any
 }
 
-// Status is one commit status posted to the fake.
 type Status struct {
 	Repo, SHA, Context, State, Description, TargetURL string
 }
 
-// Request is one call the fake served.
 type Request struct {
 	Method, Path, Auth string
 	Body               string
@@ -153,21 +149,18 @@ func (s *Server) Edit(n int, f func(*PR)) {
 	}
 }
 
-// Checks returns every check run posted.
 func (s *Server) Checks() []CheckRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.checks)
 }
 
-// AddCheckRun seeds a check run as an external CI system would post it,
-// and returns its ID.
-func (s *Server) AddCheckRun(c CheckRun) int64 {
+// AddCheckRun seeds a check run as an external CI system would post it.
+func (s *Server) AddCheckRun(c CheckRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c.ID = int64(len(s.checks) + 1)
 	s.checks = append(s.checks, c)
-	return c.ID
 }
 
 // AddStatus seeds a commit status as an external CI system would post it.
@@ -177,14 +170,12 @@ func (s *Server) AddStatus(st Status) {
 	s.statuses = append(s.statuses, st)
 }
 
-// Statuses returns every commit status posted.
 func (s *Server) Statuses() []Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.statuses)
 }
 
-// Requests returns every request served.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
