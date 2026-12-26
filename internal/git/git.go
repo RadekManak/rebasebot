@@ -298,6 +298,13 @@ func (r Repo) Tree(rev string) (string, error) {
 	return tree, err
 }
 
+// Branch returns the name of the checked-out branch, or "" when HEAD is
+// detached. Git's own short name is heads/<name> beside a tag of that name.
+func (r Repo) Branch() string {
+	ref, _ := r.Out("symbolic-ref", "-q", "HEAD")
+	return strings.TrimPrefix(ref, "refs/heads/")
+}
+
 // IsObjectID reports whether s is a full SHA-1 or SHA-256 object ID.
 func IsObjectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {

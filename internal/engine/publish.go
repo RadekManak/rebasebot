@@ -167,12 +167,12 @@ func target(g git.Repo, r *report.Report, o PublishOptions) (*report.Publication
 // destBranch names the branch the PR targets: the current branch when
 // its tip is dest, else the only local branch whose tip is dest.
 func destBranch(g git.Repo, dest string) (string, error) {
-	if b, err := g.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil && b != "" {
+	if b := g.Branch(); b != "" {
 		if tip, err := g.Commit("refs/heads/" + b); err == nil && tip == dest {
 			return b, nil
 		}
 	}
-	bs, err := g.Lines("for-each-ref", "--points-at", dest, "--format=%(refname:short)", "refs/heads/")
+	bs, err := g.Lines("for-each-ref", "--points-at", dest, "--format=%(refname:lstrip=2)", "refs/heads/")
 	if err != nil {
 		return "", err
 	}

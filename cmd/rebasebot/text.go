@@ -78,7 +78,7 @@ func branchAt(dir, tip string) string {
 	if gitOut(dir, "rev-parse", "-q", "--verify", "HEAD") != tip {
 		return ""
 	}
-	return gitOut(dir, "symbolic-ref", "-q", "--short", "HEAD")
+	return git.Repo{Dir: dir}.Branch()
 }
 
 func mainWorktreeDir(dir string) string {

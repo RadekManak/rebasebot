@@ -28,6 +28,22 @@ func scratch(t *testing.T) (Repo, func(args ...string) string) {
 	return Repo{Dir: dir}, run
 }
 
+// The name of the checked-out branch is the same beside a tag of that name.
+func TestBranchBesideATagOfItsName(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	run("commit", "-q", "--allow-empty", "-m", "one")
+	run("checkout", "-q", "-b", "team/topic")
+	run("tag", "team/topic")
+	if got := g.Branch(); got != "team/topic" {
+		t.Errorf("on team/topic: %q", got)
+	}
+	run("checkout", "-q", "--detach")
+	if got := g.Branch(); got != "" {
+		t.Errorf("detached: %q", got)
+	}
+}
+
 // A full object ID, with or without ^ steps, resolves once and keeps its
 // tree. A ref is read again every time, and a failure is never kept.
 func TestTreeKeepsOnlyObjectIDs(t *testing.T) {

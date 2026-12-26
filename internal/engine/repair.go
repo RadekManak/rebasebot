@@ -361,7 +361,7 @@ func (s *session) ownedLeftover(path string) (string, error) {
 		return "", err
 	}
 	wg := git.Repo{Dir: path}
-	if branch, err := wg.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil && branch != "" {
+	if branch := wg.Branch(); branch != "" {
 		return "", notOurs(path, "is checked out on branch "+branch)
 	}
 	head, err := wg.Commit("HEAD")
@@ -2140,8 +2140,8 @@ func (s *session) destMovedOffline() string {
 		return ""
 	}
 	caller := git.Repo{Dir: s.here}
-	branch, err := caller.Out("symbolic-ref", "-q", "--short", "HEAD")
-	if err != nil || branch == "" {
+	branch := caller.Branch()
+	if branch == "" {
 		return ""
 	}
 	tip, err := caller.Commit("HEAD")

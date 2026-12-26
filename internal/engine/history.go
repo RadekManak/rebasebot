@@ -513,7 +513,7 @@ func (s *pastSync) landing(g git.Repo, landed string) (*report.Landing, error) {
 	if at := s.site; at != nil {
 		l.Branch, l.Merge, l.Via = refName(at.ref), at.merge, at.via
 		if at.ref == "HEAD" {
-			if b, err := g.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil {
+			if b := g.Branch(); b != "" {
 				l.Branch = b
 			}
 		}
@@ -964,7 +964,7 @@ func AuditHistory(dir, onto string, replays int) (*report.History, error) {
 	if h.Head, err = g.Commit("HEAD"); err != nil {
 		return nil, fmt.Errorf("cannot resolve HEAD: %w", err)
 	}
-	h.Branch, _ = g.Out("symbolic-ref", "-q", "--short", "HEAD")
+	h.Branch = g.Branch()
 	merges, err := syncMerges(g, h.Head, up)
 	if err != nil {
 		return nil, err

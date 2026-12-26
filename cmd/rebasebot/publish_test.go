@@ -466,6 +466,29 @@ func TestSyncToDryRunTouchesNothing(t *testing.T) {
 	}
 }
 
+// Without --base the PR goes into the branch that the destination is on, by
+// the name it has on the remote, also when a tag has the same name.
+func TestPRBaseBesideATagOfItsName(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{"on the branch": nil, "detached": {"checkout", "-q", "--detach"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newPublishFork(t)
+			f.git("tag", "main", "refs/heads/main")
+			if args != nil {
+				f.git(args...)
+			}
+			if rep, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 {
+				t.Fatalf("sync: exit %d (%s)", code, rep.Reason)
+			}
+			if pr := f.pr(1); pr.BaseBranch != "main" || !strings.HasSuffix(pr.Title, " into main") {
+				t.Errorf("the PR (%q) goes into %q, want main", pr.Title, pr.BaseBranch)
+			}
+			f.bare("rev-parse", "--verify", "refs/notes/rebasebot/main")
+		})
+	}
+}
+
 // push --shape linear puts the carries straight on upstream, with the
 // same trees, and opens no PR.
 func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {

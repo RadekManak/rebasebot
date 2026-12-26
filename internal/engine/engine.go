@@ -496,7 +496,7 @@ func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error
 	if in.Policy.Merge() {
 		strategy = policy.StrategyMerge
 		if destRev == "HEAD" {
-			in.DestBranch, _ = g.Out("symbolic-ref", "-q", "--short", "HEAD")
+			in.DestBranch = g.Branch()
 		}
 	}
 	r := &report.Report{Version: report.Version, Command: command, Inputs: in, Results: []report.Result{},
