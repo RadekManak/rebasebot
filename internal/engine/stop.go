@@ -104,10 +104,11 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 	if err := saveAndBind(g, dir, r); err != nil {
 		return nil, err
 	}
-	s := &session{g: g, r: r, unlock: func() {}, here: resolve(dir)}
-	if main, err := mainWorktree(g); err == nil {
-		s.g.Dir = main
+	var err error
+	if g.Dir, err = mainWorktree(g); err != nil {
+		return nil, err
 	}
+	s := &session{g: g, r: r, unlock: func() {}, here: resolve(dir)}
 	out, err := s.next(st.At, false)
 	var amb *AmbiguousError
 	if errors.As(err, &amb) {
@@ -161,17 +162,12 @@ func (s *session) finishAction() (report.Action, bool) {
 	if r.Comparison != nil || r.Inputs.ForceRebase || len(r.Inputs.ExcludeCommits) > 0 || r.Inputs.OntoArg == "" {
 		return report.Action{}, false
 	}
-	main, err := mainWorktree(s.g)
-	if err != nil {
+	if head, err := s.g.Commit("HEAD"); err != nil || head != r.Inputs.DestTip {
 		return report.Action{}, false
 	}
-	mg := git.Repo{Dir: main}
-	if head, err := mg.Commit("HEAD"); err != nil || head != r.Inputs.DestTip {
+	if onto, err := s.g.Commit(r.Inputs.OntoArg); err != nil || onto != r.Inputs.Onto {
 		return report.Action{}, false
 	}
-	if onto, err := mg.Commit(r.Inputs.OntoArg); err != nil || onto != r.Inputs.Onto {
-		return report.Action{}, false
-	}
-	return report.Action{Command: "cd " + quote(main) + " && rebasebot replay --onto " + quote(r.Inputs.OntoArg),
+	return report.Action{Command: "cd " + quote(s.g.Dir) + " && rebasebot replay --onto " + quote(r.Inputs.OntoArg),
 		Description: "stop stepping and keep the rest of the replay as it is, with your decisions"}, true
 }

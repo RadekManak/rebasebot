@@ -76,8 +76,9 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 	here := resolve(dir)
 	// Git runs from the main worktree from here on, so removing a repair
 	// worktree the caller started in cannot strand the commands after it.
-	if main, err := mainWorktree(g); err == nil {
-		g.Dir = main
+	if g.Dir, err = mainWorktree(g); err != nil {
+		unlock()
+		return nil, err
 	}
 	g.AttrSource = r.Inputs.DestTip
 	if write {
@@ -213,19 +214,15 @@ func exists(path string) bool {
 }
 
 // worktreePath is where carry sha of this session is repaired.
-func (s *session) worktreePath(sha string) (string, error) {
-	main, err := mainWorktree(s.g)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(main, ".rebasebot", "wt", s.r.Session.ID, short(sha)), nil
+func (s *session) worktreePath(sha string) string {
+	return filepath.Join(s.g.Dir, ".rebasebot", "wt", s.r.Session.ID, short(sha))
 }
 
 // exclude adds /.rebasebot/ to the repository's local exclude file
 // unless Git already ignores it, so repair worktrees never show in the
 // main checkout's status.
-func (s *session) exclude(main string) (bool, error) {
-	mg := git.Repo{Dir: main}
+func (s *session) exclude() (bool, error) {
+	mg := git.Repo{Dir: s.g.Dir}
 	// check-ignore rejects the literal pathspecs every other command uses.
 	_, err := mg.RunEnv([]string{"GIT_LITERAL_PATHSPECS=0"}, nil, []string{"check-ignore", "-q", "--no-index", ".rebasebot/wt/x"}, 1)
 	if err == nil {
@@ -239,7 +236,7 @@ func (s *session) exclude(main string) (bool, error) {
 		return false, err
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(main, p)
+		p = filepath.Join(mg.Dir, p)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return false, err
@@ -329,12 +326,8 @@ func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 		return nil, false, err
 	}
 	if s.inside(path) {
-		main, err := mainWorktree(s.g)
-		if err != nil {
-			return nil, false, err
-		}
 		return nil, false, &AmbiguousError{Msg: fmt.Sprintf("this would remove %s, and this command runs inside it; nothing changed", path),
-			Choices: []report.Action{{Command: "cd " + quote(main) + " && rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "run it from the main worktree"}}}
+			Choices: []report.Action{{Command: "cd " + quote(s.g.Dir) + " && rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "run it from the main worktree"}}}
 	}
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: head,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
@@ -440,11 +433,7 @@ func finishedTree(wt string) string {
 // has open and whose files are all saved. close left them behind because
 // an earlier command ran inside them, or was stopped before it ran.
 func (s *session) sweepFinished() {
-	main, err := mainWorktree(s.g)
-	if err != nil {
-		return
-	}
-	root := filepath.Join(main, ".rebasebot", "wt", s.r.Session.ID)
+	root := filepath.Join(s.g.Dir, ".rebasebot", "wt", s.r.Session.ID)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -473,14 +462,7 @@ func (s *session) sweepFinished() {
 // as git merge would leave them.
 func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repair, error) {
 	r, res := s.r, s.r.Results[i]
-	path, err := s.worktreePath(res.Carry.SHA)
-	if err != nil {
-		return nil, err
-	}
-	main, err := mainWorktree(s.g)
-	if err != nil {
-		return nil, err
-	}
+	path := s.worktreePath(res.Carry.SHA)
 	reg, left, clean, err := s.checkWorktreeSlot(i, path, reclaim, reset)
 	if err != nil {
 		return nil, err
@@ -498,7 +480,7 @@ func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repai
 			s.r.Summary = append(s.r.Summary, fmt.Sprintf("Removed the repair worktree an earlier command left at %s, so %s opens fresh.", path, short(res.Carry.SHA)))
 		}
 	}
-	added, err := s.exclude(main)
+	added, err := s.exclude()
 	if err != nil {
 		return nil, err
 	}
@@ -889,11 +871,7 @@ func (s *session) owned(rep *report.Repair) error {
 // nestedError refuses to remove a worktree that holds a Git repository
 // of its own, which no backup can hold.
 func (s *session) nestedError(rep *report.Repair, st wtState) error {
-	main, err := mainWorktree(s.g)
-	if err != nil {
-		return err
-	}
-	keep := filepath.Join(main, ".rebasebot", "kept", s.r.Session.ID, short(rep.Carry))
+	keep := filepath.Join(s.g.Dir, ".rebasebot", "kept", s.r.Session.ID, short(rep.Carry))
 	var as []report.Action
 	for _, p := range st.nested {
 		as = append(as, report.Action{Command: "mkdir -p " + quote(keep) + " && mv " + quote(filepath.Join(rep.Worktree, p)) + " " + quote(keep+"/"),
@@ -914,16 +892,12 @@ func (s *session) remove(rep *report.Repair) error {
 		return err
 	}
 	if s.inside(rep.Worktree) {
-		main, err := mainWorktree(s.g)
-		if err != nil {
-			return err
-		}
 		where := rep.Worktree
 		if s.here == resolve(rep.Worktree) {
 			where = "this repair worktree (.)"
 		}
 		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left %s in place because this command runs inside it. The session no longer needs it.", where))
-		s.leave = append(s.leave, report.Action{Command: "cd " + quote(main) + " && git worktree remove --force " + quote(rep.Worktree),
+		s.leave = append(s.leave, report.Action{Command: "cd " + quote(s.g.Dir) + " && git worktree remove --force " + quote(rep.Worktree),
 			Description: "leave the finished repair worktree and remove it"})
 		return nil
 	}
@@ -1078,16 +1052,12 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
 	}
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA && exists(rep.Worktree) && s.inside(rep.Worktree) && (reset || rep.ParentTree != res.ParentTree) {
-		main, err := mainWorktree(s.g)
-		if err != nil {
-			return -1, err
-		}
 		again := "rebasebot next"
 		if reset {
 			again += " --reset"
 		}
 		return -1, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
-			Choices: []report.Action{{Command: "cd " + quote(main) + " && " + again, Description: "run it from the main worktree"}}}
+			Choices: []report.Action{{Command: "cd " + quote(s.g.Dir) + " && " + again, Description: "run it from the main worktree"}}}
 	}
 	reclaim := ""
 	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
@@ -1105,11 +1075,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 						}}
 				}
 			}
-			dst, err := s.worktreePath(res.Carry.SHA)
-			if err != nil {
-				return -1, err
-			}
-			if _, _, _, err := s.checkWorktreeSlot(i, dst, "", reset); err != nil {
+			if _, _, _, err := s.checkWorktreeSlot(i, s.worktreePath(res.Carry.SHA), "", reset); err != nil {
 				return -1, err
 			}
 		}
