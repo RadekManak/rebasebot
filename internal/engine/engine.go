@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,9 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
@@ -788,6 +791,7 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	}
 	carries := orderedCarries(r)
 	fix, trace := fixer(g, r, carries)
+	defer trace.close()
 	drv, err := drivers(g, r)
 	if err != nil {
 		return err
@@ -800,16 +804,19 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 	if trace.err != nil {
 		return trace.err
 	}
+	trace.close()
 	drv.Close()
-	for i := range results {
-		if results[i].Outcome != report.Empty {
-			continue
-		}
-		c := carries[i]
-		if src, err := replay.PatchSource(g, c.BaseTree, c.Tree, r.Plan.SourceOld, r.Inputs.Onto); err != nil {
-			return err
-		} else if src != "" {
-			results[i].Evidence = "upstream commit " + src + " has the same patch ID; " + results[i].Evidence
+	if r.Plan.SourceOld != r.Inputs.Onto {
+		for i := range results {
+			if results[i].Outcome != report.Empty {
+				continue
+			}
+			c := carries[i]
+			if src, err := replay.PatchSource(g, c.BaseTree, c.Tree, r.Plan.SourceOld, r.Inputs.Onto); err != nil {
+				return err
+			} else if src != "" {
+				results[i].Evidence = "upstream commit " + src + " has the same patch ID; " + results[i].Evidence
+			}
 		}
 	}
 	for i := range results {
@@ -937,7 +944,8 @@ func compareURL(upstream, from, to string) string {
 }
 
 // checkAll reruns the checks from the written commits, reusing a check
-// list from prev only for an identical carry, outcome, parent and tree.
+// list from prev only for an identical carry, outcome, parent and tree
+// (or when only unrelated files were modified in-place in the parent).
 // Once the candidate is complete it runs regenerate and refresh, then the
 // final checks on the prepared head. It then names each flag and
 // applies recorded acceptances. The staging ref holds any commit it writes until
@@ -948,12 +956,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			dropStaging(g, r)
 		}
 	}()
-	v, err := verify.Open(g)
-	if err != nil {
-		return err
-	}
-	defer v.Close()
-	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
 	key := func(res report.Result) string {
 		parts := []string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}
 		if ds := driverSettledPaths(res); len(ds) > 0 {
@@ -961,7 +963,19 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		}
 		return strings.Join(parts, " ")
 	}
+	carryKey := func(res report.Result) string {
+		parts := []string{res.Carry.SHA, string(res.Outcome)}
+		if ds := driverSettledPaths(res); len(ds) > 0 {
+			parts = append(parts, "driver:"+strings.Join(report.SortedKeys(ds), "\x00"))
+		}
+		return strings.Join(parts, " ")
+	}
+	type prevEntry struct {
+		parent, tree string
+		checks       []report.Check
+	}
 	cache := map[string][]report.Check{}
+	byCarry := map[string]prevEntry{}
 	for _, res := range prev {
 		var keep []report.Check
 		for _, c := range res.Checks {
@@ -973,6 +987,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			keep = append(keep, c)
 		}
 		cache[key(res)] = keep
+		if !r.Plan.Merge() && (res.Outcome == report.Clean || res.Outcome == report.Rule || res.Outcome == report.Proposed) && res.ParentTree != "" && res.FinalTree != "" {
+			byCarry[carryKey(res)] = prevEntry{parent: res.ParentTree, tree: res.FinalTree, checks: keep}
+		}
 	}
 	// A carry folded with others into one commit is checked on its own
 	// replayed trees; the commit is checked against the group's ends.
@@ -984,57 +1001,233 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			}
 		}
 	}
-	foreign, err := origins(g, r)
-	if err != nil {
-		return err
+
+	var (
+		foreign    map[string][]report.Check
+		originsErr error
+		originsWG  sync.WaitGroup
+	)
+	originsWG.Add(1)
+	go func() {
+		defer originsWG.Done()
+		foreign, originsErr = origins(g, r)
+	}()
+
+	type carryWork struct {
+		checks   []report.Check
+		squashed []report.Check
+		folded   []report.Check
+		settled  []string
+		err      error
 	}
+	outs := make([]carryWork, len(r.Results))
+	jobs := make(chan int, len(r.Results))
 	for i := range r.Results {
-		res := &r.Results[i]
-		if cs, ok := cache[key(*res)]; ok && res.Outcome != report.Dropped {
-			res.Checks = slices.Clone(cs)
-		} else {
-			res.Checks = []report.Check{}
-			switch {
-			case res.Outcome == report.Dropped:
-			case res.Outcome == report.Empty:
-				orig, err := original(v, r, carryOf(r, i))
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := min(len(r.Results), max(1, min(runtime.NumCPU(), 8)))
+	var (
+		errMu    sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	recordErr := func(e error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+	}
+	hasErr := func() bool {
+		errMu.Lock()
+		failed := firstErr != nil
+		errMu.Unlock()
+		return failed
+	}
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var v *verify.Verifier
+			defer func() {
+				if v != nil {
+					_ = v.Close()
+				}
+			}()
+			openV := func() (*verify.Verifier, error) {
+				if v != nil {
+					return v, nil
+				}
+				var err error
+				v, err = verify.Open(g)
 				if err != nil {
-					return err
+					return nil, err
 				}
-				if res.Checks, err = v.Empty(orig, res.ParentTree); err != nil {
-					return err
+				v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
+				return v, nil
+			}
+			for i := range jobs {
+				if hasErr() {
+					return
 				}
-			case folded[i] != nil || res.ReplayedSHA != "":
-				parent, tree := res.ParentTree, res.FinalTree
-				if folded[i] == nil {
-					// Check the written commits, not the record's tree IDs.
-					// A merge commit's change is onto's tree to its own.
-					if !r.Plan.Merge() {
-						if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
-							return err
+				res := r.Results[i]
+				c := carryOf(r, i)
+				var out carryWork
+				if cs, ok := cache[key(res)]; ok && res.Outcome != report.Dropped {
+					out.checks = slices.Clone(cs)
+				} else {
+					out.checks = []report.Check{}
+					switch {
+					case res.Outcome == report.Dropped:
+					case res.Outcome == report.Empty:
+						wv, err := openV()
+						if err != nil {
+							out.err = err
+							outs[i] = out
+							recordErr(err)
+							return
+						}
+						orig, err := original(wv, r, c)
+						if err != nil {
+							out.err = err
+							outs[i] = out
+							recordErr(err)
+							return
+						}
+						if out.checks, err = wv.Empty(orig, res.ParentTree); err != nil {
+							out.err = err
+							outs[i] = out
+							recordErr(err)
+							return
+						}
+					case folded[i] != nil || res.ReplayedSHA != "":
+						parent, tree := res.ParentTree, res.FinalTree
+						if folded[i] == nil {
+							// Check the written commits, not the record's tree IDs.
+							// A merge commit's change is onto's tree to its own.
+							if !r.Plan.Merge() {
+								var err error
+								if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
+									out.err = err
+									outs[i] = out
+									recordErr(err)
+									return
+								}
+							}
+							var err error
+							if tree, err = g.Tree(res.ReplayedSHA); err != nil {
+								out.err = err
+								outs[i] = out
+								recordErr(err)
+								return
+							}
+						}
+						reused := false
+						if pe, ok := byCarry[carryKey(res)]; ok && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
+							out.checks = slices.Clone(pe.checks)
+							reused = true
+						}
+						if !reused {
+							wv, err := openV()
+							if err != nil {
+								out.err = err
+								outs[i] = out
+								recordErr(err)
+								return
+							}
+							orig, err := original(wv, r, c)
+							if err != nil {
+								out.err = err
+								outs[i] = out
+								recordErr(err)
+								return
+							}
+							wv.DriverSettled = driverSettledPaths(res)
+							out.checks, err = wv.Carry(orig, parent, tree)
+							wv.DriverSettled = nil
+							if err != nil {
+								out.err = err
+								outs[i] = out
+								recordErr(err)
+								return
+							}
 						}
 					}
-					if tree, err = g.Tree(res.ReplayedSHA); err != nil {
-						return err
+				}
+				if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
+					wv, err := openV()
+					if err != nil {
+						out.err = err
+						outs[i] = out
+						recordErr(err)
+						return
+					}
+					cs, err := squashedChecks(g, wv, r, ks, res.ReplayedSHA)
+					if err != nil {
+						out.err = err
+						outs[i] = out
+						recordErr(err)
+						return
+					}
+					out.squashed = cs
+				}
+				if res.Outcome == report.Dropped {
+					if cs, err := foldChecks(g, c, true); err != nil {
+						out.err = err
+						outs[i] = out
+						recordErr(err)
+						return
+					} else {
+						out.folded = cs
+					}
+				} else {
+					if c.Kind == report.KindRecovered {
+						paths, err := plan.Settled(g, c)
+						if err != nil {
+							err = fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err)
+							out.err = err
+							outs[i] = out
+							recordErr(err)
+							return
+						}
+						out.settled = paths
+					}
+					if cs, err := foldChecks(g, c, false); err != nil {
+						out.err = err
+						outs[i] = out
+						recordErr(err)
+						return
+					} else {
+						out.folded = cs
 					}
 				}
-				orig, err := original(v, r, carryOf(r, i))
-				if err != nil {
-					return err
-				}
-				v.DriverSettled = driverSettledPaths(*res)
-				if res.Checks, err = v.Carry(orig, parent, tree); err != nil {
-					return err
-				}
-				v.DriverSettled = nil
+				outs[i] = out
 			}
+		}()
+	}
+	wg.Wait()
+	originsWG.Wait()
+	for _, out := range outs {
+		if out.err != nil {
+			return out.err
 		}
-		if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
-			cs, err := squashedChecks(g, v, r, ks, res.ReplayedSHA)
-			if err != nil {
-				return err
-			}
-			res.Checks = append(res.Checks, cs...)
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if originsErr != nil {
+		return originsErr
+	}
+
+	for i := range r.Results {
+		res := &r.Results[i]
+		out := outs[i]
+		res.Checks = out.checks
+		if len(out.squashed) > 0 {
+			res.Checks = append(res.Checks, out.squashed...)
 		}
 		c := carryOf(r, i)
 		if res.Outcome == report.Dropped {
@@ -1043,11 +1236,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				name = "classify"
 			}
 			res.Checks = append(res.Checks, report.Check{Name: name, Result: report.Note, Evidence: res.Evidence})
-			if cs, err := foldChecks(g, c, true); err != nil {
-				return err
-			} else {
-				res.Checks = append(res.Checks, cs...)
-			}
+			res.Checks = append(res.Checks, out.folded...)
 			continue
 		}
 		if c.Tag == policy.TagUpstreamPR {
@@ -1064,18 +1253,10 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			}
 		}
 		if c.Kind == report.KindRecovered {
-			paths, err := plan.Settled(g, c)
-			if err != nil {
-				return fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err)
-			}
-			res.Checks = append(res.Checks, report.Check{Name: report.CheckRecovered, Result: report.Flag, Lines: paths,
+			res.Checks = append(res.Checks, report.Check{Name: report.CheckRecovered, Result: report.Flag, Lines: out.settled,
 				Evidence: "this carry holds changes made in merge " + short(res.Carry.SHA) + " itself, which no commit carries; review them"})
 		}
-		if cs, err := foldChecks(g, c, false); err != nil {
-			return err
-		} else {
-			res.Checks = append(res.Checks, cs...)
-		}
+		res.Checks = append(res.Checks, out.folded...)
 		if res.Outcome != report.Empty {
 			res.Checks = append(res.Checks, foreign[c.SHA]...)
 		}
@@ -1094,18 +1275,142 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if err := prepare(g, r, mode); err != nil {
 		return err
 	}
-	if r.FinalChecks, err = finalChecks(g, v, r, mode); err != nil {
+	var (
+		gone       []report.Check
+		leavingErr error
+		leavingWG  sync.WaitGroup
+	)
+	leavingWG.Add(1)
+	go func() {
+		defer leavingWG.Done()
+		gone, leavingErr = leaving(g, r)
+	}()
+	v, err := verify.Open(g)
+	if err != nil {
+		leavingWG.Wait()
 		return err
 	}
-	gone, err := leaving(g, r)
+	defer v.Close()
+	v.Rules, v.Regenerate = r.Inputs.Policy.Rules, r.Inputs.Policy.Regenerate
+	r.FinalChecks, err = finalChecks(g, v, r, mode)
+	leavingWG.Wait()
 	if err != nil {
 		return err
+	}
+	if leavingErr != nil {
+		return leavingErr
 	}
 	r.FinalChecks = append(r.FinalChecks, gone...)
 	if err := unnamed(r); err != nil {
 		return err
 	}
 	return applyAcceptances(g, r)
+}
+
+// canReuseCarryChecks reports whether v.Carry(orig, newParent, newTree) is
+// guaranteed to produce the exact same checks as v.Carry(orig, oldParent, oldTree).
+// It succeeds only when the replay diff is byte-identical, oldParent→newParent
+// contains only in-place content modifications outside every path touched by
+// the original carry or the replay, and every file touched by the original
+// carry is present at its original path so no rename detection can differ.
+func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newParent, newTree string) bool {
+	if oldParent == newParent || c.BaseTree == "" || c.Tree == "" {
+		return false
+	}
+	oldRep, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", oldParent, oldTree})
+	if err != nil {
+		return false
+	}
+	newRep, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", newParent, newTree})
+	if err != nil || !bytes.Equal(oldRep, newRep) {
+		return false
+	}
+	delta, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", oldParent, newParent})
+	if err != nil || len(delta) == 0 {
+		return false
+	}
+	deltaPaths := map[string]bool{}
+	parts := strings.Split(string(delta), "\x00")
+	for k := 0; k+1 < len(parts); k += 2 {
+		meta, p := parts[k], parts[k+1]
+		if !strings.HasPrefix(meta, ":") || p == "" {
+			continue
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			return false
+		}
+		oldMode, newMode, status := fields[0], fields[1], fields[4]
+		if status != "M" || oldMode != newMode || oldMode == "160000" {
+			return false
+		}
+		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
+			return false
+		}
+		deltaPaths[p] = true
+	}
+	if len(deltaPaths) == 0 {
+		return false
+	}
+	// Ensure no replay-touched path overlaps deltaPaths.
+	repParts := strings.Split(string(newRep), "\x00")
+	for k := 0; k+1 < len(repParts); k += 2 {
+		meta, p := repParts[k], repParts[k+1]
+		if !strings.HasPrefix(meta, ":") || p == "" {
+			continue
+		}
+		if deltaPaths[p] {
+			return false
+		}
+	}
+	origRaw, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", c.BaseTree, c.Tree})
+	if err != nil {
+		return false
+	}
+	var needInParent, needInTree []string
+	origParts := strings.Split(string(origRaw), "\x00")
+	for k := 0; k+1 < len(origParts); k += 2 {
+		meta, p := origParts[k], origParts[k+1]
+		if !strings.HasPrefix(meta, ":") || p == "" {
+			continue
+		}
+		if deltaPaths[p] {
+			return false
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			return false
+		}
+		if fields[0] != "000000" {
+			needInParent = append(needInParent, p)
+		}
+		if fields[1] != "000000" {
+			needInTree = append(needInTree, p)
+		}
+	}
+	if len(needInParent) > 0 {
+		es, err := g.Entries(newParent, needInParent)
+		if err != nil {
+			return false
+		}
+		for _, p := range needInParent {
+			if es[p] == "" {
+				return false
+			}
+		}
+	}
+	if len(needInTree) > 0 {
+		es, err := g.Entries(newTree, needInTree)
+		if err != nil {
+			return false
+		}
+		for _, p := range needInTree {
+			if es[p] == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // original is the change carry c made: its commit's change, or under

@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -31,7 +33,15 @@ type fixTrace struct {
 	// forward onto its new parent, and why.
 	reopen map[string]reopening
 	// err is the first Git failure, which the replay must not ignore.
-	err error
+	err    error
+	picker *replay.Picker
+}
+
+func (t *fixTrace) close() {
+	if t != nil && t.picker != nil {
+		_ = t.picker.Close()
+		t.picker = nil
+	}
 }
 
 // reopening is the resolution a replay could not carry forward and the
@@ -85,7 +95,15 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 				return replay.Fix{}
 			}
 		}
-		pick, err := mergeTrees(g, d.ParentTree, parent, d.Tree)
+		if t.picker == nil {
+			p, err := replay.NewPicker(g)
+			if err != nil {
+				t.err = fmt.Errorf("carrying decision %s forward onto the new parent of %s: %w", d.ID, short(c.SHA), err)
+				return replay.Fix{}
+			}
+			t.picker = p
+		}
+		pick, err := t.picker.Try(d.ParentTree, parent, d.Tree)
 		if err != nil {
 			t.err = fmt.Errorf("carrying decision %s forward onto the new parent of %s: %w", d.ID, short(c.SHA), err)
 			return replay.Fix{}
@@ -462,12 +480,60 @@ func about(c report.Check) []string {
 // pathEntries returns, for each tree in want, the entries of the wanted
 // paths it has.
 func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]string, error) {
-	got := map[string]map[string]string{}
-	for tree, paths := range want {
-		var err error
-		if got[tree], err = g.Entries(tree, paths); err != nil {
-			return nil, err
+	got := make(map[string]map[string]string, len(want))
+	if len(want) <= 1 {
+		for tree, paths := range want {
+			var err error
+			if got[tree], err = g.Entries(tree, paths); err != nil {
+				return nil, err
+			}
 		}
+		return got, nil
+	}
+	type job struct {
+		tree  string
+		paths []string
+	}
+	jobs := make([]job, 0, len(want))
+	for tree, paths := range want {
+		jobs = append(jobs, job{tree: tree, paths: paths})
+	}
+	workers := min(len(jobs), max(1, min(runtime.NumCPU(), 8)))
+	ch := make(chan job, len(jobs))
+	for _, j := range jobs {
+		ch <- j
+	}
+	close(ch)
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range ch {
+				mu.Lock()
+				failed := firstErr != nil
+				mu.Unlock()
+				if failed {
+					return
+				}
+				entries, err := g.Entries(j.tree, j.paths)
+				mu.Lock()
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else {
+					got[j.tree] = entries
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return got, nil
 }
