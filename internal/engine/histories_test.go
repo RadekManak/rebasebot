@@ -1143,37 +1143,29 @@ func (h *history) pullRequest(up *node) *node {
 // makes of the two. It replaced nothing then, and the plan is right from
 // before it too. Merges are in neither.
 func (h *history) carries(replaced, up *node, kept bool) (want, spare []string) {
-	theirs := map[*node]bool{}
-	var walk func(n *node, do func(*node))
-	walk = func(n *node, do func(*node)) {
-		if n != nil && !theirs[n] {
-			theirs[n] = true
-			do(n)
-			for _, p := range n.parents {
-				walk(p, do)
-			}
-		}
-	}
+	skip := ancestors(h.onto)
 	var before, same []string
-	list := func(ids *[]string) func(*node) {
-		return func(n *node) {
+	list := func(tip *node) (ids []string) {
+		for n := range ancestors(tip) {
 			switch {
+			case skip[n]:
 			case len(n.parents) == 1 && maps.Equal(n.parents[0].tree, n.tree):
 				same = append(same, n.sha)
 			case len(n.parents) < 2:
-				*ids = append(*ids, n.sha)
+				ids = append(ids, n.sha)
 			}
+			skip[n] = true
 		}
+		return ids
 	}
-	walk(h.onto, func(*node) {})
 	if replaced != nil {
-		walk(up, func(*node) {})
-		walk(replaced, list(&before))
+		maps.Copy(skip, ancestors(up))
+		before = list(replaced)
 	}
 	if !kept {
 		before = nil
 	}
-	walk(h.dest, list(&want))
+	want = list(h.dest) // It adds to same too.
 	return want, append(before, same...)
 }
 
@@ -1204,19 +1196,12 @@ func (n *node) has(o *node) bool {
 
 // theirs reports whether upstream ever had the commit that prefix names.
 func (h *history) theirs(prefix string) (string, bool) {
-	seen := map[*node]bool{}
-	next := []*node{h.onto, h.oldUp, h.left, h.base}
-	for len(next) > 0 {
-		n := next[0]
-		next = next[1:]
-		if n == nil || seen[n] {
-			continue
+	for _, tip := range []*node{h.onto, h.oldUp, h.left, h.base} {
+		for n := range ancestors(tip) {
+			if strings.HasPrefix(n.sha, prefix) {
+				return n.sha, true
+			}
 		}
-		if strings.HasPrefix(n.sha, prefix) {
-			return n.sha, true
-		}
-		seen[n] = true
-		next = append(next, n.parents...)
 	}
 	return "", false
 }

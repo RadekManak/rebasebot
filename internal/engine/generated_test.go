@@ -415,8 +415,7 @@ func (c *checker) planned(command string, r *report.Report) {
 	if r.Outcome == report.NeedsResolver {
 		return
 	}
-	told := slices.ContainsFunc(r.FinalChecks, about) ||
-		slices.ContainsFunc(r.Results, func(res report.Result) bool { return slices.ContainsFunc(res.Checks, about) })
+	told := slices.ContainsFunc(allChecks(r), about)
 	careless := command != "sync" || slices.ContainsFunc(r.Results, func(res report.Result) bool { return res.Outcome == report.Rule })
 	told = told || careless && r.Outcome != report.Ready
 	// Git's merge keeps what the old upstream brought in, and takes out what
@@ -451,21 +450,10 @@ func (c *checker) settled(command string, r *report.Report) {
 	if command != "sync" || r.Outcome == report.UpToDate || r.Plan.Merge() || r.Plan.Reproduction.Result != report.Pass {
 		return
 	}
-	seen := map[*node]bool{nil: true}
-	var walk func(n *node, do func(*node))
-	walk = func(n *node, do func(*node)) {
-		if !seen[n] {
-			seen[n] = true
-			do(n)
-			for _, p := range n.parents {
-				walk(p, do)
-			}
-		}
-	}
 	replaced, up := c.lastSync(r)
-	for _, n := range []*node{c.h.onto, up, replaced} {
-		walk(n, func(*node) {})
-	}
+	old := ancestors(c.h.onto)
+	maps.Copy(old, ancestors(up))
+	maps.Copy(old, ancestors(replaced))
 	written := func(t tree) tree { // without what regenerate writes
 		if c.h.policy == generatedPolicy {
 			t = maps.Clone(t)
@@ -474,14 +462,15 @@ func (c *checker) settled(command string, r *report.Report) {
 		return t
 	}
 	dest := written(c.h.dest.tree)
-	walk(c.h.dest, func(n *node) {
-		if len(n.parents) != 2 || n == c.h.copied || omits(r, n) || replaced != c.h.replaced && n.sha == r.Plan.PreviousSync {
-			return
+	byMark := func(a, b *node) int { return a.mark - b.mark }
+	for _, n := range slices.SortedFunc(maps.Keys(ancestors(c.h.dest)), byMark) {
+		if old[n] || len(n.parents) != 2 || n == c.h.copied || omits(r, n) || replaced != c.h.replaced && n.sha == r.Plan.PreviousSync {
+			continue
 		}
 		bases, _ := try(c.dir, nil, "merge-base", "--all", n.parents[0].sha, n.parents[1].sha)
 		if len(strings.Fields(bases)) > 1 {
 			c.saw("merge of the fork with several bases")
-			return
+			continue
 		}
 		was := tree{}
 		if bases != "" {
@@ -518,7 +507,7 @@ func (c *checker) settled(command string, r *report.Report) {
 				c.errorf("merge %s %q has %s %d times, its base %d and its sides %d and %d, and no open finding says so:\n%s", n.sha[:7], strings.TrimSpace(n.message), k, ni[k], nw[k], na[k], nb[k], evidence(r))
 			}
 		}
-	})
+	}
 }
 
 // noop reports whether a pick of n onto tip changes nothing there.
@@ -837,12 +826,7 @@ func (c *checker) excused(r *report.Report) bool {
 		}
 		return k.Open() && !stays(k)
 	}
-	for _, res := range r.Results {
-		if slices.ContainsFunc(res.Checks, flagged) {
-			return false
-		}
-	}
-	return !slices.ContainsFunc(r.FinalChecks, flagged)
+	return !slices.ContainsFunc(allChecks(r), flagged)
 }
 
 // losses lists what the final tree misses, or has again, that a person
@@ -924,10 +908,10 @@ func allChecks(r *report.Report) []report.Check {
 	return cs
 }
 
-// union has the paths of both trees.
-func union(a, b tree) map[string]bool {
+// union has the paths of all ts.
+func union(ts ...tree) map[string]bool {
 	out := map[string]bool{}
-	for _, t := range []tree{a, b} {
+	for _, t := range ts {
 		for p := range t {
 			out[p] = true
 		}
@@ -1021,13 +1005,7 @@ func missing(b, d, o, f tree, fresh map[string]int, steps [][2]tree) []string {
 	if renames(b, d) || renames(b, o) {
 		return lost
 	}
-	paths := map[string]bool{}
-	for _, t := range []tree{b, d, o, f} {
-		for p := range t {
-			paths[p] = true
-		}
-	}
-	for _, p := range slices.Sorted(maps.Keys(paths)) {
+	for _, p := range slices.Sorted(maps.Keys(union(b, d, o, f))) {
 		eb, ed, eo, ef := b[p], d[p], o[p], f[p]
 		if len(steps) > 0 && ed == eb && ef == ed && plain(ef) == plain(eo) {
 			continue // The checks do not count blank lines.
@@ -1061,13 +1039,7 @@ func span(b, d, o int) (lo, hi int) {
 // that path allow. A copy one side made and a deletion on the other can
 // cancel out in the whole tree.
 func inPlace(k string, b, d, o, f tree) bool {
-	paths := map[string]bool{}
-	for _, t := range []tree{b, d, o, f} {
-		for p := range t {
-			paths[p] = true
-		}
-	}
-	for p := range paths {
+	for p := range union(b, d, o, f) {
 		n := func(t tree) int { return tokens(tree{p: t[p]})[k] }
 		lo, hi := span(n(b), n(d), n(o))
 		if n(f) < lo || n(f) > hi {
