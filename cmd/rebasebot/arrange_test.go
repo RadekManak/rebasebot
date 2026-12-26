@@ -226,8 +226,7 @@ func TestArrangeTidiesInterleavedFeatures(t *testing.T) {
 	}
 }
 
-// A sync with no arrangement saves the same session as before arrange
-// existed: no arrangement fields anywhere.
+// A sync with no arrangement saves no arrangement fields.
 func TestArrangeLeavesUnarrangedSessionsAlone(t *testing.T) {
 	t.Parallel()
 	f := newTidyFork(t)

@@ -512,10 +512,6 @@ func TestAFoldLandsWithASquashOfAHeadThatIsGone(t *testing.T) {
 	named(t, f, rep)
 }
 
-// A kept commit that no PR has stays named until a person deletes its ref: in
-// the PR of a later sync, and when a run stopped before it opened the PR. A
-// fresh clone gets it with the printed command and folds it into its carry,
-// which ends the mention and leaves the ref.
 // A job may decide by publish.kept whether a PR can merge without a person.
 // So a run that looked for kept commits says so when it found none, and one
 // that did not look says nothing.
@@ -560,6 +556,10 @@ func TestTheReportSaysWhetherItLookedForKeptCommits(t *testing.T) {
 	}
 }
 
+// A kept commit that no PR has stays named until a person deletes its ref: in
+// the PR of a later sync, and when a run stopped before it opened the PR. A
+// fresh clone gets it with the printed command and folds it into its carry,
+// which ends the mention and leaves the ref.
 func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 	t.Parallel()
 	f := readyFork(t)

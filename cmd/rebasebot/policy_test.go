@@ -370,8 +370,7 @@ func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
 	})
 }
 
-// The commands a destination usually lists run as before: make, tests on
-// file contents, echo, redirections and &&.
+// Commands a destination usually lists run: make, file tests, echo, && and >.
 func TestSimpleCommandsStillRun(t *testing.T) {
 	t.Parallel()
 	isolate(t)
