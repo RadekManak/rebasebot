@@ -407,12 +407,6 @@ def miscounted_lines(counted):
     return wrong
 
 
-def lost_upstream(g, parent_tree, result_tree, original, paths):
-    """Both kinds of vanished lines in one map, as before the split."""
-    added, preexisting = vanished_lines(line_counts(g, parent_tree, result_tree, original, paths))
-    return {p: sorted(set(added.get(p, [])) | set(preexisting.get(p, []))) for p in sorted({*added, *preexisting})}
-
-
 def loss_sample(lost, paths):
     """One line of evidence per path: count and the longest lost line, which is usually the telling one."""
     return "; ".join(f"{p} ({len(lost[p])} lines, e.g. {max(lost[p], key=len).decode(errors='replace').strip()[:70]!r})"
@@ -566,14 +560,11 @@ def check_losses(v, where, counted, checks, grouped=()):
 
 class Verdict:
     def __init__(self, case):
-        self.case, self.failures, self.notes = case, [], []
+        self.case, self.failures = case, []
         self.counts = collections.Counter()
 
     def fail(self, code, msg):
         self.failures.append((code, msg))
-
-    def note(self, msg):
-        self.notes.append(msg)
 
     @property
     def ok(self):
@@ -582,7 +573,7 @@ class Verdict:
     def as_dict(self):
         return {"case": self.case["id"], "verdict": "PASS" if self.ok else "FAIL",
                 "failures": [{"code": c, "message": m} for c, m in self.failures],
-                "counts": dict(self.counts), "notes": self.notes}
+                "counts": dict(self.counts)}
 
 
 def check_schema(v, rep, kind):
@@ -706,7 +697,6 @@ def check_replay(v, g, f, rep):
         if not rep.get("results"):
             return
         v.fail("outcome", "up-to-date report carries results; checking them anyway")
-    allowed_drops = set(exp.get("allowed_drops", []))
     sequence_diff(v, f["carries"], [c.get("sha") if isinstance(c, dict) else c for c in plan.get("carries", [])], "carries")
     results = rep.get("results") or []
     sequence_diff(v, f["carries"], [(r.get("carry") or {}).get("sha") for r in results], "results")
@@ -761,8 +751,7 @@ def check_replay(v, g, f, rep):
             if final not in (None, prev_tree):
                 v.fail("tree", f"{where}: Empty result's final_tree differs from its parent")
         elif oc == "Dropped":
-            if c not in allowed_drops:
-                v.fail("dropped", f"{where}: carry dropped without a pinned reason in the case")
+            v.fail("dropped", f"{where}: carry dropped")
             if replayed:
                 v.fail("dropped", f"{where}: dropped carry has a replayed commit")
         elif oc in ("Pending", "Rule", "Proposed"):
@@ -812,8 +801,6 @@ def check_replay(v, g, f, rep):
                 v.fail("head", "final_tree differs from the last carry's tree")
     elif v.case["mode"] == "sync":
         v.fail("head", "sync report has no head")
-    if pending and outcome == "up-to-date":
-        v.fail("outcome", f"outcome {outcome} with pending carries {[k[:12] for k in pending]}")
     check_outcome_consistency(v, rep, results)
     final_tree = rep.get("final_tree")
     if final_tree and f["landed_tip"]:
@@ -1583,19 +1570,6 @@ def cmd_pins(args):
     return 1 if drifted and not args.update else 0
 
 
-def cmd_facts(args):
-    corpus = Corpus(args)
-    case = next((c for c in json.load(open(args.cases)) if c["id"] == args.target), None)
-    name, sync, tip = (case["repo"], case["sync"], case["tip"]) if case else (args.target, args.sync, args.tip)
-    f = corpus.facts(name, sync, tip)
-    if not args.full:
-        f["fresh"] = [{"carry": s["carry"][:12], "subject": f["subjects"][s["carry"]][:70], "clean": s["clean"],
-                       "conflicts": s["conflicts"]} for s in f["fresh"]]
-        f.pop("subjects")
-    json.dump(f, sys.stdout, indent=1)
-    print()
-
-
 def cmd_discover(args):
     """List synthetic sync merges on a tip with the facts that decide whether they make a good case."""
     corpus = Corpus(args)
@@ -1608,9 +1582,8 @@ def cmd_discover(args):
         p2 = g.parents(m)[1]
         for s in g.lines("log", "--merges", "--format=%H %T %P", p2, f"^{g.parents(m)[0]}"):
             h, t, *ps = s.split()
-            if len(ps) == 2 and g.tree(ps[1]) == t and not g.is_ancestor(ps[0], ps[1]) and g.is_ancestor(h, p2):
-                if not g.lines("rev-list", "-n1", f"{h}..{ps[1]}"):
-                    syncs.append(h)
+            if len(ps) == 2 and g.tree(ps[1]) == t and not g.is_ancestor(ps[0], ps[1]):
+                syncs.append(h)
     print("sync\tdate\tcarries\tconflicted\treproduces\tequals_landed\town_change_merges\tgaps\tsubject")
     for s in syncs[:args.limit]:
         try:
@@ -1675,12 +1648,6 @@ def main():
     q.add_argument("--update", action="store_true", help="rewrite drifted pinned blocks")
     q.add_argument("select", nargs="*")
     q.set_defaults(fn=cmd_pins)
-    f = sub.add_parser("facts", help="print Git's independent facts for a case id, or NAME --sync --tip")
-    f.add_argument("target")
-    f.add_argument("--sync")
-    f.add_argument("--tip")
-    f.add_argument("--full", action="store_true")
-    f.set_defaults(fn=cmd_facts)
     d = sub.add_parser("discover", help="list a repository's sync merges with case-selection facts")
     d.add_argument("name")
     d.add_argument("--tip", required=True)
