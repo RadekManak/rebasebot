@@ -2067,7 +2067,7 @@ func Status(dir, stateDir string) (*report.Report, error) {
 	if k := stopIndex(r); k >= 0 {
 		r.Summary = append(r.Summary, stopLine(r, k))
 	}
-	if line := destMovedOffline(s.g, s.here, r); line != "" {
+	if line := s.destMovedOffline(); line != "" {
 		r.Summary = append(r.Summary, line)
 	}
 	rep := r.Repair
@@ -2127,21 +2127,13 @@ func Status(dir, stateDir string) (*report.Report, error) {
 // past the session's, without reading any remote. A published session
 // looks at its base branch as last fetched; a local one at the branch
 // the caller is on, outside the repair worktree.
-func destMovedOffline(g git.Repo, callerDir string, r *report.Report) string {
+func (s *session) destMovedOffline() string {
+	g, r := s.g, s.r
 	if pub := r.Publication; pub != nil {
-		if pub.Base == "" {
-			return ""
-		}
-		type candidate struct{ ref, label string }
-		var cs []candidate
-		if pub.Remote != "" {
-			cs = append(cs, candidate{"refs/remotes/" + pub.Remote + "/" + pub.Base, pub.Remote + "/" + pub.Base})
-		}
-		cs = append(cs, candidate{baseRef(pub), pub.Remote + "/" + pub.Base})
-		cs = append(cs, candidate{branchRef(pub.Base), pub.Base})
-		for _, c := range cs {
+		remote := pub.Remote + "/" + pub.Base
+		for _, c := range []struct{ ref, label string }{{"refs/remotes/" + remote, remote}, {baseRef(pub), remote}, {branchRef(pub.Base), pub.Base}} {
 			tip, err := g.Commit(c.ref)
-			if err != nil || tip == r.Inputs.DestTip {
+			if err != nil {
 				continue
 			}
 			// A ref behind the session's destination says nothing.
@@ -2151,13 +2143,10 @@ func destMovedOffline(g git.Repo, callerDir string, r *report.Report) string {
 		}
 		return ""
 	}
-	here := resolve(callerDir)
-	if rep := r.Repair; rep != nil {
-		if wt := resolve(rep.Worktree); here == wt || strings.HasPrefix(here, wt+string(filepath.Separator)) {
-			return ""
-		}
+	if rep := r.Repair; rep != nil && s.inside(rep.Worktree) {
+		return ""
 	}
-	caller := git.Repo{Dir: callerDir}
+	caller := git.Repo{Dir: s.here}
 	branch, err := caller.Out("symbolic-ref", "-q", "--short", "HEAD")
 	if err != nil || branch == "" {
 		return ""
