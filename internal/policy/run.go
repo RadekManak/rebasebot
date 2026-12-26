@@ -434,7 +434,7 @@ func checkout(g git.Repo, commit, dst string, in Inputs) error {
 	if _, err := co.RunEnv(quiet, nil, []string{"update-ref", "--no-deref", "HEAD", commit}); err != nil {
 		return err
 	}
-	_, err = co.RunEnv(quiet, nil, []string{"read-tree", "--reset", "-u", "HEAD"})
+	_, err = co.RunEnv(quiet, nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", "HEAD"})
 	return err
 }
 
