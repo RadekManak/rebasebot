@@ -652,6 +652,29 @@ func TestFinalSeesThatACopyOfARenamedFileIsGone(t *testing.T) {
 	}
 }
 
+// Upstream renamed two files of one content and added a third copy, and the
+// result edits the third. An accepted finding has to match on every run.
+func TestCopyOfTwoRenamedFilesGivesTheSameFindings(t *testing.T) {
+	t.Parallel()
+	file := "1\n2\n3\n4\n5\n6\n"
+	b := map[string]string{"a.txt": file, "b.txt": file}
+	p := map[string]string{"c.txt": file, "d.txt": file, "e.txt": file}
+	r := map[string]string{"c.txt": "1\n2\n3\n4\n5\nc\n", "d.txt": file, "e.txt": "1\n2\n3\n4\n5\ne\n"}
+	v, ts := verifier(t, b, p, r)
+	var first []string
+	for i := range 20 {
+		checks, err := v.Carry(Change{Base: ts[0], Tree: ts[0]}, ts[1], ts[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := flagged(checks); i == 0 {
+			first = got
+		} else if !slices.Equal(got, first) {
+			t.Fatalf("run %d: %v, the first run: %v", i, got, first)
+		}
+	}
+}
+
 // Git takes an exact copy for the renamed file, also when upstream has edited
 // the file under another name. A carry and its revert can take the copy out,
 // and the whole delta does not show that.

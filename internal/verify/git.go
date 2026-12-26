@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -139,7 +141,8 @@ func changes(g git.Repo, a, b string) ([]change, error) {
 
 // renamed holds the files Git finds renamed between two trees: to by old
 // path, from by new path. When the new tree adds the same content under
-// several names, any of them may be the rename, so to lists them all.
+// several names, any of them may be the rename, so to lists them all. When
+// several old files had that content, from holds the first of them by name.
 type renamed struct {
 	to   map[string][]string
 	from map[string]string
@@ -169,9 +172,11 @@ func renames(g git.Repo, a, b string) (*renamed, error) {
 	for from, oid := range content {
 		r.to[from] = append(r.to[from], added[oid]...)
 	}
-	for from, to := range r.to {
-		for _, name := range to {
-			r.from[name] = from
+	for _, from := range slices.Sorted(maps.Keys(r.to)) {
+		for _, name := range r.to[from] {
+			if _, ok := r.from[name]; !ok {
+				r.from[name] = from
+			}
 		}
 	}
 	return r, nil
