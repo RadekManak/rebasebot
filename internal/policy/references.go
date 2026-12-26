@@ -220,7 +220,7 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 		s.script(args, words, known, rest, redirs, "source")
 	case slices.Contains(shells, base):
 		// More options can follow -c. The code is the first word after them.
-		code := false
+		code, value := false, false
 		j := rest
 	options:
 		for ; j < len(words); j++ {
@@ -231,10 +231,12 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			case !known[j]:
 				s.fail("%s is given %s, which is not a fixed word", cmd, source(args[j]))
 				return
+			case value:
+				value = false
 			case shellCode.MatchString(words[j]):
 				code = true
 			case words[j] == "-o" || words[j] == "+o":
-				j++
+				value = true
 			case words[j] == "--":
 				j++
 				break options
@@ -258,15 +260,18 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			s.code(words[j], depth+1)
 		}
 	case python.MatchString(base):
+		value := false
 		for j := rest; j < len(words); j++ {
 			switch {
 			case !known[j]:
 				s.fail("%s is given %s, which is not a fixed word", cmd, source(args[j]))
 				return
+			case value:
+				value = false
 			case words[j] == "-c" || words[j] == "-m":
 				return
 			case words[j] == "-W" || words[j] == "-X":
-				j++
+				value = true
 			case !strings.HasPrefix(words[j], "-") || words[j] == "-":
 				s.script(args, words, known, j, redirs, cmd)
 				return
