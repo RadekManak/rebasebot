@@ -40,17 +40,9 @@ func (c Check) Shown() []string {
 
 // ReviewNotes counts the advisory notes on the results and the final tree.
 func (r *Report) ReviewNotes() int {
-	n := 0
-	count := func(cs []Check) {
-		for _, c := range cs {
-			if c.Advisory() {
-				n++
-			}
-		}
-	}
+	n := count(r.FinalChecks, Check.Advisory)
 	for _, res := range r.Results {
-		count(res.Checks)
+		n += count(res.Checks, Check.Advisory)
 	}
-	count(r.FinalChecks)
 	return n
 }

@@ -281,12 +281,7 @@ func (p *printer) reviewNotes() {
 	}
 	p.heading("Optional review notes")
 	group := func(name string, cs []Check) bool {
-		n, total := 0, 0
-		for _, c := range cs {
-			if c.Advisory() {
-				total++
-			}
-		}
+		n, total := 0, count(cs, Check.Advisory)
 		if total == 0 {
 			return false
 		}

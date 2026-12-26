@@ -694,12 +694,7 @@ func (r *Report) Decide() {
 	var pending []string
 	flagged, commits := 0, 0
 	tally := func(cs []Check) bool {
-		n := 0
-		for _, c := range cs {
-			if c.Open() {
-				n++
-			}
-		}
+		n := count(cs, Check.Open)
 		flagged += n
 		return n > 0
 	}

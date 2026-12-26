@@ -128,12 +128,7 @@ func (p *printer) route() string {
 func (p *printer) row(res Result) graphRow {
 	r := p.r
 	g := graphRow{sha: abbrev(res.Carry.SHA), text: clip(res.Carry.Subject)}
-	open := 0
-	for _, c := range res.Checks {
-		if c.Open() {
-			open++
-		}
-	}
+	open := count(res.Checks, Check.Open)
 	switch {
 	case r.Repair != nil && r.Repair.Carry == res.Carry.SHA:
 		g.state, g.tag = rowOpen, "open in a repair worktree"
