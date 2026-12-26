@@ -121,6 +121,20 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	root, err := sessionsDir(g)
+	if err != nil {
+		return nil, err
+	}
+	// The ID stands for the inputs, so only an edited record shares it with
+	// another sync. Earlier builds made it in another way, so compare the ID
+	// that this build gives them.
+	own, err := savedSession(filepath.Join(root, m.SyncID))
+	if err != nil {
+		return nil, err
+	}
+	if in := m.Session.Inputs; own != nil && sessionID(own.Inputs, "") != sessionID(in, "") {
+		return nil, fmt.Errorf("the session manifest %s has the ID of session %s, which is another sync saved here, so rebasebot does not use it; nothing changed", short(recSHA), m.SyncID)
+	}
 	pub := &report.Publication{Remote: remote, Branch: branch, Base: base, Repo: ep.repo, BaseRepo: to.baseRepo, ForgeDir: o.ForgeDir,
 		SyncID: m.SyncID, Revision: m.Revision, PublishedHead: m.PublishedHead, Manifest: recSHA, ExpectedHead: observed, Shape: m.Shape}
 	if pr != nil {
@@ -161,10 +175,6 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	if err := plannedTrees(g, r); err != nil {
-		return nil, err
-	}
-	root, err := sessionsDir(g)
-	if err != nil {
 		return nil, err
 	}
 	r.Session.Dir = filepath.Join(root, r.Session.ID)

@@ -485,6 +485,49 @@ func TestARecordNamesObjectsOnlyByID(t *testing.T) {
 	}
 }
 
+// A session ID stands for the inputs of its sync. A record with the ID of
+// another sync that is saved here does not replace that one.
+func TestResumeKeepsASessionWhoseIDARecordTakes(t *testing.T) {
+	t.Parallel()
+	for name, other := range map[string]func(f *publishFork) []string{
+		"another upstream": func(f *publishFork) []string { f.advanceUpstream(); return nil },
+		"other exclusions": func(f *publishFork) []string {
+			return []string{"--exclude-commits", f.third, "--reason", "nobody uses it"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := prFork(t)
+			f.sync()
+			args := append([]string{"sync", "--onto", "origin/upstream", "--no-publish"}, other(f)...)
+			p := f.clone()
+			mine, code := p.json(args...)
+			if code != 0 {
+				t.Fatalf("sync: exit %d %s", code, mine.Reason)
+			}
+			f.alterRecord(func(m, s map[string]any) {
+				id := mine.Session.ID
+				was := m["sync_id"].(string)
+				m["sync_id"], s["session"] = id, map[string]any{"id": id, "dir": "", "ref": "refs/rebasebot/sessions/" + id}
+				pins := map[string]any{}
+				for ref, sha := range m["inputs"].(map[string]any) {
+					ref = strings.Replace(ref, was, id, 1)
+					pins[ref] = sha
+					f.bare("update-ref", ref, sha.(string))
+				}
+				m["inputs"] = pins
+			})
+			before := localState(p)
+			if reason, _ := failure(t, p.cli("resume", f.url, "--json")); !strings.Contains(reason, "another sync saved here") {
+				t.Error(reason)
+			}
+			if after := localState(p); after != before {
+				t.Errorf("a refused resume changed the checkout:\n%s\nwas\n%s", after, before)
+			}
+		})
+	}
+}
+
 // A repair worktree belongs to one checkout. A record that names one does
 // not make a worktree here part of the session.
 func TestResumeTakesNoWorktreeFromARecord(t *testing.T) {
