@@ -260,23 +260,26 @@ func must(t *testing.T, dir string, args ...string) *report.Report {
 // write replaces a.txt in the open repair worktree.
 func write(t *testing.T, r *report.Report, edits map[int]string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(r.Repair.Worktree, "a.txt"), []byte(text("a", 40, edits).data), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(r.Repair.Worktree, "a.txt"), text("a", 40, edits).data)
 }
 
 // published is dir's sync with its conflict resolved, published to a new
 // remote beside it.
 func published(t *testing.T, dir string) {
 	t.Helper()
-	remote := filepath.Join(filepath.Dir(dir), "origin.git")
-	run(t, dir, nil, "init", "-q", "--bare", "-b", "main", remote)
-	run(t, dir, nil, "remote", "add", "origin", remote)
-	run(t, dir, nil, "push", "-q", "origin", "main", "upstream")
-	must(t, dir, "sync")
-	resolveFive(t, must(t, dir, "next"))
-	must(t, dir, "continue")
+	withRemote(t, dir)
+	resolved(t, dir)
 	must(t, dir, "publish")
+}
+
+// freshClone replaces dir by a fresh clone of the remote beside it, so only
+// the published session is left.
+func freshClone(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", filepath.Base(dir))
 }
 
 // newerUpstream gives upstream one more commit.
@@ -327,9 +330,7 @@ func TestCrashRecovery(t *testing.T) {
 	}{
 		{"first sync", func(t *testing.T, dir string) []string { return []string{"sync"} }, "", true},
 		{"sync again with a decision", func(t *testing.T, dir string) []string {
-			must(t, dir, "sync")
-			resolveFive(t, must(t, dir, "next"))
-			must(t, dir, "continue")
+			resolved(t, dir)
 			return []string{"sync"}
 		}, "", false},
 		{"stopping replay", func(t *testing.T, dir string) []string { return []string{"sync", "all"} }, "", false},
@@ -373,9 +374,7 @@ func TestCrashRecovery(t *testing.T) {
 			return []string{"undrop", r.Results[0].Carry.SHA}
 		}, "", false},
 		{"arrange", func(t *testing.T, dir string) []string {
-			r := must(t, dir, "sync")
-			resolveFive(t, must(t, dir, "next"))
-			must(t, dir, "continue")
+			r := resolved(t, dir)
 			return []string{"arrange", fmt.Sprintf("pick %s\nfixup %s\npick %s\n", r.Results[0].Carry.SHA, r.Results[2].Carry.SHA, r.Results[1].Carry.SHA)}
 		}, "", true},
 		{"verify", func(t *testing.T, dir string) []string {
@@ -391,20 +390,12 @@ func TestCrashRecovery(t *testing.T) {
 		{"publish over an older session", func(t *testing.T, dir string) []string {
 			published(t, dir)
 			newerUpstream(t, dir)
-			must(t, dir, "sync")
-			resolveFive(t, must(t, dir, "next"))
-			must(t, dir, "continue")
+			resolved(t, dir)
 			return []string{"publish"}
 		}, "", true},
 		{"resume in a fresh clone", func(t *testing.T, dir string) []string {
 			published(t, dir)
-			run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", "clone")
-			if err := os.RemoveAll(dir); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(filepath.Join(filepath.Dir(dir), "clone"), dir); err != nil {
-				t.Fatal(err)
-			}
+			freshClone(t, dir)
 			return []string{"resume"}
 		}, "", true},
 		{"resume onto a newer upstream", func(t *testing.T, dir string) []string {

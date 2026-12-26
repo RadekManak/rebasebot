@@ -334,9 +334,7 @@ func tell(t *testing.T, seed uint64, seen *counts) {
 		pol += "rules:\n- {paths: [a.txt], as: owned}\n"
 	}
 	run(t, dir, nil, "checkout", "-q", "main")
-	if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte(pol), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(dir, ".rebasebot.yaml"), pol)
 	run(t, dir, nil, "add", ".rebasebot.yaml")
 	run(t, dir, nil, "commit", "-qm", "Add a policy")
 	withRemote(t, dir)
@@ -756,9 +754,7 @@ func (s *story) trouble() (func(), bool) {
 	at := func(name string) string { return filepath.Join(s.remote, name) }
 	if s.chance(40) {
 		s.say("  (the forge fails after the push)")
-		if err := os.WriteFile(at("break-pulls"), nil, 0o644); err != nil {
-			s.t.Fatal(err)
-		}
+		writeFile(s.t, at("break-pulls"), "")
 		return func() {
 			os.Remove(at("break-pulls"))
 			pulls := filepath.Join(s.remote, local.DirName, "pulls")
@@ -775,9 +771,7 @@ func (s *story) trouble() (func(), bool) {
 	}
 	n := 1 + s.rnd.IntN(3)
 	s.say("  (push %d is refused)", n)
-	if err := os.WriteFile(at("fail-push"), []byte(fmt.Sprintln(n)), 0o644); err != nil {
-		s.t.Fatal(err)
-	}
+	writeFile(s.t, at("fail-push"), fmt.Sprintln(n))
 	return func() {
 		if !exists(at("fail-push")) {
 			s.seen.add("push refused")
@@ -835,9 +829,7 @@ func (s *story) interrupt(by string, cmd func() (*report.Report, error)) (*repor
 // that the remote's programs go by.
 func (s *story) during(at string, cmd func() (*report.Report, error), act func()) (*report.Report, error) {
 	pause, paused := filepath.Join(s.remote, "pause"+at), filepath.Join(s.remote, "paused"+at)
-	if err := os.WriteFile(pause, nil, 0o644); err != nil {
-		s.t.Fatal(err)
-	}
+	writeFile(s.t, pause, "")
 	type result struct {
 		r   *report.Report
 		err error
@@ -859,9 +851,7 @@ func (s *story) during(at string, cmd func() (*report.Report, error), act func()
 		}
 		os.Remove(paused)
 		act()
-		if err := os.WriteFile(filepath.Join(s.remote, "go"+at), nil, 0o644); err != nil {
-			s.t.Fatal(err)
-		}
+		writeFile(s.t, filepath.Join(s.remote, "go"+at), "")
 		d := <-done
 		return d.r, d.err
 	}
@@ -1204,12 +1194,8 @@ func (s *story) keepsLocal(p *person) {
 	add := func(d report.Decision) { have[identity(d)] = true }
 	records, _ := filepath.Glob(filepath.Join(p.dir, ".git/rebasebot/*/report.json"))
 	for _, path := range records {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			s.t.Fatal(err)
-		}
 		var r report.Report
-		if err := json.Unmarshal(b, &r); err != nil {
+		if err := json.Unmarshal([]byte(readFile(s.t, path)), &r); err != nil {
 			s.t.Fatal(err)
 		}
 		for _, d := range r.Decisions {
@@ -1694,13 +1680,7 @@ func (s *story) follow(p *person, as []report.Action) bool {
 		for _, path := range r.Repair.Conflicted {
 			// Two people changed the same line. This one keeps both.
 			path = filepath.Join(r.Repair.Worktree, path)
-			b, err := os.ReadFile(path)
-			if err != nil {
-				s.t.Fatal(err)
-			}
-			if err := os.WriteFile(path, markers.ReplaceAll(b, nil), 0o644); err != nil {
-				s.t.Fatal(err)
-			}
+			writeFile(s.t, path, markers.ReplaceAllString(readFile(s.t, path), ""))
 			s.seen.add("folded in a conflict")
 		}
 		p.resolved[r.Repair.Carry] = true

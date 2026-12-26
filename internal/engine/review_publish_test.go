@@ -69,9 +69,7 @@ func TestSyncKeepsResolverWorkPushedWithoutAPR(t *testing.T) {
 	t.Parallel()
 	dir := crashFork(t)
 	withRemote(t, dir)
-	must(t, dir, "sync")
-	resolveFive(t, must(t, dir, "next"))
-	must(t, dir, "continue")
+	resolved(t, dir)
 	if _, err := engine.Publish(dir, "", engine.PublishOptions{To: "origin/sync", Base: "main", PushOnly: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +86,7 @@ func TestSyncKeepsAnAcceptanceWhosePRUpdateFailed(t *testing.T) {
 	t.Parallel()
 	dir := crashFork(t)
 	run(t, dir, nil, "checkout", "-q", "main")
-	if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte("rules:\n- {paths: [a.txt], as: prefer-fork}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(dir, ".rebasebot.yaml"), "rules:\n- {paths: [a.txt], as: prefer-fork}\n")
 	run(t, dir, nil, "add", ".rebasebot.yaml")
 	run(t, dir, nil, "commit", "-qm", "Add a policy")
 	withRemote(t, dir)

@@ -1200,6 +1200,7 @@ func (h *history) theirs(prefix string) (string, bool) {
 // with upstream's tip on the branch upstream, and fills in commit IDs.
 func (h *history) write(t *testing.T, dir string) {
 	t.Helper()
+	mkdir(t, dir)
 	var s bytes.Buffer
 	blobs := map[string]int{}
 	next := len(h.nodes) + 1

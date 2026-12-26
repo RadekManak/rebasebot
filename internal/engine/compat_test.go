@@ -118,16 +118,6 @@ func finish(t *testing.T, dir, edit string, was *report.Report) {
 func TestSessionOfAnEarlierBuild(t *testing.T) {
 	t.Parallel()
 	const build = "session-1d428a3"
-	// clone replaces the fork by a fresh clone of the repository it
-	// published to, so only the published session is left.
-	clone := func(t *testing.T) (string, *report.Report) {
-		dir, was := earlier(t, build)
-		if err := os.RemoveAll(dir); err != nil {
-			t.Fatal(err)
-		}
-		run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", "repo")
-		return dir, was
-	}
 	const edit = "upstream c, fork c\n"
 
 	t.Run("saved", func(t *testing.T) {
@@ -157,7 +147,8 @@ func TestSessionOfAnEarlierBuild(t *testing.T) {
 	})
 	t.Run("published", func(t *testing.T) {
 		t.Parallel()
-		dir, was := clone(t)
+		dir, was := earlier(t, build)
+		freshClone(t, dir)
 		r := must(t, dir, "resume")
 		sameDecisions(t, "resume", was, r)
 		if r.Head != was.Head || r.FinalTree != was.FinalTree {
@@ -168,7 +159,8 @@ func TestSessionOfAnEarlierBuild(t *testing.T) {
 	})
 	t.Run("published, onto a newer upstream", func(t *testing.T) {
 		t.Parallel()
-		dir, was := clone(t)
+		dir, was := earlier(t, build)
+		freshClone(t, dir)
 		run(t, dir, nil, "branch", "-q", "upstream", "origin/upstream")
 		newerUpstream(t, dir)
 		r := must(t, dir, "resume", "upstream")
@@ -191,10 +183,7 @@ func TestSessionWithAnAnswerToAQuestionThatIsGone(t *testing.T) {
 			t.Parallel()
 			dir, was := earlier(t, build)
 			if from == "published" {
-				if err := os.RemoveAll(dir); err != nil {
-					t.Fatal(err)
-				}
-				run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", "repo")
+				freshClone(t, dir)
 				run(t, dir, nil, "branch", "-q", "upstream", "origin/upstream")
 			}
 			if len(was.Decisions) != 6 || was.Outcome != report.Ready {

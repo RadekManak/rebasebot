@@ -1,7 +1,6 @@
 package engine_test
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -32,8 +31,7 @@ func TestResumeKeepsLocalResolutions(t *testing.T) {
 	t.Parallel()
 	dir := crashFork(t)
 	published(t, dir)
-	other := filepath.Join(filepath.Dir(dir), "other")
-	run(t, filepath.Dir(dir), nil, "clone", "-q", "origin.git", "other")
+	other := checkout(t, dir, "other")
 	again := func(dir string, carry int, edits map[int]string) *report.Report {
 		t.Helper()
 		r := must(t, dir, "verify")
@@ -115,9 +113,7 @@ func TestResumeKeepsDecisionsOfAnotherSessionID(t *testing.T) {
 	kept(other, carries[2].Carry.SHA)
 	// A published session that somebody else has replaced since.
 	newerUpstream(t, other)
-	must(t, other, "sync")
-	resolveFive(t, must(t, other, "next"))
-	must(t, other, "continue")
+	resolved(t, other)
 	must(t, other, "publish")
 	kept(dir, carries[1].Carry.SHA)
 }

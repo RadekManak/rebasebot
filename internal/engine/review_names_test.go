@@ -13,7 +13,6 @@ import (
 func TestSettledConflictOnAFileNameThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	const name = "gen/caf\xe9.txt"
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	base := tree{name: body(nil)}
 	up := base.with(tree{name: body(map[int]string{3: "upstream"})})
 	for _, policy := range []string{

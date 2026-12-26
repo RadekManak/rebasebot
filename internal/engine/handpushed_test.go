@@ -154,9 +154,7 @@ func TestFoldInAfterAResolutionThatIsNotStaged(t *testing.T) {
 	must(t, dir, "publish")
 	p := checkout(t, dir, "person")
 	run(t, p, nil, "checkout", "-q", "sync")
-	if err := os.WriteFile(filepath.Join(p, "b.txt"), []byte("by hand\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(p, "b.txt"), "by hand\n")
 	run(t, p, nil, "commit", "-qam", "Fix it by hand")
 	run(t, p, nil, "push", "-q", "origin", "sync")
 
@@ -188,9 +186,7 @@ func TestResumeSeesThatAMergeWithTwoBasesIsClean(t *testing.T) {
 	git := func(args ...string) { run(t, p, nil, slices.Insert(args, 1, "-q")...) }
 	set := func(b string, edits map[int]string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(p, "b.txt"), []byte(text("b", 20, edits).data), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(p, "b.txt"), text("b", 20, edits).data)
 		git("commit", "-a", "-m", b)
 	}
 	git("checkout", "sync")

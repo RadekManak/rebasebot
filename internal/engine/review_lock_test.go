@@ -94,11 +94,7 @@ func TestLockFileWithoutAnOwner(t *testing.T) {
 	dir := crashFork(t)
 	must(t, dir, "sync")
 	lock := filepath.Join(dir, ".git/rebasebot/.lock.held")
-	empty := func() {
-		if err := os.WriteFile(lock, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	empty := func() { writeFile(t, lock, "") }
 	empty()
 	p := start(t, dir, []string{childLocks + "=file", childWait + "=300ms"}, "verify")
 	if err := p.Wait(); err == nil || !strings.Contains(p.out.String(), "if that process is gone, delete "+lock) {
@@ -119,9 +115,7 @@ func TestLockFileWithoutAnOwner(t *testing.T) {
 		t.Errorf("half a second after its owner created the lock file, it holds %q: %v", b, err)
 	}
 	const slow = "process 1 on another-host since 2026-01-02T03:04:05Z\n"
-	if err := os.WriteFile(lock, []byte(slow), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, lock, slow)
 	time.Sleep(3 * time.Second)
 	if b, err := os.ReadFile(lock); err != nil || string(b) != slow {
 		t.Errorf("the lock of a slow owner holds %q: %v", b, err)

@@ -3,10 +3,7 @@ package engine_test
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
-
-	"github.com/openshift-eng/rebasebot/internal/engine"
 )
 
 // A session with the same inputs as an earlier one numbers its decisions
@@ -19,18 +16,9 @@ func TestNewSessionKeepsEarlierResolutions(t *testing.T) {
 	moved := 0
 	resolve := func(s string) string {
 		t.Helper()
-		syncUpstream(t, dir)
-		n, err := engine.Next(dir, "", "", false, "next")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(n.Repair.Worktree, "a.txt"), []byte(edit(s)["a.txt"].data), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		r, err := engine.Continue(dir, "", false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, dir, "sync")
+		write(t, must(t, dir, "next"), map[int]string{5: s})
+		r := must(t, dir, "continue")
 		moved++
 		if err := os.Rename(r.Session.Dir, fmt.Sprintf("%s.%d", r.Session.Dir, moved)); err != nil {
 			t.Fatal(err)

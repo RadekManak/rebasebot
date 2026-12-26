@@ -30,7 +30,7 @@ func TestUnionAttributeLeavesAConflict(t *testing.T) {
 		for _, strategy := range []string{"replay", "merge"} {
 			base := tree{attributes: {modeFile, "*.txt merge=union\n"}, "f.txt": of("a base c d e"), ".rebasebot.yaml": {modeFile, "strategy: " + strategy + "\n"}}
 			dir := repository(t, base, []tree{base.with(tree{"f.txt": of(c.up)})}, []tree{base.with(tree{"f.txt": of("a fork c d e")})})
-			if r := syncUpstream(t, dir); r.Outcome != c.outcome {
+			if r := must(t, dir, "sync"); r.Outcome != c.outcome {
 				t.Errorf("%s, %s: outcome %s, want %s\n%s", name, strategy, r.Outcome, c.outcome, evidence(r))
 			}
 		}
@@ -51,7 +51,7 @@ func TestConfiguredDriversDoNotChangeASync(t *testing.T) {
 		base["nul."+name], up["nul."+name], fork["nul."+name] = file{modeFile, "a\x00b\n"}, file{modeFile, "a\x00up\n"}, file{modeExec, "a\x00fork\n"}
 	}
 	plain := repository(t, base, []tree{up}, []tree{fork})
-	want := syncUpstream(t, plain)
+	want := must(t, plain, "sync")
 	wantOutcome(t, want, report.NeedsResolver)
 	for _, name := range []string{"union", "binary", "text", "ours"} {
 		dir := repository(t, base, []tree{up}, []tree{fork})

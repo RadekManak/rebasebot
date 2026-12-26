@@ -137,9 +137,6 @@ func checkHistory(t *testing.T, seed uint64, seen *counts) {
 	root := t.TempDir()
 	if keep := os.Getenv("REBASEBOT_KEEP"); keep != "" {
 		root = filepath.Join(keep, fmt.Sprint(seed))
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			t.Fatal(err)
-		}
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -147,7 +144,6 @@ func checkHistory(t *testing.T, seed uint64, seen *counts) {
 		}
 	}()
 	c.dir = filepath.Join(root, "repo")
-	mkdir(t, c.dir)
 	h.write(t, c.dir)
 	c.dirty()
 
@@ -195,9 +191,7 @@ func (c *checker) dirty() {
 		if fi, err := os.Lstat(filepath.Join(c.dir, name)); err == nil && !fi.Mode().IsRegular() {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(c.dir, name), []byte(data), 0o644); err != nil {
-			c.t.Fatal(err)
-		}
+		writeFile(c.t, filepath.Join(c.dir, name), data)
 	}
 	run(c.t, c.dir, nil, "add", "staged")
 }
@@ -1305,7 +1299,6 @@ const otherSettings = `[merge]
 func (c *checker) repeated(root string, r *report.Report) {
 	c.t.Helper()
 	other := &checker{t: c.t, h: c.h, rng: c.rng, seen: c.seen, dir: filepath.Join(root, "other")}
-	mkdir(c.t, other.dir)
 	c.h.write(c.t, other.dir)
 	cfg, err := os.OpenFile(filepath.Join(other.dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err == nil {
@@ -1666,9 +1659,7 @@ func (c *checker) merged(s [4]file, args ...string) (string, bool) {
 			data = run(c.t, c.dir, nil, "cat-file", "blob", s[i].data)
 		}
 		name := filepath.Join(dir, fmt.Sprint(i))
-		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
-			c.t.Fatal(err)
-		}
+		writeFile(c.t, name, data)
 		args = append(args, name)
 	}
 	out, err := try(c.dir, nil, args...)

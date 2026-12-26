@@ -48,14 +48,12 @@ func writeFile(t *testing.T, path, data string) {
 
 func sha256Hex(s string) string { return fmt.Sprintf("%x\n", sha256.Sum256([]byte(s))) }
 
-// resolved is a fork whose saved session records the resolution of its
-// conflict.
-func resolved(t *testing.T) (string, *report.Report) {
+// resolved syncs a crashFork and saves the resolution of its conflict.
+func resolved(t *testing.T, dir string) *report.Report {
 	t.Helper()
-	dir := crashFork(t)
 	must(t, dir, "sync")
 	resolveFive(t, must(t, dir, "next"))
-	return dir, must(t, dir, "continue")
+	return must(t, dir, "continue")
 }
 
 func TestDamagedSessionIsRefused(t *testing.T) {
@@ -97,7 +95,8 @@ func TestDamagedSessionIsRefused(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			dir, r := resolved(t)
+			dir := crashFork(t)
+			r := resolved(t, dir)
 			record := filepath.Join(r.Session.Dir, "report.json")
 			c.damage(t, record, record+".sha256")
 			held := func() string {

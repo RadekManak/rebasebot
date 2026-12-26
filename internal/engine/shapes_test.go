@@ -28,6 +28,9 @@ func text(prefix string, n int, edits map[int]string) file {
 	return file{modeFile, b.String()}
 }
 
+// body is a file of twenty lines, of which edits replaces some.
+func body(edits map[int]string) file { return text("line", 20, edits) }
+
 // with is t with changes put over it. An empty file removes its path.
 func (t tree) with(changes tree) tree {
 	out := maps.Clone(t)
@@ -55,18 +58,8 @@ func repository(t *testing.T, base tree, upstream, fork []tree) string {
 		h.dest = h.commit(fmt.Sprintf("carry %d\n", i+1), f, h.dest)
 	}
 	dir := filepath.Join(t.TempDir(), "repo")
-	mkdir(t, dir)
 	h.write(t, dir)
 	return dir
-}
-
-func syncUpstream(t *testing.T, dir string) *report.Report {
-	t.Helper()
-	r, err := engine.Sync(dir, "upstream", "sync", engine.SyncOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 // repair opens carry i, applies each git command in its worktree and
@@ -80,11 +73,7 @@ func repair(t *testing.T, dir string, r *report.Report, i int, cmds ...[]string)
 	for _, c := range cmds {
 		run(t, n.Repair.Worktree, nil, c...)
 	}
-	out, err := engine.Continue(dir, "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return must(t, dir, "continue")
 }
 
 // repairWith opens carry i, writes files over its worktree and continues.
@@ -114,11 +103,7 @@ func repairWith(t *testing.T, dir string, r *report.Report, i int, files tree) *
 		}
 	}
 	run(t, n.Repair.Worktree, nil, "add", "-A")
-	out, err := engine.Continue(dir, "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return must(t, dir, "continue")
 }
 
 func wantOutcome(t *testing.T, r *report.Report, want report.Outcome) {
@@ -132,20 +117,19 @@ func wantOutcome(t *testing.T, r *report.Report, want report.Outcome) {
 // these changes how Git merges, compares or prints.
 func TestMaintainerSettingsDoNotChangeASync(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	crlf := func(f file) file { return file{f.mode, strings.ReplaceAll(f.data, "\n", "\r\n")} }
 	base := tree{"dir/a.txt": body(nil), "dir/b.txt": text("b", 20, nil), "c.txt": text("c", 20, nil), "attr/x.txt": body(nil), "CASE.LOG": text("case", 20, nil),
 		".gitattributes": {modeFile, "attr/* text\n*.log -merge\n"}}
 	up := base.with(tree{"dir/a.txt": {}, "dir/b.txt": {}, "moved/a.txt": body(nil), "moved/b.txt": text("b", 20, nil), "attr/x.txt": crlf(body(nil)), "CASE.LOG": text("case", 20, map[int]string{3: "upstream"})})
 	fork := base.with(tree{"dir/new.txt": text("new", 5, nil), "dir/a.txt": body(map[int]string{3: "fork"}), "attr/x.txt": body(map[int]string{5: "fork"}), "CASE.LOG": text("case", 20, map[int]string{15: "fork"})})
-	want := syncUpstream(t, repository(t, base, []tree{up}, []tree{fork}))
+	want := must(t, repository(t, base, []tree{up}, []tree{fork}), "sync")
 	for _, set := range []string{"merge.directoryRenames=true", "merge.directoryRenames=false", "merge.renames=false", "merge.renameLimit=1",
 		"merge.renormalize=true", "diff.algorithm=patience", "diff.renames=false", "merge.conflictStyle=merge", "color.ui=always",
 		"i18n.logOutputEncoding=UTF-16", "log.showSignature=true", "core.autocrlf=true", "core.ignoreCase=true", "diff.ignoreSubmodules=all"} {
 		dir := repository(t, base, []tree{up}, []tree{fork})
 		name, value, _ := strings.Cut(set, "=")
 		run(t, dir, nil, "config", name, value)
-		got := syncUpstream(t, dir)
+		got := must(t, dir, "sync")
 		if got.Head != want.Head || !slices.Equal(flags(got), flags(want)) {
 			t.Errorf("%s changes the sync:\n%s\nwithout it:\n%s", set, evidence(got), evidence(want))
 		}
@@ -159,8 +143,8 @@ func TestFileReplacedByADirectorySyncs(t *testing.T) {
 	t.Parallel()
 	base := tree{"a.txt": text("a", 5, nil), "f": {modeFile, ""}, "gone.txt": text("gone", 5, nil)}
 	for name, other := range map[string]tree{"empty file": base, "file": base.with(tree{"f": text("f", 9, nil)})} {
-		r := syncUpstream(t, repository(t, other, []tree{other.with(tree{"a.txt": text("a", 6, nil), "gone.txt": {}})},
-			[]tree{other.with(tree{"f/inner.txt": text("inner", 5, nil), "gone.txt/inner.txt": text("other", 5, nil)})}))
+		r := must(t, repository(t, other, []tree{other.with(tree{"a.txt": text("a", 6, nil), "gone.txt": {}})},
+			[]tree{other.with(tree{"f/inner.txt": text("inner", 5, nil), "gone.txt/inner.txt": text("other", 5, nil)})}), "sync")
 		if r.Outcome != report.Ready {
 			t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
 		}
@@ -173,7 +157,7 @@ func TestEditToAnEmptyCarryIsFlagged(t *testing.T) {
 	t.Parallel()
 	base := tree{"a.txt": text("a", 5, nil), "b.txt": text("b", 5, nil)}
 	dir := repository(t, base, []tree{base.with(tree{"a.txt": text("a", 6, nil)})}, []tree{base})
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	wantOutcome(t, r, report.Ready)
 	wantOutcome(t, repair(t, dir, r, 0, []string{"rm", "-q", "b.txt"}), report.VerificationFailed)
 }
@@ -185,7 +169,7 @@ func TestFlagOnTextThatIsNotUTF8KeepsItsID(t *testing.T) {
 	base := tree{"a.txt": text("a", 9, nil)}
 	up := base.with(tree{"a.txt": text("a", 9, map[int]string{4: "upstream caf\xe9 \xff\xfe"})})
 	dir := repository(t, base, []tree{up}, []tree{base.with(tree{"a.txt": text("a", 9, map[int]string{4: "fork"})})})
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	r = repair(t, dir, r, 0, []string{"checkout", "-q", "--theirs", "a.txt"}, []string{"add", "a.txt"})
 	wantOutcome(t, r, report.VerificationFailed)
 	var ids []string
@@ -194,10 +178,7 @@ func TestFlagOnTextThatIsNotUTF8KeepsItsID(t *testing.T) {
 			ids = append(ids, c.ID)
 		}
 	}
-	v, err := engine.Verify(dir, "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := must(t, dir, "verify")
 	if !slices.Equal(flags(r), flags(v)) {
 		t.Errorf("verify renames the findings:\n%s\nafter continue:\n%s", strings.Join(flags(v), "\n"), strings.Join(flags(r), "\n"))
 	}
@@ -218,9 +199,8 @@ func TestMergeOfUnrelatedHistorySyncs(t *testing.T) {
 	other := h.commit("another project\n", tree{"lib/x.txt": text("x", 5, nil)})
 	h.dest = h.commit("Merge another project\n", base.with(other.tree), first, other)
 	dir := filepath.Join(t.TempDir(), "repo")
-	mkdir(t, dir)
 	h.write(t, dir)
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	wantOutcome(t, r, report.Ready)
 	if got := readTree(t, dir, r.Head); !maps.Equal(got, h.onto.tree.with(other.tree)) {
 		t.Errorf("the result lacks a side: %v", slices.Sorted(maps.Keys(got)))
@@ -238,7 +218,6 @@ func TestOctopusMergeIsRefusedWithAWayOn(t *testing.T) {
 	y := h.commit("y\n", base.with(tree{"y.txt": text("y", 3, nil)}), first)
 	h.dest = h.commit("Merge x and y\n", base.with(x.tree).with(y.tree), first, x, y)
 	dir := filepath.Join(t.TempDir(), "repo")
-	mkdir(t, dir)
 	h.write(t, dir)
 	_, err := engine.Sync(dir, "upstream", "sync", engine.SyncOptions{})
 	if err == nil {
@@ -255,19 +234,16 @@ func TestOctopusMergeIsRefusedWithAWayOn(t *testing.T) {
 	if ds, _ := filepath.Glob(filepath.Join(dir, ".git", "rebasebot", "[^.]*")); len(ds) > 0 {
 		t.Errorf("the refused sync wrote %v", ds)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".rebasebot.yaml"), []byte("strategy: merge\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(dir, ".rebasebot.yaml"), "strategy: merge\n")
 	run(t, dir, nil, "add", ".rebasebot.yaml")
 	run(t, dir, nil, "commit", "-qm", "merge upstream instead")
-	wantOutcome(t, syncUpstream(t, dir), report.Ready)
+	wantOutcome(t, must(t, dir, "sync"), report.Ready)
 }
 
 // A clean sync stays free of findings when one side renames a file the
 // other edits, in either strategy.
 func TestCleanSyncAcrossARenameHasNoFlags(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	exec := func(f file) file { return file{modeExec, f.data} }
 	base := tree{"a.txt": body(nil), "other.txt": text("other", 5, nil)}
 	up, fork := body(map[int]string{3: "upstream"}), body(map[int]string{15: "fork"})
@@ -289,7 +265,7 @@ func TestCleanSyncAcrossARenameHasNoFlags(t *testing.T) {
 			for i := range forks {
 				forks[i] = forks[i].with(tree{".rebasebot.yaml": {modeFile, "strategy: " + strategy + "\n"}})
 			}
-			r := syncUpstream(t, repository(t, base, c.upstream, forks))
+			r := must(t, repository(t, base, c.upstream, forks), "sync")
 			if r.Outcome != report.Ready {
 				t.Errorf("%s, %s: %s\n%s", name, strategy, r.Outcome, evidence(r))
 			}
@@ -301,7 +277,6 @@ func TestCleanSyncAcrossARenameHasNoFlags(t *testing.T) {
 // the file's new name.
 func TestLossAcrossARenameIsFlagged(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	base := tree{"a.txt": body(nil)}
 	dir := func() string {
 		return repository(t, base, []tree{base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{3: "upstream", 9: "upstream too"})})},
@@ -315,7 +290,7 @@ func TestLossAcrossARenameIsFlagged(t *testing.T) {
 		"upstream line": {body(map[int]string{9: "fork", 15: "fork too"}), "upstream-preserved"},
 	} {
 		d := dir()
-		r := syncUpstream(t, d)
+		r := must(t, d, "sync")
 		wantOutcome(t, r, report.NeedsResolver)
 		r = repairWith(t, d, r, 0, tree{"b.txt": c.result})
 		wantOutcome(t, r, report.VerificationFailed)
@@ -334,7 +309,7 @@ func TestLossAcrossARenameIsFlagged(t *testing.T) {
 		"upstream's deletion": {tree{"a.txt": {}, "b.txt": without}, tree{"a.txt": added}, "upstream-preserved"},
 	} {
 		d := repository(t, base, []tree{base.with(c.upstream)}, []tree{base.with(c.fork)})
-		r := repairWith(t, d, syncUpstream(t, d), 0, tree{"b.txt": added})
+		r := repairWith(t, d, must(t, d, "sync"), 0, tree{"b.txt": added})
 		for where, cs := range map[string][]report.Check{"carry": r.Results[0].Checks, "final": r.FinalChecks} {
 			if !slices.ContainsFunc(cs, func(f report.Check) bool {
 				return f.Open() && f.Name == c.check && f.Path == "b.txt" && slices.Contains(f.Lines, "line 15")
@@ -344,7 +319,7 @@ func TestLossAcrossARenameIsFlagged(t *testing.T) {
 		}
 	}
 	d := dir()
-	r := repairWith(t, d, syncUpstream(t, d), 0, tree{"b.txt": body(map[int]string{3: "upstream", 9: "fork", 15: "fork too"})})
+	r := repairWith(t, d, must(t, d, "sync"), 0, tree{"b.txt": body(map[int]string{3: "upstream", 9: "fork", 15: "fork too"})})
 	for _, c := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
 		if c.Open() && !slices.Equal(c.Lines, []string{"upstream too"}) {
 			t.Errorf("a resolution that keeps the fork's line on an overlap is flagged beyond upstream's line there: %+v", c)
@@ -357,7 +332,6 @@ func TestLossAcrossARenameIsFlagged(t *testing.T) {
 // under the new name undoes the replacement, which neither name shows.
 func TestReplacementUndoneUnderANewNameIsFlagged(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	base := tree{"a.txt": body(nil), "target": text("target", 3, nil)}
 	renamed := base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{3: "edited"})})
 	for name, replacement := range map[string]file{
@@ -373,7 +347,7 @@ func TestReplacementUndoneUnderANewNameIsFlagged(t *testing.T) {
 			"upstream's": {replaced, renamed, "upstream-preserved"},
 		} {
 			d := repository(t, base, []tree{c.upstream}, []tree{c.fork})
-			r := syncUpstream(t, d)
+			r := must(t, d, "sync")
 			wantOutcome(t, r, report.NeedsResolver)
 			r = repairWith(t, d, r, 0, tree{"a.txt": replacement, "b.txt": renamed["b.txt"]})
 			for where, cs := range map[string][]report.Check{"carry": r.Results[0].Checks, "final": r.FinalChecks} {
@@ -386,7 +360,7 @@ func TestReplacementUndoneUnderANewNameIsFlagged(t *testing.T) {
 			// Without the new name nothing is undone. That the result removes
 			// a file the carry does not name is a finding of its own.
 			d = repository(t, base, []tree{c.upstream}, []tree{c.fork})
-			r = repairWith(t, d, syncUpstream(t, d), 0, tree{"a.txt": replacement, "b.txt": {}})
+			r = repairWith(t, d, must(t, d, "sync"), 0, tree{"a.txt": replacement, "b.txt": {}})
 			for _, f := range append(slices.Clone(r.Results[0].Checks), r.FinalChecks...) {
 				if f.Open() && f.Name == c.check && f.Path == "b.txt" && f.Kind != "outside-original" {
 					t.Errorf("%s %s kept is flagged: %+v", side, name, f)
@@ -420,7 +394,7 @@ func TestLostFileKindIsFlagged(t *testing.T) {
 	} {
 		dir := repository(t, base, []tree{base.with(tree{"clash.txt": clash("upstream")}).with(c.upstream)},
 			[]tree{base.with(tree{"clash.txt": clash("fork")}).with(c.fork)})
-		r := syncUpstream(t, dir)
+		r := must(t, dir, "sync")
 		wantOutcome(t, r, report.NeedsResolver)
 		files := maps.Clone(c.damage)
 		files["clash.txt"] = clash("fork")
@@ -444,7 +418,7 @@ func TestSubmoduleBumpedTwiceIsRepaired(t *testing.T) {
 	t.Parallel()
 	base := tree{"a.txt": text("a", 5, nil), "sub": submodule(1)}
 	dir := repository(t, base, []tree{base.with(tree{"sub": submodule(2)})}, []tree{base.with(tree{"sub": submodule(3)})})
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	wantOutcome(t, r, report.NeedsResolver)
 	n, err := engine.Next(dir, "", r.Results[0].Carry.SHA, false, "next")
 	if err != nil {
@@ -491,7 +465,7 @@ func TestIgnoredSubmoduleIsStillCompared(t *testing.T) {
 		dir := repository(t, base, []tree{base.with(tree{"clash.txt": clash("upstream")}).with(c.upstream)},
 			[]tree{base.with(tree{"clash.txt": clash("fork")}).with(c.fork)})
 		run(t, dir, nil, "config", "submodule.sub.ignore", "all")
-		r := repair(t, dir, syncUpstream(t, dir), 0, []string{"checkout", "-q", "--theirs", "clash.txt"}, []string{"add", "clash.txt"},
+		r := repair(t, dir, must(t, dir, "sync"), 0, []string{"checkout", "-q", "--theirs", "clash.txt"}, []string{"add", "clash.txt"},
 			[]string{"update-index", "--cacheinfo", "160000," + submodule(1).data + ",sub"})
 		if !slices.ContainsFunc(r.FinalChecks, func(f report.Check) bool { return f.Open() && f.Name == c.check && f.Path == "sub" }) {
 			t.Errorf("%s: its loss has no %s flag\n%s", name, c.check, evidence(r))
@@ -506,11 +480,9 @@ func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
 	base := tree{"a.txt": text("a", 9, nil), "b.txt": text("b", 9, nil)}
 	dir := repository(t, base, []tree{base.with(tree{"a.txt": text("a", 10, nil)})}, []tree{base.with(tree{"b.txt": text("b", 10, nil)})})
 	message := filepath.Join(t.TempDir(), "message")
-	if err := os.WriteFile(message, []byte("Caf\xe9 au lait\n\nTr\xe8s bon.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, message, "Caf\xe9 au lait\n\nTr\xe8s bon.\n")
 	run(t, dir, nil, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--amend", "-F", message, "--author", "Ren\xe9 <rene@example.com>")
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	wantOutcome(t, r, report.Ready)
 	const format = "--format=%an <%ae> %at%n%B"
 	want, got := run(t, dir, nil, "log", "-1", format, "main"), run(t, dir, nil, "log", "-1", format, r.Head)
@@ -531,7 +503,6 @@ func TestReplayKeepsAMessageInAnotherEncoding(t *testing.T) {
 // place, and what upstream has there is gone: a person decides.
 func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	exec := func(f file) file { return file{modeExec, f.data} }
 	base := tree{"a.txt": body(nil), "b.txt": text("b", 9, nil), "run.sh": text("run", 9, nil)}
 	added := body(map[int]string{5: "line 5\nfirst\nsecond\nthird"})
@@ -554,7 +525,7 @@ func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
 		"reverted file":                {tree{"new.txt": text("new", 2, nil)}, tree{"new.txt": {}}, "new.txt", []string{"new 0", "new 1"}},
 	} {
 		up := base.with(c.taken).with(tree{"b.txt": text("b", 10, nil)})
-		r := syncUpstream(t, repository(t, base, []tree{up}, []tree{base.with(c.taken), base.with(c.later)}))
+		r := must(t, repository(t, base, []tree{up}, []tree{base.with(c.taken), base.with(c.later)}), "sync")
 		if c.path == "" {
 			if r.Outcome != report.Ready {
 				t.Errorf("%s: %s\n%s", name, r.Outcome, evidence(r))
@@ -573,7 +544,6 @@ func TestLaterCarryRewritesWhatUpstreamTook(t *testing.T) {
 // A line of the fork's that a resolver drops there still is one.
 func TestRenameThatOnlyTheCarriesShow(t *testing.T) {
 	t.Parallel()
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	long := strings.Repeat("fork's own words ", 200)
 	base := tree{"a.txt": body(nil)}
 	without := file{modeFile, strings.Replace(body(nil).data, "line 3\n", "", 1)}
@@ -584,14 +554,14 @@ func TestRenameThatOnlyTheCarriesShow(t *testing.T) {
 		"copied":    {copied, copied.with(tree{"b.txt": body(map[int]string{15: "fork"})})},
 	} {
 		for what, up := range map[string]file{"a deletion": without, "an edit": body(map[int]string{3: "upstream"})} {
-			r := syncUpstream(t, repository(t, base, []tree{base.with(tree{"a.txt": up})}, fork))
+			r := must(t, repository(t, base, []tree{base.with(tree{"a.txt": up})}, fork), "sync")
 			if r.Outcome != report.Ready {
 				t.Errorf("%s, %s: %s\n%s", name, what, r.Outcome, evidence(r))
 			}
 		}
 	}
 	dir := repository(t, base, []tree{base.with(tree{"a.txt": without})}, []tree{moved, base.with(tree{"a.txt": {}, "b.txt": body(map[int]string{9: "fork", 15: long})})})
-	r := repairWith(t, dir, syncUpstream(t, dir), 1, tree{"b.txt": {modeFile, strings.Replace(body(map[int]string{15: long}).data, "line 3\n", "", 1)}})
+	r := repairWith(t, dir, must(t, dir, "sync"), 1, tree{"b.txt": {modeFile, strings.Replace(body(map[int]string{15: long}).data, "line 3\n", "", 1)}})
 	if !slices.ContainsFunc(r.FinalChecks, func(c report.Check) bool {
 		return c.Open() && c.Path == "b.txt" && slices.Equal(c.Lines, []string{"fork"})
 	}) {
@@ -605,10 +575,9 @@ func TestRenameThatOnlyTheCarriesShow(t *testing.T) {
 func TestFileNameThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	const name = "caf\xe9.txt"
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	base := tree{name: body(nil)}
 	up := base.with(tree{name: body(map[int]string{3: "upstream"})})
-	wantOutcome(t, syncUpstream(t, repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{15: "fork"})})})), report.Ready)
+	wantOutcome(t, must(t, repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{15: "fork"})})}), "sync"), report.Ready)
 	dir := repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{3: "fork"})})})
 	_, err := engine.Sync(dir, "upstream", "sync", engine.SyncOptions{})
 	if err == nil || !strings.Contains(err.Error(), "not UTF-8") || !strings.Contains(err.Error(), `"caf\xe9.txt"`) {
@@ -624,11 +593,10 @@ func TestFileNameThatIsNotUTF8(t *testing.T) {
 func TestFileNameWithALineBreak(t *testing.T) {
 	t.Parallel()
 	const name = "two\nlines.txt"
-	body := func(edits map[int]string) file { return text("line", 20, edits) }
 	base := tree{name: body(nil)}
 	up := base.with(tree{name: body(map[int]string{3: "upstream"})})
 	dir := repository(t, base, []tree{up}, []tree{base.with(tree{name: body(map[int]string{15: "fork"})})})
-	r := syncUpstream(t, dir)
+	r := must(t, dir, "sync")
 	wantOutcome(t, r, report.Ready)
 	r = repairWith(t, dir, r, 0, tree{name: body(map[int]string{15: "fork"})})
 	wantOutcome(t, r, report.VerificationFailed)
@@ -656,7 +624,7 @@ func TestConflictWithAnyReplayLabelIsNotTheForksText(t *testing.T) {
 			}
 		}
 	}
-	r := syncUpstream(t, repository(t, base, []tree{base.with(tree{"a.txt": text("line", 20, map[int]string{3: "upstream"})})}, []tree{fork}))
+	r := must(t, repository(t, base, []tree{base.with(tree{"a.txt": text("line", 20, map[int]string{3: "upstream"})})}, []tree{fork}), "sync")
 	for p, f := range fork {
 		if p != "a.txt" && !slices.ContainsFunc(r.Results[0].Checks, func(c report.Check) bool { return c.Name == "no-new-markers" && c.Result == report.Fail && c.Path == p }) {
 			t.Errorf("%q reads as the fork's text", strings.TrimSpace(f.data))
@@ -693,7 +661,7 @@ func TestLossOfWhatNeitherSideChangedIsFlagged(t *testing.T) {
 			tree{"dir/old.txt": {}, "dir/up.txt": {}, "dir/fork.txt": {}}, "dir/fork.txt"},
 	} {
 		dir := repository(t, base, []tree{c.upstream}, []tree{c.fork})
-		r := syncUpstream(t, dir)
+		r := must(t, dir, "sync")
 		wantOutcome(t, r, report.NeedsResolver)
 		r = repairWith(t, dir, r, 0, c.damage)
 		if r.Outcome != report.VerificationFailed {
