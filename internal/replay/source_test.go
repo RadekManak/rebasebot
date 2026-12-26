@@ -39,3 +39,19 @@ func TestPatchSourceOfAChangeWithVeryManyPaths(t *testing.T) {
 		t.Fatalf("got %q %.300v, want %s", got, err, up[1])
 	}
 }
+
+// An upstream commit that makes the change and another one has another patch
+// ID, so it is no source of the change.
+func TestPatchSourceNeedsTheWholeCommitToMatch(t *testing.T) {
+	g, start, cs := stack(t, files{"f": lines("a b"), "g": lines("a b")}, files{"f": lines("a B")}, files{"g": lines("a B")}, files{"f": lines("a b")}, files{"f": lines("a B")})
+	fix, both, undone := cs[0].Tree, cs[1].Tree, cs[2].Tree
+	up := commits(t, g, start, both, undone, both)
+	for _, tc := range []struct{ name, to, want string }{
+		{"a commit that changes g too", up[1], ""},
+		{"a later commit with the change alone", up[3], up[3]},
+	} {
+		if got, err := PatchSource(g, start, fix, up[0], tc.to); err != nil || got != tc.want {
+			t.Errorf("%s: got %q %v, want %q", tc.name, got, err, tc.want)
+		}
+	}
+}

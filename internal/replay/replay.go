@@ -295,11 +295,10 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 	if err != nil || len(patch) == 0 {
 		return "", err
 	}
-	want, err := g.Run(patch, []string{"patch-id", "--stable"})
-	if err != nil {
+	want, err := patchIDs(g, patch)
+	if err != nil || len(want) == 0 {
 		return "", err
 	}
-	id, _, _ := strings.Cut(strings.TrimSpace(string(want)), " ")
 	paths, err := DiffPaths(g, base, tree)
 	if err != nil {
 		return "", err
@@ -309,17 +308,41 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ids, err := g.Run(log, []string{"patch-id", "--stable"})
+	ids, err := patchIDs(g, log)
 	if err != nil {
 		return "", err
 	}
-	for _, line := range strings.Split(string(ids), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && f[0] == id {
+	for _, f := range ids {
+		if f[0] != want[0][0] {
+			continue
+		}
+		// The log shows only the carry's paths, and the commit can change more.
+		whole, err := g.Run(nil, []string{"diff-tree", "-p", "--root", "--no-renames", f[1]})
+		if err != nil {
+			return "", err
+		}
+		if got, err := patchIDs(g, whole); err != nil {
+			return "", err
+		} else if len(got) == 1 && got[0][0] == want[0][0] {
 			return f[1], nil
 		}
 	}
 	return "", nil
+}
+
+// patchIDs lists the patch ID and the commit of each patch in patches.
+func patchIDs(g git.Repo, patches []byte) ([][]string, error) {
+	out, err := g.Run(patches, []string{"patch-id", "--stable"})
+	if err != nil {
+		return nil, err
+	}
+	var ids [][]string
+	for line := range strings.Lines(string(out)) {
+		if f := strings.Fields(line); len(f) == 2 {
+			ids = append(ids, f)
+		}
+	}
+	return ids, nil
 }
 
 // Chain describes the commits to write: a merge of dest and onto with
