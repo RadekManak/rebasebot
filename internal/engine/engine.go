@@ -1354,15 +1354,19 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 // canReuseCarryChecks reports whether v.Carry(orig, newParent, newTree) is
 // guaranteed to produce the exact same checks as v.Carry(orig, oldParent, oldTree).
 // It succeeds only when the replay diff is byte-identical, oldParent→newParent
-// does not touch .gitattributes, submodules, or any path in orig or the replay,
-// and rename detection cannot differ between oldParent and newParent:
+// does not touch .gitattributes, submodules, or any path in orig or the replay
+// (nor collide with their file/directory prefixes), and rename / directory-rename
+// detection cannot differ between oldParent and newParent:
 //   - Case 1: neither orig nor replay adds or deletes files, and every touched
-//     path exists in orig.Base, newParent and newTree (so no rename scan runs
-//     and no path of orig can collide with a rename).
-//   - Case 2: orig or replay adds/deletes files, and every path in delta is an
-//     in-place mode-preserving modification of a file that already exists in
-//     orig.Base (so delta paths are never A or D relative to orig.Base and
-//     cannot affect rename detection or merge-tree).
+//     path exists in orig.Base, newParent and newTree.
+//   - Case 2: every path in delta is an in-place mode-preserving modification
+//     of a file that already exists in orig.Base.
+//   - Case 3: orig and replay only modify or add files (zero deletions or
+//     typechanges), every modified path exists in orig.Base, newParent and
+//     newTree, every added path is absent in orig.Base and newParent, every
+//     path in delta is a mode-preserving M or D that exists in orig.Base, and
+//     no D in delta shares a non-root ancestor directory with any added path
+//     (and no added path sits at repo root when delta has D).
 func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newParent, newTree string) bool {
 	if oldParent == newParent || c.BaseTree == "" || c.Tree == "" {
 		return false
@@ -1381,7 +1385,9 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 	}
 	deltaPaths := map[string]bool{}
 	var deltaList []string
+	var deltaDel []string
 	deltaOnlyM := true
+	deltaOnlyMD := true
 	parts := strings.Split(string(delta), "\x00")
 	for k := 0; k+1 < len(parts); k += 2 {
 		meta, p := parts[k], parts[k+1]
@@ -1399,8 +1405,14 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
 			return false
 		}
-		if status != "M" || oldMode != newMode {
+		switch {
+		case status == "M" && oldMode == newMode:
+		case status == "D":
 			deltaOnlyM = false
+			deltaDel = append(deltaDel, p)
+		default:
+			deltaOnlyM = false
+			deltaOnlyMD = false
 		}
 		deltaPaths[p] = true
 		deltaList = append(deltaList, p)
@@ -1408,8 +1420,8 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 	if len(deltaPaths) == 0 {
 		return false
 	}
-	repHasAddDel := false
-	var repPaths []string
+	repHasAdd, repHasDelOrOther := false, false
+	var repModPaths, repAddPaths, allCarryPaths []string
 	repParts := strings.Split(string(newRep), "\x00")
 	for k := 0; k+1 < len(repParts); k += 2 {
 		meta, p := repParts[k], repParts[k+1]
@@ -1426,17 +1438,27 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if fields[0] == "160000" || fields[1] == "160000" {
 			return false
 		}
-		if fields[4] != "M" || fields[0] == "000000" || fields[1] == "000000" {
-			repHasAddDel = true
+		switch fields[4] {
+		case "M":
+			if fields[0] == "000000" || fields[1] == "000000" {
+				repHasDelOrOther = true
+			} else {
+				repModPaths = append(repModPaths, p)
+			}
+		case "A":
+			repHasAdd = true
+			repAddPaths = append(repAddPaths, p)
+		default:
+			repHasDelOrOther = true
 		}
-		repPaths = append(repPaths, p)
+		allCarryPaths = append(allCarryPaths, p)
 	}
 	origRaw, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", c.BaseTree, c.Tree})
 	if err != nil {
 		return false
 	}
-	origHasAddDel := false
-	var origPaths []string
+	origHasAdd, origHasDelOrOther := false, false
+	var origModPaths, origAddPaths []string
 	origParts := strings.Split(string(origRaw), "\x00")
 	for k := 0; k+1 < len(origParts); k += 2 {
 		meta, p := origParts[k], origParts[k+1]
@@ -1453,39 +1475,52 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if fields[0] == "160000" || fields[1] == "160000" {
 			return false
 		}
-		if fields[4] != "M" || fields[0] == "000000" || fields[1] == "000000" {
-			origHasAddDel = true
+		switch fields[4] {
+		case "M":
+			if fields[0] == "000000" || fields[1] == "000000" {
+				origHasDelOrOther = true
+			} else {
+				origModPaths = append(origModPaths, p)
+			}
+		case "A":
+			origHasAdd = true
+			origAddPaths = append(origAddPaths, p)
+		default:
+			origHasDelOrOther = true
 		}
-		origPaths = append(origPaths, p)
+		allCarryPaths = append(allCarryPaths, p)
 	}
-	if !origHasAddDel && !repHasAddDel {
+	if hasPathPrefixCollision(deltaList, allCarryPaths) {
+		return false
+	}
+	if !origHasAdd && !origHasDelOrOther && !repHasAdd && !repHasDelOrOther {
 		// Case 1: every touched path exists in orig.Base, newParent and newTree.
-		if len(origPaths) > 0 {
-			es, err := g.Entries(newParent, origPaths)
+		if len(origModPaths) > 0 {
+			es, err := g.Entries(newParent, origModPaths)
 			if err != nil {
 				return false
 			}
-			for _, p := range origPaths {
+			for _, p := range origModPaths {
 				if es[p] == "" {
 					return false
 				}
 			}
-			es, err = g.Entries(newTree, origPaths)
+			es, err = g.Entries(newTree, origModPaths)
 			if err != nil {
 				return false
 			}
-			for _, p := range origPaths {
+			for _, p := range origModPaths {
 				if es[p] == "" {
 					return false
 				}
 			}
 		}
-		if len(repPaths) > 0 {
-			es, err := g.Entries(c.BaseTree, repPaths)
+		if len(repModPaths) > 0 {
+			es, err := g.Entries(c.BaseTree, repModPaths)
 			if err != nil {
 				return false
 			}
-			for _, p := range repPaths {
+			for _, p := range repModPaths {
 				if es[p] == "" {
 					return false
 				}
@@ -1493,11 +1528,44 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		}
 		return true
 	}
-	// Case 2: orig or replay adds/deletes paths; require delta to contain only
-	// in-place modifications of files that already exist in orig.Base.
-	if !deltaOnlyM {
+	// Case 2: orig or replay adds/deletes paths; delta contains only in-place
+	// mode-preserving modifications of files that already exist in orig.Base.
+	if deltaOnlyM {
+		es, err := g.Entries(c.BaseTree, deltaList)
+		if err != nil {
+			return false
+		}
+		for _, p := range deltaList {
+			if es[p] == "" {
+				return false
+			}
+		}
+		return true
+	}
+	// Case 3: orig and replay only modify or add files (zero D/T), delta has
+	// only M and D existing in orig.Base, and no D in delta can interact with
+	// ORT directory-rename detection for any added path.
+	if !deltaOnlyMD || origHasDelOrOther || repHasDelOrOther {
 		return false
 	}
+	allAdds := make([]string, 0, len(origAddPaths)+len(repAddPaths))
+	allAdds = append(allAdds, origAddPaths...)
+	allAdds = append(allAdds, repAddPaths...)
+	if len(deltaDel) > 0 && len(allAdds) > 0 {
+		delTop := map[string]bool{}
+		for _, dp := range deltaDel {
+			if top, _, ok := strings.Cut(dp, "/"); ok {
+				delTop[top] = true
+			}
+		}
+		for _, ap := range allAdds {
+			top, _, ok := strings.Cut(ap, "/")
+			if !ok || delTop[top] {
+				return false
+			}
+		}
+	}
+	// Every path in delta must exist in orig.Base (so never A in orig.Base->oldParent).
 	es, err := g.Entries(c.BaseTree, deltaList)
 	if err != nil {
 		return false
@@ -1507,7 +1575,95 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 			return false
 		}
 	}
+	// Every M in orig/rep must exist in orig.Base, newParent and newTree.
+	if len(origModPaths) > 0 {
+		if es, err := g.Entries(newParent, origModPaths); err != nil {
+			return false
+		} else {
+			for _, p := range origModPaths {
+				if es[p] == "" {
+					return false
+				}
+			}
+		}
+		if es, err := g.Entries(newTree, origModPaths); err != nil {
+			return false
+		} else {
+			for _, p := range origModPaths {
+				if es[p] == "" {
+					return false
+				}
+			}
+		}
+	}
+	if len(repModPaths) > 0 {
+		if es, err := g.Entries(c.BaseTree, repModPaths); err != nil {
+			return false
+		} else {
+			for _, p := range repModPaths {
+				if es[p] == "" {
+					return false
+				}
+			}
+		}
+	}
+	// Every A in orig/rep must be absent in orig.Base and newParent.
+	if len(allAdds) > 0 {
+		if es, err := g.Entries(c.BaseTree, allAdds); err != nil {
+			return false
+		} else {
+			for _, p := range allAdds {
+				if es[p] != "" {
+					return false
+				}
+			}
+		}
+		if es, err := g.Entries(newParent, allAdds); err != nil {
+			return false
+		} else {
+			for _, p := range allAdds {
+				if es[p] != "" {
+					return false
+				}
+			}
+		}
+	}
 	return true
+}
+
+func hasPathPrefixCollision(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	aExact := make(map[string]bool, len(a))
+	aDirs := map[string]bool{}
+	for _, p := range a {
+		aExact[p] = true
+		for i := strings.IndexByte(p, '/'); i >= 0; {
+			aDirs[p[:i]] = true
+			next := strings.IndexByte(p[i+1:], '/')
+			if next < 0 {
+				break
+			}
+			i += 1 + next
+		}
+	}
+	for _, p := range b {
+		if aDirs[p] {
+			return true
+		}
+		for i := strings.IndexByte(p, '/'); i >= 0; {
+			if aExact[p[:i]] {
+				return true
+			}
+			next := strings.IndexByte(p[i+1:], '/')
+			if next < 0 {
+				break
+			}
+			i += 1 + next
+		}
+	}
+	return false
 }
 
 func squashedKey(r *report.Report, ks []int) string {

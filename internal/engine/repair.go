@@ -895,6 +895,8 @@ func copyIndexFile(idx, dir string) (string, error) {
 // refreshWorktreeIndex refreshes the stat cache of clean entries in wg's
 // real index once the wall clock has moved past the index's mtime second,
 // avoiding repeated racy-git rehashing of unchanged files across commands.
+// Using git status -uno runs preloadIndex across threads, which is much
+// faster than single-threaded update-index --refresh on a fresh checkout.
 // It never stages edits or alters unmerged entries.
 func refreshWorktreeIndex(wg git.Repo) {
 	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
@@ -909,7 +911,7 @@ func refreshWorktreeIndex(wg git.Repo) {
 	if err != nil {
 		return
 	}
-	_, _ = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "update-index", "-q", "--refresh"}, 1)
+	_, _ = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "status", "--porcelain=v1", "-uno"})
 }
 
 // state reads a repair worktree without changing its index or files.
@@ -952,6 +954,83 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 				st.links[p] = map[string]string{}
 			}
 			st.links[p][e[2]] = e[1]
+		}
+	}
+	if len(st.unmerged) == 0 && len(st.links) == 0 {
+		// Zero-copy fast path: check write-tree and diff-files directly on the
+		// read-only real index in parallel with ls-files --others. When nothing
+		// changed on disk (the common case on accept/close), we avoid copying
+		// the whole index file to temp and back.
+		var (
+			idxTree    string
+			idxErr     error
+			crlf       string
+			crlfErr    error
+			changedOut []byte
+			diffErr    error
+			fastWG     sync.WaitGroup
+		)
+		fastWG.Add(2)
+		go func() {
+			defer fastWG.Done()
+			idxTree, idxErr = wg.Out("write-tree")
+		}()
+		go func() {
+			defer fastWG.Done()
+			crlf, crlfErr = wg.Autocrlf()
+			if crlfErr != nil {
+				return
+			}
+			changedOut, diffErr = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "-z", "--name-only"})
+		}()
+		fastWG.Wait()
+		if idxErr != nil {
+			return st, "", idxErr
+		}
+		if crlfErr != nil {
+			return st, "", crlfErr
+		}
+		st.index = idxTree
+		if diffErr == nil && len(bytes.Trim(changedOut, "\x00")) == 0 {
+			othersWG.Wait()
+			if othersErr != nil {
+				return st, "", othersErr
+			}
+			var files []string
+			for _, f := range strings.Split(string(othersOut), "\x00") {
+				switch {
+				case f == "":
+				case strings.HasSuffix(f, "/"):
+					st.nested = append(st.nested, strings.TrimSuffix(f, "/"))
+					st.untracked = append(st.untracked, f)
+				default:
+					files = append(files, f)
+					st.untracked = append(st.untracked, f)
+				}
+			}
+			st.tree = st.index
+			st.all = st.tree
+			if len(files) == 0 {
+				return st, "", nil
+			}
+			idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
+			if err != nil {
+				return st, "", err
+			}
+			tmp, err := copyIndexFile(idxPath, wg.Dir)
+			if err != nil {
+				return st, "", err
+			}
+			defer os.Remove(tmp)
+			env := []string{"GIT_INDEX_FILE=" + tmp}
+			in := strings.Join(files, "\x00") + "\x00"
+			if _, err := wg.RunEnv(env, []byte(in), []string{"add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
+				return st, "", err
+			}
+			if st.all, err = outEnv(wg, env, "write-tree"); err != nil {
+				return st, "", err
+			}
+			return st, "", nil
 		}
 	}
 	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
@@ -1428,6 +1507,7 @@ func (s *session) closeWithState(rep *report.Repair, known *wtState, idxTmp stri
 	if known != nil {
 		st = *known
 	} else {
+		refreshWorktreeIndex(git.Repo{Dir: rep.Worktree})
 		var err error
 		st, idxTmp, err = stateWithIndex(rep, moreWork(s.r))
 		if idxTmp != "" {
