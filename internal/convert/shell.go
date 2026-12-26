@@ -588,9 +588,49 @@ func (s *scanner) element(list []string, x syntax.ArithmExpr, val string, add bo
 // place is unknown as a whole.
 func (s *scanner) setList(name string, list []string, ok bool) {
 	if !ok {
-		list = []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: "the converter cannot follow an index that " + name + " is assigned at"})}
+		list = []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: "the converter cannot follow an index that " + name + " is assigned or unset at"})}
+	}
+	if list == nil {
+		list = []string{} // expand gives one empty word for a nil list
 	}
 	s.env.vars[name] = expand.Variable{Set: true, Kind: expand.Indexed, List: list}
+}
+
+// otherwise returns what is left of an array that the job sets again or
+// unsets under cond: an unknown that stands for the elements it holds when
+// cond is false.
+func (s *scanner) otherwise(name string, list []string, cond string) []string {
+	held := func(e string) bool {
+		w, _ := s.marks.word(e)
+		return w.Cond != cond
+	}
+	if cond == "" || !slices.ContainsFunc(list, held) {
+		return nil
+	}
+	return []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: name + " holds other values unless " + oneLine(cond)})}
+}
+
+// unset follows unset of variables and of whole arrays.
+func (s *scanner) unset(args []string, cond string) {
+	for _, arg := range args {
+		if arg == "-f" {
+			return
+		}
+		name, _, element := strings.Cut(arg, "[")
+		old, had := s.env.vars[name]
+		switch {
+		case element && had:
+			s.setList(name, nil, false)
+		case !syntax.ValidName(name) || element || !had && cond != "": // -v is no name
+		case cond != "" && old.Kind != expand.Indexed:
+			s.set(name, s.marks.part(Part{Text: "$" + name, Var: name, Why: name + " is unset under a condition (" + oneLine(cond) + ")"}))
+		default:
+			s.setList(name, s.otherwise(name, old.List, cond), true)
+			if cond == "" {
+				delete(s.env.exported, name)
+			}
+		}
+	}
 }
 
 // assign follows NAME=value, NAME[index]=value and NAME=(array). A scalar set under a
@@ -616,7 +656,7 @@ func (s *scanner) assign(a *syntax.Assign, cond string) {
 	}
 	if a.Array != nil {
 		if !a.Append {
-			list = nil
+			list = s.otherwise(name, list, cond)
 		}
 		ok := true
 		for _, e := range a.Array.Elems {
@@ -750,6 +790,8 @@ func (s *scanner) call(c *syntax.CallExpr, cond string) {
 		return
 	case args[0] == "shift":
 		s.shift(args[1:], cond)
+	case args[0] == "unset":
+		s.unset(args[1:], cond)
 	case args[0] == "set" && len(args) > 1 && args[1] == "--":
 		s.env.params = args[2:]
 		if cond != "" {

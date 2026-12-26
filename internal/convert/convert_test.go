@@ -699,7 +699,7 @@ func TestConvertRefusesUnknownFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "the input does not say whether ${a[@]} gives it: the converter cannot follow an index that a is assigned at"
+	const want = "the input does not say whether ${a[@]} gives it: the converter cannot follow an index that a is assigned or unset at"
 	if _, err := Convert(cmds[0]); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("%v, want %q", err, want)
 	}
