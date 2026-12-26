@@ -202,8 +202,9 @@ func (c *checker) guard(name string, f func() (*report.Report, error)) (*report.
 	c.t.Helper()
 	before := c.user()
 	timer := time.AfterFunc(2*time.Minute, func() { panic(fmt.Sprintf("seed %d: %s still runs after 2 minutes", c.h.seed, name)) })
+	// checkHistory goes on after a command that panics.
+	defer timer.Stop()
 	r, err := f()
-	timer.Stop()
 	if after := c.user(); after != before {
 		c.errorf("%s changed the user's repository:\n--- before\n%s\n--- after\n%s", name, before, after)
 	}
