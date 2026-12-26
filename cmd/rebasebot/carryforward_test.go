@@ -34,23 +34,14 @@ func TestResolutionCarriesForwardWithinOneFile(t *testing.T) {
 	t.Parallel()
 	r, a, b := sameFile(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	opened, _ := r.json("next")
-	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up"))
-	r.json("continue")
-	opened, _ = r.json("next")
-	if opened.Repair == nil || opened.Repair.Carry != b {
-		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
-	}
-	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up", "b=b"))
-	if rep, code := r.json("continue"); code != 0 || rep.Outcome != report.Ready {
-		t.Fatalf("after resolving b: exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	r.resolve(a, map[string]string{"f": lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up")})
+	if rep := r.resolve(b, map[string]string{"f": lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up", "b=b")}); rep.Outcome != report.Ready {
+		t.Fatalf("after resolving b: outcome %s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
 	}
 
-	opened, _ = r.json("next", a[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "f"), lines("t=up", "t=a", "t=more", "m1", "m2", "m3", "m4", "b=up"))
-	rep, code := r.json("continue")
-	if code != 0 || rep.Outcome != report.Ready {
-		t.Fatalf("exit %d outcome %s (%s) %+v", code, rep.Outcome, rep.Reason, failing(rep))
+	rep := r.resolve(a, map[string]string{"f": lines("t=up", "t=a", "t=more", "m1", "m2", "m3", "m4", "b=up")})
+	if rep.Outcome != report.Ready {
+		t.Fatalf("outcome %s (%s) %+v", rep.Outcome, rep.Reason, failing(rep))
 	}
 	if res := resultFor(t, rep, b); res.Outcome != report.Proposed || !strings.Contains(res.Evidence, "carried forward") {
 		t.Fatalf("b is %s: %s", res.Outcome, res.Evidence)
@@ -94,27 +85,20 @@ func TestCarriedResolutionKeepsOnlyUntouchedRuleCredit(t *testing.T) {
 	if res := resultFor(t, rep, b); res.Outcome != report.Pending || !ruleOn(res, "OWNERS") {
 		t.Fatalf("b is %s with rules %+v, want pending with OWNERS settled", res.Outcome, res.Rules)
 	}
-	opened, _ := r.json("next", b[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "main.go"), lines("up", "fork"))
-	rep, _ = r.json("continue")
+	rep = r.resolve(b, map[string]string{"main.go": lines("up", "fork")})
 	if d := decisionFor(rep, report.DecisionResolve, b); d == nil || len(d.Rules) != 1 || d.Rules[0].Path != "OWNERS" {
 		t.Fatalf("b's resolution %+v, want OWNERS rule credit", d)
 	}
-	r.cli("next", a[:8])
-	rep, _ = r.json("status")
-	r.write(filepath.Join(rep.Repair.Worktree, "a.txt"), lines("up a", "fork a"))
-	rep, code := r.json("continue")
+	rep = r.resolve(a, map[string]string{"a.txt": lines("up a", "fork a")})
 	res := resultFor(t, rep, b)
-	if code != 0 || rep.Outcome != report.Ready || res.Outcome != report.Proposed || !ruleOn(res, "OWNERS") {
-		t.Fatalf("exit %d outcome %s (%s), b %s rules %+v %+v", code, rep.Outcome, rep.Reason, res.Outcome, res.Rules, failing(rep))
+	if rep.Outcome != report.Ready || res.Outcome != report.Proposed || !ruleOn(res, "OWNERS") {
+		t.Fatalf("outcome %s (%s), b %s rules %+v %+v", rep.Outcome, rep.Reason, res.Outcome, res.Rules, failing(rep))
 	}
 	if d := decisionFor(rep, report.DecisionResolve, b); d.Status != report.DecisionActive || !strings.Contains(d.Note, "carried forward") {
 		t.Fatalf("b's resolution %+v", d)
 	}
 
-	opened, _ = r.json("next", a[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "OWNERS"), lines("up", "l2", "l3", "l4", "l5", "A", "A2"))
-	rep, _ = r.json("continue")
+	rep = r.resolve(a, map[string]string{"OWNERS": lines("up", "l2", "l3", "l4", "l5", "A", "A2")})
 	res = resultFor(t, rep, b)
 	if res.Outcome != report.Proposed || ruleOn(res, "OWNERS") {
 		t.Fatalf("b %s rules %+v, want carried forward without OWNERS credit", res.Outcome, res.Rules)
@@ -152,15 +136,8 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	opened, _ := r.json("next")
-	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
-	r.json("continue")
-	opened, _ = r.json("next")
-	if opened.Repair == nil || opened.Repair.Carry != b {
-		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
-	}
-	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("fork b"))
-	flagged, _ := r.json("continue")
+	r.resolve(a, map[string]string{"a": lines("up a", "fork a")})
+	flagged := r.resolve(b, map[string]string{"b": lines("fork b")})
 	onCarry, onFinal := flagsOn(flagged, b, "b")
 	if len(onCarry) == 0 || len(onFinal) == 0 {
 		t.Fatalf("flags on b: carry %v final %v, want the lost upstream line on both", onCarry, onFinal)
@@ -174,11 +151,9 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 		t.Fatalf("accept exit %d outcome %s (%s) %+v", code, accepted.Outcome, accepted.Reason, failing(accepted))
 	}
 
-	opened, _ = r.json("next", a[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a", "more a"))
-	edited, code := r.json("continue")
-	if code != 0 || edited.Outcome != report.Ready {
-		t.Fatalf("editing a: exit %d outcome %s (%s) %+v", code, edited.Outcome, edited.Reason, failing(edited))
+	edited := r.resolve(a, map[string]string{"a": lines("up a", "fork a", "more a")})
+	if edited.Outcome != report.Ready {
+		t.Fatalf("editing a: outcome %s (%s) %+v", edited.Outcome, edited.Reason, failing(edited))
 	}
 	if c, f := flagsOn(edited, b, "b"); !slices.Equal(c, onCarry) || !slices.Equal(f, onFinal) {
 		t.Fatalf("flags on b changed ID: carry %v→%v final %v→%v", onCarry, c, onFinal, f)
@@ -189,9 +164,7 @@ func TestAcceptanceSurvivesEditsToOtherPaths(t *testing.T) {
 		}
 	}
 
-	opened, _ = r.json("next", b[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "b"), lines("fork b", "fork b2"))
-	changed, _ := r.json("continue")
+	changed := r.resolve(b, map[string]string{"b": lines("fork b", "fork b2")})
 	n := 0
 	for _, d := range changed.Decisions {
 		if d.Kind != report.DecisionAccept {
@@ -217,13 +190,6 @@ func TestAcceptanceOnTheCarriesCoversTheFinalTree(t *testing.T) {
 	t.Parallel()
 	r, a, b := sameFile(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	resolve := func(carry string, text ...string) report.Report {
-		t.Helper()
-		opened, _ := r.json("next", carry[:8])
-		r.write(filepath.Join(opened.Repair.Worktree, "f"), lines(text...))
-		rep, _ := r.json("continue")
-		return rep
-	}
 	final := func(rep report.Report) *report.Check {
 		t.Helper()
 		i := slices.IndexFunc(rep.FinalChecks, func(c report.Check) bool { return c.Kind == "lost" && c.Path == "f" })
@@ -245,8 +211,8 @@ func TestAcceptanceOnTheCarriesCoversTheFinalTree(t *testing.T) {
 		}
 		return r.json(args...)
 	}
-	resolve(a, "t=a", "m1", "m2", "m3", "m4", "b=up")
-	resolve(b, "t=a", "m1", "m2", "m3", "m4", "b=b")
+	r.resolve(a, map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=up")})
+	r.resolve(b, map[string]string{"f": lines("t=a", "m1", "m2", "m3", "m4", "b=b")})
 	rep, _ := accept(a, "The fork sets t")
 	if c := final(rep); len(c.Lines) != 2 || !c.Open() {
 		t.Fatalf("with one of its two lines accepted, the final flag is %+v", c)
@@ -261,7 +227,7 @@ func TestAcceptanceOnTheCarriesCoversTheFinalTree(t *testing.T) {
 	}
 
 	// b now loses another line, so its acceptance and the final one go.
-	rep = resolve(b, "t=a", "m1", "m2", "m4", "b=b")
+	rep = r.resolve(b, map[string]string{"f": lines("t=a", "m1", "m2", "m4", "b=b")})
 	if len(failing(rep)) == 0 || rep.Outcome == report.Ready {
 		t.Fatalf("outcome %s with a line lost that nobody accepted", rep.Outcome)
 	}
@@ -272,9 +238,7 @@ func TestSessionOutlivesAGitUpdate(t *testing.T) {
 	t.Parallel()
 	r, a, _ := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	opened, _ := r.json("next")
-	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
-	was, _ := r.json("continue")
+	was := r.resolve(a, map[string]string{"a": lines("up a", "fork a")})
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -298,15 +262,8 @@ func TestAcceptanceOfAGoneFindingNeedsNothing(t *testing.T) {
 	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	resolve := func(carry, path string, text ...string) report.Report {
-		t.Helper()
-		opened, _ := r.json("next", carry[:8])
-		r.write(filepath.Join(opened.Repair.Worktree, path), lines(text...))
-		rep, _ := r.json("continue")
-		return rep
-	}
-	resolve(a, "a", "up a", "fork a")
-	flagged := resolve(b, "b", "fork b")
+	r.resolve(a, map[string]string{"a": lines("up a", "fork a")})
+	flagged := r.resolve(b, map[string]string{"b": lines("fork b")})
 	onCarry, onFinal := flagsOn(flagged, b, "b")
 	args := []string{"accept"}
 	for _, id := range append(slices.Clone(onCarry), onFinal...) {
@@ -316,7 +273,7 @@ func TestAcceptanceOfAGoneFindingNeedsNothing(t *testing.T) {
 		t.Fatalf("accept %v exit %d: %s", args, code, rep.Reason)
 	}
 
-	fixed := resolve(b, "b", "up b", "fork b")
+	fixed := r.resolve(b, map[string]string{"b": lines("up b", "fork b")})
 	if fixed.Outcome != report.Ready {
 		t.Fatalf("outcome %s (%s) %+v", fixed.Outcome, fixed.Reason, failing(fixed))
 	}
@@ -334,7 +291,7 @@ func TestAcceptanceOfAGoneFindingNeedsNothing(t *testing.T) {
 		t.Fatalf("want one line %q for all acceptances:\n%s", want, text)
 	}
 
-	if rep := resolve(b, "b", "fork b"); rep.Outcome != report.Ready {
+	if rep := r.resolve(b, map[string]string{"b": lines("fork b")}); rep.Outcome != report.Ready {
 		t.Fatalf("the finding is back as it was accepted, but the outcome is %s (%s): %+v", rep.Outcome, rep.Reason, rep.Decisions)
 	}
 }
@@ -345,22 +302,15 @@ func TestAcceptanceOnAConflictedCarryIsNotSettled(t *testing.T) {
 	t.Parallel()
 	r, a, b := sameFile(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
-	resolve := func(carry string, text ...string) report.Report {
-		t.Helper()
-		opened, _ := r.json("next", carry[:8])
-		r.write(filepath.Join(opened.Repair.Worktree, "f"), lines(text...))
-		rep, _ := r.json("continue")
-		return rep
-	}
-	resolve(a, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=up")
-	onCarry, _ := flagsOn(resolve(b, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=b"), b, "f")
+	r.resolve(a, map[string]string{"f": lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=up")})
+	onCarry, _ := flagsOn(r.resolve(b, map[string]string{"f": lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=b")}), b, "f")
 	if len(onCarry) == 0 {
 		t.Fatal("no flag for the lost upstream line")
 	}
 	if rep, _ := r.json("accept", "--flag", onCarry[0], "--reason", "The fork replaces it"); decisionFor(rep, report.DecisionAccept, b) == nil {
 		t.Fatalf("not accepted: %s", rep.Reason)
 	}
-	rep := resolve(a, "t=up", "t=a", "m1", "m2", "m3", "m4", "b=other")
+	rep := r.resolve(a, map[string]string{"f": lines("t=up", "t=a", "m1", "m2", "m3", "m4", "b=other")})
 	d := decisionFor(rep, report.DecisionAccept, b)
 	if res := resultFor(t, rep, b); res.Outcome != report.Pending || d == nil {
 		t.Fatalf("b is %s, want pending; acceptance %+v", res.Outcome, d)
@@ -376,10 +326,8 @@ func TestAcceptanceOfAPathlessFlagFollowsTheTrees(t *testing.T) {
 	t.Parallel()
 	r, a, b := twoConflicts(t)
 	r.json("sync", "--onto", "upstream", "--no-publish")
+	r.resolve(a, map[string]string{"a": lines("up a", "fork a")})
 	opened, _ := r.json("next")
-	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a"))
-	r.json("continue")
-	opened, _ = r.json("next")
 	if opened.Repair == nil || opened.Repair.Carry != b {
 		t.Fatalf("next opened %+v, want %s", opened.Repair, b)
 	}
@@ -406,9 +354,7 @@ func TestAcceptanceOfAPathlessFlagFollowsTheTrees(t *testing.T) {
 		t.Fatalf("accept exit %d outcome %s (%s)", code, rep.Outcome, rep.Reason)
 	}
 
-	opened, _ = r.json("next", a[:8])
-	r.write(filepath.Join(opened.Repair.Worktree, "a"), lines("up a", "fork a", "more a"))
-	edited, _ := r.json("continue")
+	edited := r.resolve(a, map[string]string{"a": lines("up a", "fork a", "more a")})
 	stale := false
 	for _, d := range edited.Decisions {
 		if d.Kind == report.DecisionAccept && d.Flag.ID == pathless {
