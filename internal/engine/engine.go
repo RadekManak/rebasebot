@@ -253,7 +253,7 @@ func compareLanded(g git.Repo, r *report.Report) error {
 		if res.Outcome == report.Empty {
 			mine = res.ParentTree
 		}
-		paths, err := diffPaths(g, mine, l.tree)
+		paths, err := replay.DiffPaths(g, mine, l.tree)
 		if err != nil {
 			return err
 		}
@@ -685,7 +685,7 @@ func reproduce(g git.Repo, p report.Plan) (report.Check, error) {
 		}
 		final = res.FinalTree
 	}
-	paths, err := diffPaths(g, final, destTree)
+	paths, err := replay.DiffPaths(g, final, destTree)
 	if err != nil {
 		return ck, err
 	}
@@ -714,7 +714,7 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 			return err
 		}
 		excluded = append(excluded, c)
-		r.Inputs.ExcludeCommits = appendNew(r.Inputs.ExcludeCommits, c.SHA)
+		r.Inputs.ExcludeCommits = replay.AppendNew(r.Inputs.ExcludeCommits, c.SHA)
 	}
 	slices.Sort(r.Inputs.ExcludeCommits)
 	if err := resolveStop(r); err != nil {
@@ -1474,23 +1474,6 @@ func landingTip(g git.Repo, m, explicit string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no branch merges %s as a pull request; pass the landed PR head with --landed <commit>", short(m))
-}
-
-func diffPaths(g git.Repo, a, b string) ([]string, error) {
-	if a == b {
-		return nil, nil
-	}
-	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b})
-	if err != nil {
-		return nil, err
-	}
-	var ps []string
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" {
-			ps = append(ps, p)
-		}
-	}
-	return ps, nil
 }
 
 func limit[T any](xs []T, n int) []T { return xs[:min(n, len(xs))] }

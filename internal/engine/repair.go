@@ -14,6 +14,7 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
 	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -626,9 +627,7 @@ func state(rep *report.Repair) (wtState, error) {
 		if !ok {
 			continue
 		}
-		if !slices.Contains(st.unmerged, p) {
-			st.unmerged = append(st.unmerged, p)
-		}
+		st.unmerged = replay.AppendNew(st.unmerged, p)
 		if e := strings.Fields(meta); len(e) == 3 && e[0] == "160000" {
 			if st.links[p] == nil {
 				st.links[p] = map[string]string{}
@@ -760,7 +759,7 @@ func stagedOnly(wg git.Repo, st wtState, initial string) ([]string, error) {
 	if len(cand) == 0 {
 		return nil, nil
 	}
-	changed, err := diffPaths(wg, st.index, initial)
+	changed, err := replay.DiffPaths(wg, st.index, initial)
 	return slices.DeleteFunc(cand, func(p string) bool { return !slices.Contains(changed, p) }), err
 }
 
@@ -1257,7 +1256,7 @@ func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 }
 
 func (s *session) touched(c report.Carry) ([]string, error) {
-	return diffPaths(s.g, c.BaseTree, c.Tree)
+	return replay.DiffPaths(s.g, c.BaseTree, c.Tree)
 }
 
 // Continue saves the open repair worktree as the carry's resolution on
@@ -1485,7 +1484,7 @@ func preservedRules(g git.Repo, res report.Result, tree string) []report.PathRul
 // outside lists paths tree changes against the carry's parent that the
 // original carry never touched.
 func (s *session) outside(i int, tree string) ([]string, error) {
-	got, err := diffPaths(s.g, s.r.Results[i].ParentTree, tree)
+	got, err := replay.DiffPaths(s.g, s.r.Results[i].ParentTree, tree)
 	if err != nil {
 		return nil, err
 	}

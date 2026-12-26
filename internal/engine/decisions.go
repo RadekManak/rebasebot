@@ -525,7 +525,7 @@ func intendedDest(g git.Repo, r *report.Report) (forkDelta, error) {
 func (d forkDelta) overlapPaths() []string {
 	var ps []string
 	for _, o := range d.overlaps {
-		ps = appendNew(ps, o.Paths...)
+		ps = replay.AppendNew(ps, o.Paths...)
 	}
 	return ps
 }
@@ -563,7 +563,7 @@ func (d forkDelta) account(checks, excused []report.Check, advisory func(string)
 			}
 			if len(ps) > 0 {
 				who = append(who, short(o.Carry)+" in "+strings.Join(ps, ", "))
-				all = appendNew(all, ps...)
+				all = replay.AppendNew(all, ps...)
 			}
 		}
 		return strings.Join(who, "; "), all
@@ -581,7 +581,7 @@ func (d forkDelta) account(checks, excused []report.Check, advisory func(string)
 	f := report.Check{Name: "drops-accounted", Kind: "overlap", Result: report.Flag, Paths: paths,
 		Evidence: fmt.Sprintf("kept carries changed the same lines as the dropped %s, so the dropped changes cannot be told apart there: %s. Review these paths", names, who)}
 	list := func(c report.Check, l string) {
-		f.Lines = appendNew(f.Lines, fmt.Sprintf("%s: %s: %s", c.Path, c.Kind, l))
+		f.Lines = replay.AppendNew(f.Lines, fmt.Sprintf("%s: %s: %s", c.Path, c.Kind, l))
 	}
 	for i := range checks {
 		c := &checks[i]
@@ -749,13 +749,4 @@ func findCarry(carries []report.Carry, arg string) (report.Carry, error) {
 		as = append(as, report.Action{Command: c.SHA, Description: c.Subject})
 	}
 	return report.Carry{}, &AmbiguousError{Msg: fmt.Sprintf("%d carries match %q; give more of the SHA", len(ms), arg), Choices: as}
-}
-
-func appendNew(xs []string, ys ...string) []string {
-	for _, y := range ys {
-		if !slices.Contains(xs, y) {
-			xs = append(xs, y)
-		}
-	}
-	return xs
 }

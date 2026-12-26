@@ -126,7 +126,7 @@ func (p *Picker) request(line string) (Pick, error) {
 				byPath[path] = c
 				order = append(order, path)
 			}
-			c.Types = appendNew(c.Types, typ)
+			c.Types = AppendNew(c.Types, typ)
 		}
 	}
 	for _, path := range order {

@@ -81,7 +81,7 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("%s already holds the change of %s; nothing to fold in; nothing changed", sha, short(fix)),
 			Choices: []report.Action{{Command: "rebasebot show " + sha, Description: "inspect the carry"}}}
 	}
-	paths, err := diffPaths(s.g, res.FinalTree, pick.Tree)
+	paths, err := replay.DiffPaths(s.g, res.FinalTree, pick.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -136,10 +136,10 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 	if err := markConflicts(wg, pick.Conflicts); err != nil {
 		return nil, err
 	}
-	rep.FoldedIn = appendNew(rep.FoldedIn, fix)
+	rep.FoldedIn = replay.AppendNew(rep.FoldedIn, fix)
 	rep.FoldTree = pick.Tree
 	for _, p := range conflicted {
-		rep.Conflicted = appendNew(rep.Conflicted, p)
+		rep.Conflicted = replay.AppendNew(rep.Conflicted, p)
 	}
 	if err := save(s.g, r); err != nil {
 		return nil, err

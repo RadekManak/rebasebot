@@ -928,7 +928,7 @@ func compareMerge(g git.Repo, r *report.Report) error {
 	if err != nil {
 		return err
 	}
-	paths, err := diffPaths(g, r.Results[0].FinalTree, tree)
+	paths, err := replay.DiffPaths(g, r.Results[0].FinalTree, tree)
 	if err != nil {
 		return err
 	}

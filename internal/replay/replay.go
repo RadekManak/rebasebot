@@ -68,14 +68,14 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			m.Close()
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 		}
-		touched, err := touchedPaths(g, c.BaseTree, c.Tree)
+		touched, err := DiffPaths(g, c.BaseTree, c.Tree)
 		if err != nil {
 			m.Close()
 			return nil, err
 		}
 		blockers := []string{}
 		for _, p := range touched {
-			blockers = appendNew(blockers, unresolved[p]...)
+			blockers = AppendNew(blockers, unresolved[p]...)
 		}
 		r := report.Result{
 			Carry:      report.CarryRef{SHA: c.SHA, Subject: c.Subject},
@@ -146,7 +146,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 					strings.Join(paths, ", "), short(r.GitTree)))
 			}
 			for _, cf := range r.Conflicts {
-				unresolved[cf.Path] = appendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
+				unresolved[cf.Path] = AppendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
 			}
 		case res.Tree == cur:
 			r.Outcome = report.Empty
@@ -156,7 +156,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		if len(blockers) > 0 {
 			for _, p := range touched {
-				unresolved[p] = appendNew(unresolved[p], blockers...)
+				unresolved[p] = AppendNew(unresolved[p], blockers...)
 			}
 		}
 		results = append(results, r)
@@ -267,7 +267,8 @@ func join(a, b string) string {
 	return a + "; " + b
 }
 
-func appendNew(xs []string, ys ...string) []string {
+// AppendNew appends each of ys that xs lacks.
+func AppendNew[T comparable](xs []T, ys ...T) []T {
 	for _, y := range ys {
 		if !slices.Contains(xs, y) {
 			xs = append(xs, y)
@@ -276,7 +277,11 @@ func appendNew(xs []string, ys ...string) []string {
 	return xs
 }
 
-func touchedPaths(g git.Repo, a, b string) ([]string, error) {
+// DiffPaths lists the paths that differ between the trees a and b.
+func DiffPaths(g git.Repo, a, b string) ([]string, error) {
+	if a == b {
+		return nil, nil
+	}
 	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b})
 	if err != nil {
 		return nil, err
@@ -302,7 +307,7 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 		return "", err
 	}
 	id, _, _ := strings.Cut(strings.TrimSpace(string(want)), " ")
-	paths, err := touchedPaths(g, base, tree)
+	paths, err := DiffPaths(g, base, tree)
 	if err != nil {
 		return "", err
 	}

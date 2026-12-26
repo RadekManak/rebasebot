@@ -12,6 +12,7 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/plan"
 	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 	"github.com/openshift-eng/rebasebot/internal/verify"
 )
@@ -454,7 +455,7 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 		c.Evidence = fmt.Sprintf("rerunning regenerate from %s in a fresh checkout reproduces %s", short(pr.Parent), strings.TrimSuffix(saved, ","))
 		return c, nil
 	}
-	paths, err := diffPaths(g, want, got)
+	paths, err := replay.DiffPaths(g, want, got)
 	if err != nil {
 		return c, err
 	}

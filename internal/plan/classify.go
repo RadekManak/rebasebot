@@ -7,6 +7,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
+	"github.com/openshift-eng/rebasebot/internal/replay"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -89,11 +90,7 @@ func Classify(g git.Repo, p *report.Plan, pol policy.Policy) error {
 	var prs []int
 	for _, c := range each {
 		if c.Tag == policy.TagUpstreamPR {
-			for _, n := range c.PRs {
-				if !slices.Contains(prs, n) {
-					prs = append(prs, n)
-				}
-			}
+			prs = replay.AppendNew(prs, c.PRs...)
 		}
 	}
 	if len(prs) > 0 && p.SourceNew != "" {

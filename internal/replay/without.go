@@ -89,14 +89,14 @@ func separate(g git.Repo, c report.Carry, pick Pick) (string, Overlap, error) {
 		if slices.ContainsFunc(pick.Conflicts, func(cf report.Conflict) bool {
 			return slices.Contains(whole, cf.Path) && !inPlace(cf, was[cf.Path], own[cf.Path])
 		}) {
-			touched, err := touchedPaths(g, c.BaseTree, c.Tree)
+			touched, err := DiffPaths(g, c.BaseTree, c.Tree)
 			if err != nil {
 				return "", o, err
 			}
 			for _, cf := range pick.Conflicts {
-				whole = appendNew(whole, cf.Path)
+				whole = AppendNew(whole, cf.Path)
 			}
-			whole = appendNew(whole, touched...)
+			whole = AppendNew(whole, touched...)
 			if own, err = entries(g, c.Tree, whole); err != nil {
 				return "", o, err
 			}
@@ -226,7 +226,7 @@ func combine(base []string, ours, theirs []edit) (merged, contested []string) {
 			}
 			block = side(theirs)
 			for _, l := range append(side(ours), block...) {
-				contested = appendNew(contested, strings.TrimSuffix(l, "\n"))
+				contested = AppendNew(contested, strings.TrimSuffix(l, "\n"))
 			}
 		}
 		merged = append(append(merged, base[at:start]...), block...)

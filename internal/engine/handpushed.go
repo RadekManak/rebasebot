@@ -65,7 +65,7 @@ func branchCommits(g git.Repo, revs ...string) ([]branchCommit, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c.paths, err = diffPaths(g, c.base, c.tree); err != nil {
+		if c.paths, err = replay.DiffPaths(g, c.base, c.tree); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -239,7 +239,7 @@ func unmapped(g git.Repo, r *report.Report, c branchCommit) (report.Unmapped, er
 			continue
 		}
 		carry := carryOf(r, i)
-		touched, err := diffPaths(g, carry.BaseTree, carry.Tree)
+		touched, err := replay.DiffPaths(g, carry.BaseTree, carry.Tree)
 		if err != nil {
 			return u, err
 		}
