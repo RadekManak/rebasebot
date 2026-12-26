@@ -166,93 +166,16 @@ func other(p string) string {
 }
 `
 
-// The carry changes listener's body, which conflicts with upstream.
-const awsCarry = `package aws
-
-func a() string {
-	return "a"
-}
-
-func legacy() string {
-	return "old"
-}
-
-func listener() string {
-	return "dual"
-}
-
-func other(p string) string {
-	return p
-}
-`
-
-// awsResolved keeps upstream's nlb but the carry's body of listener.
-const awsResolved = `package aws
-
-func a() string {
-	return "a"
-}
-
-func nlb(p string) string {
-	if p == "TLS" {
-		return "tcp"
-	}
-	return p
-}
-
-func listener() string {
-	return "dual"
-}
-
-func other(p string) string {
-	return p
-}
-`
-
-// A carry that adds a line next to upstream's change conflicts, and the
-// right resolution keeps both sides.
-const awsCarryLog = `package aws
-
-func a() string {
-	return "a"
-}
-
-func legacy() string {
-	return "old"
-}
-
-func listener() string {
-	log("dual")
-	return "tcp"
-}
-
-func other(p string) string {
-	return p
-}
-`
-
-const awsResolvedLog = `package aws
-
-func a() string {
-	return "a"
-}
-
-func nlb(p string) string {
-	if p == "TLS" {
-		return "tcp"
-	}
-	return p
-}
-
-func listener() string {
-	log("dual")
-	return nlb("tcp")
-}
-
-func other(p string) string {
-	return p
-}
-`
+var (
+	// The carry changes listener's body, which conflicts with upstream.
+	awsCarry = strings.Replace(awsBase, `return "tcp"`, `return "dual"`, 1)
+	// awsResolved keeps upstream's nlb but the carry's body of listener.
+	awsResolved = strings.Replace(awsUpstream, `return nlb("tcp")`, `return "dual"`, 1)
+	// A carry that adds a line next to upstream's change conflicts, and the
+	// right resolution keeps both sides.
+	awsCarryLog    = strings.Replace(awsBase, "\treturn \"tcp\"", "\tlog(\"dual\")\n\treturn \"tcp\"", 1)
+	awsResolvedLog = strings.Replace(awsUpstream, "\treturn nlb(", "\tlog(\"dual\")\n\treturn nlb(", 1)
+)
 
 type landedSync struct {
 	*repo
