@@ -1,11 +1,11 @@
 package verify
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -120,11 +120,10 @@ func (v *Verifier) lostEdit(f *vendoredFile, p string, fork entry) (bool, error)
 		hs := diff(a, b)
 		was, is, added := counts(a), counts(b), addedLines(b, hs)
 		// Lines that are new to the file say more than a brace does.
-		if fresh := maps.Clone(added); len(fresh) > 0 {
-			maps.DeleteFunc(fresh, func(l string, _ int) bool { return was[l] > 0 })
-			if len(fresh) > 0 {
-				added = fresh
-			}
+		fresh := maps.Clone(added)
+		maps.DeleteFunc(fresh, func(l string, _ int) bool { return was[l] > 0 })
+		if len(fresh) > 0 {
+			added = fresh
 		}
 		for l := range added {
 			if ours[l] > result[l] {
@@ -220,11 +219,7 @@ func (g *vendorGroup) add(p, line string) {
 }
 
 func (g *vendorGroup) check(root, commit string) report.Check {
-	c := report.Check{Name: CheckVendored, Result: report.Flag, Commit: commit}
-	for p := range g.paths {
-		c.Paths = append(c.Paths, p)
-	}
-	sort.Strings(c.Paths)
+	c := report.Check{Name: CheckVendored, Result: report.Flag, Commit: commit, Paths: slices.Sorted(maps.Keys(g.paths))}
 	names := map[string]bool{}
 	for line := range g.modules {
 		c.Lines = append(c.Lines, line)
@@ -232,12 +227,8 @@ func (g *vendorGroup) check(root, commit string) report.Check {
 		names[name] = true
 	}
 	// The modules behind most files come first.
-	sort.Slice(c.Lines, func(i, j int) bool {
-		a, b := c.Lines[i], c.Lines[j]
-		if m, n := len(g.modules[a]), len(g.modules[b]); m != n {
-			return m > n
-		}
-		return a < b
+	slices.SortFunc(c.Lines, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(g.modules[b]), len(g.modules[a])), cmp.Compare(a, b))
 	})
 	for i, line := range c.Lines {
 		c.Lines[i] = fmt.Sprintf("%s (%s)", line, count(len(g.modules[line]), "file"))
@@ -590,15 +581,13 @@ func (mod *goMod) parse(text string) {
 		switch {
 		case f[0] == ")":
 			block = ""
-			continue
 		case len(f) == 2 && f[1] == "(":
 			block = f[0]
-			continue
 		case block == "":
 			mod.add(f[0], f[1:])
-			continue
+		default:
+			mod.add(block, f)
 		}
-		mod.add(block, f)
 	}
 }
 

@@ -446,12 +446,9 @@ func (v *Verifier) mergeMade(sha string, names []string, size int) (bag, error) 
 // left as the original wrote them. Line checks skip marked paths: their
 // content is a conflict, and the marker failure already blocks readiness.
 func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report.Check, map[string]bool, error) {
-	if err := s.prepare(cs); err != nil {
+	paths := pathsOf(cs)
+	if err := s.list(paths); err != nil {
 		return nil, nil, err
-	}
-	paths := make([]string, len(cs))
-	for i, c := range cs {
-		paths[i] = c.Path
 	}
 	if err := s.v.attributes(paths); err != nil {
 		return nil, nil, err
@@ -464,7 +461,7 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		if err != nil {
 			return nil, nil, err
 		}
-		size := s.v.attrs[c.Path].size
+		size := s.v.sizes[c.Path]
 		if len(markerLines(r, size)) == 0 {
 			continue
 		}
@@ -616,20 +613,15 @@ func (v *Verifier) mergedMarkers(e [3]entry, r entry) (bool, error) {
 	return v.mergesTo(e[0], e[2], e[1], r)
 }
 
-// attributes are the Git attributes of a path that the checks use.
-type attributes struct {
-	// size is conflict-marker-size. Git takes 7 for an unset or invalid one.
-	size int
-}
-
-// attributes looks up every path not yet known, in one git check-attr run.
+// attributes reads the conflict-marker-size of every path not yet known, in
+// one git check-attr run.
 // Attributes come from the pinned source commit, never the working tree.
 func (v *Verifier) attributes(paths []string) error {
 	var in bytes.Buffer
 	for _, p := range paths {
-		if _, ok := v.attrs[p]; !ok {
+		if _, ok := v.sizes[p]; !ok {
 			in.WriteString(p + "\x00")
-			v.attrs[p] = attributes{size: 7}
+			v.sizes[p] = 7
 		}
 	}
 	if in.Len() == 0 {
@@ -641,11 +633,9 @@ func (v *Verifier) attributes(paths []string) error {
 	}
 	f := strings.Split(string(out), "\x00")
 	for i := 0; i+2 < len(f); i += 3 {
-		a := v.attrs[f[i]]
 		if n, err := strconv.Atoi(f[i+2]); err == nil && n > 0 {
-			a.size = n
+			v.sizes[f[i]] = n
 		}
-		v.attrs[f[i]] = a
 	}
 	return nil
 }

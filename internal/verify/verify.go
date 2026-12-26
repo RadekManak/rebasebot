@@ -52,8 +52,9 @@ type Change struct {
 type Verifier struct {
 	g   git.Repo
 	obj *objects
-	// attrs caches the attributes of each path.
-	attrs map[string]attributes
+	// sizes caches the conflict-marker-size of each path. Git takes 7 for an
+	// unset or invalid one.
+	sizes map[string]int
 	// vendor caches the modules of each tree:vendor-directory, and edited
 	// what the commits in ForkRange changed below each vendor directory.
 	vendor map[string]*modules
@@ -148,7 +149,7 @@ func Open(g git.Repo) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{g: g, obj: o, attrs: map[string]attributes{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{}}, nil
+	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{}}, nil
 }
 
 // Close stops the verifier's git process.
@@ -230,13 +231,9 @@ func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := make([]string, len(cs))
-	for i, c := range cs {
-		paths[i] = c.Path
-	}
 	var out []string
 	s := v.scope(orig, parent, parent, cs, nil)
-	if err := s.list(paths); err != nil {
+	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, err
 	}
 	for _, c := range cs {
@@ -386,7 +383,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 	if s.parent == s.result {
 		c := report.Check{Name: CheckIntent, Result: report.Flag, Kind: "empty-after-conflict",
 			Evidence: fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; dropping the change needs a decision", strings.Join(conflicted, ", "))}
-		if v.allRegenerated(origCh) {
+		if p := v.policy(); !slices.ContainsFunc(origCh, func(c change) bool { return !p.CoversGenerated(c.Path) }) {
 			c.Result = report.Note
 			c.Evidence = fmt.Sprintf("the replay conflicted in %s and the result leaves the parent unchanged; every path the original changed is declared generated and covered by regenerate's outputs, so regeneration rebuilds it", strings.Join(conflicted, ", "))
 		}
@@ -414,17 +411,6 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		}
 	}
 	return dropPassIfFound(v.regenerated(cs, s.names)), nil
-}
-
-// allRegenerated reports whether regeneration rebuilds every path in cs.
-func (v *Verifier) allRegenerated(cs []change) bool {
-	p := v.policy()
-	for _, c := range cs {
-		if !p.CoversGenerated(c.Path) {
-			return false
-		}
-	}
-	return len(cs) > 0
 }
 
 // Final checks the final tree against the fork's whole delta and upstream:
@@ -857,12 +843,12 @@ func (s *scope) explain(names []string, q *quad) error {
 				return err
 			}
 			for _, h := range diff(sq.b, sq.c) {
-				hs := []hunk{h}
+				gone := counts(sq.b[h.OldStart:h.OldEnd])
 				if slices.ContainsFunc(sq.c[h.NewStart:h.NewEnd], func(l string) bool { return !blank(l) && base[l] == 0 }) {
-					q.deleted.join(removedLines(sq.b, hs))
-					q.added.join(addedLines(sq.c, hs))
+					q.deleted.join(gone)
+					q.added.join(counts(sq.c[h.NewStart:h.NewEnd]))
 				} else {
-					q.cut.join(removedLines(sq.b, hs))
+					q.cut.join(gone)
 				}
 			}
 			if old.mode != now.mode {
@@ -1067,17 +1053,16 @@ func (s *scope) list(paths []string) error {
 	return nil
 }
 
-// prepare finds the four versions of every path.
-func (s *scope) prepare(cs []change) error {
+func pathsOf(cs []change) []string {
 	paths := make([]string, len(cs))
 	for i, c := range cs {
 		paths[i] = c.Path
 	}
-	return s.list(paths)
+	return paths
 }
 
 func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
-	if err := s.prepare(cs); err != nil {
+	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, err
 	}
 	found, later, err := s.judge(cs, marked, s.preserved)
@@ -1095,7 +1080,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 }
 
 func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) ([]report.Check, error) {
-	if err := s.prepare(cs); err != nil {
+	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, err
 	}
 	found, later, err := s.judge(cs, marked, editsPresent)
@@ -1134,12 +1119,7 @@ func skipped(evidence string, marked map[string]bool, later int) string {
 }
 
 func dropPassIfFound(cs []report.Check) []report.Check {
-	var found []report.Check
-	for _, c := range cs {
-		if c.Result != report.Pass {
-			found = append(found, c)
-		}
-	}
+	found := slices.DeleteFunc(slices.Clone(cs), func(c report.Check) bool { return c.Result == report.Pass })
 	if len(found) > 0 {
 		return found
 	}
@@ -1240,11 +1220,7 @@ func (m bag) join(o bag) {
 func removedLines(a []string, hs []hunk) bag {
 	m := bag{}
 	for _, h := range hs {
-		for _, s := range a[h.OldStart:h.OldEnd] {
-			if !blank(s) {
-				m[s]++
-			}
-		}
+		m.join(counts(a[h.OldStart:h.OldEnd]))
 	}
 	return m
 }
@@ -1252,11 +1228,7 @@ func removedLines(a []string, hs []hunk) bag {
 func addedLines(b []string, hs []hunk) bag {
 	m := bag{}
 	for _, h := range hs {
-		for _, s := range b[h.NewStart:h.NewEnd] {
-			if !blank(s) {
-				m[s]++
-			}
-		}
+		m.join(counts(b[h.NewStart:h.NewEnd]))
 	}
 	return m
 }
@@ -1337,18 +1309,11 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 						by[i] = g
 					}
 				}
-				for _, s := range q.r[g.NewStart:g.NewEnd] {
-					readd[s]++
-				}
+				readd.join(counts(q.r[g.NewStart:g.NewEnd]))
 			}
 			if u.OldStart < u.OldEnd && g.OldStart <= u.NewEnd && g.OldEnd >= u.NewStart {
-				deleted := bag{}
-				for _, s := range q.b[u.OldStart:u.OldEnd] {
-					deleted[s]++
-				}
-				for _, s := range q.p[g.OldStart:g.OldEnd] {
-					back[s]++
-				}
+				deleted := counts(q.b[u.OldStart:u.OldEnd])
+				back.join(counts(q.p[g.OldStart:g.OldEnd]))
 				for j := g.NewStart; j < g.NewEnd; j++ {
 					if s := q.r[j]; !blank(s) && deleted.take(s) {
 						restored = append(restored, j)
@@ -1642,8 +1607,8 @@ func occurrences(block, r []string) []int {
 // nearest is the closest non-blank line from index from in direction step,
 // or "" at the edge of the file.
 func nearest(ls []string, from, step int) string {
-	if n := neighbours(ls, from, step); len(n) > 0 {
-		return n[0]
+	if i := around(ls, from-step, step); i >= 0 && i < len(ls) {
+		return ls[i]
 	}
 	return ""
 }
@@ -1699,7 +1664,7 @@ func untouched(hs []hunk, lo, hi int) bool {
 // new end when end is set; otherwise x shifts by the hunks before it.
 func mapPos(x int, hs []hunk, end bool) int {
 	shift := 0
-	for i, h := range hs {
+	for _, h := range hs {
 		if h.OldEnd < x {
 			shift += (h.NewEnd - h.NewStart) - (h.OldEnd - h.OldStart)
 			continue
@@ -1707,16 +1672,10 @@ func mapPos(x int, hs []hunk, end bool) int {
 		if h.OldStart > x {
 			break
 		}
-		if !end {
-			return h.NewStart
+		if end {
+			return h.NewEnd
 		}
-		for _, n := range hs[i+1:] {
-			if n.OldStart > x {
-				break
-			}
-			h = n
-		}
-		return h.NewEnd
+		return h.NewStart
 	}
 	return x + shift
 }
@@ -1739,16 +1698,6 @@ func kept(n int, hs []hunk) []int {
 		at[i] = i + shift
 	}
 	return at
-}
-
-func neighbours(ls []string, from, step int) []string {
-	var out []string
-	for i := from; i >= 0 && i < len(ls) && len(out) < 3; i += step {
-		if !blank(ls[i]) {
-			out = append(out, ls[i])
-		}
-	}
-	return out
 }
 
 func counts(ls []string) bag {
