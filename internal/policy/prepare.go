@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	DefaultRegenerateSubject = "rebasebot: regenerate"
 	DefaultRefreshSubject    = "rebasebot: refresh"
 )
+
+var defaultSubjects = map[string]string{Regenerate: DefaultRegenerateSubject, Refresh: DefaultRefreshSubject}
 
 // Command is a preparation command: regenerate derives files from the
 // tree, refresh pulls external inputs. Each runs once per candidate in a
@@ -70,24 +73,10 @@ func (p Policy) Generated(path string) (Rule, bool) {
 	return r, true
 }
 
-// RegenerateSubject renders the subject of the regenerate commit on a
-// sync onto onto from dest.
-func (p Policy) RegenerateSubject(onto, dest string) (string, error) {
-	t := DefaultRegenerateSubject
-	if p.Subjects != nil && p.Subjects.Regenerate != "" {
-		t = p.Subjects.Regenerate
-	}
-	return render("subject", t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
-}
-
-// RefreshSubject renders the subject of the refresh commit on a sync
-// onto onto from dest.
-func (p Policy) RefreshSubject(onto, dest string) (string, error) {
-	t := DefaultRefreshSubject
-	if p.Subjects != nil && p.Subjects.Refresh != "" {
-		t = p.Subjects.Refresh
-	}
-	return render("subject", t, SubjectData{Onto: ref(onto), Dest: ref(dest)})
+// PreparationSubject renders the subject of the commit that the named
+// preparation command writes on a sync onto onto from dest.
+func (p Policy) PreparationSubject(name, onto, dest string) (string, error) {
+	return render("subject", cmp.Or(subject(p.Subjects, name), defaultSubjects[name]), SubjectData{Onto: ref(onto), Dest: ref(dest)})
 }
 
 // commandEntry reads a regenerate or refresh mapping strictly.
@@ -151,18 +140,13 @@ func (p *Policy) addDefaultClassify() {
 // get a default subject that an earlier classify entry tags as something
 // other than drop.
 func (p Policy) checkDefaultSubjects() error {
-	for _, c := range []struct {
-		name, custom, subject string
-		cmd                   *Command
-	}{
-		{Regenerate, subject(p.Subjects, Regenerate), DefaultRegenerateSubject, p.Regenerate},
-		{Refresh, subject(p.Subjects, Refresh), DefaultRefreshSubject, p.Refresh},
-	} {
-		if c.cmd == nil || c.custom != "" {
+	for _, c := range p.Preparation() {
+		if subject(p.Subjects, c.Name) != "" {
 			continue
 		}
-		if t := p.Tag(c.subject); t.Tag != TagDrop {
-			return &Error{Line: c.cmd.Line, Msg: fmt.Sprintf("%s commits get the default subject %q, and the classify entry on line %d tags it %s; set subjects.%s to a subject classify tags drop, or change that entry, so the plan never replays these commits", c.name, c.subject, t.Line, t.Tag, c.name)}
+		def := defaultSubjects[c.Name]
+		if t := p.Tag(def); t.Tag != TagDrop {
+			return &Error{Line: c.Line, Msg: fmt.Sprintf("%s commits get the default subject %q, and the classify entry on line %d tags it %s; set subjects.%s to a subject classify tags drop, or change that entry, so the plan never replays these commits", c.Name, def, t.Line, t.Tag, c.Name)}
 		}
 	}
 	return nil

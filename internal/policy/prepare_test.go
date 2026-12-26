@@ -49,10 +49,10 @@ rules:
 	if tag := p.Tag("rebasebot: regenerate things"); tag.Tag != TagUntagged {
 		t.Errorf("a longer subject matched the default entry: %+v", tag)
 	}
-	if s, err := p.RegenerateSubject("a", "b"); err != nil || s != DefaultRegenerateSubject {
+	if s, err := p.PreparationSubject(Regenerate, "a", "b"); err != nil || s != DefaultRegenerateSubject {
 		t.Fatalf("regenerate subject %q %v", s, err)
 	}
-	if s, err := p.RefreshSubject("a", "b"); err != nil || s != DefaultRefreshSubject {
+	if s, err := p.PreparationSubject(Refresh, "a", "b"); err != nil || s != DefaultRefreshSubject {
 		t.Fatalf("refresh subject %q %v", s, err)
 	}
 
@@ -61,7 +61,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := p.RegenerateSubject("0123456789abcdef", "b"); s != "UPSTREAM: <drop>: regenerate onto 0123456789ab" {
+	if s, _ := p.PreparationSubject(Regenerate, "0123456789abcdef", "b"); s != "UPSTREAM: <drop>: regenerate onto 0123456789ab" {
 		t.Fatalf("custom subject %q", s)
 	}
 

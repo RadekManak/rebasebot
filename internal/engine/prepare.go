@@ -90,7 +90,7 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 				pr.Status = report.PrepEmpty
 				pr.Evidence = fmt.Sprintf("exited 0 after %s%s and changed nothing", res.Duration, where) + ignoredFiles(out)
 			default:
-				if pr.Subject, err = prepSubject(r, c.Name); err != nil {
+				if pr.Subject, err = r.Inputs.Policy.PreparationSubject(c.Name, r.Inputs.Onto, r.Inputs.DestTip); err != nil {
 					return err
 				}
 				if pr.Commit, err = prepCommit(g, r.Inputs.Committer, c, pr.Subject, out.Tree, head); err != nil {
@@ -140,14 +140,6 @@ func ignoredFiles(w policy.Written) string {
 	add("Committed because outputs: names them, although .gitignore matches them: ", w.Ignored)
 	add("Not committed, because .gitignore matches them and outputs: does not name them: ", w.LeftOut)
 	return out
-}
-
-func prepSubject(r *report.Report, name string) (string, error) {
-	p := r.Inputs.Policy
-	if name == policy.Regenerate {
-		return p.RegenerateSubject(r.Inputs.Onto, r.Inputs.DestTip)
-	}
-	return p.RefreshSubject(r.Inputs.Onto, r.Inputs.DestTip)
 }
 
 // prepNote opens the body of the commit prepCommit writes for a command.
