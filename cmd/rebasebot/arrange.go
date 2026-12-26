@@ -112,11 +112,15 @@ func arrangeInEditor(dir string, f arrangeFlags, stdout, stderr io.Writer) (*rep
 	}
 	r, err := engine.Arrange(dir, f.stateDir, engine.ArrangeOptions{Todo: saved, DryRun: f.dry})
 	if err != nil {
+		next := "apply the todo you saved"
 		var amb *engine.AmbiguousError
 		if errors.As(err, &amb) {
-			amb.Choices = append(amb.Choices, report.Action{Command: "rebasebot arrange --file " + policy.ShellWord(path), Description: "fix the todo you saved and apply it"})
+			next = "fix the todo you saved and apply it"
+		} else {
+			amb = &engine.AmbiguousError{Msg: err.Error()}
 		}
-		return nil, err
+		amb.Choices = append(amb.Choices, report.Action{Command: "rebasebot arrange --file " + policy.ShellWord(path), Description: next})
+		return nil, amb
 	}
 	os.Remove(path)
 	return r, nil

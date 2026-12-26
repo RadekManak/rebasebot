@@ -530,6 +530,15 @@ func TestArrangeInTheEditor(t *testing.T) {
 	tidy := filepath.Join(dir, "tidy")
 	f.write(filepath.Join(dir, "todo"), f.todo())
 	program(t, tidy, "#!/bin/sh\ncp '"+filepath.Join(dir, "todo")+"' \"$1\"\n")
+	// The todo is fine, but Git has no identity. The error names the file.
+	res = f.cliEnv([]string{"VISUAL=" + tidy, "GIT_COMMITTER_NAME=", "GIT_COMMITTER_EMAIL="}, "arrange")
+	_, kept, ok := strings.Cut(res.stderr, "rebasebot arrange --file ")
+	kept, _, _ = strings.Cut(kept, "\n")
+	if res.code != 1 || !ok || !strings.Contains(res.stderr, "no Git identity") || f.read(kept) != f.todo() {
+		t.Fatalf("no identity: exit %d\n%s", res.code, res.stderr)
+	}
+	os.Remove(kept)
+
 	res = f.cliEnv([]string{"VISUAL=" + tidy}, "arrange")
 	if res.code != 0 || !strings.Contains(res.stdout, "Arranged the carries as 2 commits") || !strings.Contains(res.stdout, "5 carries as 2 commits") {
 		t.Fatalf("tidy: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
@@ -541,7 +550,7 @@ func TestArrangeInTheEditor(t *testing.T) {
 	if res.code != 1 || !strings.Contains(res.stderr, `unknown action "bogus"`) || !strings.Contains(res.stderr, "rebasebot arrange --file ") {
 		t.Fatalf("broken: exit %d\n%s", res.code, res.stderr)
 	}
-	_, kept, _ := strings.Cut(res.stderr, "rebasebot arrange --file ")
+	_, kept, _ = strings.Cut(res.stderr, "rebasebot arrange --file ")
 	kept, _, _ = strings.Cut(kept, "\n")
 	if !strings.Contains(f.read(kept), "bogus line") {
 		t.Fatalf("the saved todo %s lacks the edit", kept)
