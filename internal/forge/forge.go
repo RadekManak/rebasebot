@@ -348,30 +348,14 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 	if old != nil {
 		added = old.Labels
 	}
-	var labels []string
-	for _, x := range cur.Labels {
-		if slices.Contains(added, x) && !slices.Contains(d.Labels, x) {
-			continue
-		}
-		labels = append(labels, x)
-		if !slices.Contains(added, x) && !slices.Contains(d.Labels, x) {
-			ch.Kept = append(ch.Kept, "label "+x)
-		}
+	theirs := Added(added, cur.Labels)
+	for _, x := range Added(d.Labels, theirs) {
+		ch.Kept = append(ch.Kept, "label "+x)
 	}
-	for _, x := range d.Labels {
-		if !slices.Contains(labels, x) {
-			labels = append(labels, x)
-		}
-	}
-	want.Labels = labels
-	// A wanted label that the PR already had is the tool's only if the tool
-	// put it there. A person's stays theirs.
-	rec.Labels = nil
-	for _, x := range d.Labels {
-		if slices.Contains(added, x) || !slices.Contains(cur.Labels, x) {
-			rec.Labels = append(rec.Labels, x)
-		}
-	}
+	want.Labels = Added(Added(d.Labels, added), cur.Labels)
+	want.Labels = append(want.Labels, Added(want.Labels, d.Labels)...)
+	// A wanted label that a person put on the PR stays theirs.
+	rec.Labels = Added(theirs, d.Labels)
 	if want.Draft = d.Draft; d.Record.DraftByHand {
 		ch.Kept = append(ch.Kept, "draft")
 	}
