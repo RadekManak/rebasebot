@@ -213,9 +213,7 @@ func TestPublishWithoutItsSessionIsAnError(t *testing.T) {
 			f := attachBareRemote(t, upToDateFork(t, lines("pr: {pause-labels: [hold]}")))
 			synced, publisher := f.clone(), f.clone()
 			prepare(t, f, synced, publisher)
-			if res := publisher.cli("publish", "--to", "origin/rebase/main"); res.code != 1 || !strings.Contains(res.stderr, "no saved session") {
-				t.Errorf("publish: exit %d\n%s%s", res.code, res.stdout, res.stderr)
-			}
+			publisher.refuses("no saved session", "publish", "--to", "origin/rebase/main")
 		})
 	}
 }

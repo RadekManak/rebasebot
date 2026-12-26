@@ -199,9 +199,7 @@ func TestReportAndVerifyReadTheSavedSession(t *testing.T) {
 	}
 
 	r.git("update-ref", synced.Session.Ref, "HEAD")
-	if res := r.cli("verify"); res.code != 1 || !strings.Contains(res.stderr, "no longer points") {
-		t.Fatalf("verify after moving the session ref: exit %d %s", res.code, res.stderr)
-	}
+	r.refuses("no longer points", "verify")
 }
 
 func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {

@@ -185,6 +185,14 @@ func (r *repo) run(cmd *exec.Cmd) result {
 	return result{out.String(), errb.String(), code}
 }
 
+// refuses requires that the CLI exits 1 and says want on stderr.
+func (r *repo) refuses(want string, args ...string) {
+	r.t.Helper()
+	if res := r.cli(args...); res.code != 1 || !strings.Contains(res.stderr, want) {
+		r.t.Errorf("rebasebot %v: exit %d, want 1 and %q\n%s%s", args, res.code, want, res.stdout, res.stderr)
+	}
+}
+
 // interrupt runs the CLI, sends it SIGINT once the file started exists, and
 // requires that it says so and exits 1.
 func (r *repo) interrupt(started string, args ...string) {

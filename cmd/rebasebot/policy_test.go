@@ -427,9 +427,7 @@ func TestCheckTimeoutKillsItsProcessTree(t *testing.T) {
 	assertEmptyDir(t, tmp)
 
 	setenv(t, "REBASEBOT_VERIFY_TIMEOUT", "soon")
-	if res := r.cli("verify"); res.code != 1 || !strings.Contains(res.stderr, "REBASEBOT_VERIFY_TIMEOUT") {
-		t.Fatalf("an invalid timeout must stop verify: exit %d %s", res.code, res.stderr)
-	}
+	r.refuses("REBASEBOT_VERIFY_TIMEOUT", "verify")
 }
 
 // Interrupting rebasebot stops the running check and its children and

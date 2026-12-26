@@ -165,9 +165,7 @@ func TestInitRefusesBadInput(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(r.dir, ".rebasebot.yaml")); !os.IsNotExist(err) {
 		t.Fatal("refused init wrote the file")
 	}
-	if res := r.cli("init", "extra"); res.code != 1 || !strings.Contains(res.stderr, "unexpected argument") {
-		t.Fatalf("positional argument: exit %d\n%s", res.code, res.stderr)
-	}
+	r.refuses("unexpected argument", "init", "extra")
 	if res := r.in(t.TempDir(), "init"); res.code != 1 {
 		t.Fatalf("outside a worktree: exit %d", res.code)
 	}

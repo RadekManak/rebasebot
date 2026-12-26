@@ -426,16 +426,12 @@ func TestAuditFindsMergeSyncsInHistory(t *testing.T) {
 
 	// Without --onto the branch's own policy names upstream, and a branch
 	// with neither is refused with the choices.
-	if out := f.cli("audit"); out.code != 1 || !strings.Contains(out.stderr, "pass --onto") {
-		t.Errorf("audit with no upstream: exit %d\n%s", out.code, out.stderr)
-	}
+	f.refuses("pass --onto", "audit")
 	f.commit("add a policy", map[string]string{".rebasebot.yaml": lines("strategy: merge", "onto: refs/heads/upstream")})
 	if h, _ := f.history(); !slices.Equal(syncIDs(h), []string{m2, m1}) {
 		t.Errorf("audit with onto: found %v", syncIDs(h))
 	}
-	if out := f.cli("audit", "--landed", m1); out.code != 1 || !strings.Contains(out.stderr, "--landed") {
-		t.Errorf("audit --landed alone: exit %d\n%s", out.code, out.stderr)
-	}
+	f.refuses("--landed", "audit", "--landed", m1)
 }
 
 // A merge of a feature branch is not a sync when --onto names upstream,
@@ -458,9 +454,7 @@ func TestAuditRefusesMergesThatAreNotSyncs(t *testing.T) {
 		{[]string{"--sync", pr, "--onto", "upstream"}, "the sync merge it landed is " + m[:12]},
 		{[]string{"--sync", pr}, "it lands a PR rather than merging upstream; pass the sync merge in that PR to --sync, one of " + m[:12]},
 	} {
-		if out := f.cli(append([]string{"audit"}, c.args...)...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
-			t.Errorf("%v: exit %d, want %q\n%s", c.args, out.code, c.want, out.stderr)
-		}
+		f.refuses(c.want, append([]string{"audit"}, c.args...)...)
 	}
 }
 
@@ -520,9 +514,7 @@ func TestCrissCrossMergeSyncIsRefused(t *testing.T) {
 	m := f.mergeNoFF("upstream", "sync")
 	f.land("sync", "Merge pull request #1 from bot/sync")
 	for _, cmd := range []string{"audit", "replay"} {
-		if out := f.cli(cmd, "--sync", m); out.code != 1 || !strings.Contains(out.stderr, "2 merge bases") {
-			t.Fatalf("%s: exit %d\n%s", cmd, out.code, out.stderr)
-		}
+		f.refuses("2 merge bases", cmd, "--sync", m)
 	}
 	h, code := f.history("--onto", "upstream")
 	if code != 3 || len(h.Syncs) != 1 || h.Syncs[0].SyncMerge != m || !strings.Contains(h.Syncs[0].Error, "2 merge bases") || h.Syncs[0].Outcome != "" {

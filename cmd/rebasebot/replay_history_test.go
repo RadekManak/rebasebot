@@ -110,9 +110,7 @@ func TestAuditChecksTheNewestReplaySyncs(t *testing.T) {
 		t.Errorf("--replays 0: exit %d %+v", code, h)
 	}
 	for _, args := range [][]string{{"--replays", "-1"}, {"--replays", "some"}, {"--replays", "2", "--sync", newest}} {
-		if out := f.cli(append([]string{"audit", "--onto", "upstream"}, args...)...); out.code != 1 || !strings.Contains(out.stderr, "--replays") {
-			t.Errorf("%v: exit %d %s", args, out.code, out.stderr)
-		}
+		f.refuses("--replays", append([]string{"audit", "--onto", "upstream"}, args...)...)
 	}
 }
 

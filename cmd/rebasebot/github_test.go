@@ -398,9 +398,7 @@ func TestPRPolicyPauseLabel(t *testing.T) {
 		!hasAction(p.NextActions, "rebasebot resume "+f.url) || !hasAction(p.NextActions, "rebasebot sync --onto upstream --to origin/rebase-main --ignore-pause") {
 		t.Fatalf("paused sync: exit %d outcome %s publish %+v actions %v", code, p.Outcome, p.Publish, p.NextActions)
 	}
-	if res := f.cli("sync", "--onto", "upstream", "--no-publish", "--ignore-pause"); res.code != 1 || !strings.Contains(res.stderr, "--ignore-pause") {
-		t.Fatalf("--ignore-pause with --no-publish: exit %d %s", res.code, res.stderr)
-	}
+	f.refuses("--ignore-pause", "sync", "--onto", "upstream", "--no-publish", "--ignore-pause")
 	u, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main", "--ignore-pause")
 	if code != 0 || u.Publish.Action != "pushed" || f.bare("rev-parse", "refs/heads/rebase-main") != u.Head || !slices.Contains(f.pr(1).Labels, "hold") {
 		t.Fatalf("sync --ignore-pause: exit %d publish %+v", code, u.Publish)

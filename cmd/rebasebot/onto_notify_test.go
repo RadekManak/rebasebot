@@ -49,12 +49,8 @@ func TestOntoLatestTag(t *testing.T) {
 	}
 
 	r.git("tag", "-d", "v1.9.0", "v1.10.0", "v1.10.0-rc.1")
-	if res := r.cli("sync", "--no-publish"); res.code != 1 || !strings.Contains(res.stderr, "matches no local tag") {
-		t.Fatalf("no matching tag: exit %d\n%s", res.code, res.stderr)
-	}
-	if res := r.cli("sync", "--no-publish", "--force-rebase"); res.code != 1 || !strings.Contains(res.stderr, "--force-rebase needs an explicit --onto") {
-		t.Fatalf("--force-rebase without --onto: exit %d\n%s", res.code, res.stderr)
-	}
+	r.refuses("matches no local tag", "sync", "--no-publish")
+	r.refuses("--force-rebase needs an explicit --onto", "sync", "--no-publish", "--force-rebase")
 }
 
 // latest-branch: reads the remote-tracking branches of the remote whose
@@ -99,13 +95,9 @@ func TestOntoLatestBranch(t *testing.T) {
 func TestOntoLiteralRef(t *testing.T) {
 	t.Parallel()
 	r, up := ontoFork(t, "upstream: ../up.git\nonto: main\n")
-	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "no remote has the URL of upstream:") {
-		t.Fatalf("missing upstream remote for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
-	}
+	r.refuses("no remote has the URL of upstream:", "plan")
 	r.git("remote", "add", "up", filepath.Join(r.dir, "..", "up.git"))
-	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "matches no branch on remote up") {
-		t.Fatalf("unfetched upstream remote for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
-	}
+	r.refuses("matches no branch on remote up", "plan")
 	r.git("update-ref", "refs/remotes/up/main", up)
 	rep, code := r.json("plan")
 	if code != 0 || rep.Inputs.Onto != up || rep.Inputs.OntoArg != "refs/remotes/up/main" {
@@ -113,9 +105,7 @@ func TestOntoLiteralRef(t *testing.T) {
 	}
 	r.git("remote", "add", "up2", filepath.Join(r.dir, "..", "up.git"))
 	r.git("update-ref", "refs/remotes/up2/main", up)
-	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "matches branches on 2 remotes") {
-		t.Fatalf("ambiguous upstream remotes for onto: main: exit %d\n%s%s", res.code, res.stdout, res.stderr)
-	}
+	r.refuses("matches branches on 2 remotes", "plan")
 }
 
 // Neither --onto nor onto: names upstream: the error lists the
@@ -135,9 +125,7 @@ func TestOntoMissingListsRefs(t *testing.T) {
 	if first < 0 || second < first {
 		t.Fatalf("choices do not lead with upstream/main:\n%s", res.stderr)
 	}
-	if res := r.cli("plan"); res.code != 1 || !strings.Contains(res.stderr, "rebasebot plan --onto refs/remotes/upstream/main") {
-		t.Fatalf("plan: exit %d\n%s", res.code, res.stderr)
-	}
+	r.refuses("rebasebot plan --onto refs/remotes/upstream/main", "plan")
 }
 
 // A bad onto: fails with its line before anything runs.

@@ -207,9 +207,7 @@ func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 		{[]string{"arrange", "--print"}, "so there are no carries to arrange"},
 		{[]string{"publish", "--shape", "linear", "--dry-run"}, "--shape linear does not apply under strategy: merge"},
 	} {
-		if out := r.cli(c.args...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
-			t.Errorf("%v: exit %d, want %q\n%s", c.args, out.code, c.want, out.stderr)
-		}
+		r.refuses(c.want, c.args...)
 	}
 }
 
@@ -260,9 +258,7 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--exclude-commits", dest[:12], "--reason", "x"}, "--exclude-commits does not apply under strategy: merge, which merges downstream as one change; revert those commits in an ordinary PR"},
 		{[]string{"sync", "--onto", "upstream", "--no-publish", "--force-rebase"}, "--force-rebase does not apply under strategy: merge"},
 	} {
-		if out := r.cli(c.args...); out.code != 1 || !strings.Contains(out.stderr, c.want) {
-			t.Errorf("%v: exit %d, want %q\n%s", c.args, out.code, c.want, out.stderr)
-		}
+		r.refuses(c.want, c.args...)
 	}
 	if rep, code := r.json("plan", "--onto", "upstream"); code != 0 || rep.Plan.Strategy != "merge" || rep.Plan.Reproduction.Result != report.Pass {
 		t.Fatalf("plan exit %d %+v", code, rep.Plan)

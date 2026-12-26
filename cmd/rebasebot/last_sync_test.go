@@ -126,9 +126,7 @@ func TestResumeAfterASyncThatLeftNoSession(t *testing.T) {
 			}
 			before := f.remoteState()
 			for _, command := range []string{"publish", "push"} {
-				if res := p.cli(command); res.code != 1 || !strings.Contains(res.stderr, "is from before the last sync") {
-					t.Errorf("%s: exit %d\n%s%s", command, res.code, res.stdout, res.stderr)
-				}
+				p.refuses("is from before the last sync", command)
 			}
 			if f.remoteState() != before {
 				t.Fatal("the remote changed")
