@@ -277,7 +277,7 @@ func TestPRChecksOnResume(t *testing.T) {
 		t.Fatalf("status text does not name the checks:\n%s", st)
 	}
 	opened, code := b.json("next")
-	if code != 0 || opened.Publication == nil || len(opened.Publication.CurrentPRChecks()) != 4 || !slices.Contains(opened.Summary, failingAt(12)) {
+	if code != 0 || opened.Publication == nil || len(opened.Publication.PRChecks) != 4 || !slices.Contains(opened.Summary, failingAt(12)) {
 		t.Fatalf("next --json: exit %d summary %q publication %+v", code, opened.Summary, opened.Publication)
 	}
 	if nt := b.cli("next").stdout; !strings.Contains(nt, failing) {

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 // memory is a forge held in a map, for the reconciliation rules.
@@ -65,6 +67,8 @@ func (m *memory) PostCheck(c CheckRun) error {
 	m.checks[c.HeadSHA+c.Name] = c
 	return nil
 }
+
+func (m *memory) Checks(string) ([]report.PRCheck, error) { return nil, nil }
 
 func desired(hash string, draft bool, labels ...string) Desired {
 	return Desired{HeadRepo: "repo", HeadBranch: "rebase", BaseBranch: "main", Title: "Sync " + hash,

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 // maxCheckSummary bounds the summary kept for each CI check.
@@ -13,8 +14,8 @@ const maxCheckSummary = 200
 // Checks lists the CI on head: the latest check run of each name, then
 // each commit status context, except the rebasebot check. A token
 // without Checks read still gets the commit statuses.
-func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
-	var out []forge.CICheck
+func (f *Forge) Checks(head string) ([]report.PRCheck, error) {
+	var out []report.PRCheck
 	q := url.Values{"filter": {"latest"}, "per_page": {"100"}}
 	runs := f.path("/commits/" + head + "/check-runs?" + q.Encode())
 	err := list(f.c, runs, func(page ghCheckRuns) {
@@ -22,7 +23,7 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 			if r.Name == forge.CheckName {
 				continue
 			}
-			c := forge.CICheck{Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, URL: r.DetailsURL, Summary: summary(r.Output.Title, r.Output.Summary)}
+			c := report.PRCheck{Name: r.Name, Status: r.Status, Conclusion: r.Conclusion, URL: r.DetailsURL, Summary: summary(r.Output.Title, r.Output.Summary)}
 			if c.URL == "" {
 				c.URL = r.HTMLURL
 			}
@@ -38,7 +39,7 @@ func (f *Forge) Checks(head string) ([]forge.CICheck, error) {
 			if s.Context == forge.CheckName {
 				continue
 			}
-			c := forge.CICheck{Name: s.Context, Status: forge.Completed, Conclusion: s.State, Summary: summary(s.Description, ""), URL: s.TargetURL}
+			c := report.PRCheck{Name: s.Context, Status: forge.Completed, Conclusion: s.State, Summary: summary(s.Description, ""), URL: s.TargetURL}
 			if s.State == "pending" {
 				c.Status, c.Conclusion = "pending", ""
 			}

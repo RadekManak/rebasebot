@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 func TestChecksListsOtherChecks(t *testing.T) {
@@ -23,7 +24,7 @@ func TestChecksListsOtherChecks(t *testing.T) {
 		}
 	}
 	got, err := f.Checks("abc")
-	want := []forge.CICheck{
+	want := []report.PRCheck{
 		{Name: "lint", Status: forge.Completed, Conclusion: "success"},
 		{Name: "unit", Status: forge.Completed, Conclusion: "failure", Summary: "2 failed"},
 	}

@@ -368,19 +368,7 @@ func prChecks(url string, o ResumeOptions, head string) ([]report.PRCheck, error
 	if err != nil {
 		return nil, err
 	}
-	cr, ok := f.(forge.ChecksReader)
-	if !ok {
-		return nil, nil
-	}
-	cs, err := cr.Checks(head)
-	if err != nil {
-		return nil, err
-	}
-	var out []report.PRCheck
-	for _, c := range cs {
-		out = append(out, report.PRCheck{Name: c.Name, Status: c.Status, Conclusion: c.Conclusion, Summary: c.Summary, URL: c.URL})
-	}
-	return out, nil
+	return f.Checks(head)
 }
 
 // checksLines describes the CI results resume read on the PR head while
@@ -394,7 +382,7 @@ func checksLines(pub *report.Publication, all bool) []string {
 		return []string{fmt.Sprintf("Could not read the CI checks on the PR head %s: %s. Resume again to retry.", short(pub.PRChecksHead), pub.PRChecksError)}
 	}
 	var failed, pending []report.PRCheck
-	for _, c := range pub.CurrentPRChecks() {
+	for _, c := range pub.PRChecks {
 		switch {
 		case c.Pending():
 			pending = append(pending, c)

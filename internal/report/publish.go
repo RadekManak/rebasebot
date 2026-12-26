@@ -81,15 +81,6 @@ func (c PRCheck) Failed() bool {
 	return !c.Pending()
 }
 
-// CurrentPRChecks returns the PR checks while they describe the head the
-// next publish leases against, and nil once that head moved.
-func (p *Publication) CurrentPRChecks() []PRCheck {
-	if p == nil || p.PRChecksHead == "" || p.PRChecksHead != p.ExpectedHead {
-		return nil
-	}
-	return p.PRChecks
-}
-
 // Unmapped is a commit someone pushed to the PR branch by hand.
 type Unmapped struct {
 	SHA     string   `json:"sha"`

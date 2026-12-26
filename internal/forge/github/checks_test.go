@@ -7,6 +7,7 @@ import (
 
 	"github.com/openshift-eng/rebasebot/internal/forge"
 	"github.com/openshift-eng/rebasebot/internal/forge/github/githubtest"
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 // Checks reads every external check run and commit status on a head,
@@ -32,7 +33,7 @@ func TestChecksReadsExternalCI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []forge.CICheck{
+	want := []report.PRCheck{
 		{Name: "unit", Status: "completed", Conclusion: "failure", Summary: "3 tests failed", URL: "https://ci.example/unit/1"},
 		{Name: "e2e", Status: "in_progress"},
 		{Name: "lint", Status: "completed", Conclusion: "success", Summary: "clean"},

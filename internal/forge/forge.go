@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
 // State is a pull request's state.
@@ -75,6 +77,9 @@ const MaxAnnotations = 50
 // CheckName is the name of the check the publisher posts.
 const CheckName = "rebasebot"
 
+// Completed is the Status of a finished check.
+const Completed = "completed"
+
 // Annotation is one forge-neutral finding on a line.
 type Annotation struct {
 	Path    string `json:"path"`
@@ -134,6 +139,8 @@ type Forge interface {
 	Check(head, name string) (*CheckRun, error)
 	// PostCheck stores a check on its head, replacing an older one.
 	PostCheck(c CheckRun) error
+	// Checks lists every check on head except CheckName.
+	Checks(head string) ([]report.PRCheck, error)
 }
 
 const (
