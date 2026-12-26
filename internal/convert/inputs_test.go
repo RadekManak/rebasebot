@@ -58,6 +58,7 @@ func TestShellArguments(t *testing.T) {
 		{"function called by a trap", "go() { rebasebot --source $S $1; }\ntrap go EXIT\nS=a", []string{"--source", "a", "$1"}},
 		{"function that runs its arguments", "run() { echo \"+ $*\"; \"$@\"; }\nrun rebasebot --source a", []string{"--source", "a"}},
 		{"function named rebasebot", "rebasebot() { podman run img/rebasebot \"$@\"; }\nrebasebot --source a", []string{"--source", "a"}},
+		{"function that runs its arguments twice", "run() { \"$@\"; }\nrun rebasebot --source a || run rebasebot --source a", []string{"--source", "a"}},
 		{"function that calls itself", "go() { rebasebot --source a; go; }\ngo", []string{"--source", "a"}},
 		{"the script's arguments", "rebasebot --source a \"$@\"", []string{"--source", "a", "$@"}},
 		{"set --", "set -- --source a\nrebasebot \"$@\"", []string{"--source", "a"}},

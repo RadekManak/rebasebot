@@ -195,10 +195,11 @@ func (s *scanner) declare(c *syntax.FuncDecl, cond string) {
 
 // run follows a call of fn with params as $1 and on, or nil when the input
 // does not give them. assigns are variables set for this call alone. Inside
-// the body, what it assigns is certain even when the call has a condition.
-func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, cond string) {
+// the body, what it assigns is certain even when the call has a condition. It
+// reports whether the body calls rebasebot.
+func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, cond string) bool {
 	if fn.running {
-		return
+		return false
 	}
 	found, vars := len(s.found), s.env.vars
 	if cond == "" || !s.effects {
@@ -206,11 +207,12 @@ func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, c
 		s.body(fn, params, assigns, "")
 	}
 	if cond != "" {
-		calls, effects := s.found, s.effects
+		before, effects := s.found, s.effects
 		s.env.vars, s.effects = vars, true
 		s.body(fn, params, assigns, cond)
-		s.found, s.effects = calls, effects
+		s.found, s.effects = before, effects
 	}
+	calls := len(s.found) > found
 	// Two calls that pass the same, as in run || run, are one to convert.
 	for i := len(s.found) - 1; i >= found; i-- {
 		inv := s.found[i]
@@ -220,6 +222,7 @@ func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, c
 			s.found = slices.Delete(s.found, i, i+1)
 		}
 	}
+	return calls
 }
 
 func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, cond string) {
@@ -738,12 +741,12 @@ func (s *scanner) call(c *syntax.CallExpr, cond string) {
 	if len(args) == 0 { // such as $PRE when PRE is empty
 		return
 	}
-	found := len(s.found)
+	calls := false
 	for _, fn := range s.funcs[args[0]] {
-		s.run(fn, args[1:], c.Assigns, and(cond, fn.cond))
+		calls = s.run(fn, args[1:], c.Assigns, and(cond, fn.cond)) || calls
 	}
 	switch {
-	case len(s.found) > found:
+	case calls:
 		return
 	case args[0] == "shift":
 		s.shift(args[1:], cond)
