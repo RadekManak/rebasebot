@@ -85,12 +85,15 @@ type version struct {
 }
 
 // versionStart is where the first run of dotted numbers in name starts, or
-// -1. A lone number that ends or splits a word, such as the 8 of
-// k8s-1.30.0, gives way to a later run with a dot that stands apart or
-// follows only a v.
+// -1. A lone number that belongs to a word, such as the 8 of k8s-1.30.0 or
+// the 3 of 3scale-2.15, gives way to a later run with a dot that follows a
+// separator or a separator and a v. Build metadata, after a +, has no version.
 func versionStart(name string) int {
 	first := -1
 	for i := 0; i < len(name); i++ {
+		if name[i] == '+' && first >= 0 {
+			break
+		}
 		if !isDigit(name[i]) {
 			continue
 		}
@@ -99,8 +102,9 @@ func versionStart(name string) int {
 			dotted = dotted || name[i] == '.'
 		}
 		before := strings.TrimSuffix(name[:start], "v")
-		apart := before == "" || strings.ContainsAny(before[len(before)-1:], "-_./+")
-		if apart && dotted || first < 0 && (apart || dotted) {
+		apart := before == "" || strings.ContainsAny(before[len(before)-1:], "-_/")
+		alone := apart && (i == len(name) || !isLetter(name[i]))
+		if dotted && apart || first < 0 && (dotted || alone) {
 			return start
 		}
 		if first < 0 {
@@ -227,3 +231,5 @@ func identifiers(s string) []string {
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
