@@ -1,5 +1,7 @@
 package verify
 
+import "slices"
+
 // hunk is one changed region: a[OldStart:OldEnd] became b[NewStart:NewEnd].
 type hunk struct {
 	OldStart, OldEnd, NewStart, NewEnd int
@@ -8,7 +10,7 @@ type hunk struct {
 // maxEdits bounds the Myers search. A larger difference becomes one hunk
 // over the differing middle, which keeps counts correct and only coarsens
 // the region.
-const maxEdits = 1000
+const maxEdits = 2000
 
 // diff returns the hunks that turn a into b.
 func diff(a, b []string) []hunk {
@@ -32,45 +34,33 @@ func diff(a, b []string) []hunk {
 		return []hunk{{pre, pre + len(x), pre, pre + len(y)}}
 	}
 	var hs []hunk
-	i, j := 0, 0
-	var cur *hunk
+	i, j, open := pre, pre, false
 	for _, op := range ops {
-		switch op {
-		case '=':
-			if cur != nil {
-				hs = append(hs, *cur)
-				cur = nil
-			}
-			i++
-			j++
-		case '-':
-			if cur == nil {
-				cur = &hunk{pre + i, pre + i, pre + j, pre + j}
-			}
-			i++
-			cur.OldEnd = pre + i
-		case '+':
-			if cur == nil {
-				cur = &hunk{pre + i, pre + i, pre + j, pre + j}
-			}
-			j++
-			cur.NewEnd = pre + j
+		// Only an equal line closes a hunk, so one lies between any two.
+		if op == '=' {
+			i, j, open = i+1, j+1, false
+			continue
 		}
-	}
-	if cur != nil {
-		hs = append(hs, *cur)
+		if !open {
+			hs, open = append(hs, hunk{i, i, j, j}), true
+		}
+		if op == '-' {
+			i++
+		} else {
+			j++
+		}
+		h := &hs[len(hs)-1]
+		h.OldEnd, h.NewEnd = i, j
 	}
 	return hs
 }
 
 // myers returns an edit script of '=', '-' and '+' or false when the
-// difference exceeds maxEdits.
+// difference exceeds maxEdits. a and b are not empty and differ in their
+// first line.
 func myers(a, b []string) ([]byte, bool) {
 	n, m := len(a), len(b)
-	max := n + m
-	if max > 2*maxEdits {
-		max = 2 * maxEdits
-	}
+	max := min(n+m, maxEdits)
 	if n-m > max || m-n > max {
 		// Every edit script needs at least |n-m| insertions or deletions.
 		return nil, false
@@ -131,13 +121,6 @@ func backtrack(trace [][]int, a, b []string, d, k int) []byte {
 		x, y = px, py
 		k = pk
 	}
-	for x > 0 && y > 0 {
-		ops = append(ops, '=')
-		x--
-		y--
-	}
-	for i, j := 0, len(ops)-1; i < j; i, j = i+1, j-1 {
-		ops[i], ops[j] = ops[j], ops[i]
-	}
+	slices.Reverse(ops)
 	return ops
 }
