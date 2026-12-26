@@ -55,10 +55,7 @@ func Init(dir string, o InitOptions) (*report.InitResult, error) {
 			return nil, fmt.Errorf("%s must not be blank", v.name)
 		}
 	}
-	content, err := skeleton(o.Upstream, o.Onto)
-	if err != nil {
-		return nil, err
-	}
+	content := skeleton(o.Upstream, o.Onto)
 	// The skeleton must be a policy this build applies as written.
 	if _, err := policy.Parse([]byte(content)); err != nil {
 		return nil, fmt.Errorf("the skeleton would not parse, so nothing was written: %w", err)
@@ -82,26 +79,20 @@ func Init(dir string, o InitOptions) (*report.InitResult, error) {
 	default:
 		res.Replaced = true
 	}
-	verb := "Wrote"
+	did, would, write := "Wrote", "write", writeNew
 	if res.Replaced {
-		verb = "Replaced"
+		did, would, write = "Replaced", "replace", writeAtomic
 	}
 	if o.DryRun {
-		res.Summary = append(res.Summary, fmt.Sprintf("Would write %s. Nothing changed.", path))
-		if res.Replaced {
-			res.Summary[0] = fmt.Sprintf("Would replace %s. Nothing changed.", path)
-		}
+		res.Summary = append(res.Summary, fmt.Sprintf("Would %s %s. Nothing changed.", would, path))
 	} else {
-		if res.Replaced {
-			err = writeAtomic(path, []byte(content))
-		} else {
-			err = writeNew(path, []byte(content))
-		}
-		if err != nil {
+		if err := write(path, []byte(content)); errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("%s appeared while init ran; nothing changed", path)
+		} else if err != nil {
 			return nil, err
 		}
 		res.Written = true
-		res.Summary = append(res.Summary, fmt.Sprintf("%s %s. Nothing else changed.", verb, path))
+		res.Summary = append(res.Summary, fmt.Sprintf("%s %s. Nothing else changed.", did, path))
 	}
 	var set []string
 	if o.Upstream != "" {
@@ -149,24 +140,13 @@ func initCommand(o InitOptions) string {
 
 // skeleton is the commented starter policy. It names only settings this
 // build applies.
-func skeleton(upstream, onto string) (string, error) {
-	setting := func(name, val, placeholder string) (string, error) {
+func skeleton(upstream, onto string) string {
+	setting := func(name, val, placeholder string) string {
 		if val == "" {
-			return "# " + name + ": " + placeholder + "\n", nil
+			return "# " + name + ": " + placeholder + "\n"
 		}
-		b, err := yaml.Marshal(val)
-		if err != nil {
-			return "", err
-		}
-		return name + ": " + string(b), nil
-	}
-	up, err := setting("upstream", upstream, "https://github.com/<org>/<repo>")
-	if err != nil {
-		return "", err
-	}
-	on, err := setting("onto", onto, "refs/remotes/upstream/main")
-	if err != nil {
-		return "", err
+		b, _ := yaml.Marshal(val) // a string always encodes
+		return name + ": " + string(b)
 	}
 	return `# rebasebot policy for this fork.
 #
@@ -175,10 +155,10 @@ func skeleton(upstream, onto string) (string, error) {
 # errors, so nothing here is silently ignored.
 
 # The upstream repository this fork follows.
-` + up + `
+` + setting("upstream", upstream, "https://github.com/<org>/<repo>") + `
 # What sync, plan and replay replay onto when --onto is omitted: a ref, a
 # commit, latest-tag:<glob> or latest-branch:<glob>. --onto overrides it.
-` + on + `
+` + setting("onto", onto, "refs/remotes/upstream/main") + `
 # How carries reach the new upstream. replay, the default, replays them one
 # by one. merge merges upstream into the destination in one merge commit
 # and leaves every downstream commit as it was; it takes no classify, and
@@ -265,7 +245,7 @@ func skeleton(upstream, onto string) (string, error) {
 #   needs-resolver: [draft, labels]
 #   needs-resolver-labels: ["needs-resolver"]
 #   rebuild-when-dest-moves: true
-`, nil
+`
 }
 
 // writeNew creates path with data and fails if it exists, so a file that
@@ -273,9 +253,6 @@ func skeleton(upstream, onto string) (string, error) {
 func writeNew(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%s appeared while init ran; nothing changed", path)
-		}
 		return err
 	}
 	_, err = f.Write(data)
