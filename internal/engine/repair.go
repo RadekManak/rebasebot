@@ -79,18 +79,38 @@ func open(dir, stateDir, cmd string, write bool) (*session, error) {
 		return nil, err
 	}
 	here := resolve(dir)
+	var (
+		mainDir   string
+		mainErr   error
+		policyErr error
+		openWG    sync.WaitGroup
+	)
+	openWG.Add(1)
+	go func() {
+		defer openWG.Done()
+		mainDir, mainErr = mainWorktree(g)
+	}()
+	if write {
+		cg := g
+		cg.AttrSource = r.Inputs.DestTip
+		openWG.Add(1)
+		go func() {
+			defer openWG.Done()
+			policyErr = checkSavedPolicy(cg, r)
+		}()
+	}
+	openWG.Wait()
+	if mainErr != nil {
+		unlock()
+		return nil, mainErr
+	}
 	// Git runs from the main worktree from here on, so removing a repair
 	// worktree the caller started in cannot strand the commands after it.
-	if g.Dir, err = mainWorktree(g); err != nil {
-		unlock()
-		return nil, err
-	}
+	g.Dir = mainDir
 	g.AttrSource = r.Inputs.DestTip
-	if write {
-		if err := checkSavedPolicy(g, r); err != nil {
-			unlock()
-			return nil, err
-		}
+	if policyErr != nil {
+		unlock()
+		return nil, policyErr
 	}
 	if err := refuseMergeRepair(r, cmd); err != nil {
 		unlock()
@@ -419,6 +439,7 @@ const (
 	finishedMarkerFile = "rebasebot-finished"
 	poolWorktreeName   = ".pool"
 	poolTreeMarkerFile = "rebasebot-pool-tree"
+	racyMarkerFile     = "rebasebot-racy-sec"
 )
 
 func (s *session) poolWorktreePath() string {
@@ -462,21 +483,40 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 	}
 	var (
 		diffErr   error
-		othersOut []byte
-		othersErr error
+		stageOut  []byte
+		stageErr  error
+		diskFiles []string
+		walkOK    bool
 		wg        sync.WaitGroup
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		_, diffErr = pg.Run(nil, []string{"diff-files", "--quiet"})
 	}()
 	go func() {
 		defer wg.Done()
-		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
+		stageOut, stageErr = pg.Run(nil, []string{"ls-files", "-z", "--stage"})
+	}()
+	go func() {
+		defer wg.Done()
+		diskFiles, walkOK = walkWorktreeFiles(pool)
 	}()
 	wg.Wait()
-	if diffErr != nil || othersErr != nil || len(othersOut) > 0 {
+	if diffErr != nil {
+		return "", false
+	}
+	var (
+		othersOut []byte
+		othersErr error
+	)
+	if stageErr == nil {
+		si := parseStageIndex(stageOut)
+		othersOut, othersErr = worktreeOthers(pg, si, diskFiles, walkOK)
+	} else {
+		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
+	}
+	if othersErr != nil || len(othersOut) > 0 {
 		return "", false
 	}
 	return poolTree, true
@@ -539,11 +579,23 @@ func (s *session) reusePool(path, start, targetTree string) bool {
 	if !exists(pool) || s.inside(pool) {
 		return false
 	}
-	if _, err := s.ownedLeftover(pool); err != nil {
-		return false
-	}
-	poolTree, ok := s.cleanPoolTree(pool)
-	if !ok {
+	var (
+		ownedErr error
+		poolTree string
+		ok       bool
+		poolWG   sync.WaitGroup
+	)
+	poolWG.Add(2)
+	go func() {
+		defer poolWG.Done()
+		_, ownedErr = s.ownedLeftover(pool)
+	}()
+	go func() {
+		defer poolWG.Done()
+		poolTree, ok = s.cleanPoolTree(pool)
+	}()
+	poolWG.Wait()
+	if ownedErr != nil || !ok {
 		return false
 	}
 	if _, err := s.g.Run(nil, []string{"worktree", "move", pool, path}); err != nil {
@@ -565,6 +617,7 @@ func (s *session) reusePool(path, start, targetTree string) bool {
 			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
 			return false
 		}
+		markRacyIndex(wg)
 	}
 	return true
 }
@@ -787,6 +840,7 @@ func (s *session) openWorktree(i int, reset bool) (*report.Repair, error) {
 		if _, err := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", res.FinalTree}); err != nil {
 			return nil, err
 		}
+		markRacyIndex(wg)
 	}
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: start,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
@@ -892,26 +946,52 @@ func copyIndexFile(idx, dir string) (string, error) {
 	return tmp.Name(), nil
 }
 
-// refreshWorktreeIndex refreshes the stat cache of clean entries in wg's
-// real index once the wall clock has moved past the index's mtime second,
-// avoiding repeated racy-git rehashing of unchanged files across commands.
-// Using git status -uno runs preloadIndex across threads, which is much
-// faster than single-threaded update-index --refresh on a fresh checkout.
-// It never stages edits or alters unmerged entries.
-func refreshWorktreeIndex(wg git.Repo) {
-	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
+// markRacyIndex records the index mtime second after a full read-tree
+// checkout, where tens of thousands of files may share that second and
+// trigger racy-git rehashing until one parallel refresh updates the stat cache.
+func markRacyIndex(wg git.Repo) {
+	d, err := wg.WorktreeGitDir()
 	if err != nil {
 		return
 	}
-	info, err := os.Stat(idxPath)
-	if err != nil || time.Now().Unix() <= info.ModTime().Unix() {
+	info, err := os.Stat(filepath.Join(d, "index"))
+	if err != nil {
+		return
+	}
+	_ = writeAtomic(filepath.Join(d, racyMarkerFile), []byte(strconv.FormatInt(info.ModTime().Unix(), 10)+"\n"))
+}
+
+// refreshWorktreeIndex refreshes the stat cache of clean entries in wg's
+// real index once after a full checkout, once the wall clock has moved past
+// the checkout second. Using git status -uno runs preloadIndex across threads,
+// which is much faster than single-threaded update-index --refresh on a fresh
+// checkout. Once refreshed, the marker is removed so subsequent commands do
+// not repeat the full scan. It never stages edits or alters unmerged entries.
+func refreshWorktreeIndex(wg git.Repo) {
+	d, err := wg.WorktreeGitDir()
+	if err != nil {
+		return
+	}
+	marker := filepath.Join(d, racyMarkerFile)
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		return
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		_ = os.Remove(marker)
+		return
+	}
+	if time.Now().Unix() <= sec {
 		return
 	}
 	crlf, err := wg.Autocrlf()
 	if err != nil {
 		return
 	}
-	_, _ = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "status", "--porcelain=v1", "-uno"})
+	if _, err := wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "status", "--porcelain=v1", "-uno"}); err == nil {
+		_ = os.Remove(marker)
+	}
 }
 
 // state reads a repair worktree without changing its index or files.
@@ -928,44 +1008,60 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	var st wtState
 	wg := git.Repo{Dir: rep.Worktree}
 	var (
+		stageOut  []byte
+		stageErr  error
+		diskFiles []string
+		walkOK    bool
+		crlf      string
+		crlfErr   error
+		scanWG    sync.WaitGroup
+	)
+	scanWG.Add(3)
+	go func() {
+		defer scanWG.Done()
+		stageOut, stageErr = wg.Run(nil, []string{"ls-files", "-z", "--stage"})
+	}()
+	go func() {
+		defer scanWG.Done()
+		diskFiles, walkOK = walkWorktreeFiles(rep.Worktree)
+	}()
+	go func() {
+		defer scanWG.Done()
+		crlf, crlfErr = wg.Autocrlf()
+	}()
+	scanWG.Wait()
+	if stageErr != nil {
+		return st, "", stageErr
+	}
+	si := parseStageIndex(stageOut)
+	st.unmerged = si.unmerged
+	st.links = si.links
+
+	var (
 		othersOut []byte
 		othersErr error
 		othersWG  sync.WaitGroup
 	)
-	othersWG.Add(1)
-	go func() {
-		defer othersWG.Done()
-		othersOut, othersErr = wg.Run(nil, []string{"ls-files", "-z", "--others"})
-	}()
+	if !allFilesTracked(si, diskFiles, walkOK) {
+		othersWG.Add(1)
+		go func() {
+			defer othersWG.Done()
+			othersOut, othersErr = wg.Run(nil, []string{"ls-files", "-z", "--others"})
+		}()
+	}
 	defer othersWG.Wait()
-	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
-	if err != nil {
-		return st, "", err
-	}
-	st.links = map[string]map[string]string{}
-	for _, f := range strings.Split(string(out), "\x00") {
-		meta, p, ok := strings.Cut(f, "\t")
-		if !ok {
-			continue
-		}
-		st.unmerged = replay.AppendNew(st.unmerged, p)
-		if e := strings.Fields(meta); len(e) == 3 && e[0] == "160000" {
-			if st.links[p] == nil {
-				st.links[p] = map[string]string{}
-			}
-			st.links[p][e[2]] = e[1]
-		}
-	}
+
 	if len(st.unmerged) == 0 && len(st.links) == 0 {
 		// Zero-copy fast path: check write-tree and diff-files directly on the
-		// read-only real index in parallel with ls-files --others. When nothing
-		// changed on disk (the common case on accept/close), we avoid copying
-		// the whole index file to temp and back.
+		// read-only real index in parallel with any fallback ls-files --others.
+		// When nothing changed on disk (the common case on accept/close), we
+		// avoid copying the whole index file to temp and back.
+		if crlfErr != nil {
+			return st, "", crlfErr
+		}
 		var (
 			idxTree    string
 			idxErr     error
-			crlf       string
-			crlfErr    error
 			changedOut []byte
 			diffErr    error
 			fastWG     sync.WaitGroup
@@ -977,18 +1073,11 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 		}()
 		go func() {
 			defer fastWG.Done()
-			crlf, crlfErr = wg.Autocrlf()
-			if crlfErr != nil {
-				return
-			}
 			changedOut, diffErr = wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "-z", "--name-only"})
 		}()
 		fastWG.Wait()
 		if idxErr != nil {
 			return st, "", idxErr
-		}
-		if crlfErr != nil {
-			return st, "", crlfErr
 		}
 		st.index = idxTree
 		if diffErr == nil && len(bytes.Trim(changedOut, "\x00")) == 0 {
@@ -1073,11 +1162,8 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
 		return st, "", err
 	}
-	// The person's own Git may have written these files, as git checkout
-	// --theirs does.
-	crlf, err := wg.Autocrlf()
-	if err != nil {
-		return st, "", err
+	if crlfErr != nil {
+		return st, "", crlfErr
 	}
 	if len(st.links) == 0 {
 		// Fast path: diff-files uses the stat cache and parallel preloadIndex
@@ -2597,8 +2683,10 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		r.Decisions = append(r.Decisions, d)
 		ids = append(ids, d.ID)
 	}
-	if err := applyAcceptances(s.g, r); err != nil {
-		return nil, err
+	if !reapplyAcceptances(r) {
+		if err := applyAcceptances(s.g, r); err != nil {
+			return nil, err
+		}
 	}
 	r.Outcome, r.Reason = "", ""
 	r.Decide()
