@@ -33,10 +33,8 @@ type session struct {
 // extra appends the recovery and clean-up commands collected while the
 // command ran.
 func (s *session) extra(r *report.Report) {
-	if r != nil {
-		r.NextActions = append(r.NextActions, s.recover...)
-		r.NextActions = append(r.NextActions, s.leave...)
-	}
+	r.NextActions = append(r.NextActions, s.recover...)
+	r.NextActions = append(r.NextActions, s.leave...)
 }
 
 // resolve makes a path absolute with symlinks resolved, so containment
@@ -407,9 +405,6 @@ func (s *session) ownedLeftover(path string) (string, error) {
 // savedAnywhere reports whether any non-undone resolution of carry in
 // this session already holds tree (even on an earlier parent).
 func (s *session) savedAnywhere(carry, tree string) bool {
-	if tree == "" {
-		return false
-	}
 	return slices.ContainsFunc(s.r.Decisions, func(d report.Decision) bool {
 		return d.Kind == report.DecisionResolve && d.Status != report.DecisionUndone && d.Carry == carry && d.Tree == tree
 	})
@@ -421,9 +416,6 @@ const finishedMarkerFile = "rebasebot-finished"
 // had to leave a finished worktree on disk because the caller ran inside
 // it, so a later command run outside wt can remove it safely.
 func markFinished(wt, tree string) {
-	if tree == "" {
-		return
-	}
 	d, err := git.Repo{Dir: wt}.WorktreeGitDir()
 	if err != nil {
 		return

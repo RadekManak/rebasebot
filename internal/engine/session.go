@@ -36,9 +36,6 @@ func sessionsDir(g git.Repo) (string, error) {
 // rename of the record is what commits it: a crash before leaves the last
 // session as it was, and settle finishes one after.
 func save(g git.Repo, r *report.Report) error {
-	if r.Session == nil {
-		return nil
-	}
 	root, err := sessionsDir(g)
 	if err != nil {
 		return err
@@ -297,7 +294,7 @@ func validSessionID(id string) bool {
 // takes it even if an earlier sync had set it aside. dir is
 // where the command ran, not the main worktree it may run git in.
 func saveAndBind(g git.Repo, dir string, r *report.Report) error {
-	if err := save(g, r); err != nil || r.Session == nil {
+	if err := save(g, r); err != nil {
 		return err
 	}
 	if err := bindSession(git.Repo{Dir: dir}, r.Session.ID); err != nil {
@@ -316,16 +313,9 @@ func saveAndBind(g git.Repo, dir string, r *report.Report) error {
 }
 
 // samePublishTarget reports whether a and b publish to the same branch
-// of the same repository. A side that never resolved its repository is
-// compared by remote name.
+// of the same repository.
 func samePublishTarget(a, b *report.Publication) bool {
-	if a == nil || b == nil || a.Branch == "" || a.Branch != b.Branch {
-		return false
-	}
-	if a.Repo != "" && b.Repo != "" {
-		return a.Repo == b.Repo
-	}
-	return a.Remote != "" && a.Remote == b.Remote
+	return a != nil && b != nil && a.Branch == b.Branch && a.Repo == b.Repo
 }
 
 // pruneSuperseded removes the saved sessions that keep replaces: those
@@ -342,9 +332,6 @@ func samePublishTarget(a, b *report.Publication) bool {
 // session whose unpublished decisions keep does not have stays as well.
 // It returns the summary lines about what it removed and kept.
 func pruneSuperseded(g git.Repo, callerDir string, keep *report.Report) []string {
-	if keep == nil || keep.Session == nil || keep.Publication == nil {
-		return nil
-	}
 	root, err := sessionsDir(g)
 	if err != nil {
 		return nil

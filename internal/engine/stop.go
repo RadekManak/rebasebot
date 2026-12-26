@@ -119,7 +119,6 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 	if err != nil {
 		return nil, err
 	}
-	s.extra(out)
 	return out, nil
 }
 

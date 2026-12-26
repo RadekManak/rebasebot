@@ -94,9 +94,6 @@ func siteOn(g git.Repo, m, ref string) (*site, error) {
 				break
 			}
 		}
-		if k >= len(row) {
-			return nil, fmt.Errorf("%s contains %s, but none of its parents does", short(row[0]), short(m))
-		}
 		if s.merge != "" && s.via == "" {
 			s.via = s.merge
 		}

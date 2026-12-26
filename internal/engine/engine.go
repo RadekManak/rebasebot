@@ -473,9 +473,6 @@ func groupFinal(g git.Repo, v *verify.Verifier, r *report.Report) error {
 // the full ref an onto: selector chose, and is recorded as OntoArg. It pins g's attributes to the destination tip, so every later merge reads
 // .gitattributes from that commit and never from a working tree.
 func start(g *git.Repo, command, destRev, ontoRev string) (*report.Report, error) {
-	if ontoRev == "" {
-		return nil, fmt.Errorf("--onto is required")
-	}
 	dest, err := g.Commit(destRev)
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve the destination %s: %w", destRev, err)

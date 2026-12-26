@@ -109,9 +109,6 @@ func FoldIn(dir, stateDir, carry, commit string, reset, dryRun bool) (out *repor
 		return nil, err
 	}
 	rep := r.Repair
-	if rep == nil || rep.Carry != res.Carry.SHA {
-		return nil, fmt.Errorf("edit did not open %s", sha)
-	}
 	wg := git.Repo{Dir: rep.Worktree}
 	if op, err := inProgress(wg); err != nil {
 		return nil, err
@@ -191,9 +188,6 @@ func (s *session) alreadyFolded(res report.Result, fix, subject string, dryRun b
 // foldCommit resolves the commit to fold in. Its change is the diff from
 // its only parent, so merges and root commits are refused.
 func foldCommit(g git.Repo, rev string) (string, string, error) {
-	if strings.TrimSpace(rev) == "" {
-		return "", "", fmt.Errorf("--fold-in needs a commit")
-	}
 	c, err := g.Commit(rev)
 	if err != nil {
 		return "", "", fmt.Errorf("--fold-in %s is not a commit in this repository; nothing changed", rev)

@@ -214,17 +214,13 @@ func answered(d report.Decision) string {
 // dropped carry depends on the carry and the lines, and an acceptance also
 // covers fewer of them. Findings with no path depend on the whole trees.
 func applyAcceptances(g git.Repo, r *report.Report) error {
-	var ontoTree, destTree string
-	var err error
-	if r.Inputs.Onto != "" {
-		if ontoTree, err = g.Tree(r.Inputs.Onto); err != nil {
-			return err
-		}
+	ontoTree, err := g.Tree(r.Inputs.Onto)
+	if err != nil {
+		return err
 	}
-	if r.Inputs.DestTip != "" {
-		if destTree, err = g.Tree(r.Inputs.DestTip); err != nil {
-			return err
-		}
+	destTree, err := g.Tree(r.Inputs.DestTip)
+	if err != nil {
+		return err
 	}
 	named := func(c report.Check) bool { return c.Result == report.Flag || c.Result == report.Fail }
 	want := map[string][]string{}
@@ -246,14 +242,6 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 	entries, err := pathEntries(g, want)
 	if err != nil {
 		return err
-	}
-	// slot is path's entry in tree, or the whole sync merge when the
-	// inputs name no tree.
-	slot := func(tree, path string) string {
-		if tree == "" {
-			return r.SyncMerge
-		}
-		return entries[tree][path]
 	}
 	byID := map[string]*report.Check{}
 	for i := range r.Results {
@@ -295,7 +283,7 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		}
 		scope := []string{"final"}
 		for _, p := range about(*c) {
-			scope = append(scope, slot(ontoTree, p), slot(destTree, p), entries[r.FinalTree][p])
+			scope = append(scope, entries[ontoTree][p], entries[destTree][p], entries[r.FinalTree][p])
 		}
 		if len(scope) == 1 {
 			scope = append(scope, r.SyncMerge, r.FinalTree)
@@ -490,9 +478,6 @@ func about(c report.Check) []string {
 func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]string, error) {
 	got := map[string]map[string]string{}
 	for tree, paths := range want {
-		if tree == "" {
-			continue
-		}
 		var err error
 		if got[tree], err = g.Entries(tree, paths); err != nil {
 			return nil, err
