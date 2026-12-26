@@ -10,7 +10,7 @@ Research behind [design.md](design.md). The survey dates from 2026-12-10. The en
 - [research/consumers-and-needs.md](research/consumers-and-needs.md): who runs rebasebot, flag usage and the needs in its history.
 - [research/language-choice.md](research/language-choice.md): the implementation language, including gitoxide against git and the Kani attempt.
 - [research/corpus-replay.md](research/corpus-replay.md) covers matched and unmatched commits, historical conflicts, resolver evaluation and [advisory checks on clean picks](research/corpus-replay.md#checking-clean-picks-in-t3code).
-- [research/engine-measurements.md](research/engine-measurements.md) covers replay timings, the engine prototype and counterexamples for verification and publication.
+- [research/engine-measurements.md](research/engine-measurements.md) covers commit-writing and clone timings, the engine prototype and counterexamples for verification and publication.
 - [research/cli-audit.md](research/cli-audit.md) compares the Python CLI with the agent checklist and records a manual drop in the local prototype.
 
 ## Evidence labels

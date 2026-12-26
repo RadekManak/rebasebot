@@ -150,39 +150,8 @@ Tools that implement VCS internals, such as conflict algebra, in-memory rebase a
 | t3code fork | TypeScript, but it calls rebasebot as a CLI from a GitHub workflow through `pipx install`. Any single binary serves it. | source (`external-consumers.json`), inferred |
 | AI agents writing code | Go measured 0.43 s incremental builds against at most 16 s for Rust. gofmt gives one layout. Fewer type-level constructs mean fewer agent compile loops. | measured for build times, inferred for the rest |
 
-## Criteria table
-
-| Criterion | Go | Rust | Python | TypeScript |
-|---|---|---|---|---|
-| In-process merge-tree with drivers, renames and zdiff3 | no, go-git (measured) | gix, 2,453 of 2,465 corpus picks match git after two non-default settings (measured) | no, pygit2 (measured) | no, isomorphic-git (measured) |
-| Still needs the git binary | yes (measured) | yes, for push, patch-id and range-diff (source) | yes (measured) | yes (measured) |
-| 50-carry replay, one git process per merge | git-bound, about 0.85 to 1.1 s (measured) | git-bound, about 0.8 s (measured) | git-bound, about 0.9 to 1.2 s (measured) | Bun git-bound; Node adds about 0.3 s (measured) |
-| 35 to 40 carry replay, one `merge-tree --stdin` | 45 to 97 ms in any language (measured) | same; gix 0.4 to 4.0 s (measured) | same (inferred) | same (inferred) |
-| Startup | 9 ms (measured) | 2.5 ms (measured) | 58 ms bare, 0.87 s with dependencies (measured) | Bun 20 ms, Node 256 ms (measured) |
-| Static single binary with GitHub App auth | yes, 8.1 MB (measured) | not without a musl C toolchain or cross (measured) | no (measured) | Bun yes, 109 MB (measured) |
-| GitHub, App auth, YAML and template libraries | mature (source, measured build) | adequate; serde_yaml archived (source, measured build) | mature, in production (source) | official from GitHub (source) |
-| Property-based tests and verification | rapid, fuzzing (source) | proptest, Verus (source); Kani gave no verdict (measured) | Hypothesis, CrossHair (source) | fast-check (source) |
-| Main users' and maintainers' language | yes, 38 of 44 consumers (measured) | no (measured) | the current tool's language (source) | t3code only (source) |
-| Build loop for agents | 0.43 s incremental (measured) | at most 16 s incremental, 305 s clean (measured) | no build (measured) | Bun compile 4 s (measured) |
-| Same language as Prow and ci-tools | yes (source) | no (source) | no (source) | no (source) |
-
 ## What would flip it
 
 - **Hosts without a git that has `merge-tree --stdin` and `-X`.** Then merging must run in process, and Rust with gix is the only option, through its low-level API for the attribute source and with the rename differences in section 2b.
 - **A requirement for unbounded machine-checked proofs over the implementation.** Then Rust with Verus is the option, because Go has nothing as mature. Bounded checks stay with enumeration either way.
 - **A maintainer group that is the t3code team rather than OpenShift engineers.** Then TypeScript with Bun becomes viable. It is the only TS runtime here that shipped a single file and started quickly.
-
-## Reproduce
-
-```bash
-cd prototype/lang                         # in the research workspace
-bash fixture/build-fixtures.sh            # fixtures plus git ground truth
-python/.venv/bin/python -I python/probe_pygit2.py fixture/lib-test-refs.json
-rust/target/release/probe_gix fixture/lib-test
-rust/target/release/probe_git2 fixture/lib-test
-go/probe fixture/lib-test
-node ts/probe_isogit.mjs <copy of fixture/lib-test>
-python3 -I bench/bench.py 15
-```
-
-Rust builds used `RUSTUP_HOME=/tmp/rust-bench/rustup` and `CARGO_HOME=/tmp/rust-bench/cargo`. The section 2b spike is in `prototype/rust-spike/`, and its `REPORT.md` lists its commands.

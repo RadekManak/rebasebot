@@ -2,17 +2,6 @@
 
 Measurements behind the replay engine and the choice of a fresh tool in [design.md](../design.md). Evidence labels are defined in [research-note.md](../research-note.md). **[measured, local]** marks a local run whose output is stored nowhere else. Paths such as `prototype/rust-spike` and `prototype/seam` point into the research workspace, which is not in this repository. The language comparison, gitoxide's agreement with git and the Kani attempt are in [language-choice.md](language-choice.md).
 
-## Batch replay
-
-One long-lived `git merge-tree --write-tree --stdin` process, sent one `C^ -- <prev> C` line per carry, against one `git merge-tree` process per carry, on corpus stacks of 35 to 40 carries:
-
-| Engine | Time per stack |
-|---|---|
-| One `merge-tree --stdin` process | 45 to 97 ms (medians 44.7 and 96.6 ms) |
-| One `merge-tree` process per carry | 300 to 470 ms (medians 298.3 and 470.8 ms) |
-
-[measured, `prototype/rust-spike/bench.txt`, shared host] The host was shared, so read the numbers as ratios. The batch process is the fastest replay measured in any language.
-
 ## Commit writing
 
 Writing the same 40 commits on a local mirror:
@@ -81,4 +70,4 @@ A prototype replaced the replay engine in a copy of `bot.py` with a pure module 
 
 So swapping the engine in place is cheap. What that seam does not deliver is the design's outcome contract: exit codes, the PR marked as needing a resolver, and the per-carry table in the PR body. Those need `run()`, `pr_body.py` and `RebaseSummary` to change [inferred from the prototype's adapter].
 
-Consumers migrate either way, because removing `auto` and the log contract changes almost every job ([consumers-and-needs.md](consumers-and-needs.md)). The five needs the history ranks highest are not OpenShift-specific ([top five needs](consumers-and-needs.md#top-five-needs-a-redesign-must-serve)). The OpenShift-specific behaviors are ART PR picks, `UPSTREAM:` tag policy, the Prow context and the App ID defaults. The first two fit in each repo's configuration, and the last two belong to the job. A package shaped around one team's Prow jobs is a weak base for a general tool [inferred].
+Consumers migrate either way, because removing `auto` and the log contract changes almost every job ([consumers-and-needs.md](consumers-and-needs.md)). The five needs the history ranks highest are not OpenShift-specific ([top five needs](consumers-and-needs.md#top-five-needs-a-redesign-must-serve)). The OpenShift-specific behaviors are ART PR picks, `UPSTREAM:` tag policy, the Prow context and the App ID defaults. The tag policy fits in each repo's configuration, the last two belong to the job, and ART PRs merge on their own. A package shaped around one team's Prow jobs is a weak base for a general tool [inferred].

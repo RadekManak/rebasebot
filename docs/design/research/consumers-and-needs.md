@@ -42,7 +42,7 @@ Counts are jobs or configs that pass the flag. For OADP, the wrapper's fixed fla
 | `--source` | 54 | 78 | | yes | URL:ref or org/repo:ref |
 | `--source-repo` + `--source-ref-hook` | 8 (builtin `latest-stable-release.sh`) | | 1 (local `newest-nightly.sh`) | | all 8 are CAPI and ASO repos |
 | App auth (`--github-app-*`, `--github-cloner-*`) | 62 (37 split app/cloner, 25 same key) | 78 (split) | 1 (same key) | yes (same key) | |
-| `--github-user-token` | 0 | 0 | 0 | 0 | no code-search hits outside rebasebot |
+| `--github-user-token` | 0 | 0 | 0 | 0 | no code-search hits outside rebasebot; likely local development runs [I] |
 | `--tag-policy` | 33: strict 23, soft 2, none 8 explicit (37 effective none) | 0 (none) | 0 | default strict | |
 | `--conflict-policy` | 1 (`warn`, cloud-provider-gcp); 61 effective `auto` | all, default `strict` (`run-oadp-rebase.sh:564`) | `strict` | 0 | |
 | `--update-go-modules` | 31 | 0 | 0 | | OADP does this with hooks |
@@ -57,11 +57,11 @@ Counts are jobs or configs that pass the flag. For OADP, the wrapper's fixed fla
 | `--sync-mode merge` | 2 (mcp-lifecycle-operator, openperouter) | 0 | 0 | | |
 | `--dry-run` | 0 | yes (phase 1 of every pipeline run) | 0 | optional | |
 | `--force-rebase` | 0 | 0 | on manual dispatch | | |
-| `--ignore-manual-label` | 0 | 0 | 0 | 0 | 0 code-search hits |
+| `--ignore-manual-label` | 0 | 0 | 0 | 0 | 0 code-search hits; intended for ad hoc maintainer runs (PR #39), so local use cannot be ruled out [I] |
 | `--slack-webhook` | 30 | 0 | 0 | | |
 | `--title-prefix` | 13 (`UPSTREAM-SYNC`) | 0 | 0 | | OpenStack, functions, csi-driver-nfs |
 | `--working-dir` | 0 | optional | yes | yes | |
-| ART cherry-pick (no flag; on in replay mode) | 60 implicit | 78 implicit | 1 implicit | implicit | matches `openshift-bot` PRs titled "consistent with ART" (`bot.py:780`) |
+| ART cherry-pick (no flag; on in replay mode) | 60 implicit | 78 implicit | 1 implicit | implicit | matches `openshift-bot` PRs titled "consistent with ART" (`bot.py:780`); whether each repo still gets ART PRs was not measured |
 
 Alerting gap [M]: 32 of the 62 release jobs have neither a Prow Slack reporter nor `--slack-webhook`.
 
@@ -181,29 +181,4 @@ Keep each downstream fork branch current with a chosen upstream ref, unattended 
 
 Runner-up: an ancestry-preserving merge mode. It is new, with 2 jobs and 3 PRs, all in 2026 [M].
 
-### Flags droppable with zero consumer impact
-
-Measured as zero uses across the 62 release jobs, 78 OADP configs, T3 and vexxhost, and zero public code-search hits outside rebasebot and docs:
-
-- `--pre-carry-commit-hook`
-- `--pre-create-pr-hook`
-- `--ignore-manual-label`. Its intended use is ad hoc maintainer runs (PR #39), so local use cannot be ruled out [I].
-- `--github-user-token`. Likely used for local development runs [I].
-
-Preserve the behavior of `--always-run-hooks` (OADP 72), `--pre-rebase-hook` (OADP 4), `--dry-run` (OADP, vexxhost), `--force-rebase` (T3) and workspace reuse (OADP, T3, vexxhost). Low-use flags include `--exclude-commits` (two configured uses), `--conflict-policy warn` (one) and `--source-ref-hook` (nine).
-
 The Velero scripts `verify-tag-sha_oadp-*.sh` compare the commit behind the release tag with `EXPECTED_SHA` and abort on mismatch [M]. The [job preflight](../cli-design.md#preflight-for-pinned-releases) preserves that ordering. A post-replay check would run too late. For exclusions, the recorded use in #107 and both configured jobs identify particular commits. [One-run exclusions and manual drops](../cli-design.md#dropping-a-carry) cover that need without a standing subject match [I].
-
-### Consumer contracts to keep or migrate
-
-1. CLI arguments `--source`/`--source-repo`+`--source-ref-hook`, `--dest`, `--rebase` in `org/repo:branch` and `URL:ref` syntax, and four-flag app auth that allows the same key for app and cloner (62 jobs, OADP, T3, vexxhost).
-2. Exit status 0 for success or no-op and nonzero for failure. Migrate the "manual intervention" outcome from log text to a distinct exit code or a result file (T3 `fork-sync.yml:154`, OADP `conflict-triage.sh:65`).
-3. Grepped log strings until a structured result exists: `ERROR - Manual intervention is needed`, `WARNING - Upstream content may have been dropped from '<file>'`, `Upstream content was lost`, `RepoException`, and the PR-result line. The PR-result line already broke for OADP with #97.
-4. PR title format `[<prefix>: ]Merge <source url> (<sha>) into <branch>` and the retitle rule. Thirteen jobs rely on the `UPSTREAM-SYNC` prefix for Jira automation, and T3 parses the title.
-5. The `rebase/manual` label pauses updates (release, OADP, T3), and consumer labels such as `rebase/agent` must survive.
-6. One reused PR per rebase head branch, opened by the app identity. OADP checks the author, and branch names stay consumer-chosen.
-7. The hook contract: source syntax, `REBASEBOT_*` env vars, cwd, commit-your-own-changes with `UPSTREAM: <drop>/<carry>` tags, nonzero fails the run, and source-ref hook stdout. 53 OADP scripts and 6 shared remote scripts depend on it.
-8. The `UPSTREAM:` commit-subject grammar and the strict, soft and none policies.
-9. Image contents (Go toolchain, podman/docker, jq, make) for `ci/rebasebot`, `ci/rebasebot-podman` and OADP's build.
-10. Implicit ART PR cherry-pick in replay mode (applies to 60 release jobs; whether each repo still gets ART PRs was not measured).
-11. Slack webhook messages for 30 jobs.

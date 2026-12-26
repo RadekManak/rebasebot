@@ -99,7 +99,7 @@ Inference [I]: on Go, Mergiraf produced about 2% of scenarios (143/7,181) that w
 |---|---|---|---|
 | git ort | 46% | 51% | 3% |
 | git ort, ignore-space | 48% | 49% | 3% |
-| Hires-Merge | 51% | 45% | 4% |
+| Hires-Merge (re-merges git conflict hunks at finer granularity) | 51% | 45% | 4% |
 | Spork | 54% | 35% | **11%** |
 | IntelliMerge | 24% | 26% | **50%** |
 | Imports (git + import-line union) | 49% | 49% | 3% |
@@ -174,38 +174,11 @@ All values from [P].
 **Known limits:**
 - Syntax-level only. It cannot see semantic conflicts, such as an upstream signature change breaking a carried call site [I].
 - Order-insensitive merging applies only to "commutative parents" configured per language. Uniqueness "signatures" are defined for imports, method signatures, struct fields and keys [L, `doc/src/conflicts.md`]. These are heuristics: an ordering that matters semantically but is marked commutative would merge silently [I].
-- FN data on Go: 143/7,181 aFNs vs MergirafSemi [P, §1].
 
 **Lesson [I]:** Mergiraf is a low-risk first step because it is a strict superset of git's clean results except where it resolves conflicts. Steps:
 1. Install it as the driver in the bot's clones.
 2. Record the `Solved N conflicts` log lines and attach `mergiraf review` output to the PR.
 3. Never treat a Mergiraf-solved carry as equivalent to a clean one. Require build and tests, and show a label such as `auto-resolved:mergiraf`.
-
-### Install the latest Mergiraf release on Linux x86_64
-
-Release asset for v0.20.0 (latest as of 2026-12-09, from the Codeberg API):
-`https://codeberg.org/mergiraf/mergiraf/releases/download/v0.20.0/mergiraf_x86_64-unknown-linux-gnu.tar.gz`
-- Static musl build: `.../v0.20.0/mergiraf_x86_64-unknown-linux-musl.tar.gz`.
-- SHA-256 of the gnu tarball as downloaded here: `4341127da8d1da29eced669fbacc1e5d6e530115098de0b82cc9dc551a1acf37` [L]. The release publishes no checksum file, so this is only the value observed in this session.
-- The tarball holds one file, `mergiraf`.
-
-```bash
-mkdir -p ~/.local/bin /tmp/mergiraf-dl && cd /tmp/mergiraf-dl
-curl -fsSLO https://codeberg.org/mergiraf/mergiraf/releases/download/v0.20.0/mergiraf_x86_64-unknown-linux-gnu.tar.gz
-sha256sum mergiraf_x86_64-unknown-linux-gnu.tar.gz   # expect 4341127d...acf37
-tar -xzf mergiraf_x86_64-unknown-linux-gnu.tar.gz && install -m 0755 mergiraf ~/.local/bin/
-mergiraf --version                                   # mergiraf 0.20.0
-git config --global merge.conflictStyle diff3
-git config --global merge.mergiraf.name mergiraf
-git config --global merge.mergiraf.driver 'mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P -l %L'
-# per repo, without touching tracked files:
-mergiraf languages --gitattributes >> .git/info/attributes
-# or on an already-conflicted file:
-mergiraf solve path/to/file.go
-```
-
-To find the newest release later: `curl -s https://codeberg.org/api/v1/repos/mergiraf/mergiraf/releases?limit=1`.
-Alternatives: `cargo binstall mergiraf`, `cargo install --locked mergiraf`, or a distro package [P, `doc/src/installation.md`].
 
 ---
 
@@ -220,9 +193,6 @@ Alternatives: `cargo binstall mergiraf`, `cargo install --locked mergiraf`, or a
     - On the first 500 real merge commits of golang/go (1,667 file merges): 120 wins and 37 regressions. Only 33% of wins were byte-identical to what the human committed.
     - TypeScript (1,280 file merges): 15 wins, 15 regressions, 53% human match.
   - **Lesson [I]:** promising and explicitly verification-oriented. But it is young, the vendor runs its own benchmarks, and its low Go human-match rate on "wins" means the output often differs from what a person would write. Evaluate it side by side with Mergiraf on the bot's own replay corpus before adopting.
-- **Hires-Merge** (`git-hires-merge`): re-merges git conflict hunks at finer granularity. In Schesch 2024: 51% correct, 4% incorrect [P].
-- **plume-lib/merging** (Imports, Version-Numbers, IVn): simple git wrappers that match or beat structured tools under k ≥ 2 [P, §1]. <https://github.com/plume-lib/merging>
-- **Sesame, LastMerge, MergirafSemi:** academic, see §1.
 - **IDE built-ins:** JetBrains and VS Code ship line-based 3-way merge editors. Their AI features are covered in §5. I could not source any IDE that ships a structured merge engine.
 
 ---
