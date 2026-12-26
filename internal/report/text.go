@@ -138,27 +138,19 @@ func (p *printer) sync() {
 // commits after the merge belong to it.
 func (p *printer) landing() {
 	l := p.r.Landing
-	branch := l.Branch
-	if branch == "" {
-		branch = "a branch"
-	}
 	p.line("Destination: %s.", l.Destination)
 	switch {
 	case l.Via != "":
-		p.line("Landed by merge %s, which %s got through merge %s.", abbrev(l.Merge), branch, abbrev(l.Via))
+		p.line("Landed by merge %s, which %s got through merge %s.", abbrev(l.Merge), l.Branch, abbrev(l.Via))
 	case l.Merge != "":
-		p.line("Landed in %s by merge %s.", branch, abbrev(l.Merge))
+		p.line("Landed in %s by merge %s.", l.Branch, abbrev(l.Merge))
 	case l.Branch != "":
-		p.line("Made or pushed straight on %s, with no PR merge.", branch)
+		p.line("Made or pushed straight on %s, with no PR merge.", l.Branch)
 	}
 	if n := len(l.Commits); n == 0 {
 		p.line("No commit after the merge belongs to the sync.")
 	} else {
-		belong := "commits after the merge belong"
-		if n == 1 {
-			belong = "commit after the merge belongs"
-		}
-		p.line("%d %s to the sync:", n, belong)
+		p.line("%s to the sync:", plural(n, "commit after the merge belongs", "commits after the merge belong"))
 		for i, c := range l.Commits {
 			if i == 20 {
 				p.line("  ... and %d more; --json lists every commit", n-i)
@@ -174,26 +166,17 @@ func (p *printer) landing() {
 		p.line("Its last commit is checked against %s, the newest destination commit merged into the PR.", abbrev(l.Base))
 	}
 	if l.Later > 0 {
-		s := plural(l.Later, "later commit", "later commits")
-		if l.Via == "" {
-			s += " on " + branch
-		} else {
-			s += " on the branch it landed on"
+		where := "on " + l.Branch
+		if l.Via != "" {
+			where = "on the branch it landed on"
 		}
-		verb := "are"
-		if l.Later == 1 {
-			verb = "is"
-		}
-		p.line("%s %s not part of it.", s, verb)
+		p.line("%s not part of it.", plural(l.Later, "later commit "+where+" is", "later commits "+where+" are"))
 	}
 }
 
 // landedMerge says whether the replayed merge has the landed merge's tree.
 func (p *printer) landedMerge() {
 	res := p.r.Results[0]
-	if res.Landed == nil {
-		return
-	}
 	m, paths := abbrev(res.Landed.SHA), res.Landed.DifferingPaths
 	if res.Landed.TreeEqual {
 		p.line("The replayed merge has the same tree as %s, the merge that landed.", m)
@@ -213,10 +196,7 @@ func (p *printer) landedMerge() {
 		}
 	}
 	if open > 0 {
-		s += fmt.Sprintf(". %d of them conflict here and hold Git's markers", open)
-		if open == 1 {
-			s = strings.Replace(s, "1 of them conflict here and hold", "1 of them conflicts here and holds", 1)
-		}
+		s += ". " + plural(open, "of them conflicts here and holds", "of them conflict here and hold") + " Git's markers"
 	}
 	p.line("%s.", s)
 }
