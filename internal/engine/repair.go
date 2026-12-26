@@ -483,40 +483,21 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 	}
 	var (
 		diffErr   error
-		stageOut  []byte
-		stageErr  error
-		diskFiles []string
-		walkOK    bool
+		othersOut []byte
+		othersErr error
 		wg        sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		_, diffErr = pg.Run(nil, []string{"diff-files", "--quiet"})
 	}()
 	go func() {
 		defer wg.Done()
-		stageOut, stageErr = pg.Run(nil, []string{"ls-files", "-z", "--stage"})
-	}()
-	go func() {
-		defer wg.Done()
-		diskFiles, walkOK = walkWorktreeFiles(pool)
+		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
 	}()
 	wg.Wait()
-	if diffErr != nil {
-		return "", false
-	}
-	var (
-		othersOut []byte
-		othersErr error
-	)
-	if stageErr == nil {
-		si := parseStageIndex(stageOut)
-		othersOut, othersErr = worktreeOthers(pg, si, diskFiles, walkOK)
-	} else {
-		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
-	}
-	if othersErr != nil || len(othersOut) > 0 {
+	if diffErr != nil || othersErr != nil || len(othersOut) > 0 {
 		return "", false
 	}
 	return poolTree, true
@@ -1008,54 +989,51 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	var st wtState
 	wg := git.Repo{Dir: rep.Worktree}
 	var (
-		stageOut  []byte
-		stageErr  error
-		diskFiles []string
-		walkOK    bool
-		crlf      string
-		crlfErr   error
-		scanWG    sync.WaitGroup
-	)
-	scanWG.Add(3)
-	go func() {
-		defer scanWG.Done()
-		stageOut, stageErr = wg.Run(nil, []string{"ls-files", "-z", "--stage"})
-	}()
-	go func() {
-		defer scanWG.Done()
-		diskFiles, walkOK = walkWorktreeFiles(rep.Worktree)
-	}()
-	go func() {
-		defer scanWG.Done()
-		crlf, crlfErr = wg.Autocrlf()
-	}()
-	scanWG.Wait()
-	if stageErr != nil {
-		return st, "", stageErr
-	}
-	si := parseStageIndex(stageOut)
-	st.unmerged = si.unmerged
-	st.links = si.links
-
-	var (
 		othersOut []byte
 		othersErr error
 		othersWG  sync.WaitGroup
+		crlf      string
+		crlfErr   error
+		crlfWG    sync.WaitGroup
 	)
-	if !allFilesTracked(si, diskFiles, walkOK) {
-		othersWG.Add(1)
-		go func() {
-			defer othersWG.Done()
-			othersOut, othersErr = wg.Run(nil, []string{"ls-files", "-z", "--others"})
-		}()
+	othersWG.Add(1)
+	go func() {
+		defer othersWG.Done()
+		othersOut, othersErr = wg.Run(nil, []string{"ls-files", "-z", "--others"})
+	}()
+	crlfWG.Add(1)
+	go func() {
+		defer crlfWG.Done()
+		crlf, crlfErr = wg.Autocrlf()
+	}()
+	defer func() {
+		crlfWG.Wait()
+		othersWG.Wait()
+	}()
+	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
+	if err != nil {
+		return st, "", err
 	}
-	defer othersWG.Wait()
-
+	st.links = map[string]map[string]string{}
+	for _, f := range strings.Split(string(out), "\x00") {
+		meta, p, ok := strings.Cut(f, "\t")
+		if !ok {
+			continue
+		}
+		st.unmerged = replay.AppendNew(st.unmerged, p)
+		if e := strings.Fields(meta); len(e) == 3 && e[0] == "160000" {
+			if st.links[p] == nil {
+				st.links[p] = map[string]string{}
+			}
+			st.links[p][e[2]] = e[1]
+		}
+	}
 	if len(st.unmerged) == 0 && len(st.links) == 0 {
 		// Zero-copy fast path: check write-tree and diff-files directly on the
-		// read-only real index in parallel with any fallback ls-files --others.
-		// When nothing changed on disk (the common case on accept/close), we
-		// avoid copying the whole index file to temp and back.
+		// read-only real index in parallel with ls-files --others. When nothing
+		// changed on disk (the common case on accept/close), we avoid copying
+		// the whole index file to temp and back.
+		crlfWG.Wait()
 		if crlfErr != nil {
 			return st, "", crlfErr
 		}
@@ -1162,6 +1140,7 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
 		return st, "", err
 	}
+	crlfWG.Wait()
 	if crlfErr != nil {
 		return st, "", crlfErr
 	}
@@ -2683,10 +2662,8 @@ func Accept(dir, stateDir, carry, check string, flags []string, reason string, d
 		r.Decisions = append(r.Decisions, d)
 		ids = append(ids, d.ID)
 	}
-	if !reapplyAcceptances(r) {
-		if err := applyAcceptances(s.g, r); err != nil {
-			return nil, err
-		}
+	if err := applyAcceptances(s.g, r); err != nil {
+		return nil, err
 	}
 	r.Outcome, r.Reason = "", ""
 	r.Decide()

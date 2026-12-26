@@ -295,52 +295,6 @@ func applyAcceptances(g git.Repo, r *report.Report) error {
 		c.ID = flagID(*c, scope...)
 		byID[c.ID] = c
 	}
-	matchAcceptances(r, byID)
-	return nil
-}
-
-// reapplyAcceptances matches recorded acceptances against existing flag IDs
-// without recomputing tree-entry scopes. Used by Accept, which changes no
-// trees or check evidence; returns false if any flag or fail lacks an ID so
-// the caller falls back to applyAcceptances.
-func reapplyAcceptances(r *report.Report) bool {
-	named := func(c report.Check) bool { return c.Result == report.Flag || c.Result == report.Fail }
-	byID := map[string]*report.Check{}
-	for i := range r.Results {
-		for j := range r.Results[i].Checks {
-			c := &r.Results[i].Checks[j]
-			if !named(*c) {
-				continue
-			}
-			if c.ID == "" {
-				return false
-			}
-			byID[c.ID] = c
-		}
-	}
-	for j := range r.FinalChecks {
-		c := &r.FinalChecks[j]
-		if !named(*c) {
-			continue
-		}
-		if c.ID == "" {
-			return false
-		}
-		byID[c.ID] = c
-	}
-	for i := range r.Results {
-		for j := range r.Results[i].Checks {
-			r.Results[i].Checks[j].Accepted = nil
-		}
-	}
-	for j := range r.FinalChecks {
-		r.FinalChecks[j].Accepted = nil
-	}
-	matchAcceptances(r, byID)
-	return true
-}
-
-func matchAcceptances(r *report.Report, byID map[string]*report.Check) {
 	for k := range r.Decisions {
 		d := &r.Decisions[k]
 		if d.Kind != report.DecisionAccept || d.Status == report.DecisionUndone || d.Flag == nil {
@@ -374,6 +328,7 @@ func matchAcceptances(r *report.Report, byID map[string]*report.Check) {
 			c.Accepted = acceptedOnCarries(r.Results, *c)
 		}
 	}
+	return nil
 }
 
 // acceptedOnCarries is the acceptance of a flag of the final tree that only

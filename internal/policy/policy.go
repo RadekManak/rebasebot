@@ -254,29 +254,8 @@ func Load(g git.Repo, commit string) (Policy, error) {
 		}
 	}
 	slices.Sort(paths)
-	unique := slices.Compact(paths)
-	var pre *entryCache
-	if len(unique) > 0 {
-		var all []string
-		queried := map[string]bool{}
-		for _, path := range unique {
-			if ps, ok := straightPrefixes(path); ok {
-				for _, q := range ps {
-					if !queried[q] {
-						queried[q] = true
-						all = append(all, q)
-					}
-				}
-			}
-		}
-		if len(all) > 0 {
-			if got, err := g.Entries(commit, all); err == nil {
-				pre = &entryCache{queried: queried, got: got}
-			}
-		}
-	}
-	for _, path := range unique {
-		chain, err := resolveWithCache(g, commit, path, pre)
+	for _, path := range slices.Compact(paths) {
+		chain, err := Resolve(g, commit, path)
 		if err != nil {
 			// Left unpinned, so any command that runs it is refused.
 			continue
@@ -296,47 +275,11 @@ func (p Policy) Commands() []string {
 	return cmds
 }
 
-type entryCache struct {
-	queried map[string]bool
-	got     map[string]string
-}
-
-func straightPrefixes(p string) ([]string, bool) {
-	var out []string
-	dir := ""
-	for _, name := range strings.Split(p, "/") {
-		switch name {
-		case "", ".":
-			continue
-		case "..":
-			return nil, false
-		}
-		next := pathpkg.Join(dir, name)
-		out = append(out, next)
-		dir = next
-	}
-	return out, true
-}
-
 // Resolve follows path through rev's tree the way the kernel follows it
 // through a checkout, one component at a time, and returns every entry it
 // passes. A symlink is read from its blob and resolved from its own
 // directory. A symlink loop, or a path through a submodule, is an error.
 func Resolve(g git.Repo, rev, p string) ([]Link, error) {
-	var pre *entryCache
-	if ps, ok := straightPrefixes(p); ok && len(ps) > 1 {
-		if got, err := g.Entries(rev, ps); err == nil {
-			queried := make(map[string]bool, len(ps))
-			for _, q := range ps {
-				queried[q] = true
-			}
-			pre = &entryCache{queried: queried, got: got}
-		}
-	}
-	return resolveWithCache(g, rev, p, pre)
-}
-
-func resolveWithCache(g git.Repo, rev, p string, pre *entryCache) ([]Link, error) {
 	var chain []Link
 	parts := strings.Split(p, "/")
 	dir, hops := "", 0
@@ -357,17 +300,9 @@ func resolveWithCache(g git.Repo, rev, p string, pre *entryCache) ([]Link, error
 			continue
 		}
 		next := pathpkg.Join(dir, name)
-		var (
-			e   string
-			err error
-		)
-		if pre != nil && pre.queried[next] {
-			e = pre.got[next]
-		} else {
-			e, err = Entry(g, rev, next)
-			if err != nil {
-				return nil, err
-			}
+		e, err := Entry(g, rev, next)
+		if err != nil {
+			return nil, err
 		}
 		if e == "" {
 			return append(chain, Link{Path: next, Mode: "absent"}), nil
