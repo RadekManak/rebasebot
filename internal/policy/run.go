@@ -237,7 +237,7 @@ func (b sandbox) run(g git.Repo, st Step, timeout time.Duration) (Result, error)
 	} else if why != "" {
 		return Result{Command: st.Command, Status: Blocked, ExitCode: -1, Detail: why}, nil
 	}
-	return run(st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, b.extra, timeout)
+	return run(context.Background(), st.Command, b.src, filepath.Join(b.root, "output"), b.tmp, b.extra, timeout)
 }
 
 // snapshot writes the checkout's files as a tree into g's own object
@@ -438,8 +438,23 @@ func checkout(g git.Repo, commit, dst string, in Inputs) error {
 	return err
 }
 
-// run runs command with sh -c in dir and keeps its output in outPath.
-func run(command, dir, outPath, tmp string, extra []string, timeout time.Duration) (Result, error) {
+// passed is the caller's part of a command's environment.
+func passed() []string {
+	var out []string
+	for _, k := range env {
+		if v, ok := os.LookupEnv(k); ok {
+			if k == "PATH" {
+				v = absolutePath(v)
+			}
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+// run runs command with sh -c in dir and keeps its output in outPath. The
+// end of parent interrupts it, as a signal to the caller does.
+func run(parent context.Context, command, dir, outPath, tmp string, extra []string, timeout time.Duration) (Result, error) {
 	res := Result{Command: command, ExitCode: -1}
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -447,22 +462,14 @@ func run(command, dir, outPath, tmp string, extra []string, timeout time.Duratio
 		return res, nil
 	}
 	defer out.Close()
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(sigCtx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = out, out
-	cmd.Env = []string{"TMPDIR=" + tmp, "GIT_TERMINAL_PROMPT=0"}
-	for _, k := range env {
-		if v, ok := os.LookupEnv(k); ok {
-			if k == "PATH" {
-				v = absolutePath(v)
-			}
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
+	cmd.Env = append([]string{"TMPDIR=" + tmp, "GIT_TERMINAL_PROMPT=0"}, passed()...)
 	cmd.Env = append(cmd.Env, extra...)
 	git.Group(cmd)
 	start := time.Now()
