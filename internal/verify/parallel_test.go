@@ -281,3 +281,46 @@ func TestCacheCountsAnAnswerOnce(t *testing.T) {
 		t.Errorf("counts %d bytes, want %d", c.used, want)
 	}
 }
+
+func TestObjectsDiscardBrokenReader(t *testing.T) {
+	t.Parallel()
+	g, ts := trees(t, map[string]string{"a.txt": "hello\n"})
+	o, err := openObjects(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.close()
+	es, err := entries(g, ts[0], []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Missing OID returns an error and must close/discard the reader instead of poisoning idle.
+	if _, err := o.content(entry{mode: "100644", oid: strings.Repeat("0", 40)}); err == nil {
+		t.Fatal("expected error for missing blob")
+	}
+	got, err := o.content(es[0])
+	if err != nil || string(got) != "hello\n" {
+		t.Fatalf("subsequent content read failed after error: %q, %v", got, err)
+	}
+}
+
+func TestVerifierCloseIdempotent(t *testing.T) {
+	t.Parallel()
+	g, ts := trees(t,
+		map[string]string{"a.txt": "one\n"},
+		map[string]string{"a.txt": "two\n"},
+	)
+	v, err := Open(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Carry(Change{Base: ts[0], Tree: ts[1]}, ts[0], ts[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := v.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}

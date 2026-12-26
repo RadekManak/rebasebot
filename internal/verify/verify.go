@@ -177,6 +177,7 @@ func (v *Verifier) Close() error {
 	err := v.obj.close()
 	if v.merges != nil {
 		err = errors.Join(err, v.merges.proc.Close())
+		v.merges = nil
 	}
 	return err
 }
@@ -185,53 +186,12 @@ func (v *Verifier) Close() error {
 // difference between Git's own merge of the parents and the merge's tree,
 // so a merge's own edits are checked like any other carry.
 func (v *Verifier) Original(sha string) (Change, error) {
-	if git.IsObjectID(sha) {
+	fixed := git.IsObjectID(sha)
+	if fixed {
 		v.mu.Lock()
 		ch, ok := v.origs[sha]
 		v.mu.Unlock()
 		if ok {
-			return ch, nil
-		}
-		tree, ps, ok, err := v.obj.commitHeader(sha)
-		if err != nil {
-			return Change{}, err
-		}
-		if ok {
-			var ch Change
-			switch len(ps) {
-			case 0:
-				empty, err := v.g.EmptyTree()
-				if err != nil {
-					return Change{}, err
-				}
-				ch = Change{Base: empty, Tree: tree}
-			case 1:
-				base, _, pok, err := v.obj.commitHeader(ps[0])
-				if err != nil {
-					return Change{}, err
-				}
-				if !pok {
-					if base, err = v.g.Tree(ps[0]); err != nil {
-						return Change{}, err
-					}
-				}
-				ch = Change{Base: base, Tree: tree}
-			case 2:
-				out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", ps[0], ps[1]}, 1)
-				if err != nil && git.ExitCode(err) != 1 {
-					return Change{}, err
-				}
-				base, _, _ := strings.Cut(string(out), "\x00")
-				ch = Change{Base: base, Tree: tree, Merges: []string{sha}}
-			default:
-				return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(ps))
-			}
-			v.mu.Lock()
-			defer v.mu.Unlock()
-			if v.origs == nil {
-				v.origs = map[string]Change{}
-			}
-			v.origs[sha] = ch
 			return ch, nil
 		}
 	}
@@ -244,22 +204,39 @@ func (v *Verifier) Original(sha string) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
+	var ch Change
 	switch len(f) {
 	case 1:
 		empty, err := v.g.EmptyTree()
-		return Change{Base: empty, Tree: tree}, err
+		if err != nil {
+			return Change{}, err
+		}
+		ch = Change{Base: empty, Tree: tree}
 	case 2:
 		base, err := v.g.Tree(f[1])
-		return Change{Base: base, Tree: tree}, err
+		if err != nil {
+			return Change{}, err
+		}
+		ch = Change{Base: base, Tree: tree}
 	case 3:
 		out, err := v.g.Run(nil, []string{"merge-tree", "--write-tree", "--allow-unrelated-histories", "-z", "--name-only", "--no-messages", f[1], f[2]}, 1)
 		if err != nil && git.ExitCode(err) != 1 {
 			return Change{}, err
 		}
 		base, _, _ := strings.Cut(string(out), "\x00")
-		return Change{Base: base, Tree: tree, Merges: []string{sha}}, nil
+		ch = Change{Base: base, Tree: tree, Merges: []string{sha}}
+	default:
+		return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(f)-1)
 	}
-	return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(f)-1)
+	if fixed {
+		v.mu.Lock()
+		if v.origs == nil {
+			v.origs = map[string]Change{}
+		}
+		v.origs[sha] = ch
+		v.mu.Unlock()
+	}
+	return ch, nil
 }
 
 // Downstream returns what dest changed since it last shared history with
@@ -1091,10 +1068,11 @@ func (s *scope) judge(cs []change, marked map[string]bool, check lineCheck) ([]r
 		todo = append(todo, i)
 	}
 	s.v.each(len(todo), pathGrain, func(i int) { s.look(&verdicts[todo[i]], check.alone) })
+	var stepsErr error
 	if todo = slices.DeleteFunc(todo, func(i int) bool { return len(verdicts[i].found) == 0 }); len(todo) > 0 && s.steps != nil {
 		// Read the steps first, with every helper, and not while the helpers
-		// wait for them. lookAgain reports an error.
-		if s.readSteps() == nil {
+		// wait for them.
+		if stepsErr = s.readSteps(); stepsErr == nil {
 			s.v.each(len(todo), 1, func(i int) { s.lookAgain(cs[todo[i]].Path, &verdicts[todo[i]], check) })
 		}
 	}
@@ -1143,7 +1121,10 @@ func (s *scope) judge(cs []change, marked map[string]bool, check lineCheck) ([]r
 		}
 		fs := complete(d.m, d.found)
 		if len(fs) > 0 && s.steps != nil {
-			if d.by == nil && d.byErr == nil { // Only the names told, or the steps failed.
+			if stepsErr != nil {
+				return nil, 0, stepsErr
+			}
+			if d.by == nil && d.byErr == nil { // Only the names told.
 				s.lookAgain(c.Path, d, check)
 			}
 			if d.by == nil {

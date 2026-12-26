@@ -49,8 +49,9 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 // tree and fix decision match, with BlockedBy worked out again. A carry
 // whose fix decision is still none also keeps its result, moved onto the
 // new parent tree, when what changed in the parent cannot interact with
-// it. The caller must only pass prev produced with the same policy, driver
-// availability and label function, whose labels do not depend on trees.
+// it. The caller must only pass prev produced with the same Git version,
+// policy, driver availability and label function, whose labels do not
+// depend on trees.
 func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels, prev []report.Result) ([]report.Result, error) {
 	results := make([]report.Result, 0, len(carries))
 	unresolved := map[string][]string{}

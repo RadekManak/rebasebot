@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -498,42 +499,42 @@ func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]st
 	for tree, paths := range want {
 		jobs = append(jobs, job{tree: tree, paths: paths})
 	}
+	slices.SortFunc(jobs, func(a, b job) int { return strings.Compare(a.tree, b.tree) })
+	type result struct {
+		entries map[string]string
+		err     error
+	}
+	results := make([]result, len(jobs))
 	workers := min(len(jobs), max(1, min(runtime.NumCPU(), 8)))
-	ch := make(chan job, len(jobs))
-	for _, j := range jobs {
-		ch <- j
+	ch := make(chan int, len(jobs))
+	for i := range jobs {
+		ch <- i
 	}
 	close(ch)
-	var mu sync.Mutex
-	var firstErr error
+	var failed atomic.Bool
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := range ch {
-				mu.Lock()
-				failed := firstErr != nil
-				mu.Unlock()
-				if failed {
+			for i := range ch {
+				if failed.Load() {
 					return
 				}
-				entries, err := g.Entries(j.tree, j.paths)
-				mu.Lock()
+				entries, err := g.Entries(jobs[i].tree, jobs[i].paths)
+				results[i] = result{entries: entries, err: err}
 				if err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-				} else {
-					got[j.tree] = entries
+					failed.Store(true)
 				}
-				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
+	for i, res := range results {
+		if res.err != nil {
+			return nil, res.err
+		}
+		got[jobs[i].tree] = res.entries
 	}
 	return got, nil
 }

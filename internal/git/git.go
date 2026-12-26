@@ -318,38 +318,13 @@ func IsObjectID(s string) bool {
 	return true
 }
 
-var (
-	ancestorMu    sync.Mutex
-	ancestorCache = map[[3]string]bool{}
-)
-
 // IsAncestor reports whether a is an ancestor of b.
 func (r Repo) IsAncestor(a, b string) (bool, error) {
-	fixed := IsObjectID(a) && IsObjectID(b)
-	key := [3]string{r.Dir, a, b}
-	if fixed {
-		ancestorMu.Lock()
-		ok, found := ancestorCache[key]
-		ancestorMu.Unlock()
-		if found {
-			return ok, nil
-		}
-	}
 	_, err := r.Run(nil, []string{"merge-base", "--is-ancestor", a, b}, 1)
 	if err == nil {
-		if fixed {
-			ancestorMu.Lock()
-			ancestorCache[key] = true
-			ancestorMu.Unlock()
-		}
 		return true, nil
 	}
 	if ExitCode(err) == 1 {
-		if fixed {
-			ancestorMu.Lock()
-			ancestorCache[key] = false
-			ancestorMu.Unlock()
-		}
 		return false, nil
 	}
 	return false, err
@@ -390,7 +365,7 @@ func (r Repo) Entries(tree string, paths []string) (map[string]string, error) {
 		}
 		batch := paths[:n]
 		paths = paths[n:]
-		out, err := r.Run(nil, append([]string{"ls-tree", "-z", "--full-tree", tree, "--"}, batch...))
+		out, err := r.Run(nil, append([]string{"ls-tree", "-z", "-t", "--full-tree", tree, "--"}, batch...))
 		if err != nil {
 			return nil, err
 		}

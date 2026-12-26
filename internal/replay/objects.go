@@ -110,54 +110,58 @@ func (o *objects) fail(p **pipe, name string, err error) error {
 	return fmt.Errorf("git %s: %w", name, err)
 }
 
-// info is an object's type, "missing" for one the repository lacks, and
-// its size.
-func (o *objects) info(command, oid string) (string, int, error) {
+// info returns an object's resolved ID, its type ("missing" when absent),
+// and its size.
+func (o *objects) info(command, oid string) (string, string, int, error) {
 	line, err := o.ask(&o.catFile, []byte(command+" "+oid+"\n"), "cat-file", "--batch-command")
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	f := strings.Fields(line)
 	if len(f) == 2 && f[1] == "missing" {
-		return "missing", 0, nil
+		return "", "missing", 0, nil
 	}
 	if len(f) == 3 {
 		if size, err := strconv.Atoi(f[2]); err == nil {
-			return f[1], size, nil
+			return f[0], f[1], size, nil
 		}
 	}
-	return "", 0, o.fail(&o.catFile, "cat-file", fmt.Errorf("unexpected answer %q for %s", line, oid))
+	return "", "", 0, o.fail(&o.catFile, "cat-file", fmt.Errorf("unexpected answer %q for %s", line, oid))
 }
 
-// read returns the content of an object that must have type typ.
-func (o *objects) read(typ, oid string) ([]byte, error) {
+// read returns the resolved object ID and content of an object that must
+// have type typ.
+func (o *objects) read(typ, oid string) (string, []byte, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	got, size, err := o.info("contents", oid)
+	id, got, size, err := o.info("contents", oid)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if got == "missing" {
-		return nil, fmt.Errorf("git cat-file: %s %s is missing", typ, oid)
+		return "", nil, fmt.Errorf("git cat-file: %s %s is missing", typ, oid)
 	}
 	b := make([]byte, size+1)
 	if _, err := io.ReadFull(o.catFile.r, b); err != nil {
-		return nil, o.fail(&o.catFile, "cat-file", err)
+		return "", nil, o.fail(&o.catFile, "cat-file", err)
 	}
 	if got != typ {
-		return nil, fmt.Errorf("git cat-file: %s is a %s, not a %s", oid, got, typ)
+		return "", nil, fmt.Errorf("git cat-file: %s is a %s, not a %s", oid, got, typ)
 	}
-	return b[:size], nil
+	return id, b[:size], nil
 }
 
 // ReadBlob returns a blob's content.
-func (o *objects) ReadBlob(oid string) ([]byte, error) { return o.read("blob", oid) }
+func (o *objects) ReadBlob(oid string) ([]byte, error) {
+	_, b, err := o.read("blob", oid)
+	return b, err
+}
 
 // HasBlob reports whether the repository has the blob oid.
 func (o *objects) HasBlob(oid string) (bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	typ, _, err := o.info("info", oid)
+	_, typ, _, err := o.info("info", oid)
 	return typ == "blob", err
 }
 
@@ -174,7 +178,7 @@ func (o *objects) WriteBlob(b []byte) (string, error) {
 	}
 	if o.hashLen == 40 || o.hashLen == 64 {
 		oid := blobOID(b, o.hashLen)
-		if typ, _, err := o.info("info", oid); err == nil && typ == "blob" {
+		if _, typ, _, err := o.info("info", oid); err == nil && typ == "blob" {
 			return oid, nil
 		}
 	}
@@ -222,11 +226,11 @@ func (e entry) isTree() bool { return e.mode == "40000" }
 // list returns the entries of a tree in Git's order. Modes become those an
 // index can hold, as git write-tree writes them.
 func (o *objects) list(tree string) ([]entry, error) {
-	b, err := o.read("tree", tree)
+	id, b, err := o.read("tree", tree)
 	if err != nil {
 		return nil, err
 	}
-	raw := len(tree) / 2
+	raw := len(id) / 2
 	var es []entry
 	for len(b) > 0 {
 		meta, rest, ok := bytes.Cut(b, []byte{0})

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/openshift-eng/rebasebot/internal/forge/github"
@@ -738,7 +739,10 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 		return err
 	}
 	if old != nil {
-		r.Decisions, r.Repair, prev = old.Decisions, old.Repair, old.Results
+		r.Decisions, r.Repair = old.Decisions, old.Repair
+		if old.Inputs.GitVersion == r.Inputs.GitVersion {
+			prev = old.Results
+		}
 	}
 	if len(excluded) > 0 {
 		who, err := actor(g)
@@ -797,6 +801,11 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	defer drv.Close()
+	if len(prev) > 0 {
+		if curGit, gerr := g.Out("version"); gerr != nil || curGit != r.Inputs.GitVersion {
+			prev = nil
+		}
+	}
 	var prevReplay []report.Result
 	if !r.Plan.Merge() && r.Comparison == nil && len(prev) == len(carries) {
 		prevReplay = prev
@@ -978,10 +987,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		parent, tree string
 		checks       []report.Check
 	}
-	type prevSquashedEntry struct {
-		parent, tree string
-		markers      []report.Check
-	}
 	cache := map[string][]report.Check{}
 	byCarry := map[string]prevEntry{}
 	prevBySHA := map[string]report.Result{}
@@ -1004,42 +1009,10 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	// A carry folded with others into one commit is checked on its own
 	// replayed trees; the commit is checked against the group's ends.
 	folded := map[int][]int{}
-	prevSquashed := map[string]prevSquashedEntry{}
 	for _, grp := range groupsOf(r) {
 		if ks := kept(r, grp); len(ks) > 1 {
 			for _, i := range ks {
 				folded[i] = ks
-			}
-			if len(prev) > 0 {
-				firstPrev, okFirst := prevBySHA[r.Results[ks[0]].Carry.SHA]
-				lastPrev, okLast := prevBySHA[r.Results[ks[len(ks)-1]].Carry.SHA]
-				if okFirst && okLast && firstPrev.ParentTree != "" && lastPrev.FinalTree != "" {
-					// Find the carry in ks that held the squashed checks in prev.
-					for _, k := range ks {
-						pr, ok := prevBySHA[r.Results[k].Carry.SHA]
-						if !ok {
-							continue
-						}
-						spanPass := false
-						var ms []report.Check
-						for _, c := range pr.Checks {
-							if c.Name == checkSquashed && c.Result == report.Pass {
-								spanPass = true
-							} else if c.Kind == checkSquashed {
-								c.ID, c.Accepted = "", nil
-								ms = append(ms, c)
-							}
-						}
-						if spanPass && len(ms) > 0 {
-							prevSquashed[squashedKey(r, ks)] = prevSquashedEntry{
-								parent:  firstPrev.ParentTree,
-								tree:    lastPrev.FinalTree,
-								markers: ms,
-							}
-							break
-						}
-					}
-				}
 			}
 		}
 	}
@@ -1075,22 +1048,13 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 
 	workers := min(len(r.Results), max(1, min(runtime.NumCPU(), 8)))
 	var (
-		errMu    sync.Mutex
-		firstErr error
-		wg       sync.WaitGroup
+		failed atomic.Bool
+		wg     sync.WaitGroup
 	)
-	recordErr := func(e error) {
-		errMu.Lock()
-		if firstErr == nil {
-			firstErr = e
-		}
-		errMu.Unlock()
-	}
-	hasErr := func() bool {
-		errMu.Lock()
-		failed := firstErr != nil
-		errMu.Unlock()
-		return failed
+	recordErr := func(i int, out carryWork, e error) {
+		out.err = e
+		outs[i] = out
+		failed.Store(true)
 	}
 
 	for range workers {
@@ -1116,7 +1080,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				return v, nil
 			}
 			for i := range jobs {
-				if hasErr() {
+				if failed.Load() {
 					return
 				}
 				res := r.Results[i]
@@ -1131,22 +1095,16 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					case res.Outcome == report.Empty:
 						wv, err := openV()
 						if err != nil {
-							out.err = err
-							outs[i] = out
-							recordErr(err)
+							recordErr(i, out, err)
 							return
 						}
 						orig, err := original(wv, r, c)
 						if err != nil {
-							out.err = err
-							outs[i] = out
-							recordErr(err)
+							recordErr(i, out, err)
 							return
 						}
 						if out.checks, err = wv.Empty(orig, res.ParentTree); err != nil {
-							out.err = err
-							outs[i] = out
-							recordErr(err)
+							recordErr(i, out, err)
 							return
 						}
 					case folded[i] != nil || res.ReplayedSHA != "":
@@ -1157,17 +1115,13 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 							if !r.Plan.Merge() {
 								var err error
 								if parent, err = g.Tree(res.ReplayedSHA + "^"); err != nil {
-									out.err = err
-									outs[i] = out
-									recordErr(err)
+									recordErr(i, out, err)
 									return
 								}
 							}
 							var err error
 							if tree, err = g.Tree(res.ReplayedSHA); err != nil {
-								out.err = err
-								outs[i] = out
-								recordErr(err)
+								recordErr(i, out, err)
 								return
 							}
 						}
@@ -1179,50 +1133,35 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 						if !reused {
 							wv, err := openV()
 							if err != nil {
-								out.err = err
-								outs[i] = out
-								recordErr(err)
+								recordErr(i, out, err)
 								return
 							}
 							orig, err := original(wv, r, c)
 							if err != nil {
-								out.err = err
-								outs[i] = out
-								recordErr(err)
+								recordErr(i, out, err)
 								return
 							}
 							wv.DriverSettled = driverSettledPaths(res)
 							out.checks, err = wv.Carry(orig, parent, tree)
 							wv.DriverSettled = nil
 							if err != nil {
-								out.err = err
-								outs[i] = out
-								recordErr(err)
+								recordErr(i, out, err)
 								return
 							}
 						}
 					}
 				}
 				if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
-					var prevMs []report.Check
-					var prevParent, prevTree string
-					if ps, ok := prevSquashed[squashedKey(r, ks)]; ok {
-						prevParent, prevTree, prevMs = ps.parent, ps.tree, ps.markers
-					}
-					cs, err := squashedChecks(g, openV, r, ks, res.ReplayedSHA, prevParent, prevTree, prevMs)
+					cs, err := squashedChecks(g, openV, r, ks, res.ReplayedSHA)
 					if err != nil {
-						out.err = err
-						outs[i] = out
-						recordErr(err)
+						recordErr(i, out, err)
 						return
 					}
 					out.squashed = cs
 				}
 				if res.Outcome == report.Dropped {
 					if cs, err := foldChecks(g, c, true); err != nil {
-						out.err = err
-						outs[i] = out
-						recordErr(err)
+						recordErr(i, out, err)
 						return
 					} else {
 						out.folded = cs
@@ -1231,18 +1170,13 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					if c.Kind == report.KindRecovered {
 						paths, err := plan.Settled(g, c)
 						if err != nil {
-							err = fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err)
-							out.err = err
-							outs[i] = out
-							recordErr(err)
+							recordErr(i, out, fmt.Errorf("reading what merge %s decided: %w", short(c.SHA), err))
 							return
 						}
 						out.settled = paths
 					}
 					if cs, err := foldChecks(g, c, false); err != nil {
-						out.err = err
-						outs[i] = out
-						recordErr(err)
+						recordErr(i, out, err)
 						return
 					} else {
 						out.folded = cs
@@ -1258,9 +1192,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		if out.err != nil {
 			return out.err
 		}
-	}
-	if firstErr != nil {
-		return firstErr
 	}
 	if originsErr != nil {
 		return originsErr
@@ -1355,18 +1286,14 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 // guaranteed to produce the exact same checks as v.Carry(orig, oldParent, oldTree).
 // It succeeds only when the replay diff is byte-identical, oldParent→newParent
 // does not touch .gitattributes, submodules, or any path in orig or the replay
-// (nor collide with their file/directory prefixes), and rename / directory-rename
-// detection cannot differ between oldParent and newParent:
-//   - Case 1: neither orig nor replay adds or deletes files, and every touched
-//     path exists in orig.Base, newParent and newTree.
+// (nor collide with their file/directory prefixes), and rename detection cannot
+// differ between oldParent and newParent:
+//   - Case 1: neither orig nor replay adds, deletes, or typechanges files, and
+//     every touched path is a non-submodule file of compatible type in orig.Base,
+//     newParent and newTree.
 //   - Case 2: every path in delta is an in-place mode-preserving modification
-//     of a file that already exists in orig.Base.
-//   - Case 3: orig and replay only modify or add files (zero deletions or
-//     typechanges), every modified path exists in orig.Base, newParent and
-//     newTree, every added path is absent in orig.Base and newParent, every
-//     path in delta is a mode-preserving M or D that exists in orig.Base, and
-//     no D in delta shares a non-root ancestor directory with any added path
-//     (and no added path sits at repo root when delta has D).
+//     of a non-submodule file that already exists with compatible file type in
+//     orig.Base.
 func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newParent, newTree string) bool {
 	if oldParent == newParent || c.BaseTree == "" || c.Tree == "" {
 		return false
@@ -1384,10 +1311,9 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		return false
 	}
 	deltaPaths := map[string]bool{}
+	deltaModes := map[string]string{}
 	var deltaList []string
-	var deltaDel []string
 	deltaOnlyM := true
-	deltaOnlyMD := true
 	parts := strings.Split(string(delta), "\x00")
 	for k := 0; k+1 < len(parts); k += 2 {
 		meta, p := parts[k], parts[k+1]
@@ -1405,23 +1331,19 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
 			return false
 		}
-		switch {
-		case status == "M" && oldMode == newMode:
-		case status == "D":
+		if !(status == "M" && oldMode == newMode && isFileMode(oldMode)) {
 			deltaOnlyM = false
-			deltaDel = append(deltaDel, p)
-		default:
-			deltaOnlyM = false
-			deltaOnlyMD = false
 		}
 		deltaPaths[p] = true
+		deltaModes[p] = oldMode
 		deltaList = append(deltaList, p)
 	}
 	if len(deltaPaths) == 0 {
 		return false
 	}
-	repHasAdd, repHasDelOrOther := false, false
-	var repModPaths, repAddPaths, allCarryPaths []string
+	repHasOther := false
+	repModes := map[string]string{}
+	var repModPaths, allCarryPaths []string
 	repParts := strings.Split(string(newRep), "\x00")
 	for k := 0; k+1 < len(repParts); k += 2 {
 		meta, p := repParts[k], repParts[k+1]
@@ -1435,21 +1357,15 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if len(fields) < 5 {
 			return false
 		}
-		if fields[0] == "160000" || fields[1] == "160000" {
+		oldMode, newMode, status := fields[0], fields[1], fields[4]
+		if oldMode == "160000" || newMode == "160000" {
 			return false
 		}
-		switch fields[4] {
-		case "M":
-			if fields[0] == "000000" || fields[1] == "000000" {
-				repHasDelOrOther = true
-			} else {
-				repModPaths = append(repModPaths, p)
-			}
-		case "A":
-			repHasAdd = true
-			repAddPaths = append(repAddPaths, p)
-		default:
-			repHasDelOrOther = true
+		if status == "M" && isFileMode(oldMode) && isFileMode(newMode) && sameFileKind(oldMode, newMode) {
+			repModPaths = append(repModPaths, p)
+			repModes[p] = oldMode
+		} else {
+			repHasOther = true
 		}
 		allCarryPaths = append(allCarryPaths, p)
 	}
@@ -1457,8 +1373,9 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 	if err != nil {
 		return false
 	}
-	origHasAdd, origHasDelOrOther := false, false
-	var origModPaths, origAddPaths []string
+	origHasOther := false
+	origModes := map[string]string{}
+	var origModPaths []string
 	origParts := strings.Split(string(origRaw), "\x00")
 	for k := 0; k+1 < len(origParts); k += 2 {
 		meta, p := origParts[k], origParts[k+1]
@@ -1472,36 +1389,31 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if len(fields) < 5 {
 			return false
 		}
-		if fields[0] == "160000" || fields[1] == "160000" {
+		oldMode, newMode, status := fields[0], fields[1], fields[4]
+		if oldMode == "160000" || newMode == "160000" {
 			return false
 		}
-		switch fields[4] {
-		case "M":
-			if fields[0] == "000000" || fields[1] == "000000" {
-				origHasDelOrOther = true
-			} else {
-				origModPaths = append(origModPaths, p)
-			}
-		case "A":
-			origHasAdd = true
-			origAddPaths = append(origAddPaths, p)
-		default:
-			origHasDelOrOther = true
+		if status == "M" && isFileMode(oldMode) && isFileMode(newMode) && sameFileKind(oldMode, newMode) {
+			origModPaths = append(origModPaths, p)
+			origModes[p] = oldMode
+		} else {
+			origHasOther = true
 		}
 		allCarryPaths = append(allCarryPaths, p)
 	}
 	if hasPathPrefixCollision(deltaList, allCarryPaths) {
 		return false
 	}
-	if !origHasAdd && !origHasDelOrOther && !repHasAdd && !repHasDelOrOther {
-		// Case 1: every touched path exists in orig.Base, newParent and newTree.
+	if !origHasOther && !repHasOther {
+		// Case 1: every touched path is a non-submodule file of compatible
+		// kind in orig.Base, newParent and newTree.
 		if len(origModPaths) > 0 {
 			es, err := g.Entries(newParent, origModPaths)
 			if err != nil {
 				return false
 			}
 			for _, p := range origModPaths {
-				if es[p] == "" {
+				if !entryMatchesKind(es[p], origModes[p]) {
 					return false
 				}
 			}
@@ -1510,7 +1422,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 				return false
 			}
 			for _, p := range origModPaths {
-				if es[p] == "" {
+				if !entryMatchesKind(es[p], origModes[p]) {
 					return false
 				}
 			}
@@ -1521,141 +1433,42 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 				return false
 			}
 			for _, p := range repModPaths {
-				if es[p] == "" {
+				if !entryMatchesKind(es[p], repModes[p]) {
 					return false
 				}
 			}
 		}
 		return true
 	}
-	// Case 2: orig or replay adds/deletes paths; delta contains only in-place
-	// mode-preserving modifications of files that already exist in orig.Base.
+	// Case 2: orig or replay adds/deletes/typechanges paths; delta contains
+	// only in-place mode-preserving modifications of non-submodule files that
+	// already exist with compatible file kind in orig.Base.
 	if deltaOnlyM {
 		es, err := g.Entries(c.BaseTree, deltaList)
 		if err != nil {
 			return false
 		}
 		for _, p := range deltaList {
-			if es[p] == "" {
+			if !entryMatchesKind(es[p], deltaModes[p]) {
 				return false
 			}
 		}
 		return true
 	}
-	// Case 3: orig and replay only modify or add files (zero D/T), delta has
-	// only M and D existing in orig.Base, and no D in delta can interact with
-	// ORT directory-rename detection for any added path.
-	if !deltaOnlyMD || origHasDelOrOther || repHasDelOrOther {
-		return false
-	}
-	allAdds := make([]string, 0, len(origAddPaths)+len(repAddPaths))
-	allAdds = append(allAdds, origAddPaths...)
-	allAdds = append(allAdds, repAddPaths...)
-	if len(deltaDel) > 0 && len(allAdds) > 0 {
-		delTop := map[string]bool{}
-		for _, dp := range deltaDel {
-			if top, _, ok := strings.Cut(dp, "/"); ok {
-				delTop[top] = true
-			}
-		}
-		var addDirs []string
-		for _, ap := range allAdds {
-			top, _, ok := strings.Cut(ap, "/")
-			if !ok || delTop[top] {
-				return false
-			}
-			for i := strings.IndexByte(ap, '/'); i >= 0; {
-				addDirs = append(addDirs, ap[:i])
-				next := strings.IndexByte(ap[i+1:], '/')
-				if next < 0 {
-					break
-				}
-				i += 1 + next
-			}
-		}
-		// If any ancestor directory of an added path existed in orig.Base and
-		// is gone from newParent, Git ORT may pair it as a renamed directory
-		// and even a deletion in an unrelated directory could change the target.
-		if len(addDirs) > 0 {
-			baseDirs, err := g.Entries(c.BaseTree, addDirs)
-			if err != nil {
-				return false
-			}
-			newDirs, err := g.Entries(newParent, addDirs)
-			if err != nil {
-				return false
-			}
-			for _, dir := range addDirs {
-				if strings.HasPrefix(baseDirs[dir], "040000 tree ") && !strings.HasPrefix(newDirs[dir], "040000 tree ") {
-					return false
-				}
-			}
-		}
-	}
-	// Every path in delta must exist in orig.Base (so never A in orig.Base->oldParent).
-	es, err := g.Entries(c.BaseTree, deltaList)
-	if err != nil {
-		return false
-	}
-	for _, p := range deltaList {
-		if es[p] == "" {
-			return false
-		}
-	}
-	// Every M in orig/rep must exist in orig.Base, newParent and newTree.
-	if len(origModPaths) > 0 {
-		if es, err := g.Entries(newParent, origModPaths); err != nil {
-			return false
-		} else {
-			for _, p := range origModPaths {
-				if es[p] == "" {
-					return false
-				}
-			}
-		}
-		if es, err := g.Entries(newTree, origModPaths); err != nil {
-			return false
-		} else {
-			for _, p := range origModPaths {
-				if es[p] == "" {
-					return false
-				}
-			}
-		}
-	}
-	if len(repModPaths) > 0 {
-		if es, err := g.Entries(c.BaseTree, repModPaths); err != nil {
-			return false
-		} else {
-			for _, p := range repModPaths {
-				if es[p] == "" {
-					return false
-				}
-			}
-		}
-	}
-	// Every A in orig/rep must be absent in orig.Base and newParent.
-	if len(allAdds) > 0 {
-		if es, err := g.Entries(c.BaseTree, allAdds); err != nil {
-			return false
-		} else {
-			for _, p := range allAdds {
-				if es[p] != "" {
-					return false
-				}
-			}
-		}
-		if es, err := g.Entries(newParent, allAdds); err != nil {
-			return false
-		} else {
-			for _, p := range allAdds {
-				if es[p] != "" {
-					return false
-				}
-			}
-		}
-	}
-	return true
+	return false
+}
+
+func isFileMode(mode string) bool {
+	return mode == "100644" || mode == "100755" || mode == "120000"
+}
+
+func sameFileKind(a, b string) bool {
+	return (a == "120000") == (b == "120000")
+}
+
+func entryMatchesKind(meta, wantMode string) bool {
+	f := strings.Fields(meta)
+	return len(f) == 3 && f[1] == "blob" && isFileMode(f[0]) && sameFileKind(f[0], wantMode)
 }
 
 func hasPathPrefixCollision(a, b []string) bool {
@@ -1693,14 +1506,6 @@ func hasPathPrefixCollision(a, b []string) bool {
 	return false
 }
 
-func squashedKey(r *report.Report, ks []int) string {
-	parts := make([]string, len(ks))
-	for i, k := range ks {
-		parts[i] = r.Results[k].Carry.SHA
-	}
-	return strings.Join(parts, " ")
-}
-
 // reuseOrigins extracts immutable plan-only CheckCarryOrigin checks from prev
 // when every carry that needs them was already checked (non-dropped, non-empty)
 // in prev, avoiding repeated plan.FindForeign scans across continues.
@@ -1727,40 +1532,6 @@ func reuseOrigins(r *report.Report, prevBySHA map[string]report.Result) (map[str
 	return out, true
 }
 
-func canReuseSquashedMarkers(g git.Repo, oldParent, oldTree, newParent, newTree string, prevMarkers []report.Check) bool {
-	if len(prevMarkers) == 0 || oldParent == "" || oldTree == "" {
-		return false
-	}
-	if oldParent == newParent && oldTree == newTree {
-		return true
-	}
-	// When no file in the previous squashed commit had any conflict marker
-	// lines beyond its parent (nor fork-added marker text), identical diff-tree
-	// entries and unchanged .gitattributes guarantee the exact same pass.
-	if len(prevMarkers) != 1 || prevMarkers[0].Name != verify.CheckMarkers || prevMarkers[0].Result != report.Pass ||
-		prevMarkers[0].Evidence != "the commit has no conflict markers beyond those in its parent" {
-		return false
-	}
-	oldRep, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", oldParent, oldTree})
-	if err != nil {
-		return false
-	}
-	newRep, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", newParent, newTree})
-	if err != nil || !bytes.Equal(oldRep, newRep) {
-		return false
-	}
-	delta, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--name-only", "--no-renames", oldParent, newParent})
-	if err != nil {
-		return false
-	}
-	for _, p := range strings.Split(string(delta), "\x00") {
-		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
-			return false
-		}
-	}
-	return true
-}
-
 // original is the change carry c made: its commit's change, or under
 // strategy: merge the destination's whole delta since the merge base.
 func original(v *verify.Verifier, r *report.Report, c report.Carry) (verify.Change, error) {
@@ -1778,7 +1549,7 @@ const checkSquashed = "squashed-commit"
 // and tree must be the first carry's replayed parent and the last one's
 // result, so each carry's own checks cover all of it, and it may add no
 // conflict markers.
-func squashedChecks(g git.Repo, openV func() (*verify.Verifier, error), r *report.Report, ks []int, commit, prevParent, prevTree string, prevMarkers []report.Check) ([]report.Check, error) {
+func squashedChecks(g git.Repo, openV func() (*verify.Verifier, error), r *report.Report, ks []int, commit string) ([]report.Check, error) {
 	first, last := r.Results[ks[0]], r.Results[ks[len(ks)-1]]
 	parent, err := g.Tree(commit + "^")
 	if err != nil {
@@ -1807,9 +1578,6 @@ func squashedChecks(g git.Repo, openV func() (*verify.Verifier, error), r *repor
 	// holds it would only repeat them.
 	if slices.ContainsFunc(ks, func(k int) bool { return r.Results[k].Outcome == report.Pending }) {
 		return []report.Check{c}, nil
-	}
-	if canReuseSquashedMarkers(g, prevParent, prevTree, parent, tree, prevMarkers) {
-		return append([]report.Check{c}, slices.Clone(prevMarkers)...), nil
 	}
 	v, err := openV()
 	if err != nil {

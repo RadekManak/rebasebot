@@ -117,3 +117,42 @@ func TestIsObjectID(t *testing.T) {
 		}
 	}
 }
+
+func TestEntriesParentAndChild(t *testing.T) {
+	t.Parallel()
+	g, run := scratch(t)
+	if err := os.MkdirAll(filepath.Join(g.Dir, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.Dir, "a", "b", "file.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a/b/file.txt")
+	run("commit", "-q", "-m", "nested")
+	tree := run("rev-parse", "HEAD^{tree}")
+
+	got, err := g.Entries(tree, []string{"a", "a/b", "a/b/file.txt", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got["a"], "040000 tree ") {
+		t.Errorf("Entries missing parent dir a: %v", got)
+	}
+	if !strings.HasPrefix(got["a/b"], "040000 tree ") {
+		t.Errorf("Entries missing nested dir a/b: %v", got)
+	}
+	if !strings.HasPrefix(got["a/b/file.txt"], "100644 blob ") {
+		t.Errorf("Entries missing file a/b/file.txt: %v", got)
+	}
+	if _, ok := got["missing"]; ok {
+		t.Errorf("Entries unexpectedly included missing: %v", got)
+	}
+
+	onlyFile, err := g.Entries(tree, []string{"a/b/file.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onlyFile) != 1 || !strings.HasPrefix(onlyFile["a/b/file.txt"], "100644 blob ") {
+		t.Errorf("Entries for single file returned unexpected map: %v", onlyFile)
+	}
+}

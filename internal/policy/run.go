@@ -14,10 +14,8 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -532,10 +530,8 @@ func tail(path string) []string {
 }
 
 // removeAll deletes dir even when a command left read-only directories in
-// it, as Go's module cache does. Large checkouts (such as src/) have their
-// top-level children deleted in parallel so cleanup scales with CPU cores.
+// it, as Go's module cache does.
 func removeAll(dir string) {
-	parallelRemoveChildren(filepath.Join(dir, "src"))
 	if os.RemoveAll(dir) == nil {
 		return
 	}
@@ -545,47 +541,7 @@ func removeAll(dir string) {
 		}
 		return nil
 	})
-	parallelRemoveChildren(filepath.Join(dir, "src"))
 	os.RemoveAll(dir)
-}
-
-func parallelRemoveChildren(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) <= 1 {
-		return
-	}
-	// Expand one level deeper for subdirectories with many top-level packages
-	// (e.g. apps/, packages/) while keeping a bounded job list.
-	var targets []string
-	for _, e := range entries {
-		p := filepath.Join(dir, e.Name())
-		if e.IsDir() && e.Name() != ".git" {
-			if sub, serr := os.ReadDir(p); serr == nil && len(sub) > 1 {
-				for _, se := range sub {
-					targets = append(targets, filepath.Join(p, se.Name()))
-				}
-				continue
-			}
-		}
-		targets = append(targets, p)
-	}
-	workers := min(len(targets), max(1, min(runtime.NumCPU(), 8)))
-	ch := make(chan string, len(targets))
-	for _, t := range targets {
-		ch <- t
-	}
-	close(ch)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for p := range ch {
-				_ = os.RemoveAll(p)
-			}
-		}()
-	}
-	wg.Wait()
 }
 
 // absolutePath drops empty and relative PATH entries, which would let a

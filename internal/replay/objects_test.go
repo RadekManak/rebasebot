@@ -125,3 +125,25 @@ func TestUpdateTreeMatchesGit(t *testing.T) {
 		t.Fatalf("got %s %v", last, err)
 	}
 }
+
+func TestObjectsListShortTreeRev(t *testing.T) {
+	g, tree, _ := stack(t, files{"a.txt": "one\n", "sub/b.txt": "two\n"})
+	o := &objects{g: g}
+	defer o.close()
+	full, err := o.list(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := o.list(tree[:12])
+	if err != nil {
+		t.Fatalf("list short rev %s: %v", tree[:12], err)
+	}
+	if len(short) != len(full) {
+		t.Fatalf("short rev returned %d entries, want %d", len(short), len(full))
+	}
+	for i := range full {
+		if short[i] != full[i] {
+			t.Fatalf("entry %d mismatch: got %+v, want %+v", i, short[i], full[i])
+		}
+	}
+}

@@ -174,3 +174,41 @@ func TestLockOfAKilledCommand(t *testing.T) {
 		}
 	})
 }
+
+func TestContinueKeepsWorktreeEditedBeforeSave(t *testing.T) {
+	t.Parallel()
+	dir := crashFork(t)
+	must(t, dir, "sync")
+	next := must(t, dir, "next")
+	if next.Repair == nil {
+		t.Fatal("next did not open a repair worktree")
+	}
+	wt := next.Repair.Worktree
+	// Resolve the conflict on a.txt cleanly so continue finishes the repair and runs close().
+	write(t, next, map[int]string{5: "upstream five\nfork five"})
+
+	pause := filepath.Join(t.TempDir(), "pause")
+	p := start(t, dir, []string{childPause + "=" + pause}, "continue")
+	p.reach(t, pause)
+	// While continue is paused before saving, write a new untracked note into the worktree.
+	note := filepath.Join(wt, "added-during-continue.txt")
+	if err := os.WriteFile(note, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Wait(); err != nil {
+		t.Fatalf("continue: %v\n%s", err, p.out)
+	}
+	got, err := engine.LoadReport(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Repair != nil {
+		t.Fatalf("expected continue to finish the repair and run close, still open: %+v", got.Repair)
+	}
+	if _, err := os.Stat(note); err != nil {
+		t.Fatalf("continue deleted worktree with edits made during verification: %v", err)
+	}
+}

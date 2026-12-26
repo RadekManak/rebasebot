@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -201,17 +200,7 @@ type Drivers struct {
 	dest    string
 	pinned  map[string]Script
 	timeout time.Duration
-	cache   driverCache
-
-	mu  sync.Mutex // guards box
-	box *sandbox
-	// watch tells whether a driver wrote to box. One that does may leave
-	// files there for the next one to read, so from then on serial is set
-	// and drivers run one at a time. warmed holds the driver commands that
-	// already ran in box, so what they write only once is there.
-	watch  *watch
-	warmed map[string]bool
-	serial bool
+	box     *sandbox
 }
 
 // NewDrivers prepares to run p's drivers from dest, p's destination
@@ -221,26 +210,19 @@ func NewDrivers(g git.Repo, dest string, p Policy, timeout time.Duration) *Drive
 	for _, s := range p.Scripts {
 		pinned[s.Path] = s
 	}
-	return &Drivers{g: g, dest: dest, pinned: pinned, timeout: timeout, cache: driverCache{g: g}}
+	return &Drivers{g: g, dest: dest, pinned: pinned, timeout: timeout}
 }
 
 // Close removes the checkout.
 func (d *Drivers) Close() {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.box != nil {
+	if d != nil && d.box != nil {
 		d.box.remove()
-		d.box, d.watch, d.warmed = nil, nil, nil
+		d.box = nil
 	}
 }
 
 // checkout returns the shared checkout, or why there is none.
 func (d *Drivers) checkout() (*sandbox, string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.box == nil {
 		box, why := isolate(d.g, d.dest, Inputs{})
 		if why != "" {
@@ -258,14 +240,11 @@ func (d *Drivers) checkout() (*sandbox, string) {
 type Merged struct {
 	Clean   bool
 	Content []byte
-	// OID is the blob MergeAll wrote Content to, or found in the cache,
-	// where Content is empty.
+	// OID is the blob MergeAll wrote Content to.
 	OID      string
 	ExitCode int
 	// Output holds the last lines the driver printed.
 	Output []string
-	// intact means the pinned scripts still matched after the run.
-	intact bool
 }
 
 // DriverError is a driver that could not run or did not finish: a
@@ -295,14 +274,8 @@ var ErrDriverInterrupted = errors.New("interrupted while running a merge driver;
 // versions; ours is upstream's, and theirs is the carry's. Git's merge
 // driver protocol applies: each version is written to a private file
 // outside the checkout, the driver writes its result into %A, and its
-// exit code says whether it merged. It is safe for concurrent use; what
-// drivers that write to the shared checkout do to each other is for
-// MergeAll to tell.
+// exit code says whether it merged.
 func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merged, error) {
-	return d.merge(context.Background(), rule, path, base, ours, theirs)
-}
-
-func (d *Drivers) merge(ctx context.Context, rule Rule, path string, base, ours, theirs []byte) (Merged, error) {
 	fail := func(detail string, out []string) (Merged, error) {
 		return Merged{}, &DriverError{Rule: rule, Path: path, Detail: detail, Output: out}
 	}
@@ -330,14 +303,12 @@ func (d *Drivers) merge(ctx context.Context, rule Rule, path string, base, ours,
 			return Merged{}, err
 		}
 	}
-	// Each run has its own TMPDIR, so drivers that run at once and use a
-	// fixed name there stay apart.
 	tmp := filepath.Join(dir, "tmp")
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return Merged{}, err
 	}
 	values := map[byte]string{'O': files['O'], 'A': files['A'], 'B': files['B'], 'P': path}
-	res, err := run(ctx, substitute(rule.Driver, values), box.src, filepath.Join(dir, "output"), tmp, nil, d.timeout)
+	res, err := run(context.Background(), substitute(rule.Driver, values), box.src, filepath.Join(dir, "output"), tmp, nil, d.timeout)
 	if errors.Is(err, ErrInterrupted) {
 		return Merged{}, ErrDriverInterrupted
 	} else if err != nil {
@@ -361,11 +332,7 @@ func (d *Drivers) merge(ctx context.Context, rule Rule, path string, base, ours,
 	if err != nil {
 		return fail("it exited 0 but left no result in %A: "+err.Error(), res.Output)
 	}
-	why, err = onDisk(d.g, box.src, scripts)
-	if err != nil {
-		return Merged{}, err
-	}
-	return Merged{Clean: true, Content: merged, Output: res.Output, intact: why == ""}, nil
+	return Merged{Clean: true, Content: merged, Output: res.Output}, nil
 }
 
 // scripts returns the pinned scripts a driver runs, or why it cannot run.

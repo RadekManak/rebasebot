@@ -466,9 +466,13 @@ func (s *session) removePool() {
 }
 
 // cleanPoolTree returns the tree recorded for a parked pool worktree if
-// its working tree and index are still clean and match that tree.
+// its working tree and index are still clean, have no Git operation in
+// progress, and match that tree.
 func (s *session) cleanPoolTree(pool string) (string, bool) {
 	pg := git.Repo{Dir: pool}
+	if op, err := inProgress(pg); err != nil || op != "" {
+		return "", false
+	}
 	d, err := pg.WorktreeGitDir()
 	if err != nil {
 		return "", false
@@ -478,26 +482,37 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 		return "", false
 	}
 	poolTree := strings.TrimSpace(string(b))
-	if poolTree == "" {
+	if !git.IsObjectID(poolTree) {
 		return "", false
 	}
 	var (
+		idxTree   string
+		idxErr    error
 		diffErr   error
 		othersOut []byte
 		othersErr error
 		wg        sync.WaitGroup
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		_, diffErr = pg.Run(nil, []string{"diff-files", "--quiet"})
+		idxTree, idxErr = pg.Out("write-tree")
+	}()
+	go func() {
+		defer wg.Done()
+		crlf, err := pg.Autocrlf()
+		if err != nil {
+			diffErr = err
+			return
+		}
+		_, diffErr = pg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "--quiet"})
 	}()
 	go func() {
 		defer wg.Done()
 		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
 	}()
 	wg.Wait()
-	if diffErr != nil || othersErr != nil || len(othersOut) > 0 {
+	if idxErr != nil || idxTree != poolTree || diffErr != nil || othersErr != nil || len(othersOut) > 0 {
 		return "", false
 	}
 	return poolTree, true
@@ -506,7 +521,7 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 // park moves a clean finished worktree into the session's .pool slot so
 // the next repair can update only changed files instead of checking out
 // the whole repository from scratch.
-func (s *session) park(rep *report.Repair, st wtState, idxTmp string) bool {
+func (s *session) park(rep *report.Repair, st wtState) bool {
 	if !moreWork(s.r) || s.inside(rep.Worktree) || s.owned(rep) != nil {
 		return false
 	}
@@ -518,28 +533,22 @@ func (s *session) park(rep *report.Repair, st wtState, idxTmp string) bool {
 		return false
 	}
 	wg := git.Repo{Dir: rep.Worktree}
+	if op, err := inProgress(wg); err != nil || op != "" {
+		return false
+	}
 	d, err := wg.WorktreeGitDir()
 	if err != nil {
 		return false
 	}
-	if idxTmp != "" {
-		if b, err := os.ReadFile(idxTmp); err == nil {
-			idxPath := filepath.Join(d, "index")
-			if err := writeAtomic(idxPath, b); err != nil {
-				return false
-			}
-			if info, err := os.Stat(idxTmp); err == nil {
-				_ = os.Chtimes(idxPath, info.ModTime(), info.ModTime())
-			}
-		} else {
-			return false
-		}
-	} else if st.index != st.tree || len(st.unmerged) > 0 {
+	if st.index != st.tree || len(st.unmerged) > 0 {
 		crlf, err := wg.Autocrlf()
 		if err != nil {
 			return false
 		}
 		if _, err := wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
+			return false
+		}
+		if idxTree, err := wg.Out("write-tree"); err != nil || idxTree != st.tree {
 			return false
 		}
 	}
@@ -594,6 +603,14 @@ func (s *session) reusePool(path, start, targetTree string) bool {
 		return true
 	}
 	if err := switchWorktreeTree(wg, poolTree, targetTree); err != nil {
+		if _, rerr := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
+			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
+			return false
+		}
+		markRacyIndex(wg)
+		return true
+	}
+	if wtTree, err := wg.Out("write-tree"); err != nil || wtTree != targetTree {
 		if _, rerr := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
 			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
 			return false
@@ -977,15 +994,6 @@ func refreshWorktreeIndex(wg git.Repo) {
 
 // state reads a repair worktree without changing its index or files.
 func state(rep *report.Repair) (wtState, error) {
-	st, _, err := stateWithIndex(rep, false)
-	return st, err
-}
-
-// stateWithIndex reads a repair worktree without changing its index or files.
-// When keepIndex is true and no untracked files or unmerged submodule links
-// alter the temporary index, it returns the path to that refreshed index so
-// park can install it directly without running git add -u a second time.
-func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error) {
 	var st wtState
 	wg := git.Repo{Dir: rep.Worktree}
 	var (
@@ -1012,7 +1020,7 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	}()
 	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
 	if err != nil {
-		return st, "", err
+		return st, err
 	}
 	st.links = map[string]map[string]string{}
 	for _, f := range strings.Split(string(out), "\x00") {
@@ -1035,7 +1043,7 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 		// the whole index file to temp and back.
 		crlfWG.Wait()
 		if crlfErr != nil {
-			return st, "", crlfErr
+			return st, crlfErr
 		}
 		var (
 			idxTree    string
@@ -1055,13 +1063,13 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 		}()
 		fastWG.Wait()
 		if idxErr != nil {
-			return st, "", idxErr
+			return st, idxErr
 		}
 		st.index = idxTree
 		if diffErr == nil && len(bytes.Trim(changedOut, "\x00")) == 0 {
 			othersWG.Wait()
 			if othersErr != nil {
-				return st, "", othersErr
+				return st, othersErr
 			}
 			var files []string
 			for _, f := range strings.Split(string(othersOut), "\x00") {
@@ -1078,42 +1086,37 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 			st.tree = st.index
 			st.all = st.tree
 			if len(files) == 0 {
-				return st, "", nil
+				return st, nil
 			}
 			idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
 			if err != nil {
-				return st, "", err
+				return st, err
 			}
 			tmp, err := copyIndexFile(idxPath, wg.Dir)
 			if err != nil {
-				return st, "", err
+				return st, err
 			}
 			defer os.Remove(tmp)
 			env := []string{"GIT_INDEX_FILE=" + tmp}
 			in := strings.Join(files, "\x00") + "\x00"
 			if _, err := wg.RunEnv(env, []byte(in), []string{"add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
-				return st, "", err
+				return st, err
 			}
 			if st.all, err = outEnv(wg, env, "write-tree"); err != nil {
-				return st, "", err
+				return st, err
 			}
-			return st, "", nil
+			return st, nil
 		}
 	}
 	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
-		return st, "", err
+		return st, err
 	}
 	tmp, err := copyIndexFile(idxPath, wg.Dir)
 	if err != nil {
-		return st, "", err
+		return st, err
 	}
-	keepTmp := false
-	defer func() {
-		if !keepTmp {
-			os.Remove(tmp)
-		}
-	}()
+	defer os.Remove(tmp)
 	env := []string{"GIT_INDEX_FILE=" + tmp}
 	// The index as staged. Unmerged entries come from the session, so
 	// they are left out here and kept by the tree below. When there are
@@ -1121,28 +1124,28 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if len(st.unmerged) > 0 {
 		staged, err := copyIndexFile(idxPath, wg.Dir)
 		if err != nil {
-			return st, "", err
+			return st, err
 		}
 		defer os.Remove(staged)
 		senv := []string{"GIT_INDEX_FILE=" + staged}
 		in := strings.Join(st.unmerged, "\x00") + "\x00"
 		if _, err := wg.RunEnv(senv, []byte(in), []string{"update-index", "-z", "--force-remove", "--stdin"}); err != nil {
-			return st, "", err
+			return st, err
 		}
 		if st.index, err = outEnv(wg, senv, "write-tree"); err != nil {
-			return st, "", err
+			return st, err
 		}
 	} else {
 		if st.index, err = outEnv(wg, env, "write-tree"); err != nil {
-			return st, "", err
+			return st, err
 		}
 	}
 	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
-		return st, "", err
+		return st, err
 	}
 	crlfWG.Wait()
 	if crlfErr != nil {
-		return st, "", crlfErr
+		return st, crlfErr
 	}
 	if len(st.links) == 0 {
 		// Fast path: diff-files uses the stat cache and parallel preloadIndex
@@ -1171,31 +1174,31 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 			} else {
 				litEnv := append(slices.Clone(env), "GIT_LITERAL_PATHSPECS=1")
 				if _, err := wg.RunEnv(litEnv, paths.Bytes(), []string{"-c", "core.autocrlf=" + crlf, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
-					return st, "", err
+					return st, err
 				}
 				if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-					return st, "", err
+					return st, err
 				}
 			}
 		} else {
 			if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
-				return st, "", err
+				return st, err
 			}
 			if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-				return st, "", err
+				return st, err
 			}
 		}
 	} else {
 		if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
-			return st, "", err
+			return st, err
 		}
 		if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-			return st, "", err
+			return st, err
 		}
 	}
 	othersWG.Wait()
 	if othersErr != nil {
-		return st, "", othersErr
+		return st, othersErr
 	}
 	var files []string
 	for _, f := range strings.Split(string(othersOut), "\x00") {
@@ -1215,24 +1218,20 @@ func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error)
 	if len(files) > 0 {
 		in := strings.Join(files, "\x00") + "\x00"
 		if _, err := wg.RunEnv(env, []byte(in), []string{"add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
-			return st, "", err
+			return st, err
 		}
 		if st.all, err = outEnv(wg, env, "write-tree"); err != nil {
-			return st, "", err
+			return st, err
 		}
 	}
 	if st.index != st.tree {
 		// Compare with what rebasebot wrote into the index: the fold when
 		// edit --fold-in applied one, else the saved files.
 		if st.staged, err = stagedOnly(wg, st, cmp.Or(rep.FoldTree, rep.InitialTree)); err != nil {
-			return st, "", err
+			return st, err
 		}
 	}
-	if keepIndex && len(files) == 0 && len(st.links) == 0 {
-		keepTmp = true
-		return st, tmp, nil
-	}
-	return st, "", nil
+	return st, nil
 }
 
 // settleLinks replaces each unmerged submodule that is not checked out by
@@ -1545,13 +1544,6 @@ func (s *session) setAside(rep *report.Repair) error {
 // keeps one that holds anything the session does not. Callers save first:
 // until then the worktree may be the only place that holds the edits.
 func (s *session) close(rep *report.Repair) {
-	s.closeWithState(rep, nil, "")
-}
-
-func (s *session) closeWithState(rep *report.Repair, known *wtState, idxTmp string) {
-	if idxTmp != "" {
-		defer os.Remove(idxTmp)
-	}
 	if rep == nil {
 		if !moreWork(s.r) {
 			s.removePool()
@@ -1568,20 +1560,11 @@ func (s *session) closeWithState(rep *report.Repair, known *wtState, idxTmp stri
 	left := func(err error) {
 		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left the finished repair worktree %s in place: %v. The session no longer needs it.", rep.Worktree, err))
 	}
-	var st wtState
-	if known != nil {
-		st = *known
-	} else {
-		refreshWorktreeIndex(git.Repo{Dir: rep.Worktree})
-		var err error
-		st, idxTmp, err = stateWithIndex(rep, moreWork(s.r))
-		if idxTmp != "" {
-			defer os.Remove(idxTmp)
-		}
-		if err != nil {
-			left(err)
-			return
-		}
+	refreshWorktreeIndex(git.Repo{Dir: rep.Worktree})
+	st, err := state(rep)
+	if err != nil {
+		left(err)
+		return
 	}
 	var held []string
 	if !s.holds(rep, st.tree) {
@@ -1601,7 +1584,7 @@ func (s *session) closeWithState(rep *report.Repair, known *wtState, idxTmp stri
 	if s.inside(rep.Worktree) {
 		markFinished(rep.Worktree, st)
 	}
-	if !s.park(rep, st, idxTmp) {
+	if !s.park(rep, st) {
 		if err := s.remove(rep); err != nil {
 			left(err)
 			return
@@ -1989,16 +1972,9 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened; nothing changed", short(rep.Carry)), Choices: reset}
 	}
 	refreshWorktreeIndex(wg)
-	st, idxTmp, err := stateWithIndex(rep, true)
+	st, err := state(rep)
 	if err != nil {
 		return nil, err
-	}
-	if idxTmp != "" {
-		defer func() {
-			if idxTmp != "" {
-				os.Remove(idxTmp)
-			}
-		}()
 	}
 	var unresolved []string
 	// A path is unresolved while it is unmerged and still as next or
@@ -2037,9 +2013,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err := save(s.g, r); err != nil {
 			return nil, err
 		}
-		tmp := idxTmp
-		idxTmp = ""
-		s.closeWithState(rep, &st, tmp)
+		s.close(rep)
 		r.Summary = append([]string{fmt.Sprintf("Kept %s · %s as replayed.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 		s.progress()
 		s.extra(r)
@@ -2123,7 +2097,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err := save(s.g, r); err != nil {
 			return nil, err
 		}
-		f, err := s.focusWithState(i, false, &st)
+		f, err := s.focus(i, false)
 		if err != nil {
 			return nil, err
 		}
@@ -2146,9 +2120,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
-	tmp := idxTmp
-	idxTmp = ""
-	s.closeWithState(rep, &st, tmp)
+	s.close(rep)
 	r.Summary = append([]string{fmt.Sprintf("Verified %s · %s.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 	if freed := unblocked(before, r.Results); len(freed) > 0 {
 		r.Summary = append(r.Summary, "These commits no longer wait on it and replay cleanly: "+strings.Join(freed, ", ")+".")
@@ -2469,23 +2441,15 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		return r, nil
 	}
 	var done *report.Repair
-	var doneState *wtState
-	var doneIdx string
-	defer func() {
-		if doneIdx != "" {
-			os.Remove(doneIdx)
-		}
-	}()
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
 		if exists(rep.Worktree) {
 			if err := s.owned(rep); err != nil {
 				return nil, err
 			}
-			st, idxTmp, err := stateWithIndex(rep, true)
+			st, err := state(rep)
 			if err != nil {
 				return nil, err
 			}
-			doneState, doneIdx = &st, idxTmp
 			if s.unsaved(rep, st) {
 				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, sha),
 					Choices: []report.Action{
@@ -2519,9 +2483,7 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
-	tmp := doneIdx
-	doneIdx = ""
-	s.closeWithState(done, doneState, tmp)
+	s.close(done)
 	r.Summary = append(r.Summary, fmt.Sprintf("Dropped %s · %s locally as decision %s. Replayed and verified the commits after it.", sha, res.Carry.Subject, id))
 	s.progress()
 	r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop --undo " + sha, Description: "undo the drop"})
