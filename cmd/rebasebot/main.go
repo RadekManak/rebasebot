@@ -187,14 +187,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	cmd, rest := args[0], args[1:]
-	if publishing(cmd) {
-		return runPublish(cmd, rest, stdout, stderr)
-	}
 	fs := flag.NewFlagSet("rebasebot "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON, full := jsonFlags(fs)
 	colorMode := fs.String("color", "auto", colorUsage)
-	var onto, syncRev, replays, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, forgeDir, tool, file, appID, appKey, prURL *string
+	var onto, syncRev, replays, landed, stateDir, reason, check, upstream, stopAt, foldIn, to, base, shape, dest, forgeDir, tool, file, appID, appKey, prURL *string
 	var noPublish, exitCode, explain, force, reset, allowUnchanged, undo, dryRun, all, regenerate, edit, mergetool, printTodo, ignorePause *bool
 	var exclude, flagIDs listFlag
 	var notifyCmds notifyFlag
@@ -245,7 +242,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		force = fs.Bool("force", false, "replace an existing .rebasebot.yaml")
 		dryRun = fs.Bool("dry-run", false, "print the skeleton without writing it")
 	}
-	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" && cmd != "init" {
+	if cmd != "sync" && cmd != "plan" && cmd != "replay" && cmd != "audit" && cmd != "init" && cmd != "resume" {
 		stateDir = fs.String("state-dir", "", "session directory (default: the only saved session, the one whose repair worktree you are in, the one sync or resume bound this worktree to, or the only one whose destination is HEAD)")
 	}
 	switch cmd {
@@ -282,6 +279,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printTodo = fs.Bool("print", false, "print the arrangement in effect, or plan order, as a todo; change nothing")
 		reset = fs.Bool("reset", false, "undo the active arrangement and write the carries in plan order")
 		dryRun = fs.Bool("dry-run", false, "replay and verify the todo or --reset, and change nothing")
+	case "publish", "push", "pr", "resume":
+		forgeDir = fs.String("forge-dir", "", "the local forge's directory (default: rebasebot-forge inside the bare repository)")
+		appID, appKey = githubAppFlags(fs)
+		switch cmd {
+		case "pr":
+			to = fs.String("to", "", "<remote>/<branch> that already holds the session, as push left it (default: the target resume or the last push remembered)")
+			dryRun = fs.Bool("dry-run", false, "show what would change on the PR and its check; touch neither the forge nor the session")
+			shape = new(string)
+		case "resume":
+			onto = fs.String("onto", "", "replay the PR onto this newer upstream commit or ref and recheck its decisions")
+			dest = fs.String("dest", "", "move the PR onto a newer destination commit and carry forward its decisions")
+		default:
+			to = fs.String("to", "", "<remote>/<branch> to push to (default: the target resume or the last publish remembered)")
+			dryRun = fs.Bool("dry-run", false, "show what would be pushed and changed on the PR; touch neither the remote, the forge nor the session")
+			shape = fs.String("shape", "", "synthetic (default) keeps the merge of dest and upstream under the carries; linear omits it")
+		}
+		if cmd != "resume" {
+			base = fs.String("base", "", "the branch the PR targets (default: the remembered one, or the local branch at the destination)")
+		}
 	}
 	// Flags may follow a carry argument, as in drop <carry> --reason x.
 	var pos []string
@@ -305,7 +321,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stdout, stderr, cmd, *asJSON, err)
 	}
-	takes := map[string]bool{"next": true, "edit": true, "show": true, "drop": true, "accept": true}
+	if cmd == "resume" && len(pos) != 1 {
+		fmt.Fprintln(stderr, "resume needs the PR URL, as in rebasebot resume https://github.com/org/repo/pull/123, or <remote>/<branch> when no PR is open")
+		fs.Usage()
+		return 1
+	}
+	takes := map[string]bool{"next": true, "edit": true, "show": true, "drop": true, "accept": true, "resume": true}
 	if len(pos) > 1 || len(pos) == 1 && !takes[cmd] {
 		fmt.Fprintf(stderr, "unexpected argument %q\n", pos[len(pos)-1])
 		fs.Usage()
@@ -473,6 +494,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "accept":
 		codes = *reason != "" && !*dryRun
 		r, err = engine.Accept(dir, *stateDir, carry, *check, flagIDs, *reason, *dryRun)
+	case "resume":
+		codes = false
+		r, err = engine.Resume(dir, pos[0], engine.ResumeOptions{Onto: *onto, Dest: *dest, ForgeDir: *forgeDir,
+			GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}})
+	case "publish", "push", "pr":
+		codes = false
+		r, err = engine.Publish(dir, *stateDir, engine.PublishOptions{To: *to, Base: *base, Shape: *shape, ForgeDir: *forgeDir, DryRun: *dryRun,
+			PushOnly: cmd == "push", PROnly: cmd == "pr", GitHub: github.Credentials{AppID: *appID, AppKey: *appKey}})
 	}
 	if len(notifyCmds) > 0 {
 		// After the report is out, whatever the outcome.
@@ -606,6 +635,15 @@ func jsonFlags(fs *flag.FlagSet) (asJSON, full *bool) {
 	asJSON = fs.Bool("json", false, "print a compact JSON report on stdout (add --full for plan, results, checks and decisions)")
 	full = fs.Bool("full", false, "with --json: print the full report including plan, results, checks and decisions")
 	return asJSON, full
+}
+
+// githubAppFlags adds the GitHub App flags. Their defaults stay empty in
+// help, so a key in the environment is never printed; the forge reads
+// REBASEBOT_GITHUB_APP_ID and REBASEBOT_GITHUB_APP_KEY itself.
+func githubAppFlags(fs *flag.FlagSet) (id, key *string) {
+	id = fs.String("github-app-id", "", "GitHub App ID to publish as, with --github-app-key (default: REBASEBOT_GITHUB_APP_ID)")
+	key = fs.String("github-app-key", "", "the GitHub App's private key: a PEM file path or the PEM itself (default: REBASEBOT_GITHUB_APP_KEY)")
+	return id, key
 }
 
 // writeReport encodes r, or its compact form unless full is set.
