@@ -292,11 +292,8 @@ func (s *scanner) fields(words []*syntax.Word) []string {
 }
 
 func and(a, b string) string {
-	switch {
-	case a == "":
+	if a == "" {
 		return b
-	case b == "":
-		return a
 	}
 	return a + " && " + b
 }

@@ -28,21 +28,14 @@ func (c *Conversion) Text() string {
 	}
 	fmt.Fprintf(&b, "\nPolicy, to commit as .rebasebot.yaml on %s with the subject %q\n\n%s", c.Dest, c.CommitSubject, indent(c.Policy, "    "))
 	fmt.Fprintf(&b, "\nJob, with these commands in place of the Python one\n\n%s", indent(strings.Join(append(c.Setup, c.Sync), "\n"), "    "))
-	if len(c.Exact) > 0 {
-		b.WriteString("\nConverted exactly\n")
-		for _, it := range c.Exact {
-			it.write(&b)
+	for _, group := range []struct {
+		title string
+		items []Item
+	}{{"Converted exactly", c.Exact}, {"Converted, but it behaves differently", c.Different}, {"Not converted", c.NotConverted}} {
+		if len(group.items) > 0 {
+			fmt.Fprintf(&b, "\n%s\n", group.title)
 		}
-	}
-	if len(c.Different) > 0 {
-		b.WriteString("\nConverted, but it behaves differently\n")
-		for _, it := range c.Different {
-			it.write(&b)
-		}
-	}
-	if len(c.NotConverted) > 0 {
-		b.WriteString("\nNot converted\n")
-		for _, it := range c.NotConverted {
+		for _, it := range group.items {
 			it.write(&b)
 		}
 	}
