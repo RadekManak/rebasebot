@@ -4,7 +4,6 @@ package git
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,9 +43,11 @@ func init() {
 // merge-file does for binary files, where Git itself reports a conflict.
 const plainDriver = "git merge-file --diff-algorithm=histogram --marker-size=%L -L %X -L %S -L %Y %A %O %B || exit 1"
 
-// builtinDrivers stand in for a configured driver that has the name of one
-// of Git's own, which it would replace.
-var builtinDrivers = map[string]string{"merge.binary.driver": "exit 1"}
+// driverEnv holds plainDriver, and the stand-in for a configured driver named
+// binary, which would replace Git's own. Options name them with --config-env,
+// because Git ends the key of -c at the first "=", and the name of a driver
+// can have one.
+var driverEnv = []string{"REBASEBOT_PLAIN_DRIVER=" + plainDriver, "REBASEBOT_BINARY_DRIVER=exit 1"}
 
 var (
 	plainMu    sync.Mutex
@@ -97,7 +98,7 @@ func pin(args []string) []string {
 	return out
 }
 
-// plain returns the -c options that keep the caller's environment out of
+// plain returns the options that keep the caller's environment out of
 // every command: the pinned settings hold, configured merge drivers become
 // Git's own merge, and hooks do not run.
 func (r Repo) plain() ([]string, error) {
@@ -126,12 +127,16 @@ func (r Repo) plain() ([]string, error) {
 	// Git's union driver keeps both sides of a conflict and calls the merge
 	// clean, and nobody would look at what it made.
 	seen := map[string]bool{"merge.union.driver": true}
-	opts = append(opts, "-c", "merge.union.driver="+plainDriver)
+	opts = append(opts, "--config-env=merge.union.driver=REBASEBOT_PLAIN_DRIVER")
 	for _, rec := range strings.Split(string(out), "\x00") {
 		key, _, _ := strings.Cut(rec, "\n")
 		if key != "" && !seen[key] {
 			seen[key] = true
-			opts = append(opts, "-c", key+"="+cmp.Or(builtinDrivers[key], plainDriver))
+			env := "REBASEBOT_PLAIN_DRIVER"
+			if key == "merge.binary.driver" {
+				env = "REBASEBOT_BINARY_DRIVER"
+			}
+			opts = append(opts, "--config-env="+key+"="+env)
 		}
 	}
 	plainCache[r.Dir] = opts
@@ -179,7 +184,7 @@ func (r Repo) command(ctx context.Context, env []string, args ...string) (*exec.
 	full = append(full, pin(args)...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
-	cmd.Env = append(append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"), env...)
+	cmd.Env = append(append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"), append(slices.Clone(driverEnv), env...)...)
 	Group(cmd)
 	return cmd, nil
 }

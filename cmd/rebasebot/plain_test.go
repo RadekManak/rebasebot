@@ -28,10 +28,19 @@ func conflictingFork(t *testing.T, files map[string]string) (*repo, string) {
 // live carry look empty, so none of them may run.
 func TestConfiguredMergeDriversAndHooksNeverRun(t *testing.T) {
 	t.Parallel()
-	r, carry := conflictingFork(t, map[string]string{".gitattributes": "x merge=custom\n"})
+	for _, name := range []string{"custom", "a=b"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testDriverNeverRuns(t, name)
+		})
+	}
+}
+
+func testDriverNeverRuns(t *testing.T, name string) {
+	r, carry := conflictingFork(t, map[string]string{".gitattributes": "x merge=" + name + "\n"})
 	ran := filepath.Join(r.home, "ran")
-	r.git("config", "merge.custom.driver", "echo driver >> '"+ran+"'; true")
-	r.git("config", "merge.default", "custom")
+	r.git("config", "merge."+name+".driver", "echo driver >> '"+ran+"'; true")
+	r.git("config", "merge.default", name)
 	hook := filepath.Join(r.dir, ".git", "hooks", "reference-transaction")
 	program(t, hook, "#!/bin/sh\necho hook >> '"+ran+"'\n")
 
