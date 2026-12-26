@@ -59,8 +59,8 @@ func (s *refScan) code(src string, depth int) {
 	}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if st, ok := n.(*syntax.Stmt); ok {
-			switch cmd := st.Cmd.(type) {
-			case *syntax.CallExpr:
+			// In POSIX sh, export and the like are ordinary commands.
+			if cmd, ok := st.Cmd.(*syntax.CallExpr); ok {
 				for _, as := range cmd.Assigns {
 					if as.Name != nil && slices.Contains(riskyEnv, as.Name.Value) {
 						s.fail("setting %s can redirect what commands run", as.Name.Value)
@@ -68,12 +68,6 @@ func (s *refScan) code(src string, depth int) {
 				}
 				if len(cmd.Args) > 0 {
 					s.call(cmd.Args, st.Redirs, depth)
-				}
-			case *syntax.DeclClause:
-				for _, as := range cmd.Args {
-					if as.Name != nil && slices.Contains(riskyEnv, as.Name.Value) {
-						s.fail("setting %s can redirect what commands run", as.Name.Value)
-					}
 				}
 			}
 		}
