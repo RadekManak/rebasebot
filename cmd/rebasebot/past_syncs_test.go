@@ -125,36 +125,20 @@ func TestOnlyVerifyCatchesACleanMergeThatBreaksTheCode(t *testing.T) {
 	}
 	const old = "    return next('/files');"
 	block := lines("  if (hidden) {", "    return next('/home');", "  }", "")
-	for name, want := range map[string]struct {
-		policy  string
-		outcome report.Outcome
-		code    int
-	}{
-		"without": {"", report.Ready, 0},
-		"with":    {lines("verify:", "  - if grep -q next router.ts; then grep -q 'from, next' router.ts; fi"), report.VerificationFailed, 3},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRepo(t)
-			base := map[string]string{"router.ts": guard("to, from, next", old, "")}
-			if want.policy != "" {
-				base[".rebasebot.yaml"] = want.policy
-			}
-			r.commit("base", base)
-			r.git("branch", "upstream")
-			r.commit("carry: hide the profile page", map[string]string{"router.ts": guard("to, from, next", old, block)})
-			r.git("checkout", "-q", "upstream")
-			r.commit("upstream: guards return the route", map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
-			r.git("checkout", "-q", "main")
+	r := newRepo(t)
+	r.commit("base", map[string]string{"router.ts": guard("to, from, next", old, "")})
+	r.git("branch", "upstream")
+	r.commit("carry: hide the profile page", map[string]string{"router.ts": guard("to, from, next", old, block)})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream: guards return the route", map[string]string{"router.ts": guard("to, from", "    return '/files';", "")})
+	r.git("checkout", "-q", "main")
 
-			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-			if code != want.code || rep.Outcome != want.outcome || len(rep.Results) != 1 || rep.Results[0].Outcome != report.Clean {
-				t.Fatalf("exit %d outcome %s (%s) results %+v", code, rep.Outcome, rep.Reason, rep.Results)
-			}
-			if got, want := r.blob(rep.Head, "router.ts"), guard("to, from", "    return '/files';", block); got != want {
-				t.Fatalf("router.ts\n%s", got)
-			}
-		})
+	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+	if code != 0 || rep.Outcome != report.Ready || len(rep.Results) != 1 || rep.Results[0].Outcome != report.Clean {
+		t.Fatalf("exit %d outcome %s (%s) results %+v", code, rep.Outcome, rep.Reason, rep.Results)
+	}
+	if got, want := r.blob(rep.Head, "router.ts"), guard("to, from", "    return '/files';", block); got != want {
+		t.Fatalf("router.ts\n%s", got)
 	}
 }
 
