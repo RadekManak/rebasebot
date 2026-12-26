@@ -12,6 +12,7 @@ This map describes the current implementation. The [design](docs/design/design.m
 | `cmd/rebasebot-convert` | The CLI of `internal/convert`. |
 | `cmd/rebasebot-notify-slack` | Reads a report on standard input and posts it to a Slack webhook. |
 | `hack/archive` | Writes the release archives. `hack/release.sh` runs it. |
+| `hack/budget` | Compares Go file size, function size, complexity and nesting against a base commit. |
 | `hack/testreport` | Summarizes `go test -json` for `hack/check.sh`. |
 | `internal/convert` | Turns a Python rebasebot configuration into a `.rebasebot.yaml` and a `sync` command. Never runs what it reads. |
 | `internal/engine` | Runs the commands. Orders plan, replay, preparation, checks and publication, and owns sessions, locks, repair worktrees and refs under `refs/rebasebot/`. |

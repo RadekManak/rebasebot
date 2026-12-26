@@ -129,6 +129,9 @@ fi
 focus=(
     "$mod:TestArchitecture"
     "$mod:TestArchitectureNamesEachViolation"
+    "$mod/hack/budget:TestBudget"
+    "$mod/hack/budget:TestBudgetLimits"
+    "$mod/hack/budget:TestBudgetGit"
     "$mod/hack/testreport:TestSummarize"
     "$mod/hack/testreport:TestSummarizeRefusesOutputThatStops"
     "$mod/hack/testreport:TestCheckProfiles"
