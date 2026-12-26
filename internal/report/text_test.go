@@ -14,6 +14,14 @@ const (
 	ontoSHA  = "3e0c04f6a1b2c3d4e5f60718293a4b5c6d7e8f90"
 )
 
+func TestCapitalize(t *testing.T) {
+	for in, want := range map[string]string{"": "", "carry": "Carry", "été/main moved": "Été/main moved", "→ next": "→ next"} {
+		if got := Capitalize(in); got != want {
+			t.Errorf("Capitalize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func repairReport(cwd string) *Report {
 	wt := cwd + "/.rebasebot/wt/5c6457d75a4d/2a014867706d"
 	return &Report{
