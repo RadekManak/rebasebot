@@ -818,8 +818,15 @@ func (s *session) unsaved(rep *report.Repair, st wtState) bool {
 func (s *session) backup(rep *report.Repair, st wtState) (string, []report.Action, error) {
 	n := 1
 	prefix := "refs/rebasebot/backup/" + s.r.Session.ID + "/"
-	if refs, err := s.g.Lines("for-each-ref", "--format=%(refname)", prefix); err == nil {
-		n = len(refs) + 1
+	refs, err := s.g.Lines("for-each-ref", "--format=%(refname)", prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, ref := range refs {
+		// A person may have deleted some of them.
+		if k, err := strconv.Atoi(strings.TrimPrefix(ref, prefix)); err == nil {
+			n = max(n, k+1)
+		}
 	}
 	ref := prefix + strconv.Itoa(n)
 	parents := []string{"-p", rep.Start}

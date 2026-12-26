@@ -497,6 +497,30 @@ func TestContinueAndResetKeepWork(t *testing.T) {
 	}
 }
 
+// A person may delete a backup they no longer need. The next one still gets
+// a number of its own.
+func TestResetAfterABackupWasDeleted(t *testing.T) {
+	t.Parallel()
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	prefix := "refs/rebasebot/backup/" + opened.Session.ID + "/"
+	for i, edit := range []string{"one", "two", "three"} {
+		if i == 2 {
+			f.git("update-ref", "-d", prefix+"1")
+		}
+		f.write(filepath.Join(opened.Repair.Worktree, settings), lines(edit))
+		if res := f.cli("next", "--reset"); res.code != 0 {
+			t.Fatalf("reset %s: exit %d\n%s", edit, res.code, res.stderr)
+		}
+	}
+	for n, want := range map[string]string{"2": "two", "3": "three"} {
+		if got := f.git("show", prefix+n+":"+settings); got != want {
+			t.Errorf("backup %s holds %q, want %q", n, got, want)
+		}
+	}
+}
+
 // Concurrent drops of one carry apply one after another: one decision,
 // and the saved record and session ref agree.
 func TestConcurrentDropsRecordOneDecision(t *testing.T) {
