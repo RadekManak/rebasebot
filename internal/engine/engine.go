@@ -177,7 +177,7 @@ func Sync(dir, onto, command string, o SyncOptions) (*report.Report, error) {
 		// to publish; its report says why.
 		return r, nil
 	}
-	return r, publish(g, r, *o.Publish, true)
+	return r, publish(g, dir, r, *o.Publish, true)
 }
 
 // refuseUnderMerge refuses the sync options that pick carries one by one,

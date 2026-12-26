@@ -102,7 +102,7 @@ func Publish(dir, stateDir string, o PublishOptions) (_ *report.Report, err erro
 		}
 	}
 	defer func() { err = s.scopeErr(err) }()
-	if err := publish(s.g, s.r, o, false); err != nil {
+	if err := publish(s.g, s.here, s.r, o, false); err != nil {
 		return nil, err
 	}
 	return s.r, nil
@@ -715,8 +715,9 @@ func foreignError(pub *report.Publication, observed string) error {
 // publish pushes r and, unless PushOnly, reconciles its PR and check.
 // stage1 is sync --to. What the branch holds is replaced only by the rule
 // of branchState. The session is saved after the push and again after the
-// PR update, never on a dry run.
-func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) (err error) {
+// PR update, never on a dry run. dir is where the command ran, which g may
+// not be.
+func publish(g git.Repo, dir string, r *report.Report, o PublishOptions, stage1 bool) (err error) {
 	if r.Head == "" {
 		return fmt.Errorf("session %s replayed nothing because its plan does not reproduce the destination; nothing to publish; run rebasebot plan --onto %s --explain", r.Session.ID, quote(r.Inputs.Onto))
 	}
@@ -998,7 +999,7 @@ func publish(g git.Repo, r *report.Report, o PublishOptions, stage1 bool) (err e
 		if pub.Revision > 0 {
 			// This session now holds the target, so older sessions
 			// for it are superseded.
-			pruned = pruneSuperseded(g, g.Dir, r)
+			pruned = pruneSuperseded(g, dir, r)
 		}
 	}
 	res.Pushed = append(res.Pushed, rvUpdates...)

@@ -1048,6 +1048,21 @@ func TestPruneSupersededCleansLeftoverWorktrees(t *testing.T) {
 		}
 	})
 
+	t.Run("caller inside", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		f.advanceUpstream()
+		for _, args := range [][]string{{"resume", f.url, "--onto", "upstream"}, {"publish"}} {
+			res, code := f.jsonIn(wt, args...)
+			if code != 0 || !exists(wt) || sessionGone(f.repo, old) {
+				t.Fatalf("%s inside the worktree: exit %d worktree=%v sessionGone=%v (%s)", args[0], code, exists(wt), sessionGone(f.repo, old), res.Reason)
+			}
+		}
+		if res, code := f.json("resume", f.url); code != 0 || exists(wt) || !sessionGone(f.repo, old) {
+			t.Fatalf("resume outside it: exit %d worktree=%v sessionGone=%v (%s)", code, exists(wt), sessionGone(f.repo, old), res.Reason)
+		}
+	})
+
 	t.Run("unremovable", func(t *testing.T) {
 		t.Parallel()
 		f, old, wt := setup(t)
