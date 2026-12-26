@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -82,10 +83,10 @@ func runNotify(command string, stdin []byte, timeout time.Duration, out io.Write
 	c := exec.CommandContext(ctx, "sh", "-c", command)
 	c.Stdin = bytes.NewReader(stdin)
 	c.Stdout, c.Stderr = out, out
-	group(c)
+	git.Group(c)
 	err := c.Run()
 	if c.Process != nil {
-		killGroup(c)
+		git.KillGroup(c)
 	}
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:

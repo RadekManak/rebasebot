@@ -174,7 +174,7 @@ func (r Repo) command(ctx context.Context, env []string, args ...string) (*exec.
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
 	cmd.Env = append(append(os.Environ(), "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"), env...)
-	killGroup(cmd)
+	Group(cmd)
 	return cmd, nil
 }
 

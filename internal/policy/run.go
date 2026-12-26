@@ -477,7 +477,7 @@ func run(command, dir, outPath, tmp string, extra []string, timeout time.Duratio
 		}
 	}
 	cmd.Env = append(cmd.Env, extra...)
-	group(cmd)
+	git.Group(cmd)
 	start := time.Now()
 	err = cmd.Start()
 	if err != nil {
@@ -486,7 +486,7 @@ func run(command, dir, outPath, tmp string, extra []string, timeout time.Duratio
 	}
 	err = cmd.Wait()
 	res.Duration = time.Since(start).Round(time.Millisecond)
-	killGroup(cmd)
+	git.KillGroup(cmd)
 	res.Output = tail(outPath)
 	var ee *exec.ExitError
 	switch {
