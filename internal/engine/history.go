@@ -295,8 +295,11 @@ func upstreamOf(g git.Repo, onto string) (string, string, error) {
 		}
 	}
 	c, err := g.Commit(name)
-	if err != nil {
-		return "", "", fmt.Errorf("cannot resolve --onto %s: %w", onto, err)
+	switch {
+	case err != nil && onto == "":
+		return "", "", fmt.Errorf("cannot resolve %s, which onto: in %s selects: %w", name, policy.File, err)
+	case err != nil:
+		return "", "", fmt.Errorf("cannot resolve --onto %s: %w", name, err)
 	}
 	return c, refName(name), nil
 }

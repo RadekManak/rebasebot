@@ -698,6 +698,19 @@ func TestAuditMergeSyncFromAReleaseBranch(t *testing.T) {
 	}
 }
 
+// onto: can select a tag that is no commit. The refusal names the tag and
+// says where it comes from.
+func TestPastSyncNamesTheRefThatOntoSelects(t *testing.T) {
+	t.Parallel()
+	r, _ := prepFork(t, lines("strategy: merge", "onto: latest-tag:v*"),
+		map[string]string{"f.txt": lines("x")}, map[string]string{"fork.txt": lines("fork")}, map[string]string{"up.txt": lines("up")})
+	m := r.mergeNoFF("upstream", "Merge upstream/main into main")
+	r.git("tag", "v9", "HEAD:f.txt")
+	for _, command := range []string{"audit", "replay"} {
+		r.refuses("cannot resolve refs/tags/v9, which onto: in .rebasebot.yaml selects", command, "--sync", m)
+	}
+}
+
 // audit --json without --sync is one object with the documented keys.
 func TestAuditHistoryJSONIsOneObject(t *testing.T) {
 	t.Parallel()
