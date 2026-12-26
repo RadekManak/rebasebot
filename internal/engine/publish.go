@@ -1325,7 +1325,7 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 // or the short commit when that was a commit ID.
 func titleData(r *report.Report, pub *report.Publication) policy.PRTitleData {
 	ref := refName(r.Inputs.OntoArg)
-	if ref == "" || len(ref) >= 4 && strings.HasPrefix(r.Inputs.Onto, strings.ToLower(ref)) && strings.Trim(strings.ToLower(ref), "0123456789abcdef") == "" {
+	if namesCommit(r.Inputs) {
 		ref = short(r.Inputs.Onto)
 	}
 	return policy.PRTitleData{

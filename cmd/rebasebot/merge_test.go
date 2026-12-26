@@ -44,6 +44,28 @@ func mergeResult(t *testing.T, r *repo, rep report.Report, dest, onto string) re
 	return res
 }
 
+// The merge subject names the branch that --onto gave, also when its name
+// starts the ID of its commit. A commit given by its ID has no name.
+func TestMergeSubjectNamesTheUpstreamRef(t *testing.T) {
+	t.Parallel()
+	r, _ := prepFork(t, lines("strategy: merge"),
+		map[string]string{"f.txt": lines("x")}, map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
+	up := r.git("rev-parse", "upstream")
+	for _, n := range []int{1, 5} {
+		r.git("branch", up[:n], "upstream")
+	}
+	for onto, want := range map[string]string{
+		"refs/heads/" + up[:1]: up[:1] + " (" + up[:12] + ")",
+		"refs/heads/" + up[:5]: up[:5] + " (" + up[:12] + ")",
+		up[:12]:                up[:12],
+	} {
+		rep, code := r.json("sync", "--onto", onto, "--no-publish")
+		if got := r.git("log", "-1", "--format=%s", rep.SyncMerge); code != 0 || got != "Merge upstream "+want+" into main" {
+			t.Errorf("--onto %s: exit %d, subject %q", onto, code, got)
+		}
+	}
+}
+
 // A clean merge sync publishes one merge commit of the destination and
 // onto with the merged tree, then regenerate and refresh commits, and
 // every check passes.
