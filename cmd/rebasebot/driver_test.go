@@ -137,7 +137,6 @@ func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
-	isolate(t)
 	r, carry := driverFork(t, catalogPolicy, nil, "i18n/en.json", catalogBase,
 		catalog("a", "A", "m", "M-upstream", "z", "Z"), catalog("a", "A", "m", "M-fork", "z", "Z"), nil)
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
@@ -159,7 +158,6 @@ func TestDriverThatDeclinesLeavesTheConflict(t *testing.T) {
 // still fail no-new-markers and emptying a carry still flags.
 func TestDriverBuggyResultsProduceNotesAndMarkersFail(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := func(script string) string {
 		return lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/"+script+" %O %A %B'}")
 	}
@@ -269,7 +267,6 @@ func TestDriverThatCannotRunIsAToolError(t *testing.T) {
 // changed driver until it lands.
 func TestDriverComesFromTheDestination(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
@@ -305,7 +302,6 @@ func TestDriverComesFromTheDestination(t *testing.T) {
 // credentials and no session.
 func TestDriverGetsNoCredentials(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	dump := filepath.Join(t.TempDir(), "env")
 	for k, v := range map[string]string{"GITHUB_TOKEN": "gh-secret", "GH_TOKEN": "gh-secret", "GITLAB_TOKEN": "gl-secret",
 		"SSH_AUTH_SOCK": "/agent-secret", "GIT_ASKPASS": "/askpass-secret", "AWS_SECRET_ACCESS_KEY": "aws-secret"} {
@@ -326,7 +322,6 @@ func TestDriverGetsNoCredentials(t *testing.T) {
 // %P reaches the driver as one word, whatever the path holds.
 func TestDriverPathIsNeverShellCode(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	path := `weird/a 'b' $HOME $(touch injected) ` + "`touch injected`.json"
 	r, carry := driverFork(t, lines("rules:", "  - {paths: ['weird/*'], as: driver, driver: 'sh hack/record.sh %A %P'}"),
 		map[string]string{"hack/record.sh": `printf '%s\n' "$2" > "$1"` + "\n"}, path, catalogBase, catalogUp, catalogFork, nil)
@@ -344,7 +339,6 @@ func TestDriverPathIsNeverShellCode(t *testing.T) {
 // carry keeps Git's merge.
 func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	policy := lines("rules:", "  - {paths: ['i18n/*.json'], as: driver, driver: 'sh hack/touch.sh %A'}")
 	r := newRepo(t)
@@ -382,7 +376,6 @@ func TestDriverNeverRunsInHistoricalReplays(t *testing.T) {
 // carry.
 func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
@@ -484,7 +477,6 @@ func TestDriverSettlesCatalogAlongsideCodeConflictAndUnblocksLaterCarry(t *testi
 // driver's output even when the carry stays pending on another path.
 func TestDriverPartialDeclineAndBuggyOutputStillChecked(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}

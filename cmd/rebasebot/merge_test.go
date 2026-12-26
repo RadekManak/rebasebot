@@ -49,7 +49,6 @@ func mergeResult(t *testing.T, r *repo, rep report.Report, dest, onto string) re
 // every check passes.
 func TestMergeStrategyPublishesOneMergeCommit(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := lines(
 		"regenerate:",
 		"  run: 'sha256sum src.txt > vendor/lib.go'",
@@ -215,7 +214,6 @@ func TestMergeStrategyPublishesAConflictWithMarkers(t *testing.T) {
 // drops a downstream edit raise the flags they raise under replay.
 func TestMergeStrategyChecksPreservation(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := lines(
 		"rules:",
 		"  - {paths: [Makefile], as: prefer-fork}",

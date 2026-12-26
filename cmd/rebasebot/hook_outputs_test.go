@@ -21,7 +21,6 @@ func TestIgnoredOutputsAreNotLostInSilence(t *testing.T) {
 	for _, name := range []string{"regenerate", "refresh"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			isolate(t)
 			policy := lines(
 				name+":",
 				"  run: 'mkdir -p vendor/x/bin bin && echo a > vendor/x/a.go && echo tool > vendor/x/bin/tool.go && echo s > x.sum && echo cache > bin/cache && git add --force vendor x.sum'",

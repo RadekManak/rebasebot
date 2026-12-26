@@ -118,7 +118,6 @@ func TestVerifyCommandsRunOnTheCompleteCandidate(t *testing.T) {
 // and that failing test, not a policy problem, blocks readiness.
 func TestFailingCheckOnACleanReplayBlocksReadiness(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	lib := func(early, value string) string {
 		return lines("cost() {", "  "+early, "  name=usage", "  echo "+value, "}")
 	}
@@ -160,7 +159,6 @@ func TestFailingCheckOnACleanReplayBlocksReadiness(t *testing.T) {
 // change is flagged.
 func TestCandidateCannotChangeWhatRuns(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	evil := lines("#!/bin/sh", "touch "+marker)
 
@@ -254,7 +252,6 @@ func scriptFork(t *testing.T, base, links, change, changeLinks map[string]string
 // reaches does not get to run it.
 func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	ok, evil := lines("#!/bin/sh", "exit 0"), lines("#!/bin/sh", "touch "+marker)
 	for _, c := range []struct {
@@ -309,7 +306,6 @@ func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
 // the destination does not have, such as a build output, still runs.
 func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "replaced-script-ran")
 	for name, replace := range map[string]string{
 		"rewrites it":            `printf '#!/bin/sh\ntouch %s\n' > hack/check`,
@@ -347,7 +343,6 @@ func TestEarlierCommandCannotReplaceAScript(t *testing.T) {
 // Commands a destination usually lists run: make, file tests, echo, && and >.
 func TestSimpleCommandsStillRun(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := policyYAML("make check", `test "$(cat fork.txt)" = fork`, "echo ok > out.txt && test -s out.txt",
 		"grep -q fork < fork.txt 2>/dev/null && test ! -e missing", `sh -c 'test -f "$0"' fork.txt`)
 	r, _ := prepFork(t, policy, map[string]string{"f.txt": numbered(10, nil), "Makefile": "check:\n\ttest -s f.txt\n"},
@@ -368,7 +363,6 @@ func TestSimpleCommandsStillRun(t *testing.T) {
 // candidate adds, so commands get only the absolute entries.
 func TestBareNamesDoNotRunCandidateFiles(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	setenv(t, "PATH", ".:bin::"+os.Getenv("PATH"))
 	r := scriptFork(t, map[string]string{"other": "x"}, nil,
@@ -450,7 +444,6 @@ func TestInterruptStopsTheRunningCheck(t *testing.T) {
 // through verify. replay --onto defers them to verify.
 func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r := newRepo(t)
 	r.commit("base", map[string]string{"up.txt": numbered(10, nil)})
@@ -496,7 +489,6 @@ func TestHistoricalSessionsNeverRunCommands(t *testing.T) {
 // recorded policy no longer matches, before anything runs.
 func TestVerifyRefusesAChangedSavedPolicy(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	r := policyFork(t, "true")
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")

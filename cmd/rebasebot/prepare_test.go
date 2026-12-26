@@ -136,7 +136,6 @@ func TestRegenerateRebuildsAGeneratedConflict(t *testing.T) {
 // rebuilt, gets a note instead of a flag.
 func TestRegenerateCannotDropASemanticOutput(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := lines(
 		"rules:",
 		"  - {paths: ['vendor/**'], as: generated}",
@@ -178,7 +177,6 @@ func TestRegenerateCannotDropASemanticOutput(t *testing.T) {
 // is flagged, whether it adds a file, changes one, or only changes a mode.
 func TestPreparationOutsideDeclaredOutputsIsFlagged(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := lines(
 		"regenerate:",
 		"  run: 'mkdir -p vendor && echo gen > vendor/a.txt && echo stray > stray.txt && chmod +x f.txt'",
@@ -228,7 +226,6 @@ func TestPreparationOutsideDeclaredOutputsIsFlagged(t *testing.T) {
 // commit and fails with the diff when the output is not reproducible.
 func TestVerifyRegenerateCatchesANondeterministicCommand(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	policy := lines(
 		"regenerate:",
 		"  run: 'mkdir -p vendor && date +%s%N > vendor/stamp'",
@@ -322,7 +319,6 @@ func refreshPolicy(run string) string {
 // is still checked.
 func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.RefreshCommit == "" {
@@ -352,7 +348,6 @@ func TestRefreshReplacesAnEarlierRefresh(t *testing.T) {
 // refuses to overwrite a session it cannot read.
 func TestRefreshRetryKeepsItsSession(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo v2 > deps.txt && echo stray > stray.txt"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	bad := failing(rep)
@@ -380,7 +375,6 @@ func TestRefreshRetryKeepsItsSession(t *testing.T) {
 // the text heads its findings without one.
 func TestFailedRefreshOnAnUpToDateDestination(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	r := upToDateFork(t, refreshPolicy("echo broken >&2; exit 1"))
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if ps := prepChecks(rep); code == 0 || rep.Outcome != report.VerificationFailed || rep.Session != nil || len(ps) != 1 || ps[0].Kind != "failed" {
@@ -434,7 +428,6 @@ func TestInterruptedRegenerateRerunKeepsTheSession(t *testing.T) {
 // earlier preparation command, is blocked before it runs.
 func TestCandidateCannotChangeThePreparationScripts(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	marker := filepath.Join(t.TempDir(), "candidate-code-ran")
 	evil := lines("#!/bin/sh", "touch "+marker)
 	policy := lines(
@@ -507,7 +500,6 @@ func TestCandidateCannotChangeThePreparationScripts(t *testing.T) {
 // it once the candidate is complete.
 func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	var marker, policy string
 	setup := func(t *testing.T) {
 		marker = filepath.Join(t.TempDir(), "ran")
@@ -623,7 +615,6 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 	t.Parallel()
 	t.Run("replay with regenerate, refresh and verify --regenerate", func(t *testing.T) {
 		t.Parallel()
-		isolate(t)
 		setenv(t, "REBASEBOT_ONTO", "ambient-onto")
 		setenv(t, "REBASEBOT_DEST", "ambient-dest")
 		setenv(t, "REBASEBOT_BASE", "ambient-base")
@@ -669,7 +660,6 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 
 	t.Run("refresh-only omits REBASEBOT_BASE", func(t *testing.T) {
 		t.Parallel()
-		isolate(t)
 		setenv(t, "REBASEBOT_BASE", "ambient-base")
 
 		r := newRepo(t)
@@ -705,7 +695,6 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 // strategies. A fork line regenerate drops is still flagged there.
 func TestUnionOutputIsJudgedAfterRegenerate(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	tidy := "awk ''NR==FNR{if($2>m[$1])m[$1]=$2;next} $2==m[$1]'' go.mod go.mod > go.mod.new && mv go.mod.new go.mod"
 	policy := func(run string) string {
 		return lines("rules:", "  - {paths: [go.mod], as: union}", "regenerate:", "  run: '"+run+"'", "  outputs: [go.mod]")

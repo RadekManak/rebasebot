@@ -26,7 +26,6 @@ func (r *repo) take(from *repo) {
 // command never saw publishes the same commits and runs none of it.
 func TestPublishFromItsOwnCloneKeepsTheTokenFromCommands(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	dir := t.TempDir()
 	stolen, ran, thief := filepath.Join(dir, "stolen"), filepath.Join(dir, "ran"), filepath.Join(dir, "thief")
 	program(t, thief, "#!/bin/sh\necho \"$GITHUB_TOKEN\" > "+stolen+"\n")
@@ -128,7 +127,6 @@ func TestPublishAfterASyncThatFoundNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			isolate(t)
 			f := attachBareRemote(t, upToDateFork(t, policy))
 			synced, publisher := f.clone(), f.clone()
 			if rep, code := synced.json("sync", "--onto", "origin/upstream", "--no-publish"); code != 0 || rep.Outcome != report.UpToDate {
@@ -209,7 +207,6 @@ func TestPublishWithoutItsSessionIsAnError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			isolate(t)
 			f := attachBareRemote(t, upToDateFork(t, lines("pr: {pause-labels: [hold]}")))
 			synced, publisher := f.clone(), f.clone()
 			prepare(t, f, synced, publisher)

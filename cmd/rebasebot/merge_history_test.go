@@ -146,7 +146,6 @@ func TestAuditMergeSyncLandedByPR(t *testing.T) {
 // fix-up. runs counts what the policy's commands ran.
 func toolSync(t *testing.T, fix map[string]string) (r *repo, rep report.Report, fixup, landing, runs string) {
 	t.Helper()
-	isolate(t)
 	runs = filepath.Join(t.TempDir(), "runs")
 	policy := lines(
 		"strategy: merge",
@@ -338,7 +337,6 @@ func TestDirectMergeSyncNeedsUpstreamNamed(t *testing.T) {
 // belongs to it.
 func TestAuditToolMergePushedDirectly(t *testing.T) {
 	t.Parallel()
-	isolate(t)
 	r, _ := prepFork(t, lines("strategy: merge", "regenerate:", "  run: 'cp src.txt gen.txt'", "  outputs: [gen.txt]"),
 		map[string]string{"src.txt": numbered(10, nil), "gen.txt": numbered(10, nil)},
 		map[string]string{"src.txt": numbered(10, map[int]string{2: "fork 2"})},
@@ -566,7 +564,6 @@ func TestReplayMergeSyncComparesTheLandedTree(t *testing.T) {
 	})
 	t.Run("a driver rule does not run", func(t *testing.T) {
 		t.Parallel()
-		isolate(t)
 		ran := filepath.Join(t.TempDir(), "ran")
 		r, dest := prepFork(t, lines("strategy: merge", "rules:", "  - {paths: [f.txt], as: driver, driver: 'touch "+ran+" && cp %B %A'}"),
 			map[string]string{"f.txt": lines("a")}, map[string]string{"f.txt": lines("fork")}, map[string]string{"f.txt": lines("up")})
