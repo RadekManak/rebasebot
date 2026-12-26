@@ -52,6 +52,15 @@ func TestBeforeFirstRun(t *testing.T) {
 	if steps := firstRun(c); strings.Contains(steps, "delete") || !strings.Contains(steps, "Stop the Python job, and merge or close its open PR.") {
 		t.Errorf("a condition on the destination's branch: the steps are\n%s", steps)
 	}
+	// Nor may sync be told to write to it.
+	setup := strings.Join(c.Setup, "\n")
+	if !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set to to the <remote>/<branch> for sync's result. The old job passes --rebase openshift/app:main only when: [[ $OWN == yes ]]") {
+		t.Errorf("a condition on the destination's branch: the commands are\n%s\n%s", setup, c.Sync)
+	}
+	c = convertShell(t, "rebasebot "+base+"--rebase openshift/app:main")
+	if setup := strings.Join(c.Setup, "\n"); !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set to to origin/<branch>") {
+		t.Errorf("a rebase branch that is the destination's: the commands are\n%s\n%s", setup, c.Sync)
+	}
 }
 
 func TestJobLogLink(t *testing.T) {

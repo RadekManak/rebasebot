@@ -840,6 +840,13 @@ func (c *converter) commands() {
 	if c.f.has("--github-user-token") {
 		setup = append(setup, `export GITHUB_TOKEN="$(cat `+c.secretWord("--github-user-token")+`)"`)
 	}
+	if cond := c.f.when("--rebase"); cond != "" {
+		setup = append(setup, "# Set to to the <remote>/<branch> for sync's result. The old job passes --rebase "+c.rebase.String()+":"+c.branch.String()+" only when: "+oneLine(cond))
+		c.to = `"$to"`
+	} else if sameRepo(c.rebase, c.dest) && c.branch.String() == c.base.String() {
+		setup = append(setup, "# Set to to origin/<branch> for sync's result, a branch other than the destination.")
+		c.to = `"$to"`
+	}
 	c.out.Setup = append(setup, c.setup...)
 
 	args := []string{"--to " + c.to, "--base " + c.base.Shell()}
