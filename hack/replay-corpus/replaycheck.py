@@ -1219,9 +1219,12 @@ def load_cases(path, select):
         if pin_key(c) in pinned:
             c.setdefault("pinned", pinned[pin_key(c)])
     if select:
+        unknown = [s for s in select if not any(s == c["id"] or s in c.get("tags", []) for c in cases)]
+        if unknown:
+            raise SystemExit(f"no case in {path} matches {unknown}")
         cases = [c for c in cases if any(s == c["id"] or s in c.get("tags", []) for s in select)]
     if not cases:
-        raise SystemExit(f"no case in {path} matches {select}")
+        raise SystemExit(f"no case in {path}")
     return cases
 
 
@@ -1606,6 +1609,10 @@ def runner_controls():
     for repo in sorted({j["repo"] for j in load_judged()}):
         tagged = {c["sync"] for c in load_cases(CASES, [f"judged-{repo}"])}
         report("judged-" + repo, [], sorted({j["sync"] for j in load_judged() if j["repo"] == repo} - tagged))
+    report("unknown-control", "no control matches ['audit-mis-tls']",
+           printed(cmd_controls, select=["tls-audit", "audit-mis-tls"], cases=CASES, timeout=1200))
+    report("unknown-case", f"no case in {CASES} matches ['tls-adit']",
+           printed(cmd_pins, select=["aws-tls-audit", "tls-adit"], cases=CASES, update=False))
     report("discover-unknown-branch", f"'gone' is not a commit in {src}", printed(cmd_discover, tip="gone", limit=9))
     shutil.rmtree(tmp)
     return bad
@@ -1613,12 +1620,16 @@ def runner_controls():
 
 def cmd_controls(args):
     """Prove the checker accepts a correct result and rejects each planted wrong one for the right reason."""
+    groups = {"safety", "attribution", "runner", "witness"}
+    unknown = sorted(set(args.select) - groups - {word for tag, mutation, _ in CONTROLS for word in (tag, mutation)})
+    if unknown:
+        raise SystemExit(f"no control matches {unknown}")
     bad = safety_controls() if not args.select or "safety" in args.select else 0
     bad += attribution_controls() if not args.select or "attribution" in args.select else 0
     bad += runner_controls() if not args.select or "runner" in args.select else 0
     if not args.select or "witness" in args.select:
         bad += witness_controls(Corpus(args), {c["id"]: c for c in load_cases(args.cases, None)})
-    if args.select and set(args.select) <= {"safety", "attribution", "runner", "witness"}:
+    if args.select and set(args.select) <= groups:
         print(f"\n{'all controls behave' if not bad else f'{bad} controls misbehave'}")
         return 1 if bad else 0
     corpus, judged = Corpus(args), load_judged()
