@@ -1503,10 +1503,11 @@ func landingTip(g git.Repo, m, explicit string) (string, error) {
 	if explicit != "" {
 		tip, err := g.Commit(explicit)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("cannot resolve --landed %s: %w", explicit, err)
 		}
-		ok, err := g.IsAncestor(m, tip)
-		if err != nil || !ok {
+		if ok, err := g.IsAncestor(m, tip); err != nil {
+			return "", err
+		} else if !ok {
 			return "", fmt.Errorf("--landed %s does not contain %s", explicit, short(m))
 		}
 		return tip, nil
@@ -1516,19 +1517,12 @@ func landingTip(g git.Repo, m, explicit string) (string, error) {
 		return "", err
 	}
 	for _, ref := range append([]string{"HEAD"}, refs...) {
-		merges, err := g.Lines("rev-list", "--reverse", "--first-parent", "--merges", m+".."+ref)
+		merges, err := parentRows(g, "--reverse", "--first-parent", "--merges", m+".."+ref)
 		if err != nil {
 			continue
 		}
 		for _, h := range merges {
-			f, err := g.Lines("rev-list", "--no-walk", "--parents", "-n1", h)
-			if err != nil {
-				return "", err
-			}
-			ps := strings.Fields(f[0])[1:]
-			if len(ps) < 2 {
-				continue
-			}
+			ps := h[1:]
 			in2, err := g.IsAncestor(m, ps[1])
 			if err != nil {
 				return "", err

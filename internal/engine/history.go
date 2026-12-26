@@ -442,12 +442,7 @@ func gitMergeOf(g git.Repo, base, ours, theirs string) (replay.Pick, error) {
 			return replay.Pick{}, err
 		}
 	}
-	p, err := replay.NewPicker(g)
-	if err != nil {
-		return replay.Pick{}, err
-	}
-	defer p.Close()
-	return p.Pick(ts[0], ts[1], ts[2], replay.Labels{})
+	return mergeTrees(g, ts[0], ts[1], ts[2])
 }
 
 // notASync refuses a merge that brings in nothing of the upstream --onto
@@ -530,14 +525,9 @@ func (s *pastSync) landing(g git.Repo, landed string) (*report.Landing, error) {
 	}
 	switch {
 	case landed != "":
-		tip, err := g.Commit(landed)
+		tip, err := landingTip(g, s.merge, landed)
 		if err != nil {
-			return nil, fmt.Errorf("cannot resolve --landed %s: %w", landed, err)
-		}
-		if ok, err := g.IsAncestor(s.merge, tip); err != nil {
 			return nil, err
-		} else if !ok {
-			return nil, fmt.Errorf("--landed %s does not contain %s", landed, short(s.merge))
 		}
 		l.Tip = tip
 	case s.site == nil:

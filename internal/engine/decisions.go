@@ -85,12 +85,16 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 				return replay.Fix{}
 			}
 		}
-		tree, clean, paths, err := mergeTrees(g, d.ParentTree, parent, d.Tree)
+		pick, err := mergeTrees(g, d.ParentTree, parent, d.Tree)
 		if err != nil {
 			t.err = fmt.Errorf("carrying decision %s forward onto the new parent of %s: %w", d.ID, short(c.SHA), err)
 			return replay.Fix{}
 		}
-		if !clean {
+		if !pick.Clean {
+			var paths []string
+			for _, c := range pick.Conflicts {
+				paths = append(paths, c.Path)
+			}
 			t.reopen[c.SHA] = reopening{decision: d.ID,
 				note: fmt.Sprintf("changes before this carry overlap decision %s on %s; its tree is kept in %s", d.ID, strings.Join(limit(paths, 5), ", "), d.Saved)}
 			return replay.Fix{}
@@ -105,7 +109,7 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 				t.err = err
 				return replay.Fix{}
 			}
-			b, err := policy.Entry(g, tree, pr.Path)
+			b, err := policy.Entry(g, pick.Tree, pr.Path)
 			if err != nil {
 				t.err = err
 				return replay.Fix{}
@@ -115,26 +119,20 @@ func fixer(g git.Repo, r *report.Report, carries []report.Carry) (replay.Fixer, 
 			}
 		}
 		t.applied[c.SHA], t.carried[c.SHA] = d.ID, d.ParentTree
-		return replay.Fix{Tree: tree, Rules: kept,
+		return replay.Fix{Tree: pick.Tree, Rules: kept,
 			Evidence: fmt.Sprintf("resolved by %s in a repair worktree (decision %s, carried forward from parent %s)", d.Actor.Name, d.ID, short(d.ParentTree))}
 	}, t
 }
 
 // mergeTrees applies base→theirs onto ours with plain Git and the replay's
-// pinned merge options. It returns the tree, whether Git merged cleanly,
-// and the conflicted paths.
-func mergeTrees(g git.Repo, base, ours, theirs string) (string, bool, []string, error) {
+// pinned merge options.
+func mergeTrees(g git.Repo, base, ours, theirs string) (replay.Pick, error) {
 	p, err := replay.NewPicker(g)
 	if err != nil {
-		return "", false, nil, err
+		return replay.Pick{}, err
 	}
 	defer p.Close()
-	pick, err := p.Try(base, ours, theirs)
-	var paths []string
-	for _, c := range pick.Conflicts {
-		paths = append(paths, c.Path)
-	}
-	return pick.Tree, pick.Clean, paths, err
+	return p.Try(base, ours, theirs)
 }
 
 // markResolutions sets each resolution's status after a replay: active
