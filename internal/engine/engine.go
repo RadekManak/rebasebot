@@ -870,7 +870,6 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	verified = true
-	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
 	return nil
@@ -1362,7 +1361,6 @@ func Verify(dir, stateDir string, regenerate bool) (*report.Report, error) {
 		if r.Plan.Reproduction.Result != report.Fail || refErr == nil {
 			return nil, fmt.Errorf("session %s has no saved head, and its plan reproduces the destination; the record is damaged", r.Session.ID)
 		}
-		r.Outcome, r.Reason = "", ""
 		r.Decide()
 		return r, nil
 	}

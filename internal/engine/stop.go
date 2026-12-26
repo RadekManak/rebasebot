@@ -99,7 +99,6 @@ func stopReplay(g git.Repo, dir string, r *report.Report) (*report.Report, error
 		return r, saveAndBind(g, dir, r)
 	}
 	st.At = r.Results[i].Carry.SHA
-	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	r.NextActions = syncActions(r)
 	if err := saveAndBind(g, dir, r); err != nil {
@@ -144,7 +143,6 @@ func (s *session) step(i int) error {
 	} else {
 		r.Stop.At = r.Results[next].Carry.SHA
 	}
-	r.Outcome, r.Reason = "", ""
 	r.Decide()
 	return nil
 }
