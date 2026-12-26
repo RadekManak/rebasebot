@@ -428,15 +428,16 @@ func Arrange(dir, stateDir string, o ArrangeOptions) (out *report.Report, err er
 					{Command: "rebasebot next --reset", Description: "set them aside in a backup ref, then arrange"},
 				}}
 		}
+		if len(st.nested) > 0 {
+			return nil, s.nestedError(rep, st)
+		}
 	}
+	var done *report.Repair
 	if o.DryRun {
 		// Nothing is saved, so no record will claim the new commits.
 		defer dropStaging(s.g, r)
-	} else if rep := r.Repair; rep != nil {
-		if err := s.setAside(rep); err != nil {
-			return nil, err
-		}
-		r.Repair = nil
+	} else {
+		done, r.Repair = r.Repair, nil
 	}
 	who, err := actor(s.g)
 	if err != nil {
@@ -486,6 +487,7 @@ func Arrange(dir, stateDir string, o ArrangeOptions) (out *report.Report, err er
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
+	s.close(done)
 	s.progress()
 	r.NextActions = append(r.NextActions, arrangeActions(r)...)
 	s.extra(r)

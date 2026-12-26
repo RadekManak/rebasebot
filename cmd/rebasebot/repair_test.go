@@ -426,6 +426,32 @@ func TestExcludeCommitsOnAnUpToDateDestination(t *testing.T) {
 	}
 }
 
+// drop and arrange close the open repair, but only once the session that no
+// longer names it is saved.
+func TestRepairStaysOpenWhenTheCommandFails(t *testing.T) {
+	t.Parallel()
+	f := newRepairFork(t)
+	f.json("sync", "--onto", "upstream", "--no-publish")
+	opened, _ := f.json("next")
+	record := f.savedRecord(opened)
+	todo := filepath.Join(t.TempDir(), "todo")
+	f.write(todo, lines("pick "+f.third, "pick "+f.first, "pick "+f.second))
+	f.git("config", "user.useConfigOnly", "true")
+	for _, command := range []string{"arrange --file " + todo, "drop " + f.first + " --reason x"} {
+		res := f.sh("env -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL rebasebot " + command)
+		if res.code != 1 || !strings.Contains(res.stderr, "no Git identity") {
+			t.Fatalf("%s without an identity: exit %d %s", command, res.code, res.stderr)
+		}
+		if f.savedRecord(opened) != record || !exists(opened.Repair.Worktree) {
+			t.Errorf("%s left the worktree %v, or changed the session", command, exists(opened.Repair.Worktree))
+		}
+	}
+	rep, code := f.json("drop", f.first, "--reason", "x")
+	if code != 0 || rep.Repair != nil || exists(opened.Repair.Worktree) {
+		t.Errorf("drop: exit %d, repair %+v, worktree there %v", code, rep.Repair, exists(opened.Repair.Worktree))
+	}
+}
+
 // continue never takes or loses work silently. An unchanged worktree is
 // refused, an untracked file is left out and kept, a deleted worktree
 // is recreated by next, and next --reset saves edits to a backup ref.

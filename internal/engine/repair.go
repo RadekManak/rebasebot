@@ -1730,8 +1730,12 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		}
 		return r, nil
 	}
+	var done *report.Repair
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
 		if exists(rep.Worktree) {
+			if err := s.owned(rep); err != nil {
+				return nil, err
+			}
 			st, err := state(rep)
 			if err != nil {
 				return nil, err
@@ -1743,11 +1747,11 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 						{Command: "rebasebot next --reset", Description: "set the edits aside in a backup ref, then drop it"},
 					}}
 			}
+			if len(st.nested) > 0 {
+				return nil, s.nestedError(rep, st)
+			}
 		}
-		if err := s.setAside(rep); err != nil {
-			return nil, err
-		}
-		r.Repair = nil
+		done, r.Repair = rep, nil
 	}
 	who, err := actor(s.g)
 	if err != nil {
@@ -1769,6 +1773,7 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
+	s.close(done)
 	r.Summary = append(r.Summary, fmt.Sprintf("Dropped %s · %s locally as decision %s. Replayed and verified the commits after it.", sha, res.Carry.Subject, id))
 	s.progress()
 	r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop --undo " + sha, Description: "undo the drop"})
