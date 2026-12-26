@@ -356,44 +356,52 @@ func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
 // strictly from both DestTip and Onto. The merge of strategy: merge is
 // repaired on Onto itself.
 func (s *session) ownedLeftover(path string) (string, error) {
-	reg, err := registered(s.g, path)
-	if err != nil {
+	if err := s.isWorktree(path); err != nil {
 		return "", err
-	}
-	refuse := func(why string) error {
-		return &AmbiguousError{Msg: fmt.Sprintf("%s %s, so rebasebot leaves it alone; nothing changed", path, why),
-			Choices: []report.Action{{Command: "git worktree list", Description: "see the worktrees of this repository"}}}
-	}
-	if !reg {
-		return "", refuse("is not a worktree of this repository")
 	}
 	wg := git.Repo{Dir: path}
 	if branch, err := wg.Out("symbolic-ref", "-q", "--short", "HEAD"); err == nil && branch != "" {
-		return "", refuse("is checked out on branch " + branch)
+		return "", notOurs(path, "is checked out on branch "+branch)
 	}
 	head, err := wg.Commit("HEAD")
 	if err != nil {
-		return "", refuse("has no readable HEAD")
+		return "", notOurs(path, "has no readable HEAD")
 	}
 	dest, onto := s.r.Inputs.DestTip, s.r.Inputs.Onto
-	if s.r.Plan.Merge() && onto != "" {
-		if ok, err := s.g.IsAncestor(onto, head); err != nil || !ok {
-			return "", refuse("is checked out at " + short(head) + ", which does not descend from upstream " + short(onto))
+	if !s.r.Plan.Merge() {
+		if head == dest || head == onto {
+			return "", notOurs(path, "is checked out at "+short(head)+", which is not a replay commit of this session")
 		}
-		return head, nil
+		if err := s.descends(path, head, "destination ", dest); err != nil {
+			return "", err
+		}
 	}
-	if dest == "" || onto == "" || head == dest || head == onto {
-		return "", refuse("is checked out at " + short(head) + ", which is not a replay commit of this session")
+	return head, s.descends(path, head, "upstream ", onto)
+}
+
+// notOurs refuses to touch path, which is not this session's repair
+// worktree.
+func notOurs(path, why string) error {
+	return &AmbiguousError{Msg: fmt.Sprintf("%s %s, so rebasebot leaves it alone; nothing changed", path, why),
+		Choices: []report.Action{{Command: "git worktree list", Description: "see the worktrees of this repository"}}}
+}
+
+// isWorktree refuses a path that is not a worktree of this repository.
+func (s *session) isWorktree(path string) error {
+	reg, err := registered(s.g, path)
+	if err == nil && !reg {
+		err = notOurs(path, "is not a worktree of this repository")
 	}
-	okDest, err := s.g.IsAncestor(dest, head)
-	if err != nil || !okDest {
-		return "", refuse("is checked out at " + short(head) + ", which does not descend from destination " + short(dest))
+	return err
+}
+
+// descends refuses the worktree at path unless its head descends from base,
+// which name introduces in the message.
+func (s *session) descends(path, head, name, base string) error {
+	if ok, err := s.g.IsAncestor(base, head); err != nil || !ok {
+		return notOurs(path, "is checked out at "+short(head)+", which does not descend from "+name+short(base))
 	}
-	okOnto, err := s.g.IsAncestor(onto, head)
-	if err != nil || !okOnto {
-		return "", refuse("is checked out at " + short(head) + ", which does not descend from upstream " + short(onto))
-	}
-	return head, nil
+	return nil
 }
 
 // savedAnywhere reports whether any non-undone resolution of carry in
@@ -843,25 +851,14 @@ func (s *session) backup(rep *report.Repair, st wtState) (string, []report.Actio
 // a registered worktree of this repository, or with a HEAD that does not
 // descend from where next started it.
 func (s *session) owned(rep *report.Repair) error {
-	reg, err := registered(s.g, rep.Worktree)
-	if err != nil {
+	if err := s.isWorktree(rep.Worktree); err != nil {
 		return err
-	}
-	refuse := func(why string) error {
-		return &AmbiguousError{Msg: fmt.Sprintf("%s %s, so rebasebot leaves it alone; nothing changed", rep.Worktree, why),
-			Choices: []report.Action{{Command: "git worktree list", Description: "see the worktrees of this repository"}}}
-	}
-	if !reg {
-		return refuse("is not a worktree of this repository")
 	}
 	head, err := git.Repo{Dir: rep.Worktree}.Commit("HEAD")
 	if err != nil {
-		return refuse("has no readable HEAD")
+		return notOurs(rep.Worktree, "has no readable HEAD")
 	}
-	if ok, err := s.g.IsAncestor(rep.Start, head); err != nil || !ok {
-		return refuse("is checked out at " + short(head) + ", which does not descend from " + short(rep.Start))
-	}
-	return nil
+	return s.descends(rep.Worktree, head, "", rep.Start)
 }
 
 // nestedError refuses to remove a worktree that holds a Git repository
