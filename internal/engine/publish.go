@@ -1349,10 +1349,7 @@ func desiredPR(r *report.Report, pub *report.Publication, repo, head string, rev
 // named, without refs/heads/, refs/tags/ or refs/remotes/, or the short
 // commit when --onto was a commit ID.
 func titleData(r *report.Report, pub *report.Publication) policy.PRTitleData {
-	ref := r.Inputs.OntoArg
-	for _, p := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
-		ref = strings.TrimPrefix(ref, p)
-	}
+	ref := refName(r.Inputs.OntoArg)
 	if ref == "" || len(ref) >= 4 && strings.HasPrefix(r.Inputs.Onto, strings.ToLower(ref)) && strings.Trim(strings.ToLower(ref), "0123456789abcdef") == "" {
 		ref = short(r.Inputs.Onto)
 	}

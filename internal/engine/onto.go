@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,10 +35,7 @@ func ontoFor(g git.Repo, cli, cmdLine string) (string, error) {
 	if pol.Onto == "" {
 		return "", noOnto(g, cmdLine)
 	}
-	sel, err := policy.ParseOnto(pol.Onto)
-	if err != nil {
-		return "", fmt.Errorf("the destination %s has an invalid policy: %w", short(dest), err)
-	}
+	sel, _ := policy.ParseOnto(pol.Onto) // loadPolicy refuses an invalid one
 	switch sel.Kind {
 	case policy.LatestTag:
 		return latestTag(g, pol.Onto, sel)
@@ -66,6 +64,28 @@ func latestTag(g git.Repo, setting string, sel policy.Onto) (string, error) {
 	return "refs/tags/" + best, nil
 }
 
+// pick is a branch of a remote that onto: can mean.
+type pick struct{ remote, branch string }
+
+func (p pick) ref() string { return "refs/remotes/" + p.remote + "/" + p.branch }
+
+// severalRemotes offers a choice between picks of different remotes.
+func severalRemotes(pol policy.Policy, found []pick, cmdLine string) error {
+	var as []report.Action
+	var on []string
+	for _, f := range found {
+		as = append(as, report.Action{Command: cmdLine + " --onto " + quote(f.ref()), Description: "replay onto " + f.remote + "'s " + f.branch})
+		on = append(on, f.remote)
+	}
+	msg := fmt.Sprintf("onto: %s matches branches on %d remotes (%s)", pol.Onto, len(found), strings.Join(on, ", "))
+	if pol.Upstream != "" {
+		msg += fmt.Sprintf(" whose URL is %s; pass --onto to choose", pol.Upstream)
+	} else {
+		msg += fmt.Sprintf(", so the upstream is ambiguous; set upstream: in %s to its URL, or pass --onto", policy.File)
+	}
+	return &AmbiguousError{Msg: msg, Choices: as}
+}
+
 // latestBranch selects the highest remote-tracking branch the glob
 // matches on the upstream remote: the remote whose URL is the policy's
 // upstream:, or without one the only remote with a matching branch.
@@ -77,7 +97,6 @@ func latestBranch(g git.Repo, pol policy.Policy, sel policy.Onto, cmdLine string
 	if pol.Upstream != "" && len(remotes) == 0 {
 		return "", noUpstreamRemote(g, pol.Upstream)
 	}
-	type pick struct{ remote, branch string }
 	var found []pick
 	for _, rm := range remotes {
 		refs, err := g.Lines("for-each-ref", "--format=%(refname)", "refs/remotes/"+rm+"/")
@@ -102,21 +121,9 @@ func latestBranch(g git.Repo, pol policy.Policy, sel policy.Onto, cmdLine string
 		}
 		return "", fmt.Errorf("onto: %s in %s matches no branch of %s; fetch upstream (git fetch <remote>) or pass --onto", pol.Onto, policy.File, where)
 	case 1:
-		return "refs/remotes/" + found[0].remote + "/" + found[0].branch, nil
+		return found[0].ref(), nil
 	}
-	var as []report.Action
-	var on []string
-	for _, f := range found {
-		ref := "refs/remotes/" + f.remote + "/" + f.branch
-		as = append(as, report.Action{Command: cmdLine + " --onto " + quote(ref), Description: "replay onto " + f.remote + "'s " + f.branch})
-		on = append(on, f.remote)
-	}
-	msg := fmt.Sprintf("onto: %s matches branches on %d remotes (%s), so the upstream is ambiguous; set upstream: in %s to its URL, or pass --onto",
-		pol.Onto, len(found), strings.Join(on, ", "), policy.File)
-	if pol.Upstream != "" {
-		msg = fmt.Sprintf("onto: %s matches branches on %d remotes whose URL is %s; pass --onto to choose", pol.Onto, len(found), pol.Upstream)
-	}
-	return "", &AmbiguousError{Msg: msg, Choices: as}
+	return "", severalRemotes(pol, found, cmdLine)
 }
 
 // literalOnto resolves an onto: that names a ref or commit. When the
@@ -124,75 +131,48 @@ func latestBranch(g git.Repo, pol policy.Policy, sel policy.Onto, cmdLine string
 // resolved against the matching upstream remote(s) and never silently
 // falls back to a local branch of the same name.
 func literalOnto(g git.Repo, pol policy.Policy, ref, cmdLine string) (string, error) {
-	if strings.HasPrefix(ref, "refs/") {
+	if pol.Upstream == "" || strings.HasPrefix(ref, "refs/") {
 		if _, err := g.Commit(ref); err == nil {
 			return ref, nil
 		}
 		return "", fmt.Errorf("onto: %s in %s names no commit here; fetch upstream (git fetch <remote>) or pass --onto", ref, policy.File)
 	}
-	if pol.Upstream != "" {
-		remotes, err := upstreamRemotes(g, pol.Upstream)
-		if err != nil {
-			return "", err
-		}
-		var found []struct{ remote, full string }
-		for _, rm := range remotes {
-			tracking := "refs/remotes/" + rm + "/" + ref
-			if _, err := g.Commit(tracking); err == nil {
-				found = append(found, struct{ remote, full string }{rm, tracking})
-			}
-		}
-		switch len(found) {
-		case 1:
-			return found[0].full, nil
-		default:
-			if len(found) > 1 {
-				var as []report.Action
-				var on []string
-				for _, f := range found {
-					as = append(as, report.Action{Command: cmdLine + " --onto " + quote(f.full), Description: "replay onto " + f.remote + "'s " + ref})
-					on = append(on, f.remote)
-				}
-				return "", &AmbiguousError{
-					Msg:     fmt.Sprintf("onto: %s matches branches on %d remotes (%s) whose URL is %s; pass --onto to choose", ref, len(found), strings.Join(on, ", "), pol.Upstream),
-					Choices: as,
-				}
-			}
-		}
-		if _, err := g.Commit("refs/remotes/" + ref); err == nil {
-			return "refs/remotes/" + ref, nil
-		}
-		if _, err := g.Commit("refs/tags/" + ref); err == nil {
-			return "refs/tags/" + ref, nil
-		}
-		if isHexCommit(ref) {
-			if _, err := g.Commit(ref); err == nil {
-				return ref, nil
-			}
-		}
-		if len(remotes) == 0 {
-			return "", noUpstreamRemote(g, pol.Upstream)
-		}
-		return "", fmt.Errorf("onto: %s in %s matches no branch on remote %s; fetch upstream (git fetch %s) or pass --onto", ref, policy.File, strings.Join(remotes, ", "), remotes[0])
+	remotes, err := upstreamRemotes(g, pol.Upstream)
+	if err != nil {
+		return "", err
 	}
-	if _, err := g.Commit(ref); err == nil {
-		return ref, nil
+	var found []pick
+	for _, rm := range remotes {
+		p := pick{rm, ref}
+		if _, err := g.Commit(p.ref()); err == nil {
+			found = append(found, p)
+		}
 	}
-	return "", fmt.Errorf("onto: %s in %s names no commit here; fetch upstream (git fetch <remote>) or pass --onto", ref, policy.File)
+	if len(found) == 1 {
+		return found[0].ref(), nil
+	}
+	if len(found) > 1 {
+		return "", severalRemotes(pol, found, cmdLine)
+	}
+	if _, err := g.Commit("refs/remotes/" + ref); err == nil {
+		return "refs/remotes/" + ref, nil
+	}
+	if _, err := g.Commit("refs/tags/" + ref); err == nil {
+		return "refs/tags/" + ref, nil
+	}
+	if hexCommit.MatchString(ref) {
+		if _, err := g.Commit(ref); err == nil {
+			return ref, nil
+		}
+	}
+	if len(remotes) == 0 {
+		return "", noUpstreamRemote(g, pol.Upstream)
+	}
+	return "", fmt.Errorf("onto: %s in %s matches no branch on remote %s; fetch upstream (git fetch %s) or pass --onto", ref, policy.File, strings.Join(remotes, ", "), remotes[0])
 }
 
-func isHexCommit(s string) bool {
-	if len(s) < 7 || len(s) > 40 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
-}
+// hexCommit matches a commit ID, whole or abbreviated.
+var hexCommit = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
 // upstreamRemotes lists the remotes that are upstream: those whose
 // configured or contacted URL is the same repository as upstream, or the
@@ -259,11 +239,7 @@ func localKey(p, base string) string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(base, p)
 	}
-	p = filepath.Clean(p)
-	if e, err := filepath.EvalSymlinks(p); err == nil {
-		p = e
-	}
-	return strings.TrimSuffix(p, string(filepath.Separator))
+	return strings.TrimSuffix(resolve(p), string(filepath.Separator))
 }
 
 // fetchOnto brings the upstream commit onto here when a full commit ID names

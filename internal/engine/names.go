@@ -10,10 +10,7 @@ import (
 // ontoName names onto as the user did, by the ref --onto or onto: chose
 // with its short SHA, or by the short SHA alone when a commit was named.
 func ontoName(in report.Inputs) string {
-	arg := in.OntoArg
-	for _, p := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
-		arg = strings.TrimPrefix(arg, p)
-	}
+	arg := refName(in.OntoArg)
 	if arg == "" || strings.HasPrefix(in.Onto, strings.ToLower(arg)) {
 		return short(in.Onto)
 	}
