@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,18 +58,10 @@ func repoChecks(rep report.Report) []report.Check {
 func failing(rep report.Report) []report.Check {
 	var out []report.Check
 	for _, res := range rep.Results {
-		for _, c := range res.Checks {
-			if c.Result == report.Flag || c.Result == report.Fail {
-				out = append(out, c)
-			}
-		}
+		out = append(out, res.Checks...)
 	}
-	for _, c := range rep.FinalChecks {
-		if c.Result == report.Flag || c.Result == report.Fail {
-			out = append(out, c)
-		}
-	}
-	return out
+	out = append(out, rep.FinalChecks...)
+	return slices.DeleteFunc(out, func(c report.Check) bool { return c.Result != report.Flag && c.Result != report.Fail })
 }
 
 // The destination's checks run on a fresh copy of the complete candidate

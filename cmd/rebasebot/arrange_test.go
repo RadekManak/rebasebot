@@ -296,7 +296,7 @@ func TestArrangePublishLinearAndResume(t *testing.T) {
 
 	c := p.clone()
 	res, code := c.json("resume", p.url)
-	if code != 0 || res.Head != rep.Head || activeArrange(res) == nil {
+	if code != 0 || res.Head != rep.Head || countDecisions(res, report.DecisionArrange, report.DecisionActive) != 1 {
 		t.Fatalf("resume exit %d head %s (%s)", code, res.Head, res.Reason)
 	}
 	if printed := c.cli("arrange", "--print").stdout; printed != f.cli("arrange", "--print").stdout {
@@ -306,21 +306,12 @@ func TestArrangePublishLinearAndResume(t *testing.T) {
 	p.advanceUpstream("new")
 	d := p.clone()
 	moved, code := d.json("resume", p.url, "--onto", "origin/upstream")
-	if code != 0 || moved.Outcome != report.Ready || moved.Inputs.Onto == onto || activeArrange(moved) == nil {
+	if code != 0 || moved.Outcome != report.Ready || moved.Inputs.Onto == onto || countDecisions(moved, report.DecisionArrange, report.DecisionActive) != 1 {
 		t.Fatalf("resume --onto exit %d (%s)", code, moved.Reason)
 	}
 	if got := d.log(moved); !slices.Equal(got, tidyMessages) {
 		t.Fatalf("moved commits %q", got)
 	}
-}
-
-func activeArrange(r report.Report) *report.Decision {
-	for i := len(r.Decisions) - 1; i >= 0; i-- {
-		if d := r.Decisions[i]; d.Kind == report.DecisionArrange && d.Status == report.DecisionActive {
-			return &r.Decisions[i]
-		}
-	}
-	return nil
 }
 
 // Moving an independent carry ahead of a conflicted one and folding the
@@ -462,7 +453,7 @@ func TestArrangeValidatesBeforeChangingAnything(t *testing.T) {
 	// Picks in plan order undo the arrangement.
 	plan := lines("pick "+f.a1, "pick "+f.b1, "pick "+f.a2, "pick "+f.b2, "pick "+f.a3)
 	undone, _ := f.arrangeFile(plan)
-	if undone.Head != base.Head || activeArrange(undone) != nil {
+	if undone.Head != base.Head || countDecisions(undone, report.DecisionArrange, report.DecisionActive) != 0 {
 		t.Fatalf("plan order: head %s, want %s", undone.Head, base.Head)
 	}
 }

@@ -266,13 +266,7 @@ func TestVerifyRegenerateCatchesANondeterministicCommand(t *testing.T) {
 func TestRefreshAloneOnAnUpToDateDestination(t *testing.T) {
 	t.Parallel()
 	tmp := isolate(t)
-	refresh := func(run string) string {
-		return lines("refresh:", "  run: '"+run+"'", "  outputs: [deps.txt]")
-	}
-	r := newRepo(t)
-	r.commit("base", map[string]string{"deps.txt": lines("1"), ".rebasebot.yaml": refresh("echo 1 > deps.txt")})
-	r.git("branch", "upstream")
-	r.commit("carry: fork", map[string]string{"fork.txt": lines("fork")})
+	r := upToDateFork(t, refreshPolicy("echo v1 > deps.txt"))
 
 	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.UpToDate || rep.Session != nil || rep.RefreshCommit != "" ||
@@ -283,7 +277,7 @@ func TestRefreshAloneOnAnUpToDateDestination(t *testing.T) {
 		t.Fatalf("text:\n%s", text.stdout)
 	}
 
-	tip := r.commit("carry: refresh deps", map[string]string{".rebasebot.yaml": refresh("echo 2 > deps.txt")})
+	tip := r.commit("carry: refresh deps", map[string]string{".rebasebot.yaml": refreshPolicy("echo 2 > deps.txt")})
 	rep, code = r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
 	if code != 0 || rep.Outcome != report.Ready || rep.RefreshCommit == "" || rep.Head != rep.RefreshCommit || rep.Session == nil {
 		t.Fatalf("refresh: exit %d outcome %s (%s) refresh %q head %s: %+v", code, rep.Outcome, rep.Reason, rep.RefreshCommit, rep.Head, failing(rep))

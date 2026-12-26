@@ -1,10 +1,7 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,17 +62,7 @@ func (f *publishFork) bare(args ...string) string {
 // remoteState is every ref on the remote and every file of its forge.
 func (f *publishFork) remoteState() string {
 	f.t.Helper()
-	var b strings.Builder
-	b.WriteString(f.bare("for-each-ref", "--format=%(objectname) %(refname)"))
-	filepath.WalkDir(filepath.Join(f.remote, local.DirName), func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			data, _ := os.ReadFile(p)
-			sum := sha256.Sum256(data)
-			b.WriteString("\n" + p + " " + hex.EncodeToString(sum[:]))
-		}
-		return nil
-	})
-	return b.String()
+	return f.bare("for-each-ref", "--format=%(objectname) %(refname)") + "\n" + tree(f.t, filepath.Join(f.remote, local.DirName))
 }
 
 func (f *publishFork) pr(n int) forge.PR {
@@ -454,23 +441,13 @@ func TestPushLinearOmitsTheSyntheticMerge(t *testing.T) {
 func TestResumeOntoNewerUpstream(t *testing.T) {
 	t.Parallel()
 	f := newPublishFork(t)
-	f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
-	b := f.clone()
-	b.json("resume", f.url)
-	opened, _ := b.json("next")
-	b.write(filepath.Join(opened.Repair.Worktree, settings), settingsCorrect)
-	if done, code := b.json("continue"); code != 0 || done.Outcome != report.Ready {
-		t.Fatalf("continue exit %d (%s)", code, done.Reason)
-	}
-	if pub, code := b.json("publish"); code != 0 || pub.Publish.PR.Draft {
-		t.Fatalf("publish exit %d", code)
-	}
+	_, published := resolved(t, f, settingsCorrect)
 
 	newer := f.advanceUpstream()
 
 	d := f.clone()
 	moved, code := d.json("resume", f.url, "--onto", "origin/upstream")
-	if code != 0 || moved.Inputs.Onto != newer || moved.Session.ID == opened.Session.ID || moved.Outcome != report.Ready {
+	if code != 0 || moved.Inputs.Onto != newer || moved.Session.ID == published.Session.ID || moved.Outcome != report.Ready {
 		t.Fatalf("resume --onto: exit %d outcome %s (%s) onto %s", code, moved.Outcome, moved.Reason, moved.Inputs.Onto)
 	}
 	dec := decisionFor(moved, report.DecisionResolve, f.first)
