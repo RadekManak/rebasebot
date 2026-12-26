@@ -454,11 +454,9 @@ func TestConcurrentDropsRecordOneDecision(t *testing.T) {
 	f.json("sync", "--onto", "upstream", "--no-publish")
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			f.cli("drop", f.first[:8], "--reason", "Handle retries centrally")
-		}()
+		})
 	}
 	wg.Wait()
 	rep, _ := f.json("report")

@@ -19,16 +19,14 @@ func TestWriteAtomicConcurrent(t *testing.T) {
 	errs := make([]error, writers)
 	var wg sync.WaitGroup
 	for i := range writers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				if err := writeAtomic(path, bytes.Repeat([]byte(fmt.Sprintf("%02d", i)), 4096)); err != nil {
 					errs[i] = err
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	for i, err := range errs {

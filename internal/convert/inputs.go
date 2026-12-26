@@ -32,7 +32,7 @@ func ReadArgs(args []string) []Command {
 func Read(name string, data []byte, sibling func(string) ([]byte, error)) ([]Command, error) {
 	src := string(data)
 	if doc := workflow(name, data); doc != nil {
-		return readYAML(name, src, doc)
+		return readYAML(name, doc)
 	}
 	switch ext := path.Ext(name); {
 	case ext == ".yaml" || ext == ".yml":
@@ -40,7 +40,7 @@ func Read(name string, data []byte, sibling func(string) ([]byte, error)) ([]Com
 		if err := yaml.Unmarshal(data, &doc); err != nil {
 			return nil, fmt.Errorf("cannot parse the YAML: %w", err)
 		}
-		return readYAML(name, src, &doc)
+		return readYAML(name, &doc)
 	case strings.HasSuffix(name, ".env.sh") || oadpConfig.MatchString(src) && !strings.Contains(src, "rebasebot --"):
 		return readOADP(name, src, sibling)
 	}
@@ -97,10 +97,9 @@ func workflow(name string, data []byte) *yaml.Node {
 // formats keep a step's shell code in one string and its variables in env
 // entries of the step or of what encloses it.
 type yamlReader struct {
-	file  string
-	lines []string
-	out   []Command
-	errs  []error
+	file string
+	out  []Command
+	errs []error
 	// named is the first line that names rebasebot without a call.
 	named int
 	// actions marks a GitHub Actions workflow.
@@ -112,8 +111,8 @@ type stepEnv struct {
 	hints  map[string]Part
 }
 
-func readYAML(name, src string, doc *yaml.Node) ([]Command, error) {
-	r := &yamlReader{file: name, lines: strings.Split(src, "\n")}
+func readYAML(name string, doc *yaml.Node) ([]Command, error) {
+	r := &yamlReader{file: name}
 	r.walk(doc, "", stepEnv{}, 0)
 	if len(r.out) == 0 && len(r.errs) == 0 {
 		return nil, noCall(r.named)

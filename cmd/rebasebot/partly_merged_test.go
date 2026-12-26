@@ -32,7 +32,7 @@ func onlyLacks(rep report.Report, lines ...string) bool {
 // of up.txt and adds guard.txt. Upstream merges the part of it in merged.
 type partlyFork struct {
 	*publishFork
-	carry, own, merged string
+	carry, own string
 }
 
 func newPartlyFork(t *testing.T, subject string, merged map[string]string) *partlyFork {
@@ -44,7 +44,6 @@ func newPartlyFork(t *testing.T, subject string, merged map[string]string) *part
 	f.carry = r.commit(subject, map[string]string{"up.txt": numbered(9, map[int]string{2: "fix 2", 5: "fix 5", 8: "fix 8"}), "guard.txt": lines("guard")})
 	f.own = r.commit("UPSTREAM: <carry>: own", map[string]string{"own.txt": lines("own")})
 	r.upstreamHas("Fix a crash (#7)", merged)
-	f.merged = r.git("rev-parse", "upstream")
 	f.publishFork = attachBareRemote(t, r)
 	return f
 }
