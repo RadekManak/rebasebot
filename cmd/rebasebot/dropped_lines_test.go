@@ -77,9 +77,9 @@ func (r *repo) resolve(carry string, files map[string]string) report.Report {
 		}
 		r.write(filepath.Join(opened.Repair.Worktree, path), content)
 	}
-	rep, _ := r.json("continue")
-	if res := resultFor(r.t, rep, carry); res.Outcome != report.Proposed {
-		r.t.Fatalf("continue left %s %s: %s", carry, res.Outcome, rep.Reason)
+	rep, code := r.json("continue")
+	if res := resultFor(r.t, rep, carry); code != rep.Outcome.ExitCode() || res.Outcome != report.Proposed {
+		r.t.Fatalf("continue: exit %d, left %s %s: %s", code, carry, res.Outcome, rep.Reason)
 	}
 	return rep
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,7 +257,7 @@ func decodeOne(t *testing.T, args []string, res result, v any) {
 	if err := dec.Decode(v); err != nil {
 		t.Fatalf("rebasebot %v: stdout is not one report: %v\nstdout:\n%s\nstderr:\n%s", args, err, res.stdout, res.stderr)
 	}
-	if dec.More() {
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		t.Fatalf("rebasebot %v: more than one JSON value on stdout", args)
 	}
 }
