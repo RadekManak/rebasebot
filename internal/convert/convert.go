@@ -858,9 +858,10 @@ func (c *converter) commands() {
 		"cd " + dir.Shell(),
 	}
 	if remote := c.upstreamRemote(); remote == "upstream" {
-		up := `"$upstream"`
-		if !c.repo.empty() {
-			up = repoURL(c.repo)
+		up := repoURL(c.repo)
+		if c.repo.empty() {
+			up = `"$upstream"`
+			setup = append(setup, "# Set upstream to the source repository's URL.")
 		}
 		setup = append(setup, "git remote add upstream "+up)
 	}

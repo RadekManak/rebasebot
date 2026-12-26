@@ -241,7 +241,7 @@ func TestSourceRefs(t *testing.T) {
 		{"V=$(git ls-remote --tags https://github.com/up/app | tail -n1)\nrebasebot --source up/app:$V" + rest, "not", "/tree/{{.Onto.Ref}}", `--onto "refs/tags/$V"`, ""},
 		{"V=$(cat version)\nrebasebot --source up/app:$V" + rest, "not", "", `# Set onto from $V|--onto "$onto"`, ""},
 		{"if test -n \"$A\"; then V=a; else V=b; fi\nrebasebot --source up/app:$V" + rest, "not", "", `--onto "$onto"`, ""},
-		{`rebasebot --source "$SRC"` + rest, "not", "title: 'Merge {{.Onto.Ref}}", `git remote add upstream "$upstream"|--onto "$onto"`, ""},
+		{`rebasebot --source "$SRC"` + rest, "not", "title: 'Merge {{.Onto.Ref}}", "# Set upstream to the source repository's URL.\ngit remote add upstream \"$upstream\"|# Set onto to|--onto \"$onto\"", ""},
 	} {
 		c := convertShell(t, tc.src)
 		group, it := where(t, c, "--source")
