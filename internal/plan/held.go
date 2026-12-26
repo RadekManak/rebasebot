@@ -205,8 +205,6 @@ func (i identity) titled() string {
 	return i.author + "\x1f" + i.subject
 }
 
-const identityFormat = "%H%x1f%an <%ae>%x1f%at%x1f%s"
-
 // identities reads those of the carries that are commits, by commit.
 func identities(g git.Repo, carries []report.Carry) (map[string]identity, error) {
 	var in strings.Builder
@@ -231,14 +229,9 @@ func authored(g git.Repo, revs ...string) (dates, subjects map[string]bool, err 
 }
 
 func eachIdentity(g git.Repo, stdin string, args []string, do func(sha string, id identity)) error {
-	out, err := g.Run([]byte(stdin), append([]string{"log", "-z", "--format=" + identityFormat}, args...))
-	if err != nil {
-		return err
+	cs, err := commits(g, []byte(stdin), args)
+	for _, c := range cs {
+		do(c.sha, c.identity)
 	}
-	for _, rec := range strings.Split(git.Text(out), "\x00") {
-		if f := strings.SplitN(rec, "\x1f", 4); len(f) == 4 {
-			do(f[0], identity{f[1], f[2], f[3]})
-		}
-	}
-	return nil
+	return err
 }

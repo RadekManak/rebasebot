@@ -96,16 +96,12 @@ func FindForeign(g git.Repo, p report.Plan) ([]Foreign, error) {
 	if err != nil {
 		return nil, err
 	}
-	isFresh := map[string]bool{}
-	for _, c := range fresh {
-		isFresh[c.SHA] = true
-	}
 	var found []Foreign
 	for _, c := range all {
 		switch {
 		case undone[c.SHA] != "":
 			found = append(found, Foreign{Carry: c, Kind: UndoesMerge, Commit: undone[c.SHA]})
-		case isFresh[c.SHA] && squashSubject.MatchString(c.Subject):
+		case !old[ids[c.SHA].dated()] && squashSubject.MatchString(c.Subject):
 			found = append(found, Foreign{Carry: c, Kind: SquashedSync})
 		case twins[c.SHA].Commit != "":
 			t := twins[c.SHA]

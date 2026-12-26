@@ -50,7 +50,7 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		if len(l.parents) != 2 {
 			continue
 		}
-		bs, err := commits(g, []string{"--no-walk", l.parents[1]})
+		bs, err := commits(g, nil, []string{"--no-walk", l.parents[1]})
 		if err != nil {
 			return p, err
 		}
@@ -104,7 +104,7 @@ func Bridge(g git.Repo, dest, onto string) (report.Plan, error) {
 		what = "landing merge " + short(l.sha)
 		how = fmt.Sprintf("Landing merge %s: a merge of the replay branch %s into the old destination %s that keeps the branch's tree.", short(l.sha), short(f.tip), short(f.old))
 	}
-	branch, err := commits(g, []string{"--topo-order", "--reverse", f.tip, "^" + base})
+	branch, err := commits(g, nil, []string{"--topo-order", "--reverse", f.tip, "^" + base})
 	if err != nil {
 		return p, err
 	}

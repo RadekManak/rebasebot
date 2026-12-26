@@ -141,7 +141,7 @@ func (f *folder) load() error {
 	if f.p.PreviousSync != "" {
 		neg = append(neg, "^"+f.p.PreviousSync)
 	}
-	all, err := commits(f.g, append([]string{"--topo-order", "--reverse", f.p.DestTip}, neg...))
+	all, err := commits(f.g, nil, append([]string{"--topo-order", "--reverse", f.p.DestTip}, neg...))
 	if err != nil {
 		return err
 	}

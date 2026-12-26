@@ -3,7 +3,6 @@ package plan
 import (
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
@@ -339,7 +338,7 @@ type authoredCarry struct {
 // authoredCarries reads commits, merges left out, as changes with their
 // authors. args are a revision range for git log.
 func authoredCarries(g git.Repo, args ...string) ([]authoredCarry, error) {
-	out, err := g.Run(nil, append([]string{"log", "-z", "--no-merges", "--format=%H%x1f%T%x1f%P%x1f%m%x1f%an <%ae>%x1f%at%x1f%s"}, args...))
+	all, err := commits(g, nil, append([]string{"--no-merges"}, args...))
 	if err != nil {
 		return nil, err
 	}
@@ -349,17 +348,9 @@ func authoredCarries(g git.Repo, args ...string) ([]authoredCarry, error) {
 	}
 	var cs []authoredCarry
 	var bases []string
-	for _, rec := range strings.Split(git.Text(out), "\x00") {
-		f := strings.SplitN(rec, "\x1f", 7)
-		if len(f) != 7 {
-			continue
-		}
-		id := identity{f[4], f[5], f[6]}
-		cs = append(cs, authoredCarry{report.Carry{SHA: f[0], Subject: id.subject, Author: id.author, Kind: report.KindCommit, Tree: f[1]}, id, f[3] == "="})
-		if f[2] == "" {
-			f[2] = empty
-		}
-		bases = append(bases, f[2])
+	for _, c := range all {
+		cs = append(cs, authoredCarry{report.Carry{SHA: c.sha, Subject: c.subject, Author: c.author, Kind: report.KindCommit, Tree: c.tree}, c.identity, c.equal})
+		bases = append(bases, append(c.parents, empty)[0])
 	}
 	if bases, err = trees(g, bases); err != nil {
 		return nil, err

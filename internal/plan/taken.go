@@ -3,7 +3,6 @@ package plan
 import (
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -47,17 +46,16 @@ func FindTaken(g git.Repo, p report.Plan) ([]Taken, error) {
 	if s != (Sync{}) {
 		since = append(since, "^"+s.Dest)
 	}
-	out, err := g.Run(nil, append([]string{"log", "--merges", "--topo-order", "--reverse", "-z", "--format=%H %P%x1f%s"}, since...))
+	merges, err := commits(g, nil, append([]string{"--merges", "--topo-order", "--reverse"}, since...))
 	if err != nil {
 		return nil, err
 	}
 	var all []Taken
 	from := map[string]string{} // The destination each of them merged into.
-	for _, rec := range strings.Split(git.Text(out), "\x00") {
-		head, subject, _ := strings.Cut(rec, "\x1f")
-		if f := strings.Fields(head); len(f) == 3 && takesUpstream.MatchString(subject) {
-			all = append(all, Taken{Merge: f[0], Subject: subject, Upstream: f[2]})
-			from[f[0]] = f[1]
+	for _, c := range merges {
+		if len(c.parents) == 2 && takesUpstream.MatchString(c.subject) {
+			all = append(all, Taken{Merge: c.sha, Subject: c.subject, Upstream: c.parents[1]})
+			from[c.sha] = c.parents[0]
 		}
 	}
 	if len(all) == 0 {
