@@ -3,6 +3,9 @@ package replay
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +29,8 @@ type objects struct {
 	hash    *pipe
 	mktree  *pipe
 	// dir holds the file that hash reads the next blob from.
-	dir string
+	dir     string
+	hashLen int
 }
 
 type pipe struct {
@@ -136,9 +140,22 @@ func (o *objects) HasBlob(oid string) (bool, error) {
 }
 
 // WriteBlob writes b as a blob, byte for byte, and returns its ID.
+// If the blob already exists in the object store, it returns the ID without
+// touching disk or running hash-object.
 func (o *objects) WriteBlob(b []byte) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.hashLen == 0 {
+		if empty, err := o.g.EmptyTree(); err == nil {
+			o.hashLen = len(empty)
+		}
+	}
+	if o.hashLen == 40 || o.hashLen == 64 {
+		oid := blobOID(b, o.hashLen)
+		if typ, _, err := o.info("info", oid); err == nil && typ == "blob" {
+			return oid, nil
+		}
+	}
 	if o.dir == "" {
 		dir, err := os.MkdirTemp("", "rebasebot-blob-")
 		if err != nil {
@@ -151,6 +168,16 @@ func (o *objects) WriteBlob(b []byte) (string, error) {
 		return "", err
 	}
 	return o.ask(&o.hash, []byte(file+"\n"), "hash-object", "-w", "--no-filters", "--stdin-paths")
+}
+
+func blobOID(b []byte, hexLen int) string {
+	h := sha1.New()
+	if hexLen == 64 {
+		h = sha256.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(b))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // node is one entry of a tree that updateTree changes. entries is nil

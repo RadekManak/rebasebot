@@ -55,31 +55,42 @@ func relabel(o *objects, tree, base, ours, theirs string, l Labels, conflicts []
 // marker character, a space and that side's tree ID, optionally followed
 // by ":<path>" as Git writes for a renamed file.
 func relabelMarkers(b []byte, sides map[byte][2]string) ([]byte, bool) {
-	ls := bytes.SplitAfter(b, []byte("\n"))
+	var out bytes.Buffer
 	changed := false
-	for i, l := range ls {
-		if len(l) == 0 {
-			continue
+	copied := 0
+	for pos := 0; pos < len(b); {
+		end := bytes.IndexByte(b[pos:], '\n')
+		if end < 0 {
+			end = len(b)
+		} else {
+			end = pos + end + 1
 		}
-		side, ok := sides[l[0]]
-		if !ok {
-			continue
+		l := b[pos:end]
+		if len(l) > 0 {
+			if side, ok := sides[l[0]]; ok {
+				k := 1
+				for k < len(l) && l[k] == l[0] {
+					k++
+				}
+				if len(l) > k && l[k] == ' ' && bytes.HasPrefix(l[k+1:], []byte(side[0])) {
+					rest := l[k+1+len(side[0]):]
+					if len(rest) == 0 || rest[0] == ':' || rest[0] == '\n' || rest[0] == '\r' {
+						if !changed {
+							out.Grow(len(b) + 64)
+							changed = true
+						}
+						out.Write(b[copied : pos+k+1])
+						out.WriteString(side[1])
+						copied = end - len(rest)
+					}
+				}
+			}
 		}
-		k := 0
-		for k < len(l) && l[k] == l[0] {
-			k++
-		}
-		rest, ok := bytes.CutPrefix(l[k:], []byte(" "+side[0]))
-		if !ok || len(rest) > 0 && rest[0] != ':' && rest[0] != '\n' && rest[0] != '\r' {
-			continue
-		}
-		nl := append([]byte{}, l[:k]...)
-		nl = append(nl, " "+side[1]...)
-		ls[i] = append(nl, rest...)
-		changed = true
+		pos = end
 	}
 	if !changed {
 		return b, false
 	}
-	return bytes.Join(ls, nil), true
+	out.Write(b[copied:])
+	return out.Bytes(), true
 }

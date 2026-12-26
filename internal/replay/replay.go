@@ -41,39 +41,72 @@ type Fixer func(i int, parent string) Fix
 // drv runs driver rules, and is nil where no merge driver may run.
 // label, when not nil, names the sides of carry i's conflict markers.
 func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels) ([]report.Result, error) {
-	m, err := NewPicker(g)
-	if err != nil {
-		return nil, err
-	}
+	return RunWithPrefix(g, start, carries, fix, pol, drv, label, nil)
+}
+
+// RunWithPrefix is Run, reusing any leading prefix of prev whose carry,
+// parent tree, fix decision and unresolved blockers match, so later
+// replays start at the first carry whose inputs changed. The caller must
+// only pass prev produced with the same policy, driver availability and
+// label function.
+func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy.Policy, drv *policy.Drivers, label func(i int) Labels, prev []report.Result) ([]report.Result, error) {
 	results := make([]report.Result, 0, len(carries))
 	unresolved := map[string][]string{}
 	cur := start
+	var m *Picker
+	defer func() {
+		if m != nil {
+			_ = m.Close()
+		}
+	}()
+	reusing := len(prev) > 0
 	for i, c := range carries {
 		var f Fix
 		if fix != nil {
 			f = fix(i, cur)
+		}
+		if reusing {
+			if i < len(prev) && canReusePrefix(prev[i], c, cur, f) {
+				if ok, err := advanceUnresolved(g, c, prev[i], unresolved); err != nil {
+					return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
+				} else if ok {
+					r := clonePrefixResult(prev[i])
+					results = append(results, r)
+					cur = r.FinalTree
+					continue
+				}
+			}
+			reusing = false
 		}
 		if f.Drop {
 			results = append(results, report.Result{Carry: report.CarryRef{SHA: c.SHA, Subject: c.Subject}, Outcome: report.Dropped,
 				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 			continue
 		}
+		if m == nil {
+			var err error
+			m, err = NewPicker(g)
+			if err != nil {
+				return nil, err
+			}
+		}
 		res, err := m.Try(c.BaseTree, cur, c.Tree)
 		if err == nil && !res.Clean && label != nil {
 			res.Tree, err = relabel(m.objs, res.Tree, c.BaseTree, cur, c.Tree, label(i), res.Conflicts)
 		}
 		if err != nil {
-			m.Close()
 			return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 		}
-		touched, err := DiffPaths(g, c.BaseTree, c.Tree)
-		if err != nil {
-			m.Close()
-			return nil, err
-		}
+		var touched []string
 		blockers := []string{}
-		for _, p := range touched {
-			blockers = AppendNew(blockers, unresolved[p]...)
+		if len(unresolved) > 0 {
+			touched, err = DiffPaths(g, c.BaseTree, c.Tree)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range touched {
+				blockers = AppendNew(blockers, unresolved[p]...)
+			}
 		}
 		r := report.Result{
 			Carry:      report.CarryRef{SHA: c.SHA, Subject: c.Subject},
@@ -90,7 +123,6 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
 			tree, recs, unsettled, err := settle(g, m.objs, pol, drv, cur, res.Tree, res.Conflicts)
 			if err != nil {
-				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			r.Rules = recs
@@ -131,7 +163,6 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			}
 			tree, paths, err := keepFork(m.objs, res.Tree, r.Conflicts)
 			if err != nil {
-				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			if tree != res.Tree {
@@ -160,7 +191,83 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		results = append(results, r)
 		cur = res.Tree
 	}
-	return results, m.Close()
+	if m != nil {
+		err := m.Close()
+		m = nil
+		return results, err
+	}
+	return results, nil
+}
+
+func canReusePrefix(p report.Result, c report.Carry, cur string, f Fix) bool {
+	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree != cur || p.FinalTree == "" || p.Outcome == "" {
+		return false
+	}
+	switch {
+	case f.Drop:
+		return p.Outcome == report.Dropped && p.FinalTree == cur && p.Evidence == f.Evidence
+	case f.Tree != "":
+		return p.Outcome == report.Proposed && p.FinalTree == f.Tree && p.Evidence == f.Evidence && slices.Equal(p.Rules, f.Rules)
+	default:
+		return p.Outcome != report.Dropped && p.Outcome != report.Proposed
+	}
+}
+
+func advanceUnresolved(g git.Repo, c report.Carry, p report.Result, unresolved map[string][]string) (bool, error) {
+	if p.Outcome == report.Dropped {
+		return len(p.BlockedBy) == 0, nil
+	}
+	var touched []string
+	var blockers []string
+	if len(unresolved) > 0 {
+		var err error
+		touched, err = DiffPaths(g, c.BaseTree, c.Tree)
+		if err != nil {
+			return false, err
+		}
+		for _, path := range touched {
+			blockers = AppendNew(blockers, unresolved[path]...)
+		}
+	}
+	if !slices.Equal(blockers, p.BlockedBy) {
+		return false, nil
+	}
+	if p.Outcome == report.Pending {
+		for _, cf := range p.Conflicts {
+			unresolved[cf.Path] = AppendNew(unresolved[cf.Path], append(slices.Clone(blockers), c.SHA)...)
+		}
+	}
+	if len(blockers) > 0 {
+		for _, path := range touched {
+			unresolved[path] = AppendNew(unresolved[path], blockers...)
+		}
+	}
+	return true, nil
+}
+
+func clonePrefixResult(p report.Result) report.Result {
+	conflicts := make([]report.Conflict, len(p.Conflicts))
+	for j, cf := range p.Conflicts {
+		cf.Types = slices.Clone(cf.Types)
+		cf.Stages = slices.Clone(cf.Stages)
+		conflicts[j] = cf
+	}
+	blocked := slices.Clone(p.BlockedBy)
+	if blocked == nil {
+		blocked = []string{}
+	}
+	return report.Result{
+		Carry:      p.Carry,
+		Outcome:    p.Outcome,
+		ParentTree: p.ParentTree,
+		FinalTree:  p.FinalTree,
+		GitTree:    p.GitTree,
+		Conflicts:  conflicts,
+		BlockedBy:  blocked,
+		Checks:     []report.Check{},
+		Evidence:   p.Evidence,
+		Rules:      slices.Clone(p.Rules),
+	}
 }
 
 // keepFork puts the carry's blob back at each binary conflict. Git keeps
