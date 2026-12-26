@@ -75,10 +75,7 @@ func runPreparation(g git.Repo, r *report.Report, cmds []policy.NamedCommand, ba
 		if err != nil {
 			return err
 		}
-		step, why, err := stepFor(g, tree, c.Run, pinned)
-		if err != nil {
-			return err
-		}
+		step, why := stepFor(g, tree, c.Run, pinned)
 		if why != "" {
 			pr.Status, pr.Evidence = string(policy.Blocked), "not run: "+why
 		} else {
@@ -435,10 +432,7 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	if err != nil {
 		return c, err
 	}
-	step, why, err := stepFor(g, base, cmd.Run, pinnedScripts(r.Inputs.Policy))
-	if err != nil {
-		return c, err
-	}
+	step, why := stepFor(g, base, cmd.Run, pinnedScripts(r.Inputs.Policy))
 	if why != "" {
 		c.Kind, c.Evidence = "blocked", "not rerun: "+why
 		return c, nil

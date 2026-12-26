@@ -64,7 +64,7 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	switch {
 	case got != p.Entry:
 		checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Flag, Path: policy.File,
-			Evidence: "the candidate " + change(p.Entry, got) + " " + policy.File + "; this sync applies the destination's policy, and the change takes effect only after it lands"})
+			Evidence: "the candidate " + change(p.Entry != "", got != "") + " " + policy.File + "; this sync applies the destination's policy, and the change takes effect only after it lands"})
 	case p.Entry != "":
 		checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Pass, Path: policy.File,
 			Evidence: "the candidate keeps the destination's " + policy.File})
@@ -95,10 +95,7 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 	var runnable []policy.Step
 	blocked := map[string]report.Check{}
 	for _, c := range p.Verify {
-		step, why, err := stepFor(g, r.FinalTree, c, pinned)
-		if err != nil {
-			return nil, err
-		}
+		step, why := stepFor(g, r.FinalTree, c, pinned)
 		if why != "" {
 			blocked[c] = report.Check{Name: "repository-check", Command: c, Kind: "blocked", Result: report.Fail, Evidence: "not run: " + why}
 		} else {
@@ -148,8 +145,6 @@ func held(r *report.Report, mode checkMode) (report.Level, string) {
 		return report.Note, "historical audits and replays never run repository commands"
 	case mode == deferred:
 		return report.Fail, "rebasebot replay does not run repository commands; rebasebot verify runs them"
-	case r.Head == "":
-		return report.Fail, "there is no candidate head"
 	case r.Stop != nil && r.Stop.At != "":
 		return report.Fail, "the replay is stopped for review (--stop-at " + r.Stop.Arg() + "), so the candidate is provisional; they run once it passes the last stop"
 	}
@@ -172,53 +167,44 @@ func pinnedScripts(p policy.Policy) map[string]policy.Script {
 // the candidate may not run it: the command names a script that cannot be
 // resolved, or the candidate changes, adds or removes one, directly or
 // through a symlink.
-func stepFor(g git.Repo, tree, command string, pinned map[string]policy.Script) (policy.Step, string, error) {
+func stepFor(g git.Repo, tree, command string, pinned map[string]policy.Script) (policy.Step, string) {
 	step := policy.Step{Command: command}
 	paths, err := policy.References(command)
 	if err != nil {
-		return step, "cannot tell which local scripts it runs, so the candidate could change them: " + err.Error(), nil
+		return step, "cannot tell which local scripts it runs, so the candidate could change them: " + err.Error()
 	}
 	var changed []string
 	for _, p := range paths {
 		want, ok := pinned[p]
 		if !ok {
-			return step, "cannot resolve " + p + " in the destination", nil
+			return step, "cannot resolve " + p + " in the destination"
 		}
 		got, err := policy.Resolve(g, tree, p)
 		if err != nil {
-			return step, "cannot resolve " + p + " in the candidate: " + err.Error(), nil
+			return step, "cannot resolve " + p + " in the candidate: " + err.Error()
 		}
 		if !slices.Equal(got, want.Chain) {
-			changed = append(changed, changeChain(want.Chain, got)+" "+p)
+			changed = append(changed, change(present(want.Chain), present(got))+" "+p)
 		}
 		step.Scripts = append(step.Scripts, want)
 	}
 	if len(changed) > 0 {
-		return step, "the candidate " + strings.Join(changed, " and ") + ", which this command runs; the destination's version governs this sync, and the change takes effect only after it lands", nil
+		return step, "the candidate " + strings.Join(changed, " and ") + ", which this command runs; the destination's version governs this sync, and the change takes effect only after it lands"
 	}
-	return step, "", nil
-}
-
-// changeChain names what the candidate did to a script's chain.
-func changeChain(was, now []policy.Link) string {
-	switch {
-	case !present(was):
-		return "adds"
-	case !present(now):
-		return "removes"
-	}
-	return "changes"
+	return step, ""
 }
 
 func present(chain []policy.Link) bool {
 	return len(chain) > 0 && chain[len(chain)-1].Mode != "absent"
 }
 
-func change(was, now string) string {
+// change names what the candidate did to a thing, by whether it was there
+// before and is now.
+func change(was, now bool) string {
 	switch {
-	case was == "":
+	case !was:
 		return "adds"
-	case now == "":
+	case !now:
 		return "removes"
 	}
 	return "changes"
@@ -249,7 +235,6 @@ func resultCheck(res policy.Result, head string) report.Check {
 			c.Evidence = fmt.Sprintf("%s after %s%s", res.Detail, res.Duration, where)
 		}
 	case policy.Blocked:
-		c.Kind = "blocked"
 		c.Evidence = "not run: " + res.Detail
 	case policy.TimedOut:
 		c.Evidence = res.Detail + where + "; set REBASEBOT_VERIFY_TIMEOUT to allow longer"
@@ -303,7 +288,7 @@ func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
 			case !slices.Equal(got, want.Chain):
 				checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Flag, Path: path,
 					Evidence: fmt.Sprintf("the candidate %s %s, which the merge driver on %s line %d runs; this sync ran the destination's version, and the change takes effect only after it lands",
-						changeChain(want.Chain, got), path, policy.File, rule.Line)})
+						change(present(want.Chain), present(got)), path, policy.File, rule.Line)})
 			}
 		}
 	}
