@@ -75,7 +75,7 @@ func Latest(names []string) string {
 	return best
 }
 
-// version is a name split around its first run of dotted numbers:
+// version is a name split around its version, as versionStart finds it:
 // release-4.20 has core [4 20], v1.2.0-rc.1 has core [1 2 0] and the
 // pre-release rc.1.
 type version struct {
@@ -84,8 +84,34 @@ type version struct {
 	ok   bool
 }
 
+// versionStart is where the first run of dotted numbers in name starts, or
+// -1. A lone number that ends or splits a word, such as the 8 of
+// k8s-1.30.0, gives way to a later run with a dot that stands apart or
+// follows only a v.
+func versionStart(name string) int {
+	first := -1
+	for i := 0; i < len(name); i++ {
+		if !isDigit(name[i]) {
+			continue
+		}
+		start, dotted := i, false
+		for ; i < len(name) && (isDigit(name[i]) || name[i] == '.' && i+1 < len(name) && isDigit(name[i+1])); i++ {
+			dotted = dotted || name[i] == '.'
+		}
+		before := strings.TrimSuffix(name[:start], "v")
+		apart := before == "" || strings.ContainsAny(before[len(before)-1:], "-_./+")
+		if apart && dotted || first < 0 && (apart || dotted) {
+			return start
+		}
+		if first < 0 {
+			first = start
+		}
+	}
+	return first
+}
+
 func parseVersion(name string) version {
-	i := strings.IndexFunc(name, func(c rune) bool { return c < 128 && isDigit(byte(c)) })
+	i := versionStart(name)
 	if i < 0 {
 		return version{}
 	}

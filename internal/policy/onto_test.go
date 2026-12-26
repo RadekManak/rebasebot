@@ -97,6 +97,13 @@ func TestCompareVersions(t *testing.T) {
 		{"v1.2.0+build.5", "v1.2.0-rc.1", 1},
 		{"v99999999999999999999.0", "v9.0", 1},
 		{"release-4.20", "release-4.20", 0},
+		{"k8s-1.30.0", "k8s-1.30.0-rc.1", 1}, // the text before the version holds a digit
+		{"k8s-v1.30.0", "k8s-v1.9.0", 1},
+		{"python3-1.2.0", "python3-1.2.0-rc.1", 1},
+		{"go1.22.1", "go1.9.30", 1}, // the version follows a word
+		{"go1.22", "go1.22-rc.1", 1},
+		{"v2-1.5", "v1-2.5", 1},
+		{"release5-rc.1", "release4-rc.2", 1},
 	} {
 		if got := CompareVersions(c.a, c.b); got != c.want {
 			t.Errorf("CompareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
