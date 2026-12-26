@@ -87,6 +87,11 @@ func apply(g git.Repo, pol policy.Policy, kind, parent string, c report.Conflict
 		}
 	}
 	if kind == policy.RuleOwned {
+		// This repository need not have the commits of a submodule, so there
+		// is nothing to show for review.
+		if slices.ContainsFunc(c.Stages, func(s report.Stage) bool { return s.Mode == "160000" }) {
+			return "", "an owned rule cannot settle a submodule conflict; it needs a resolver", nil
+		}
 		ours, base := st[2], st[1]
 		delta, err := blobDiff(g, base.OID, ours.OID)
 		if err != nil {

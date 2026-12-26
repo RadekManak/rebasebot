@@ -58,6 +58,44 @@ func TestOwnedTakesTheForkVersionAndShowsUpstreamDelta(t *testing.T) {
 	}
 }
 
+// The repository need not have a submodule's commits, so owned leaves a
+// submodule that one side removed and the other moved to a resolver.
+func TestOwnedLeavesSubmodulesToAResolver(t *testing.T) {
+	t.Parallel()
+	for name, to := range map[string]struct{ carry, upstream string }{
+		"upstream removes it":  {carry: "2"},
+		"the carry removes it": {upstream: "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			move := func(msg, to string) string {
+				r.tick++
+				if to == "" {
+					r.git("update-index", "--force-remove", "vendor/sub")
+				} else {
+					r.git("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat(to, 40)+",vendor/sub")
+				}
+				r.git("commit", "-q", "-m", msg)
+				return r.git("rev-parse", "HEAD")
+			}
+			r.commit("base", map[string]string{".rebasebot.yaml": lines("rules:", "  - {paths: [vendor/sub], as: owned}")})
+			move("add the submodule", "1")
+			r.git("branch", "upstream")
+			carry := move("carry: move the submodule", to.carry)
+			r.git("checkout", "-q", "upstream")
+			move("upstream moves the submodule", to.upstream)
+			r.git("checkout", "-q", "main")
+
+			rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+			res := resultFor(t, rep, carry)
+			if code != 2 || res.Outcome != report.Pending || len(res.Rules) != 1 || res.Rules[0].Applied || !strings.Contains(res.Rules[0].Evidence, "needs a resolver") {
+				t.Fatalf("exit %d result %s rules %+v", code, res.Outcome, res.Rules)
+			}
+		})
+	}
+}
+
 // prefer-fork favors the carry on colliding hunks, and the result is still
 // checked: an upstream deletion the carry edited passes, and a line
 // upstream changed that the fork's side replaces is flagged as lost.
