@@ -84,7 +84,6 @@ type history struct {
 	policy string
 	// shapes counts what the history holds, by name.
 	shapes map[string]int
-	log    []string
 	nodes  []*node
 	// oldUp is the upstream the fork last synced with, and undone a carry
 	// that the fork reverted. base is the upstream whose text the fork has,
@@ -384,12 +383,7 @@ var oddPaths = []string{
 }
 
 func opNamed(name string) op {
-	for _, o := range ops {
-		if o.name == name {
-			return o
-		}
-	}
-	panic("no operation named " + name)
+	return ops[slices.IndexFunc(ops, func(o op) bool { return o.name == name })]
 }
 
 func (h *history) pick(xs []string) string { return xs[h.rng.IntN(len(xs))] }
@@ -432,8 +426,7 @@ func (h *history) target(t tree, keep func(file) bool) string {
 	if f, ok := t[h.hot]; ok && keep(f) && h.rng.IntN(3) > 0 {
 		return h.hot
 	}
-	ps := t.paths(func(f file) bool { return keep(f) })
-	ps = slices.DeleteFunc(ps, func(p string) bool {
+	ps := slices.DeleteFunc(t.paths(keep), func(p string) bool {
 		return slices.Contains([]string{".gitattributes", ".rebasebot.yaml"}, p)
 	})
 	if len(ps) == 0 {
@@ -1037,6 +1030,11 @@ func (h *history) upstream(up, first, fork *node) *node {
 		up = h.commit(n.message, h.combine(n.parents[0].tree, up.tree, n.tree), up)
 		h.saw("absorbed-reverted-carry")
 	}
+	// n is the fork's first commit after shared.
+	n := fork
+	for len(n.parents) > 0 && n.parents[0] != shared {
+		n = n.parents[0]
+	}
 	switch h.rng.IntN(14) {
 	case 0:
 		if up != first {
@@ -1048,20 +1046,12 @@ func (h *history) upstream(up, first, fork *node) *node {
 		}
 	case 1:
 		// Upstream took the fork's first change as its own commit.
-		n := fork
-		for len(n.parents) > 0 && n.parents[0] != shared {
-			n = n.parents[0]
-		}
 		if len(n.parents) > 0 {
 			up = h.commit(n.message, h.combine(n.parents[0].tree, up.tree, n.tree), up)
 			h.saw("absorbed-carry")
 		}
 	case 2:
 		// Both sides merged each other: more than one merge base.
-		n := fork
-		for len(n.parents) > 0 && n.parents[0] != shared {
-			n = n.parents[0]
-		}
 		if n != fork && len(n.parents) == 1 {
 			up = h.merge("Merge the fork's change\n", shared, h.change("u", up), n)
 			h.saw("crossed-merge")
