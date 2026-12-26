@@ -81,19 +81,11 @@ func TestOntoLatestBranch(t *testing.T) {
 	}
 
 	r.commit("carry: policy without upstream", map[string]string{".rebasebot.yaml": "onto: latest-branch:release-*\n"})
-	res := r.cli("sync", "--no-publish", "--json")
-	var out struct {
-		Outcome     string          `json:"outcome"`
-		Reason      string          `json:"reason"`
-		NextActions []report.Action `json:"next_actions"`
-	}
-	if err := json.Unmarshal([]byte(res.stdout), &out); err != nil {
-		t.Fatal(err)
-	}
-	if res.code != 1 || out.Outcome != "error" || !strings.Contains(out.Reason, "ambiguous") || len(out.NextActions) != 2 ||
-		out.NextActions[0].Command != "rebasebot sync --no-publish --onto refs/remotes/origin/release-4.30" ||
-		out.NextActions[1].Command != "rebasebot sync --no-publish --onto refs/remotes/upstream/release-4.20" {
-		t.Fatalf("ambiguous remotes: exit %d %+v", res.code, out)
+	reason, actions := failure(t, r.cli("sync", "--no-publish", "--json"))
+	if !strings.Contains(reason, "ambiguous") || len(actions) != 2 ||
+		actions[0].Command != "rebasebot sync --no-publish --onto refs/remotes/origin/release-4.30" ||
+		actions[1].Command != "rebasebot sync --no-publish --onto refs/remotes/upstream/release-4.20" {
+		t.Fatalf("ambiguous remotes: %q %+v", reason, actions)
 	}
 
 	r.commit("carry: policy with a missing upstream", map[string]string{".rebasebot.yaml": "upstream: https://example.com/other.git\nonto: latest-branch:release-*\n"})

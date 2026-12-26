@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,16 +28,6 @@ func (r *repo) upstreamHas(msg string, files map[string]string) {
 	r.git("checkout", "-q", "main")
 }
 
-// without is a.txt with the lines in over and without line n.
-func without(n int, over map[int]string) string {
-	over = maps.Clone(over)
-	if over == nil {
-		over = map[int]string{}
-	}
-	over[n] = "GONE"
-	return strings.Replace(numbered(14, over), "GONE\n", "", 1)
-}
-
 // A person settles a conflict by taking one side of the whole file. What the
 // other side had away from the conflict goes with it, and the merge becomes a
 // folded carry under the name of the fork's commit. A person is asked about it
@@ -64,7 +53,7 @@ func TestAMergeThatTookOneSideIsAskedAboutOnce(t *testing.T) {
 			r.landBy("upstream", fork4)
 		}, fork4["a.txt"]},
 		"a merge of upstream kept a line that upstream deleted": {func(r *repo) {
-			r.upstreamHas("upstream: fix", map[string]string{"a.txt": without(11, map[int]string{4: "upstream 4"})})
+			r.upstreamHas("upstream: fix", map[string]string{"a.txt": strings.Replace(numbered(14, map[int]string{4: "upstream 4"}), "line 11\n", "", 1)})
 			r.landBy("upstream", fork4)
 		}, fork4["a.txt"]},
 		"a merge of two branches lost a carry's line": {func(r *repo) {

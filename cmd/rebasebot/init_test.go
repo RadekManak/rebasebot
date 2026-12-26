@@ -15,10 +15,11 @@ import (
 
 func (r *repo) initJSON(args ...string) (report.InitResult, result) {
 	r.t.Helper()
-	res := r.cli(append([]string{"init", "--json"}, args...)...)
+	args = append([]string{"init", "--json"}, args...)
+	res := r.cli(args...)
 	var got report.InitResult
 	if res.code == 0 {
-		decodeStrict(r.t, res, &got)
+		decodeOne(r.t, args, res, &got)
 	}
 	return got, res
 }
@@ -49,12 +50,13 @@ func TestInitWritesAParsableSkeleton(t *testing.T) {
 		}
 	}
 
-	cmd := r.in(filepath.Join(r.dir, "sub"), "init", "--json")
+	args := []string{"init", "--json"}
+	cmd := r.in(filepath.Join(r.dir, "sub"), args...)
 	if cmd.code != 0 {
 		t.Fatalf("init from a subdirectory: exit %d", cmd.code)
 	}
 	var wrote report.InitResult
-	decodeStrict(t, cmd, &wrote)
+	decodeOne(t, args, cmd, &wrote)
 	if !wrote.Written || wrote.Replaced || wrote.Path != path || wrote.Content != preview.Content || r.read(path) != wrote.Content {
 		t.Fatalf("wrote %+v", wrote)
 	}

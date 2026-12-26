@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,17 +34,9 @@ func assertCompact(t *testing.T, step string, raw map[string]json.RawMessage, wa
 	}
 	for _, k := range append([]string{"version", "command", "outcome", "reason", "inputs", "head", "published", "next_actions"}, want...) {
 		if _, ok := raw[k]; !ok {
-			t.Fatalf("%s: compact report lacks %q; it has %v", step, k, keys(raw))
+			t.Fatalf("%s: compact report lacks %q; it has %v", step, k, slices.Sorted(maps.Keys(raw)))
 		}
 	}
-}
-
-func keys(m map[string]json.RawMessage) []string {
-	var ks []string
-	for k := range m {
-		ks = append(ks, k)
-	}
-	return ks
 }
 
 // --json prints the compact report on every session command: the

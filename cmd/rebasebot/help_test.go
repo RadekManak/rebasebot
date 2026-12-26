@@ -3,10 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,14 +15,9 @@ import (
 // Every command has examples and appears once in help --all.
 func TestHelpListsEveryCommand(t *testing.T) {
 	t.Parallel()
-	listed := append([]string(nil), commands...)
-	sort.Strings(listed)
-	var known []string
-	for c := range examples {
-		known = append(known, c)
-	}
-	sort.Strings(known)
-	if strings.Join(listed, " ") != strings.Join(known, " ") {
+	listed := slices.Sorted(slices.Values(commands))
+	known := slices.Sorted(maps.Keys(examples))
+	if !slices.Equal(listed, known) {
 		t.Fatalf("help --all lists %v, examples cover %v", listed, known)
 	}
 	for _, c := range commands {

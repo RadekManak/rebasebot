@@ -11,20 +11,6 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// decodeStrict decodes the single JSON value on stdout into v, refusing
-// unknown fields and trailing values.
-func decodeStrict(t *testing.T, res result, v any) {
-	t.Helper()
-	dec := json.NewDecoder(strings.NewReader(res.stdout))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		t.Fatalf("stdout is not one object: %v\nstdout:\n%s\nstderr:\n%s", err, res.stdout, res.stderr)
-	}
-	if dec.More() {
-		t.Fatalf("more than one JSON value on stdout:\n%s", res.stdout)
-	}
-}
-
 // tree lists every file under dir with its contents, so a test can tell
 // that a read-only command wrote nothing.
 func tree(t *testing.T, dir string) string {
@@ -59,8 +45,9 @@ func TestStatusAllWithNoSessions(t *testing.T) {
 		t.Fatalf("exit %d:\n%s%s", text.code, text.stdout, text.stderr)
 	}
 	var l report.Listing
-	res := r.cli("status", "--all", "--json")
-	decodeStrict(t, res, &l)
+	args := []string{"status", "--all", "--json"}
+	res := r.cli(args...)
+	decodeOne(t, args, res, &l)
 	if res.code != 0 || l.Version != report.Version || l.Command != "status" || l.Sessions == nil || len(l.Sessions) != 0 || len(l.NextActions) != 1 {
 		t.Fatalf("exit %d listing %+v", res.code, l)
 	}
@@ -101,8 +88,9 @@ func TestStatusAllListsEverySession(t *testing.T) {
 	main := f.git("status", "--porcelain") + f.git("rev-parse", "HEAD")
 
 	var l report.Listing
-	res := f.cli("status", "--all", "--json")
-	decodeStrict(t, res, &l)
+	args := []string{"status", "--all", "--json"}
+	res := f.cli(args...)
+	decodeOne(t, args, res, &l)
 	if res.code != 0 || len(l.Sessions) != 4 || !strings.Contains(l.Reason, "4 saved sessions") || !strings.Contains(l.Reason, "2 unreadable") {
 		t.Fatalf("exit %d reason %q sessions %d", res.code, l.Reason, len(l.Sessions))
 	}
@@ -166,7 +154,7 @@ func TestStatusAllListsEverySession(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gone report.Listing
-	decodeStrict(t, f.cli("status", "--all", "--json"), &gone)
+	decodeOne(t, args, f.cli(args...), &gone)
 	for _, s := range gone.Sessions {
 		if s.ID == second.Session.ID && (s.RepairPresent || !strings.HasPrefix(s.NextActions[1].Command, "rebasebot next --state-dir")) {
 			t.Fatalf("missing worktree: %+v", s)
@@ -195,7 +183,8 @@ func TestStatusAllListsOrphanWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got report.Listing
-	decodeStrict(t, r.cli("status", "--all", "--json"), &got)
+	args := []string{"status", "--all", "--json"}
+	decodeOne(t, args, r.cli(args...), &got)
 	if len(got.OrphanWorktrees) != 1 || got.OrphanWorktrees[0] != orphan {
 		t.Fatalf("orphan_worktrees = %v, want [%s]", got.OrphanWorktrees, orphan)
 	}

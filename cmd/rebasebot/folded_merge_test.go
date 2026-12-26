@@ -326,7 +326,7 @@ func TestAFoldThatGoesNamesTheLinesThatComeBack(t *testing.T) {
 			f.git("checkout", "-q", "main")
 			rep, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 			var flags []report.Check
-			for _, k := range finalCheck(rep, report.CheckForkChange) {
+			for _, k := range checksNamed(rep.FinalChecks, report.CheckForkChange) {
 				if k.Kind == "restored" {
 					flags = append(flags, k)
 				}

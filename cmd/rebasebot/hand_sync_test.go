@@ -56,11 +56,7 @@ func (f *handSync) land(t *testing.T) (report.Report, []string) {
 	if got, want := f.blob(rep.Head, "up.txt"), numbered(10, map[int]string{2: "fork", f.line: "u2 fork"}); got != want {
 		t.Errorf("up.txt is\n%s", got)
 	}
-	var ss []string
-	for _, c := range rep.Plan.Carries {
-		ss = append(ss, c.Subject)
-	}
-	return rep, ss
+	return rep, subjects(rep.Plan.Carries)
 }
 
 // A person merges newer upstream into the fork between two syncs. The

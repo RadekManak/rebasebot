@@ -73,11 +73,7 @@ func TestBridgePlanRecoversTheOlderSyncShape(t *testing.T) {
 	if rep.Plan.SourceOld != f.u1 || rep.Plan.Bridge != f.bridge || rep.Plan.LandingMerge != f.landing || rep.Plan.PreviousSync != "" {
 		t.Fatalf("source_old %s bridge %s landing %s previous %s", rep.Plan.SourceOld, rep.Plan.Bridge, rep.Plan.LandingMerge, rep.Plan.PreviousSync)
 	}
-	var got []string
-	for _, c := range rep.Plan.Carries {
-		got = append(got, c.SHA)
-	}
-	if !slices.Equal(got, f.picks) {
+	if got := shasOf(rep.Plan.Carries); !slices.Equal(got, f.picks) {
 		t.Fatalf("carries %v, want %v", got, f.picks)
 	}
 	if !strings.Contains(rep.Plan.Explain[0], "usual plan did not reproduce") ||

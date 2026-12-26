@@ -18,7 +18,7 @@ const partlyPolicy = `classify:
 
 // partlyMerged are the flags about what upstream did not merge.
 func partlyMerged(rep report.Report) []report.Check {
-	return slices.DeleteFunc(finalCheck(rep, report.CheckForkChange), func(c report.Check) bool { return c.Kind != report.ForkChangePartlyMerged })
+	return slices.DeleteFunc(checksNamed(rep.FinalChecks, report.CheckForkChange), func(c report.Check) bool { return c.Kind != report.ForkChangePartlyMerged })
 }
 
 // onlyLacks reports that the sync stops at one question, about these lines

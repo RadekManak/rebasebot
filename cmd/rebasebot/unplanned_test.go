@@ -140,17 +140,6 @@ func TestSyncNamesWhatOnlyTheOldUpstreamHolds(t *testing.T) {
 	}
 }
 
-// finalCheck is the open findings of the final tree with this name.
-func finalCheck(r report.Report, name string) []report.Check {
-	var cs []report.Check
-	for _, c := range r.FinalChecks {
-		if c.Name == name {
-			cs = append(cs, c)
-		}
-	}
-	return cs
-}
-
 // Upstream merges the fork's pull request, so a sync leaves the carry out. The
 // fork then moves to an older release line, which never had the pull request.
 // The fix would go from both sides, so the sync asks about it once.
@@ -185,7 +174,7 @@ func TestSyncToAnOlderLineAsksAboutALostPullRequest(t *testing.T) {
 				t.Helper()
 				r.git("checkout", "-q", "main")
 				rep, _ := r.json("sync", "--onto", onto, "--no-publish", "--exit-code")
-				return rep, finalCheck(rep, report.CheckForkChange)
+				return rep, checksNamed(rep.FinalChecks, report.CheckForkChange)
 			}
 			rep, cs := sync("upstream")
 			if rep.Outcome != report.Ready || len(cs) > 0 {
@@ -358,7 +347,7 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 	p := attachBareRemote(t, r)
 
 	rep, _ := r.quietSync()
-	cs := finalCheck(rep, report.CheckForkChange)
+	cs := checksNamed(rep.FinalChecks, report.CheckForkChange)
 	want := []string{"guard.txt: +guard", "old.txt as a whole", "up.txt: +fix", "up.txt: -line 2", "up.txt: -line 8"}
 	if rep.Outcome != report.VerificationFailed || rep.OpenChecks() != 1 || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, want) || !strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, merged[:12]) {
 		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
@@ -375,7 +364,7 @@ func TestDroppedCarryNamesWhatUpstreamsVersionLacks(t *testing.T) {
 		t.Errorf("the PR does not name what goes:\n%s", body)
 	}
 	planned, _ := r.json("plan", "--onto", "upstream")
-	if got := finalCheck(planned, report.CheckForkChange); planned.Outcome != report.Ready || len(got) != 1 || !got[0].Advisory() || !slices.Equal(got[0].Lines, want) {
+	if got := checksNamed(planned.FinalChecks, report.CheckForkChange); planned.Outcome != report.Ready || len(got) != 1 || !got[0].Advisory() || !slices.Equal(got[0].Lines, want) {
 		t.Errorf("the plan is %s with %+v", planned.Outcome, got)
 	}
 }
@@ -399,7 +388,7 @@ func TestDroppedCarryNamesAFileThatComesBack(t *testing.T) {
 	r.commit("Move the tool (#7)", moved)
 
 	rep, quiet := r.quietSync()
-	cs := finalCheck(rep, report.CheckForkChange)
+	cs := checksNamed(rep.FinalChecks, report.CheckForkChange)
 	if quiet || len(cs) != 1 || !cs[0].Open() || !slices.Equal(cs[0].Lines, []string{"old/tool.txt as a whole"}) ||
 		!strings.Contains(cs[0].Evidence, carry[:12]) || !strings.Contains(cs[0].Evidence, "had taken out 1 file of an earlier carry") {
 		t.Fatalf("%s (%s): %+v", rep.Outcome, rep.Reason, cs)
