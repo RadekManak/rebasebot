@@ -116,8 +116,8 @@ func (m *commuter) changes(a, b string) ([]change, error) {
 // when the difference between p's parent and cur might interact with c.
 // labeled says that conflict markers have labels that do not depend on the
 // parent.
-func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bool) (r report.Result, touched []string, ok bool, err error) {
-	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree == "" || p.FinalTree == "" || p.ParentTree == cur || !undecided(p) || lossyPaths(p) {
+func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bool, drv *policy.Drivers) (r report.Result, touched []string, ok bool, err error) {
+	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree == "" || p.FinalTree == "" || p.ParentTree == cur || !undecided(p) || lossyPaths(p) || driverDependent(p, m.pol, drv) {
 		return r, nil, false, nil
 	}
 	// Without labels the markers name the parent tree.
@@ -128,6 +128,17 @@ func (m *commuter) reuse(p report.Result, c report.Carry, cur string, labeled bo
 	// and the markers in that file name the parent tree.
 	for _, cf := range p.Conflicts {
 		if slices.ContainsFunc(cf.Types, func(t string) bool { return strings.Contains(t, "rename") }) {
+			return r, nil, false, nil
+		}
+	}
+	// GitTree is an unpinned intermediate merge tree that git gc may have
+	// pruned. When it is gone, fall back to replaying fresh.
+	if p.GitTree != "" {
+		has, herr := m.objs.hasTree(p.GitTree)
+		if herr != nil {
+			return r, nil, false, herr
+		}
+		if !has {
 			return r, nil, false, nil
 		}
 	}

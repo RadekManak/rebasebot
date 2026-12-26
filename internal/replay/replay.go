@@ -89,7 +89,16 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 				ParentTree: cur, FinalTree: cur, Evidence: f.Evidence, Conflicts: []report.Conflict{}, BlockedBy: []string{}, Checks: []report.Check{}})
 			continue
 		}
-		if i < len(prev) && canReuse(prev[i], c, cur, f) {
+		if i < len(prev) && canReuse(prev[i], c, cur, f, pol, drv) {
+			if prev[i].GitTree != "" && git.IsObjectID(prev[i].GitTree) {
+				has, herr := objs.hasTree(prev[i].GitTree)
+				if herr != nil {
+					return nil, fmt.Errorf("replaying %s: %w", c.SHA, herr)
+				}
+				if !has {
+					goto replayFresh
+				}
+			}
 			touched, err := touches(c)
 			if err != nil {
 				return nil, err
@@ -102,7 +111,7 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 			continue
 		}
 		if i < len(prev) && f.Tree == "" {
-			r, touched, ok, err := cm.reuse(prev[i], c, cur, label != nil)
+			r, touched, ok, err := cm.reuse(prev[i], c, cur, label != nil, drv)
 			if err != nil {
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
@@ -114,6 +123,7 @@ func RunWithPrefix(g git.Repo, start string, carries []report.Carry, fix Fixer, 
 				continue
 			}
 		}
+	replayFresh:
 		if m == nil {
 			var err error
 			m, err = newPicker(g, objs)
@@ -275,14 +285,31 @@ func ruleEvidence(recs []report.PathRule, unsettled int, gitTree string) string 
 
 // canReuse reports whether replaying c onto cur with the decision f gives p
 // again, apart from BlockedBy.
-func canReuse(p report.Result, c report.Carry, cur string, f Fix) bool {
+func canReuse(p report.Result, c report.Carry, cur string, f Fix, pol policy.Policy, drv *policy.Drivers) bool {
 	if p.Carry.SHA != c.SHA || p.Carry.Subject != c.Subject || p.ParentTree != cur || p.FinalTree == "" || lossyPaths(p) {
 		return false
 	}
 	if f.Tree != "" {
 		return p.Outcome == report.Proposed && p.FinalTree == f.Tree && p.Evidence == f.Evidence && slices.Equal(p.Rules, f.Rules)
 	}
-	return undecided(p)
+	return undecided(p) && !driverDependent(p, pol, drv)
+}
+
+// driverDependent reports whether p's outcome depends on running a merge
+// driver, including a driver that declined or was skipped in an earlier mode.
+// External driver tools can change between runs, so driver-dependent carries
+// always replay fresh.
+func driverDependent(p report.Result, pol policy.Policy, drv *policy.Drivers) bool {
+	if slices.ContainsFunc(p.Rules, func(r report.PathRule) bool { return r.Rule == policy.RuleDriver }) {
+		return true
+	}
+	if drv != nil {
+		return slices.ContainsFunc(p.Conflicts, func(c report.Conflict) bool {
+			r, ok := pol.RuleFor(c.Path)
+			return ok && r.As == policy.RuleDriver
+		})
+	}
+	return false
 }
 
 // undecided reports whether p is what replay gives a carry without a fix.

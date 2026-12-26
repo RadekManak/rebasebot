@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ func compare(t *testing.T, g git.Repo, start string, cs []report.Carry, fix Fixe
 		if r.Outcome == report.Dropped || r.Outcome == report.Proposed {
 			continue
 		}
-		moved, _, ok, err := m.reuse(prev[i], cs[i], r.ParentTree, true)
+		moved, _, ok, err := m.reuse(prev[i], cs[i], r.ParentTree, true, drv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -383,21 +384,22 @@ func TestReuseOnTheSameParent(t *testing.T) {
 		{"a dropped carry", report.Result{Carry: pending[4].Carry, Outcome: report.Dropped, ParentTree: start, FinalTree: start}, Fix{}, false},
 	} {
 		c := report.Carry{SHA: tc.p.Carry.SHA, Subject: tc.p.Carry.Subject}
-		if got := canReuse(tc.p, c, tc.p.ParentTree, tc.f); got != tc.want {
+		if got := canReuse(tc.p, c, tc.p.ParentTree, tc.f, pol, nil); got != tc.want {
 			t.Errorf("%s: reuse is %v", tc.name, got)
 		}
 	}
 }
 
-func TestReuseDoesNotRunDrivers(t *testing.T) {
+func TestReuseRerunsDrivers(t *testing.T) {
 	t.Parallel()
 	w := newTreeWriter(t)
 	base := w.write("", files{"a": "a\n", "j": "j\n", "k": "k\n"})
 	cs := w.carries(base, files{"a": "a1\n"}, files{"j": "fork\n", "k": "fork\n"})
 	start := w.write(base, files{"j": "up\n", "k": "up\n"})
 	pol := policy.Policy{Rules: []policy.Rule{{Paths: []string{"j", "k"}, As: policy.RuleDriver, Driver: "cat %B >> %A", Line: 2}}}
+	dest := commits(t, w.o.g, base)[0]
 	drivers := func() *policy.Drivers {
-		d := policy.NewDrivers(w.o.g, commits(t, w.o.g, base)[0], pol, time.Minute)
+		d := policy.NewDrivers(w.o.g, dest, pol, time.Minute)
 		t.Cleanup(d.Close)
 		return d
 	}
@@ -408,22 +410,80 @@ func TestReuseDoesNotRunDrivers(t *testing.T) {
 	if prev[1].Outcome != report.Rule {
 		t.Fatalf("the driver did not settle the conflict: %+v", prev[1])
 	}
-	fix := func(i int, parent string) Fix {
-		if i == 0 {
-			return Fix{Tree: w.write(parent, files{"a": "a2\n", "new": "n\n"}), Evidence: "resolved"}
+	// Same-parent and changed-parent reuse must both replay driver-dependent carries fresh.
+	for _, tc := range []struct {
+		name string
+		fix  Fixer
+	}{
+		{"same parent", nil},
+		{"changed parent", func(i int, parent string) Fix {
+			if i == 0 {
+				return Fix{Tree: w.write(parent, files{"a": "a2\n", "new": "n\n"}), Evidence: "resolved"}
+			}
+			return Fix{}
+		}},
+	} {
+		rs, err := RunWithPrefix(w.o.g, start, cs, tc.fix, pol, nil, testLabels(cs), prev)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
 		}
-		return Fix{}
+		if rs[1].Outcome != report.Pending {
+			t.Errorf("%s: driver carry was reused without drivers: %+v", tc.name, rs[1])
+		}
+		// A previously declined (Pending) driver carry must also re-run when drivers are available.
+		settled, err := RunWithPrefix(w.o.g, start, cs, tc.fix, pol, drivers(), testLabels(cs), rs)
+		if err != nil {
+			t.Fatalf("%s retry: %v", tc.name, err)
+		}
+		if settled[1].Outcome != report.Rule {
+			t.Errorf("%s: declined driver carry was not re-run: %+v", tc.name, settled[1])
+		}
 	}
-	if got := fmt.Sprint(compare(t, w.o.g, start, cs, fix, pol, drivers(), prev)); got != "[2]" {
-		t.Errorf("reused %s", got)
-	}
-	// With no drivers at hand, a merge would leave the conflict pending.
-	rs, err := RunWithPrefix(w.o.g, start, cs, fix, pol, nil, testLabels(cs), prev)
+}
+
+func TestReuseReplaysWhenGitTreePruned(t *testing.T) {
+	t.Parallel()
+	w := newTreeWriter(t)
+	base := w.write("", files{"a": "a\n", "f": "base\n"})
+	cs := w.carries(base, files{"a": "a1\n"}, files{"f": "fork\n"})
+	start := w.write(base, files{"f": "up\n"})
+	pol := policy.Policy{Rules: []policy.Rule{{Paths: []string{"f"}, As: policy.RuleOwned, Line: 1}}}
+	prev, err := Run(w.o.g, start, cs, nil, pol, nil, testLabels(cs))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rs[1].Outcome != report.Rule {
-		t.Errorf("the carry was merged again: %+v", rs[1])
+	if prev[1].Outcome != report.Rule || prev[1].GitTree == "" {
+		t.Fatalf("expected owned rule with GitTree, got %+v", prev[1])
+	}
+	// Simulate git gc pruning the unpinned intermediate GitTree.
+	pruned := slices.Clone(prev)
+	pruned[1] = clonePrefixResult(prev[1])
+	pruned[1].GitTree = strings.Repeat("1", len(prev[1].GitTree))
+
+	// Both same-parent and changed-parent replays must fall back cleanly instead of failing.
+	for _, tc := range []struct {
+		name string
+		fix  Fixer
+	}{
+		{"same parent", nil},
+		{"changed parent", func(i int, parent string) Fix {
+			if i == 0 {
+				return Fix{Drop: true, Evidence: "dropped"}
+			}
+			return Fix{}
+		}},
+	} {
+		want, err := Run(w.o.g, start, cs, tc.fix, pol, nil, testLabels(cs))
+		if err != nil {
+			t.Fatalf("%s fresh: %v", tc.name, err)
+		}
+		got, err := RunWithPrefix(w.o.g, start, cs, tc.fix, pol, nil, testLabels(cs), pruned)
+		if err != nil {
+			t.Fatalf("%s pruned: %v", tc.name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s mismatch:\ngot  %+v\nwant %+v", tc.name, got, want)
+		}
 	}
 }
 
@@ -614,7 +674,7 @@ func TestReuseMatchesFullRunOnRandomCarries(t *testing.T) {
 					edited := false
 					for i, r := range next {
 						decided := fix(i, r.ParentTree)
-						same := !decided.Drop && canReuse(prev[i], cs[i], r.ParentTree, decided)
+						same := !decided.Drop && canReuse(prev[i], cs[i], r.ParentTree, decided, p, nil)
 						if edited && same {
 							tallies[n].same = append(tallies[n].same, r.Outcome)
 						}

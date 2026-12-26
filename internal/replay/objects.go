@@ -165,6 +165,14 @@ func (o *objects) HasBlob(oid string) (bool, error) {
 	return typ == "blob", err
 }
 
+// hasTree reports whether the repository has the tree oid.
+func (o *objects) hasTree(oid string) (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, typ, _, err := o.info("info", oid)
+	return typ == "tree", err
+}
+
 // WriteBlob writes b as a blob, byte for byte, and returns its ID.
 // If the blob already exists in the object store, it returns the ID without
 // touching disk or running hash-object.
