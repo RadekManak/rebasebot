@@ -97,6 +97,7 @@ func TestJobEnvironment(t *testing.T) {
 			not: []string{"$GOPROXY", "$HTTPS_PROXY"}, absent: []string{"planted"}},
 		{name: "a computed value", before: "export GOPROXY=$(cat /proxy)\n", args: "--update-go-modules", not: []string{"$GOPROXY"}},
 		{name: "not exported", before: "GOPROXY=off\n", args: "--update-go-modules", absent: []string{"GOPROXY"}},
+		{name: "not exported, and local to a function", before: "GOPROXY=off\nf() { local GOPROXY=direct; }\nf\n", args: "--update-go-modules", absent: []string{"GOPROXY"}},
 		{name: "passed on by the Go CLI", before: "export GOFLAGS=-mod=mod HOME=/h\n", args: "--update-go-modules", absent: []string{"GOFLAGS", "/h"}},
 		{name: "nothing runs", before: "export GOPROXY=off NPM_TOKEN=planted\n", absent: []string{"GOPROXY", "NPM_TOKEN", "planted"}},
 		{name: "for hook scripts", before: "export V=main FORCE=no NPM_TOKEN=planted\nexport GOPROXY=off\n[[ $FORCE == yes ]] && echo forced\n", args: "--post-rebase-hook ./h.sh --title-prefix $V",

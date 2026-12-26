@@ -951,7 +951,9 @@ func (s *scanner) exports(assigns []*syntax.Assign, before []string) []setting {
 		out = append(out, setting{name: name, value: w, read: read})
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.env.exported)) {
-		add(name, s.env.Get(name).Str, s.env.read[name])
+		if s.env.exported[name] {
+			add(name, s.env.Get(name).Str, s.env.read[name])
+		}
 	}
 	for _, a := range assigns {
 		add(a.Name.Value, s.value(a.Value), false)
