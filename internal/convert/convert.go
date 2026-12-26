@@ -456,8 +456,8 @@ func (c *converter) source() {
 		c.onto = Word{Parts: append(known("refs/tags/"), ref.Parts...)}.Shell()
 	default:
 		c.onto = `"$onto"`
-		do += " Then set onto to refs/remotes/upstream/<branch> or refs/tags/<tag> from that value."
-		c.setup = append(c.setup, "# Set onto from "+ref.String()+": refs/remotes/upstream/<branch> or refs/tags/<tag>.")
+		do += " Then set onto to refs/remotes/" + c.upstreamRemote() + "/<branch> or refs/tags/<tag> from that value."
+		c.setup = append(c.setup, "# Set onto from "+ref.String()+": refs/remotes/"+c.upstreamRemote()+"/<branch> or refs/tags/<tag>.")
 	}
 	if c.onto != `"$onto"` {
 		do += " sync then gets the result as --onto " + c.onto + "."
@@ -494,7 +494,7 @@ func (c *converter) sourceHook() {
 	c.onto = `"$onto"`
 	c.setup = append(c.setup, "# Set onto from the ref "+oneLine(h.path)+" prints: refs/tags/<tag> or refs/remotes/"+c.upstreamRemote()+"/<branch>.")
 	c.not(name, "The Go CLI runs no script to choose the upstream ref.",
-		"Run "+obtain([]hook{h})+" in the job with REBASEBOT_SOURCE_REPO="+c.repo.String()+" set, and pass the ref it prints to sync as --onto refs/tags/<tag> or --onto refs/remotes/upstream/<branch>.")
+		"Run "+obtain([]hook{h})+" in the job with REBASEBOT_SOURCE_REPO="+c.repo.String()+" set, and pass the ref it prints to sync as --onto refs/tags/<tag> or --onto refs/remotes/"+c.upstreamRemote()+"/<branch>.")
 }
 
 func (c *converter) rebaseTarget() {

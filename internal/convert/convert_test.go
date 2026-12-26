@@ -305,6 +305,13 @@ func TestSameRepository(t *testing.T) {
 	if strings.Contains(setup, "remote add upstream") || !strings.Contains(setup, "git fetch --tags origin") {
 		t.Errorf("setup:\n%s", setup)
 	}
+	// The advice names the remote that the setup has.
+	for _, args := range []string{"--source openshift/app:$R", "--source-repo openshift/app --source-ref-hook ./h.sh"} {
+		text := convertShell(t, "rebasebot "+args+" --dest openshift/app:main --rebase bot/app:r").Text()
+		if strings.Contains(text, "refs/remotes/upstream/") || strings.Count(text, "refs/remotes/origin/<branch>") != 2 {
+			t.Errorf("%s: a remote that the setup does not have:\n%s", args, text)
+		}
+	}
 	if _, it := where(t, c, "--post-rebase-hook"); !strings.Contains(it.Do, "under refresh:") {
 		t.Errorf("same branch: %+v", it)
 	}
