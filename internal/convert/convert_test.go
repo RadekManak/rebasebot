@@ -126,6 +126,7 @@ func TestFlags(t *testing.T) {
 		{args: "", setting: "rebase/manual label", group: "different", policy: []string{"pause-labels: [rebase/manual]"}},
 		{args: "--ignore-manual-label", setting: "--ignore-manual-label", group: "exact", policy: []string{"!pause-labels"}},
 		{args: "", setting: "open ART PRs", group: "different", item: []string{"openshift-bot"}},
+		{args: "--dest OpenShift/app:main", setting: "open ART PRs", group: "different"},
 		{args: "--dest elsewhere/app:main", setting: "open ART PRs", group: ""},
 		{args: "", setting: "changes made in merge commits", group: "different"},
 		{args: "--force-rebase", setting: "--force-rebase", group: "exact", job: []string{"--force-rebase", "--onto refs/remotes/upstream/main"}},

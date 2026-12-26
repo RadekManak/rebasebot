@@ -745,7 +745,7 @@ func (c *converter) defaults() {
 	}
 	add(&c.out.Different, "changes made in merge commits", "",
 		"Python skipped merge commits, so a change made only in a merge, such as its conflict resolution, was lost at the next sync. The Go CLI replays it as a commit of its own.")
-	if s, ok := c.dest.Static(); ok && !strings.HasPrefix(s, "openshift") {
+	if s, ok := c.dest.Static(); ok && !strings.HasPrefix(strings.ToLower(s), "openshift") {
 		// ART opens its PRs in OpenShift's organizations alone.
 		return
 	}
@@ -879,10 +879,10 @@ func (c *converter) commands() {
 		setup = append(setup, `export GITHUB_TOKEN="$(cat `+c.secretWord("--github-user-token")+`)"`)
 	}
 	if cond := c.f.when("--rebase"); cond != "" {
-		setup = append(setup, "# Set to to the <remote>/<branch> for sync's result. The old job passes --rebase "+c.rebase.String()+":"+c.branch.String()+" only when: "+oneLine(cond))
+		setup = append(setup, "# Set $to to the <remote>/<branch> for sync's result. The old job passes --rebase "+c.rebase.String()+":"+c.branch.String()+" only when: "+oneLine(cond))
 		c.to = `"$to"`
 	} else if sameRepo(c.rebase, c.dest) && c.branch.String() == c.base.String() {
-		setup = append(setup, "# Set to to origin/<branch> for sync's result, a branch other than the destination.")
+		setup = append(setup, "# Set $to to origin/<branch> for sync's result, a branch other than the destination.")
 		c.to = `"$to"`
 	}
 	c.out.Setup = append(setup, c.setup...)

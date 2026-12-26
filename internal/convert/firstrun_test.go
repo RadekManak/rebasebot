@@ -54,11 +54,11 @@ func TestBeforeFirstRun(t *testing.T) {
 	}
 	// Nor may sync be told to write to it.
 	setup := strings.Join(c.Setup, "\n")
-	if !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set to to the <remote>/<branch> for sync's result. The old job passes --rebase openshift/app:main only when: [[ $OWN == yes ]]") {
+	if !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set $to to the <remote>/<branch> for sync's result. The old job passes --rebase openshift/app:main only when: [[ $OWN == yes ]]") {
 		t.Errorf("a condition on the destination's branch: the commands are\n%s\n%s", setup, c.Sync)
 	}
 	c = convertShell(t, "rebasebot "+base+"--rebase openshift/app:main")
-	if setup := strings.Join(c.Setup, "\n"); !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set to to origin/<branch>") {
+	if setup := strings.Join(c.Setup, "\n"); !strings.Contains(c.Sync, `--to "$to"`) || !strings.Contains(setup, "# Set $to to origin/<branch>") {
 		t.Errorf("a rebase branch that is the destination's: the commands are\n%s\n%s", setup, c.Sync)
 	}
 }
