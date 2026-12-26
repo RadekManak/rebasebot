@@ -5,6 +5,7 @@ Usage: see README.md next to this file, or run with --help.
 """
 import argparse
 import collections
+import contextlib
 import fcntl
 import functools
 import hashlib
@@ -1104,41 +1105,55 @@ class Corpus:
 
 def run_case(corpus, case, bin_cmd, judged, timeout, extra_env=None):
     v = Verdict(case)
+    rundir = corpus.managed("runs", safe_name("case id", case["id"]), mkdir=True)
+    verdict = os.path.join(rundir, "verdict.json")
+    saved = [os.path.join(rundir, n) for n in ("stdout.json", "stderr.txt", "exit.txt")]
+    gd, lock = corpus.managed("runs", case["id"], "checkout", ".git"), contextlib.nullcontext()
+    f = case_facts(corpus, case, v)
+    if bin_cmd is not None and f:
+        lock, gd = corpus.checkout(case["repo"], f[MODES[case["mode"]]["head"]],
+                                   corpus.managed("runs", case["id"], "checkout"))
+    with lock:
+        # A run that ends without a report must not leave the last one for --recheck.
+        for path in [verdict, *saved] if bin_cmd is not None else []:
+            if os.path.lexists(path):
+                os.remove(path)
+        if f:
+            judge_case(corpus, case, v, f, gd, saved, bin_cmd, judged, timeout, extra_env)
+        write_file(verdict, json.dumps(v.as_dict(), indent=1))
+    return v
+
+
+def case_facts(corpus, case, v):
+    """Git's facts for a case, or None and a failure when the case cannot run on them."""
     try:
         f = corpus.facts(case["repo"], case["sync"], case["tip"], case.get("legacy_sync"))
     except GitError as e:
         v.fail("unverified", str(e))
-        return v
+        return None
     pinned = case.get("pinned")
     if pinned and pinned != pin_summary(f):
         drift = [k for k in pinned if pinned[k] != pin_summary(f).get(k)]
         v.fail("fixture_drift", f"Git facts differ from the pinned case on {drift}")
-        return v
-    mode = MODES[case["mode"]]
-    head = f[mode["head"]]
-    if head is None:
-        v.fail("unverified", f"no {mode['head']} commit for this case")
-        return v
-    rundir = corpus.managed("runs", safe_name("case id", case["id"]), mkdir=True)
-    if bin_cmd is None:
-        gd = corpus.managed("runs", case["id"], "checkout", ".git")
-        if not corpus.owned(gd):
-            v.fail("unverified", f"{gd} is not a checkout this work root created, so saved objects cannot be trusted")
-            return v
-        return finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, extra_env)
-    lock, gd = corpus.checkout(case["repo"], head, corpus.managed("runs", case["id"], "checkout"))
-    with lock:
-        return finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, extra_env)
+        return None
+    head = MODES[case["mode"]]["head"]
+    if f[head] is None:
+        v.fail("unverified", f"no {head} commit for this case")
+        return None
+    return f
 
 
-def finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, extra_env):
+def judge_case(corpus, case, v, f, gd, saved, bin_cmd, judged, timeout, extra_env):
+    mode, rundir = MODES[case["mode"]], os.path.dirname(saved[0])
     argv = [*(bin_cmd or ["rebasebot"]), *mode["argv"](f)]
-    saved = [os.path.join(rundir, n) for n in ("stdout.json", "stderr.txt", "exit.txt")]
     if bin_cmd is None:
         # Recheck the report saved by the last run. Objects the CLI wrote stay in that run's checkout.
+        if not corpus.owned(gd):
+            v.fail("unverified", f"{gd} is not a checkout this work root created, so saved objects cannot be trusted")
+            return
         if not all(map(os.path.exists, saved)):
             v.fail("unverified", f"no saved report in {rundir}")
-            return v
+            return
         p = subprocess.CompletedProcess(argv, int(open(saved[2]).read()), *(open(n, "rb").read() for n in saved[:2]))
     else:
         t0 = time.monotonic()
@@ -1147,7 +1162,7 @@ def finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, 
                                env=dict(corpus.env, **(extra_env or {})), timeout=timeout)
         except subprocess.TimeoutExpired:
             v.fail("timeout", f"{' '.join(argv)} ran longer than {timeout}s")
-            return v
+            return
         v.counts["seconds"] = round(time.monotonic() - t0, 1)
         for n, data in zip(saved, (p.stdout, p.stderr, str(p.returncode).encode())):
             write_file(n, data)
@@ -1158,7 +1173,7 @@ def finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, 
     except ValueError as e:
         v.fail("stdout", f"stdout is not one JSON object ({e}); exit {p.returncode}; "
                          f"stderr: {p.stderr.decode(errors='replace').strip()[-300:]}")
-        return v
+        return
     check_schema(v, rep, mode["kind"])
     check_exit(v, rep, p.returncode, case["mode"])
     exp_outcome = case.get("expect", {}).get("outcome")
@@ -1174,8 +1189,6 @@ def finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, 
     except (GitError, AttributeError, TypeError, KeyError, ValueError) as e:
         v.fail("unverified", f"checker could not verify the report: {type(e).__name__}: {e}")
     g.close()
-    write_file(os.path.join(rundir, "verdict.json"), json.dumps(v.as_dict(), indent=1))
-    return v
 
 
 def pin_key(case):
@@ -1508,13 +1521,77 @@ def attribution_controls():
     return bad
 
 
+def throwaway_fork(src):
+    """A fork whose last sync landed one of its two carries and lost the other. Returns its audit case."""
+    env = dict(BASE_ENV, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid", GIT_AUTHOR_DATE="1000000000 +0000",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@invalid", GIT_COMMITTER_DATE="1000000000 +0000")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", src], check=True, env=env, capture_output=True)
+    g = Git(src, env)
+
+    def commit(subject, files, *parents):
+        entries = ""
+        for name in files.split():
+            blob = g.run("hash-object", "-w", "--stdin", input=f"{name}\n".encode()).stdout.decode().strip()
+            entries += f"100644 blob {blob}\t{name}\n"
+        tree = g.run("mktree", input=entries.encode()).stdout.decode().strip()
+        return g.out("commit-tree", tree, *(a for p in parents for a in ("-p", p)), "-m", subject)
+
+    old = commit("upstream 0", "up0")
+    mid = commit("upstream 1", "up0 up1", old)
+    new = commit("upstream 2", "up0 up1 up2", mid)
+    fork = commit("carry kept", "kept up0", old)
+    first = commit("merge upstream/main into main", "up0 up1", fork, mid)
+    kept = commit("carry kept", "kept up0 up1", first)
+    dest = commit("Merge pull request 1", "kept lost up0 up1", fork, commit("carry lost", "kept lost up0 up1", kept))
+    sync = commit("merge upstream/main into main", "up0 up1 up2", dest, new)
+    tip = commit("Merge pull request 2", "kept up0 up1 up2", dest, commit("carry kept", "kept up0 up1 up2", sync))
+    g.run("update-ref", "refs/heads/main", tip)
+    return {"id": "fork-audit", "repo": "fork", "mode": "audit", "sync": sync, "tip": tip}
+
+
+def runner_controls():
+    """Runs the checker itself on a throwaway fork, so these controls need no corpus repository."""
+    import tempfile, types
+    tmp = tempfile.mkdtemp(prefix="replaycheck-runner-")
+    src = os.path.join(tmp, "fork.git")
+    case = throwaway_fork(src)
+    args = types.SimpleNamespace(repo=[f"fork={src}"], repos_dir=None, work=os.path.join(tmp, "work"))
+    corpus = Corpus(args)
+    bad = 0
+
+    def report(name, want, got):
+        nonlocal bad
+        bad += got != want
+        print(f"{'ok  ' if got == want else 'BAD '} runner      {name:<25} want {want} got {got}", flush=True)
+
+    def run(bin_cmd, timeout=1200, mutation="none", **changed):
+        v = run_case(corpus, dict(case, **changed), bin_cmd, [], timeout, {"FAKEBOT_MUTATION": mutation})
+        return sorted({c for c, _ in v.failures}) or "PASS"
+
+    fakebot = [sys.executable, os.path.join(HERE, "fakebot.py")]
+    report("correct-audit", "PASS", run(fakebot))
+    report("recheck-correct-audit", "PASS", run(None))
+    for name, bin_cmd, changed, want in (
+            ("hang", [sys.executable, "-c", "import time; time.sleep(60)"], {}, ["timeout"]),
+            ("no-json", [sys.executable, "-c", "print('not json')"], {}, ["stdout"]),
+            ("fixture-drift", fakebot, {"pinned": {"carries": []}}, ["fixture_drift"])):
+        run(fakebot)  # leaves a correct report for the next run to replace
+        report(name, want, run(bin_cmd, 1 if name == "hang" else 1200, **changed))
+        report(name + "-verdict", "FAIL",
+               json.load(open(os.path.join(corpus.work, "runs", case["id"], "verdict.json")))["verdict"])
+        report(name + "-recheck", ["stdout"] if name == "no-json" else ["unverified"], run(None))
+    shutil.rmtree(tmp)
+    return bad
+
+
 def cmd_controls(args):
     """Prove the checker accepts a correct result and rejects each planted wrong one for the right reason."""
     bad = safety_controls() if not args.select or "safety" in args.select else 0
     bad += attribution_controls() if not args.select or "attribution" in args.select else 0
+    bad += runner_controls() if not args.select or "runner" in args.select else 0
     if not args.select or "witness" in args.select:
         bad += witness_controls(Corpus(args), {c["id"]: c for c in load_cases(args.cases, None)})
-    if args.select and set(args.select) <= {"safety", "witness", "attribution"}:
+    if args.select and set(args.select) <= {"safety", "attribution", "runner", "witness"}:
         print(f"\n{'all controls behave' if not bad else f'{bad} controls misbehave'}")
         return 1 if bad else 0
     corpus, judged = Corpus(args), load_judged()
