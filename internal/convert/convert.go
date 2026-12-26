@@ -219,9 +219,13 @@ func (c *converter) repositories() error {
 		if s, ok := w.Static(); ok && strings.Contains(s, "://") && !strings.HasPrefix(s, "https://github.com/") {
 			return repo, branch, fmt.Errorf("%s %s is not on https://github.com, the only host the Python rebasebot reads", name, s)
 		}
-		repo, branch, ok := w.TrimPrefix("https://github.com/").Cut(":")
-		if s, static := repo.Static(); !ok || branch.empty() || static && strings.Count(s, "/") != 1 {
+		repo, branch, ok := onGitHub(w).Cut(":")
+		_, static := repo.Static()
+		if !ok || branch.empty() || static && slashes(repo) != 1 {
 			return repo, branch, fmt.Errorf("%s %s does not have the form <owner>/<repo>:<branch>", name, w)
+		}
+		if slashes(repo) > 1 {
+			return repo, branch, fmt.Errorf("%s %s has more than <owner>/<repo>:<branch>, and %s; write the repository out and convert it again", name, w, repo.Why())
 		}
 		return repo, branch, nil
 	}
@@ -240,12 +244,18 @@ func (c *converter) repositories() error {
 	if c.f.has("--source") {
 		// A wholly unknown source is reported on --source.
 		if w := c.f.first("--source"); w.Why() == "" || strings.Contains(w.String(), ":") {
-			if c.repo, c.ref, err = split("--source"); err != nil && w.Why() == "" {
-				return err
+			if c.repo, c.ref, err = split("--source"); err != nil {
+				if w.Why() == "" {
+					return err
+				}
+				c.repo, c.ref = Word{}, Word{}
 			}
 		}
 	} else {
-		c.repo = c.f.first("--source-repo").TrimPrefix("https://github.com/")
+		c.repo = onGitHub(c.f.first("--source-repo"))
+		if c.repo.Why() != "" && slashes(c.repo) > 1 {
+			c.repo = Word{}
+		}
 	}
 	if s, ok := c.repo.Static(); ok && s != "" {
 		c.upstream = literal("https://github.com/" + s)
@@ -280,6 +290,30 @@ func (c *converter) passed(name string) string {
 		out = append(out, what+" only when "+oneLine(cond))
 	}
 	return strings.Join(out, ", and ")
+}
+
+// onGitHub drops the server's URL from the start of a repository. The
+// variables that GitHub Actions gives it in can hold no other here, since
+// Python read repositories only from https://github.com.
+func onGitHub(w Word) Word {
+	if len(w.Parts) > 1 && (w.Parts[0].Why != "" && w.Parts[0].Var == "GITHUB_SERVER_URL" || serverURL.MatchString(w.Parts[0].Text)) &&
+		w.Parts[1].Why == "" && strings.HasPrefix(w.Parts[1].Text, "/") {
+		return Word{Cond: w.Cond, Parts: append(known(w.Parts[1].Text[1:]), w.Parts[2:]...)}
+	}
+	return w.TrimPrefix("https://github.com/")
+}
+
+var serverURL = regexp.MustCompile(`^\$\{\{\s*github\.server_url\s*\}\}$`)
+
+// slashes counts the slashes in the word's known text.
+func slashes(w Word) int {
+	n := 0
+	for _, p := range w.Parts {
+		if p.Why == "" {
+			n += strings.Count(p.Text, "/")
+		}
+	}
+	return n
 }
 
 func (c *converter) item(name string) Item {
@@ -490,11 +524,14 @@ func (c *converter) sourceHook() {
 		c.suggest("onto: latest-tag:<glob> in %s would replace the tag= line, but it also picks alpha, beta and rc tags of a newer version.", policy.File)
 		return
 	}
-	h := c.locate(loc)
+	h, repo := c.locate(loc), c.repo
+	if repo.empty() {
+		repo = c.f.first("--source-repo")
+	}
 	c.onto = `"$onto"`
 	c.setup = append(c.setup, "# Set onto from the ref "+oneLine(h.path)+" prints: refs/tags/<tag> or refs/remotes/"+c.upstreamRemote()+"/<branch>.")
 	c.not(name, "The Go CLI runs no script to choose the upstream ref.",
-		"Run "+obtain([]hook{h})+" in the job with REBASEBOT_SOURCE_REPO="+c.repo.String()+" set, and pass the ref it prints to sync as --onto refs/tags/<tag> or --onto refs/remotes/"+c.upstreamRemote()+"/<branch>.")
+		"Run "+obtain([]hook{h})+" in the job with REBASEBOT_SOURCE_REPO="+repo.String()+" set, and pass the ref it prints to sync as --onto refs/tags/<tag> or --onto refs/remotes/"+c.upstreamRemote()+"/<branch>.")
 }
 
 func (c *converter) rebaseTarget() {

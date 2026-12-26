@@ -321,6 +321,35 @@ func TestSameRepository(t *testing.T) {
 	}
 }
 
+// A variable can hold the URL that comes before the owner and repository.
+func TestServerURL(t *testing.T) {
+	t.Parallel()
+	const run = "rebasebot --source SERVER/up/app:main --dest SERVER/openshift/foo:main --rebase SERVER/$REPO:r"
+	for name, c := range map[string]*Conversion{
+		"shell":    convertShell(t, strings.ReplaceAll(run, "SERVER", "$GITHUB_SERVER_URL")),
+		"workflow": convertFile(t, "x.yml", "jobs:\n  a:\n    steps:\n    - run: "+strings.ReplaceAll(run, "SERVER", "${{ github.server_url }}")+"\n", nil),
+	} {
+		setup := strings.Join(c.Setup, "\n")
+		if c.Status != Converted || !strings.Contains(setup, "https://github.com/openshift/foo foo\ncd foo\ngit remote add upstream https://github.com/up/app\ngit remote add rebase \"https://github.com/$REPO\"\n") {
+			t.Errorf("%s: status %s, setup\n%s", name, c.Status, setup)
+		}
+	}
+	// What another variable holds before them is not known.
+	cmds, err := Read("job.sh", []byte("rebasebot --source up/app:main --dest $S/openshift/foo:main --rebase bot/foo:r"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Convert(cmds[0]); err == nil || !strings.Contains(err.Error(), "--dest $S/openshift/foo:main has more than <owner>/<repo>:<branch>, and $S is not set in the input") {
+		t.Errorf("a destination behind an unknown variable: %v", err)
+	}
+	for _, source := range []string{"--source $S/up/app:main", "--source-repo $S/up/app --source-ref-hook ./h.sh"} {
+		c := convertShell(t, "rebasebot "+source+" --dest openshift/foo:main --rebase bot/foo:r")
+		if setup := strings.Join(c.Setup, "\n"); c.Status != NeedsPerson || strings.Contains(setup, "$S") || !strings.Contains(setup, `git remote add upstream "$upstream"`) {
+			t.Errorf("%s: status %s, setup\n%s", source, c.Status, setup)
+		}
+	}
+}
+
 func TestInlineHook(t *testing.T) {
 	t.Parallel()
 	job := func(body string) string {
