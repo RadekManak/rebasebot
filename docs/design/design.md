@@ -10,54 +10,13 @@ Replay is mostly solved, and verification is where things go wrong ([corpus](res
 
 Git, a rule, an agent or a person can propose a resolution. The verifier checks every carry and the final tree, including changes made by repo commands. A reviewer can see what changed, what the tool could verify and which exceptions a resolver accepted.
 
-## 2. The starting hypothesis
-
-The brief proposed a ladder: replay without stopping, resolve known file types mechanically, run one agent per conflicted carry, gate on verification, then hand over to a human. Each verdict sits where the design implements it, in [§3.2](#32-pipeline) steps 2, 4 and 6 and in [§3.3](#33-what-a-repo-declares).
-
 ## 3. The design
 
 ### 3.1 Data shapes first
 
-```text
-SyncInputs
-  dest_tip, onto                             # pinned commits
-  upstream_refs                              # refs that identify the previous sync
-  absorbed: {PR# -> merge_commit}
-  policy, script_revisions, committer, merge_options
+The report and the saved session are the types in [`internal/report/report.go`](../../internal/report/report.go).
 
-SyncSession
-  id, inputs, publish_target, published_head | none
-  active_carry | none
-  manual_drops: {original_sha -> (actor, reason)}
-  resolutions: {(original_sha, parent_tree) -> tree}   # carried forward by a clean 3-way merge
-  acceptances: {finding_id -> (actor, reason)}        # finding_id is scoped to its path's tree entries
-
-SyncPlan
-  strategy: replay | merge
-  source_old, source_new, dest_tip
-  carries: [Carry]                           # in replay order
-
-Carry
-  sha, subject, author
-  tag:   carry | drop | upstream-pr(numbers) | untagged
-  order: (first_parent_merge_index, topo_index)
-  folds: [Carry]                             # the changes of a folded merge
-  class: semantic | owned-only | generated-only
-
-CarryResult
-  carry, replayed_sha | none
-  outcome: Clean | Rule(name, paths) | Proposed(resolver, paths) | Dropped(reason) | Empty(evidence) | Pending(conflicts)
-  blocked_by: [carry]                        # carries whose conflicted paths this one touches
-  conflicts: [Conflict{path, type, base/ours/theirs blobs, upstream_commits_touching}]
-  initial_tree, final_tree                   # what the resolver changed, like ort's AUTO_MERGE
-  checks: [Check{id, name, result: pass | note | flag | fail, evidence}]
-
-SyncReport
-  plan, results, regen_commit | none, refresh_commit | none
-  final_tree, final_checks, decisions, outcome, next_actions
-```
-
-The CLI, PR body, check run and notifiers all read `SyncReport`. The report identifies the exact tree checked and distinguishes a proposed resolution from an accepted exception. It lists pending paths even for conflicts with no markers.
+The CLI, PR body, check run and notifiers all read `Report`. The report identifies the exact tree checked and distinguishes a proposed resolution from an accepted exception. It lists pending paths even for conflicts with no markers.
 
 **Local work and published work have different lifetimes.** Each command saves progress locally. After a successful push, a fresh checkout can recover that revision from the [published session](#published-sessions). A local edit stays local until publication. `status` tells the maintainer which work is unpublished.
 
@@ -81,7 +40,6 @@ Stage 2 in a fresh checkout
 
    - A repository convention in `classify` tags it `drop`, or the operator explicitly [excludes it for this sync](cli-design.md#dropping-a-carry).
    - A repo tags a workaround `upstream-pr(N)`. The tag explicitly retires the workaround when `source_new`'s history holds the PR's merge, found offline by a subject ending in `(#N)` or by GitHub's merge commit, even if upstream fixed the problem differently. For `UPSTREAM: 123|456:`, any listed merge on this ancestry qualifies (#91). A merge on another branch, or one the history does not name, leaves the carry in place with a note (#90). So does a merge that upstream has reverted since, unless the PR landed again after that. A revert counts when its message names the merge, one of its commits or the PR, and nothing later takes it back. The files of a dropped carry are checked too, since a revert can go by another message and a pull request can land in part ([below](#changes-no-carry-shows)).
-   - All its changes are generated and step 3 can regenerate those paths. Record the obligation and check it before marking the PR ready.
 
    A matching patch ID in `source_old..source_new` or on dest identifies a possible duplicate. Test the original change on its actual replay parent. Only a clean, unmodified Git replay that leaves the parent tree unchanged establishes `Empty`. Record which change was already present there. If upstream applied and then reverted the patch, replay keeps the live carry. If a driver, rule or resolver produced the empty result, check intent under step 4.3. Never infer absorption from a missing commit or a [rule that erased the change](research/corpus-replay.md#a-rule-that-erases-a-carry).
 
@@ -119,12 +77,12 @@ Stage 2 in a fresh checkout
 
    Replay passes trees. Each command writes its commits once, through one `git fast-import` stream. Git runs with `gc.auto=0`. Any conflicted path counts: content, directory and file, symlink, submodule or mode. A file name may hold any bytes, but the saved JSON record can name only UTF-8 ones, so a sync that needs a decision on another name is refused before it is saved. The matching rules (§3.3) run on the conflicted paths. An unresolved carry is `Pending`. Commit its tree with markers where possible and keep replaying. If a later carry touches an unresolved path, record the dependency in `blocked_by`. Replay it now and verify it after its dependencies resolve, including indirect ones. Recheck carries that share only conflict-free paths without holding them. Blocking on [every shared path](research/engine-measurements.md#blocking-granularity) would hold most carries. A recorded resolution applies as saved on the parent tree it was made on. When that parent changes, Git merges the change into the saved resolution with `git merge-tree --merge-base=<old parent>`. A clean merge carries the resolution forward, and the carry is verified in full on its new parent. Rule credit stays only for settled paths whose entry the merge left unchanged. An overlapping change makes the resolution stale and keeps its tree. Git then replays the carry fresh, and `continue` names each reopened carry and the overlapping paths ([§5](#invariants-come-before-code)).
 3. **Regenerate, then refresh.** Both commands are optional. Each runs in the repo's toolchain and declares its [output paths](cli-design.md#4-repo-configuration). Keep each nonempty diff in a separate trailing commit. Defer commands that need resolved inputs until those inputs are ready.
-   - `regenerate` derives files from the tree. Run it on a new tree or when replay relied on regeneration. Stage 2 and `verify --regenerate` rerun it from the same pre-generation tree in a fresh container. A different result fails with the diff.
+   - `regenerate` derives files from the tree. Run it on a new tree or when replay relied on regeneration. Stage 2 and `verify --regenerate` rerun it from the same pre-generation tree in a fresh checkout. A different result fails with the diff.
    - `refresh` pulls external inputs on every scheduled run. Show its diff separately. A refresh alone can open a PR. An empty refresh alone publishes nothing.
    - If replay needs to replace generated content and no command covers it, preserve the original changes for repair. Report the affected paths and `regeneration required` with `needs-resolver`. A repo that needs no regeneration can proceed without a command.
 
 4. **Verify every carry and the final tree.** A [clean pick can still be wrong](research/corpus-replay.md#clean-picks-that-were-not-correct). A check returns `pass`, `note`, `flag` or `fail` with evidence. A note invites review and needs no action. A flag needs a fix or an explicit acceptance. A failure needs a fix.
-   1. *No new markers.* Check each commit and the final tree for new conflict markers and jj-style pseudo-paths. Pending conflicts block readiness even if their files have no markers.
+   1. *No new markers.* Check each commit and the final tree for new conflict markers. Pending conflicts block readiness even if their files have no markers.
 
       A fork may keep text that looks like conflict markers, such as a merge tool's test data. Allow the marker lines that the original carry itself adds in that file, followed through renames, and no more copies of a line than it adds. As a conflict's labels can read like the text's, each line must also stand where the replay's parent or the original has it, or in a block that one of them holds word for word. A file that is Git's own clean merge of the two sides holds no conflict, so it passes however its lines read. On a folded commit and on the final tree the originals are the carries in it, and under `strategy: merge` the fork's whole delta. A `regenerate` output may repeat the text that the fork has there. A label that only a replay writes, such as `upstream main (<sha>)`, is never the fork's text: someone landed a sync with its conflict unresolved, and every later sync fails until the conflict is gone.
 
@@ -140,9 +98,9 @@ Stage 2 in a fresh checkout
       A clean merge needs these checks too. When one side renames a file to a name the other side added, Git may keep only one of the two files.
 
       Count lines as a multiset within each upstream hunk's region. A file-wide set misses a loss when identical text survives elsewhere. The [bounded model and real Git disagree](research/engine-measurements.md#exhaustive-check-of-the-counting-rule) on some clean merges. Show the region and both versions so the resolver can judge a flag. Annotate lines introduced by neither side.
-   3. *Intent preserved.* Compare the original change with the replayed change, including rule output. On paths settled by a `driver` rule and generated paths that regeneration covers, per-path findings are advisory notes under the same condition as in the upstream check. On `owned` paths they stay flags: the rule keeps the fork's file whole, so a result that loses the fork's own edits there breaks the rule. Judge presence by how many copies of each line the base, original, parent and result hold, so a rewrite that two diffs pair differently does not read as a loss. Nor does a result that is the base with the changes of both sides applied, in each stretch between lines that all versions hold once. Other upstream edits to the same file can change those counts and hide that upstream made the carry's edit too, so a block whose lines include some that are unique in the file is judged by those: an added block is kept when it sits whole in its place, and a deleted one is gone when none of its unique lines is left. A resolution can also change all line endings of a file, as `git add` does once upstream sets `text` for it. Then the file is flagged for each line it had, and nothing names a deleted line that the resolution put back. If an independent replay without custom drivers or resolution rules is clean, compare the proposal to that result on the same parent. Flag unexplained differences. For conflicts, match the edit to its original region using surrounding unchanged lines and rename information. Flag ambiguous matches, moved edits and changes lost during resolution. An empty result after a conflict still needs a decision. A [zero-context patch ID](research/engine-measurements.md#intent-check-granularity) can match an edit in another function. Use patch IDs to find candidates and `git range-diff` to show evidence. Neither alone proves intent.
+   3. *Intent preserved.* Compare the original change with the replayed change, including rule output. On paths settled by a `driver` rule and generated paths that regeneration covers, per-path findings are advisory notes under the same condition as in the upstream check. On `owned` paths they stay flags: the rule keeps the fork's file whole, so a result that loses the fork's own edits there breaks the rule. Judge presence by how many copies of each line the base, original, parent and result hold, so a rewrite that two diffs pair differently does not read as a loss. Nor does a result that is the base with the changes of both sides applied, in each stretch between lines that all versions hold once. Other upstream edits to the same file can change those counts and hide that upstream made the carry's edit too, so a block whose lines include some that are unique in the file is judged by those: an added block is kept when it sits whole in its place, and a deleted one is gone when none of its unique lines is left. A resolution can also change all line endings of a file, as `git add` does once upstream sets `text` for it. Then the file is flagged for each line it had, and nothing names a deleted line that the resolution put back. If an independent replay without custom drivers or resolution rules is clean, compare the proposal to that result on the same parent. Flag unexplained differences. For conflicts, match the edit to its original region using surrounding unchanged lines and rename information. Flag ambiguous matches, moved edits and changes lost during resolution. An empty result after a conflict still needs a decision. A [zero-context patch ID](research/engine-measurements.md#intent-check-granularity) can match an edit in another function. Use patch IDs to find candidates. A patch ID alone does not prove intent.
    4. *Final tree.* Diff each preparation commit against its own parent, including additions, deletions, both sides of renames and mode changes. Flag every change outside that command's declared outputs. Compare the final tree with the verified replay or merge and account for every difference. A declared output permits the command to touch a path. Semantic files such as `go.mod` still need preservation checks. A dropped carry's changes are not expected in the final tree, so compare with the destination rebuilt without them. Lines that a kept carry changed too cannot be told apart, so take them as the kept carry left them, and give all of them one flag that names the paths and lists the lines missing or back there. A loss anywhere else in such a file keeps its own flag. Judge preservation of `regenerate`'s outputs only here, on the tree it rebuilt; each carry and the merge still check them for markers. An output that `regenerate` did not write still has what a resolution left there, so flag in it also what neither side changed and the result lacks. When the old upstream has a carry's change too, because upstream took it and then took it back, the fork's whole delta shows nothing in that file. Then compare what `regenerate` wrote with what the replay had made of upstream's file. Rerun marker and preservation checks on the final result, retaining earlier decisions only for identical evidence. Bind the report to that tree. A later change invalidates verification.
-   5. *Repo checks.* Run the repo's required `verify` commands on the final tree even if every pick was clean. Put lint, builds and tests here. A repo can opt into bisecting failures, rerunning `regenerate` at each probe so vendored repos can build. [A clean pick can still break a carry](#advisory-checks-on-clean-picks), and only these commands show it.
+   5. *Repo checks.* Run the repo's required `verify` commands on the final tree even if every pick was clean. Put lint, builds and tests here. [A clean pick can still break a carry](#advisory-checks-on-clean-picks), and only these commands show it.
    6. *PR checks.* Stage 2 reads CI results for the current PR head through the forge.
 
    Only `accept` records an exception. The resolver can [preview related flags and give them one reason](cli-design.md#accepting-flags). Record each flag's check, subject, affected paths, evidence, actor identity, actor kind (`person` or `agent`) and reason. A change to the input, proposal or evidence invalidates that acceptance. [What upstream did not merge](#changes-no-carry-shows) of a dropped carry is accepted for that carry and those lines, whatever else changes. Accepted flags remain visible for PR review. The repo's ordinary approval rules apply.
@@ -162,7 +120,7 @@ Stage 2 in a fresh checkout
 6. **Resolve in stage 2.** A person or an optional agent runs `resume <PR>`, works through the carries in order, then runs `publish`. The [CLI walkthrough](cli-design.md#a-human-going-through-one-carry-at-a-time) covers editing, dropping a carry and returning after an interruption. If a job uses agents, run one per sync because later carries can depend on earlier resolutions. Independent repos can run in parallel.
    - `next --json` returns the same evidence a person sees. `continue` takes the worktree's files and rechecks the affected chain. A manual drop also replays later carries. A changed parent invalidates a saved resolution.
    - `publish` uses the PR target and [replaces only what the session read](#what-a-publication-may-replace). If someone published or pushed meanwhile, keep local work and print the exact command to resume the updated PR. Reapply only decisions that still match. The [published session](#published-sessions) distinguishes a dropped carry from a missing one.
-   - Stage 1 [leaves resolver work alone](#what-a-publication-may-replace), including work published by stage 2 and a person's merge commit, with or without a PR. Without one it reports `needs-resolver`. Report upstream and destination movement. `resume <PR> --onto <new>` and `--dest <new>` move the PR deliberately and recheck its decisions. The report counts attempts. The job decides when an agent hands work to a person.
+   - Stage 1 [leaves resolver work alone](#what-a-publication-may-replace), including work published by stage 2 and a person's merge commit, with or without a PR. Without one it reports `needs-resolver`. Report upstream and destination movement. `resume <PR> --onto <new>` and `--dest <new>` move the PR deliberately and recheck its decisions. The job decides when an agent hands work to a person.
 
    Stage 1 uses no structured merge tool. Of [45 clean Mergiraf results](research/corpus-replay.md#mergiraf), 30 differed from what landed. Either result could be wrong. A resolver may use any tool under the same checks. [Migration step 5](#6-migration-in-units-that-each-prove-themselves) describes the comparison.
 
@@ -192,8 +150,6 @@ The file holds the whole policy, so reading one file at one commit shows every r
 
 A script a command names is a file in dest, read at the same tip and recorded with its blob ID, so a changed script is an input change the report names. A script another repo owns is committed to dest.
 
-`verify`, `regenerate` and `refresh` commands run in an isolated checkout of the candidate that borrows the repository's objects without copying its refs or tags. When each input exists, the environment sets `REBASEBOT_ONTO` (the pinned upstream commit), `REBASEBOT_DEST` (the destination tip) and `REBASEBOT_BASE` (the previous upstream commit the plan reproduced on) to full commit SHAs that resolve in that checkout. The checkout has the job's Git name and email, so a command can commit there. The environment holds no credentials, which stops accidents and nothing more: the command [runs as the job's user](#credentials-and-repository-commands).
-
 Commits the tool writes take their subjects from `subjects` templates. The defaults are neutral (`rebasebot: regenerate`), with matching `classify` entries after the repo's. `recovered` names the changes that a merge commit made itself and the carry of a folded merge. The plan must classify regenerate and refresh commits as drops and recovered merge changes as carries, so `plan` refuses templates that would not.
 
 A path is generated because the policy says so. Only paths covered by a `generated` rule and a matching output declaration can rely on regeneration.
@@ -201,7 +157,7 @@ A path is generated because the policy says so. Only paths covered by a `generat
 **Ownership is per path, and the repo picks the rule.** "Fork wins" is three rules, and each fits different files ([measurements](research/corpus-replay.md#ownership-rules)). The repo declares rules, and rerere is dropped, because phase 1 already replays resolved carries and conflicts almost never recur ([measured](research/corpus-replay.md#rerere)).
 - `owned` takes the fork's file whole, for files only the fork writes, including one upstream deleted. The report shows the upstream delta for review.
 - `prefer-fork` resolves colliding hunks toward the fork, for shared files the fork extends. It is a proposal, checked like any resolver.
-- `union`, `generated` (take upstream, then regenerate) and `driver` (git's merge-driver protocol) serve the files they fit. On paths a `driver` rule settles, `upstream-preserved` and `intent-preserved` findings are advisory notes rather than flags, `no-new-markers` remains a failure, a non-zero driver exit leaves the path to a resolver, and format-aware checks belong in `verify`.
+- `union`, `generated` (take upstream, then regenerate) and `driver` (git's merge-driver protocol) serve the files they fit.
 - No rule means a normal conflict, which waits for a resolver. That includes modify/delete, since either side's answer can erase work. No path is owned unless declared.
 
 **Onboarding starts with a local preview.** A maintainer can inspect the plan, replay and audit history before writing a config. `init` provides a starting file. Add rules only for conflicts the replay demonstrates. Use `plan --explain`, `audit` and `replay --sync` to check the choices. Include past losses in the onboarding PR for review. Configure a build in `verify` and arrange notifications for unattended jobs. An agent can help with any of these steps. A human reviews the policy.
@@ -256,7 +212,7 @@ That is no separation from the credentials. A command runs as the same user as r
 - Findings are forge-neutral: path, line, level and message. A forge with no line-level API puts them in the PR description.
 - Draft PRs, labels and annotations are optional. A commit status and a PR description are the minimum.
 - The PR must land without rewriting its commits, because notes and phase 1 key on carry SHAs. The report warns when dest does not allow merge commits.
-- A `local` forge over a bare repo writes the PR and its check to files. Tests and every `--dry-run` use it, so dry runs need no credentials.
+- A `local` forge over a bare repo writes the PR and its check to files. Tests use it, so they need no credentials.
 
 ### Published sessions
 
@@ -306,8 +262,8 @@ Two checkouts number their decisions independently, so rebasebot compares what w
 Decide whether a sync is needed **before** constructing a synthetic merge. Its first parent changes when the previous PR lands, so even an identical stack would acquire new commit IDs.
 
 - For an open PR, compare pinned inputs with its [record](#the-pr-record). With unchanged inputs and no refresh, avoid fetching objects if the refs and forge record suffice. Still reconcile managed fields. If the effective plan changes, update the head even when the tree is identical. Removing a dependency carry can leave the same files after regeneration (#107).
-- With no open PR, recognize the last landed sync by its history and recorded inputs. Compare the selected upstream, effective ordered carries, policy and script revisions with what landed. Normalize replayed SHAs through the recorded mapping. A landing merge alone creates no work. If these inputs match and refresh has no delta, return `up-to-date`. If the record is unavailable, inspect history and the effective plan before deciding.
-- Explicit exclusions, a changed plan or an explicit `sync --force-rebase` can require replay even when upstream is already an ancestor. This covers a reverted release (#110). To move to an older upstream commit, require both `--force-rebase` and an explicit `--onto`. Save that choice with the pinned input for a later `publish`. Normal verification, pause and lease rules still apply. A forced replay never authorizes a push to dest.
+- With no open PR, a destination that already contains the selected upstream is `up-to-date`, unless refresh has a delta. A landing merge alone creates no work.
+- Only an explicit `sync --force-rebase` replays when upstream is already an ancestor. This covers a reverted release (#110). To move to an older upstream commit, require both `--force-rebase` and an explicit `--onto`. Save that choice with the pinned input for a later `publish`. Normal verification, pause and lease rules still apply. A forced replay never authorizes a push to dest.
 
 ### The check run
 
@@ -346,7 +302,7 @@ Gerrit is out of scope. It reviews one change per commit, so the PR-as-state des
 
 ### Invariants come before code
 
-Build the suite before the engine. Exercise small histories with the pinned Git binary and compare them with the [bounded model](research/language-choice.md#2b-corpus-spike-gix-against-batch-git). Each case has an observable outcome.
+Build the suite before the engine. Exercise small histories with the pinned Git binary and compare them with the [bounded model](research/engine-measurements.md#batch-replay). Each case has an observable outcome.
 
 A new check needs a recorded sync whose result it changes. A generated history may test a check, but it does not justify one.
 
@@ -363,8 +319,6 @@ A new check needs a recorded sync whose result it changes. A generated history m
 - *Every open finding is shown.* Drop a carry whose lines a kept one changed too. The check must annotate every path that an open finding is about, and its text must name each finding.
 - *Publication converges.* Run twice, merge the PR and poll twice more. No duplicate PR or push occurs. A history-only exclusion still updates an open PR. A stale lease leaves both the remote head and local repair intact.
 - *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge, reopen or never open, people push to their branches, merge other branches into them, fold commits in and take them out again, and any push or request fails. No active published decision disappears unless the person whose command removed it was told. Every pushed commit stays on a ref, and a publication names exactly those whose change neither its PR nor the base branch has. The job replaces its own untouched output and the branch of a PR that is over, and nothing else (`TestPublishing`).
-
-What landed is not proof of what is correct, so metamorphic tests check how two runs relate. Swapping two carries that touch no common path leaves the final tree unchanged. An upstream commit that touches no carried path changes no carry's checks.
 
 ## 6. Migration, in units that each prove themselves
 
