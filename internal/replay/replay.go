@@ -304,8 +304,8 @@ func PatchSource(g git.Repo, base, tree, from, to string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	args := append([]string{"log", "-p", "--no-merges", "--no-renames", "--format=commit %H", from + ".." + to, "--"}, paths...)
-	log, err := g.Run(nil, args)
+	// A carry can change more paths than fit in a command's arguments.
+	log, err := g.Run([]byte("--\n"+strings.Join(paths, "\n")+"\n"), []string{"log", "-p", "--no-merges", "--no-renames", "--format=commit %H", from + ".." + to, "--stdin"})
 	if err != nil {
 		return "", err
 	}
