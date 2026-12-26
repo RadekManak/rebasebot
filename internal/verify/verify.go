@@ -1294,6 +1294,7 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 	}
 	var lost, resurrected, dropped []int
 	undone := false
+	seen := map[int]bool{} // the result's lines matched with a deleted one
 	for _, u := range up {
 		readd := bag{}
 		var gone []int
@@ -1315,7 +1316,8 @@ func upstreamLines(path string, q *quad, whole bool) []report.Check {
 				deleted := counts(q.b[u.OldStart:u.OldEnd])
 				back.join(counts(q.p[g.OldStart:g.OldEnd]))
 				for j := g.NewStart; j < g.NewEnd; j++ {
-					if s := q.r[j]; !blank(s) && deleted.take(s) {
+					if s := q.r[j]; !blank(s) && !seen[j] && deleted.take(s) {
+						seen[j] = true
 						restored = append(restored, j)
 						by[-1-j] = g
 					}

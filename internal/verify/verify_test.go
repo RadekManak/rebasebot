@@ -186,6 +186,34 @@ func TestLineUpstreamDeletedAndTheCarryMovedIsFlagged(t *testing.T) {
 	}
 }
 
+// Upstream deleted the x on both sides of m, and one edit of the resolution
+// spans both places. Each line of the result counts for one deletion.
+func TestLineBackBetweenTwoDeletionsIsCountedOnce(t *testing.T) {
+	t.Parallel()
+	body := func(words string) map[string]string {
+		return map[string]string{"f.txt": strings.Join(strings.Fields(words), "\n") + "\n"}
+	}
+	for _, tc := range []struct {
+		carry, result string
+		want          []string
+	}{
+		{"x m x", "x", []string{"x"}},
+		{"x m x", "x x", []string{"x", "x"}},
+		{"x m x", "x m x", []string{"x", "x"}},
+		{"x m x y x", "y x", nil}, // the carry's own x
+	} {
+		var got []string
+		for _, c := range carry(t, body("x m x"), body(tc.carry), body("m"), body(tc.result)) {
+			if c.Kind == "resurrected" {
+				got = append(got, c.Lines...)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("carry %q, result %q: %q is back, want %q", tc.carry, tc.result, got, tc.want)
+		}
+	}
+}
+
 // The carry sorted a line that upstream also sorted, and conflicted in
 // another file. The result has the line where the carry put it.
 func TestMoveUpstreamAlsoMadePasses(t *testing.T) {
