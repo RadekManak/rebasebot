@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -52,6 +53,16 @@ type Change struct {
 type Verifier struct {
 	g   git.Repo
 	obj *objects
+	// merges is nil until the first merge.
+	merges *merges
+	// files caches the lines of files, and diffs the hunks between two of
+	// them. listings and moves cache changes and renames by their two trees.
+	files    *cache[entry, []string]
+	diffs    *cache[[2]entry, []hunk]
+	listings *cache[[2]string, []change]
+	moves    *cache[[2]string, *renamed]
+	// plain has the files known to hold no line like a conflict marker.
+	plain map[entry]bool
 	// sizes caches the conflict-marker-size of each path. Git takes 7 for an
 	// unset or invalid one.
 	sizes map[string]int
@@ -149,11 +160,20 @@ func Open(g git.Repo) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{}}, nil
+	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{},
+		files: newCache[entry, []string](keepLines), diffs: newCache[[2]entry, []hunk](keepDiffs),
+		listings: newCache[[2]string, []change](keepListings), moves: newCache[[2]string, *renamed](keepListings),
+		plain: map[entry]bool{}}, nil
 }
 
-// Close stops the verifier's git process.
-func (v *Verifier) Close() error { return v.obj.close() }
+// Close stops the verifier's git processes.
+func (v *Verifier) Close() error {
+	err := v.obj.close()
+	if v.merges != nil {
+		err = errors.Join(err, v.merges.proc.Close())
+	}
+	return err
+}
 
 // Original returns the change a commit made. For a merge it is the
 // difference between Git's own merge of the parents and the merge's tree,
@@ -205,7 +225,7 @@ func (v *Verifier) Downstream(dest, onto string) (Change, error) {
 // Empty confirms that the original change is already present on parent:
 // plain Git replays it cleanly and leaves parent unchanged.
 func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
-	tree, clean, _, err := gitMerge(v.g, orig.Base, parent, orig.Tree)
+	tree, clean, _, err := v.merge(orig.Base, parent, orig.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +247,7 @@ func (v *Verifier) Empty(orig Change, parent string) ([]report.Check, error) {
 // It merges each file with git merge-file, which reads no attributes and
 // runs no merge driver, so it does not share the tree merge's settings.
 func (v *Verifier) absent(orig Change, parent string) ([]string, error) {
-	cs, err := changes(v.g, orig.Base, orig.Tree)
+	cs, err := v.changes(orig.Base, orig.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -311,11 +331,11 @@ func (v *Verifier) mergeFile(base, ours, theirs entry) ([]byte, bool, error) {
 // are left out of the upstream and intent checks, since regenerate
 // rebuilds them after replay and Final judges the tree it wrote.
 func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, error) {
-	rep, err := changes(v.g, parent, result)
+	rep, err := v.changes(parent, result)
 	if err != nil {
 		return nil, err
 	}
-	origCh, err := changes(v.g, orig.Base, orig.Tree)
+	origCh, err := v.changes(orig.Base, orig.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +359,7 @@ func (v *Verifier) Carry(orig Change, parent, result string) ([]report.Check, er
 // checks each folded carry on its own trees; this checks the commit that
 // ships them.
 func (v *Verifier) Markers(origs []Change, parent, result string) ([]report.Check, error) {
-	rep, err := changes(v.g, parent, result)
+	rep, err := v.changes(parent, result)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +375,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 	if len(origCh) == 0 && s.parent == s.result {
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the original change is empty"}}, nil
 	}
-	gitTree, clean, conflicted, err := gitMerge(v.g, s.orig.Base, s.parent, s.orig.Tree)
+	gitTree, clean, conflicted, err := v.merge(s.orig.Base, s.parent, s.orig.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +383,7 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 		return []report.Check{{Name: CheckIntent, Result: report.Pass, Evidence: "the result equals plain Git's clean replay of the original on the same parent"}}, nil
 	}
 	if clean {
-		diffs, err := changes(v.g, gitTree, s.result)
+		diffs, err := v.changes(gitTree, s.result)
 		if err != nil {
 			return nil, err
 		}
@@ -421,18 +441,18 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 // upstream took from an earlier one, or that a file rewritten since is one
 // a step renamed. It is called only when there is something to explain.
 func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, final string) ([]report.Check, error) {
-	out, err := changes(v.g, upstream, final)
+	out, err := v.changes(upstream, final)
 	if err != nil {
 		return nil, err
 	}
-	forkCh, err := changes(v.g, fork.Base, fork.Tree)
+	forkCh, err := v.changes(fork.Base, fork.Tree)
 	if err != nil {
 		return nil, err
 	}
 	s := v.scope(fork, upstream, final, forkCh, out)
 	s.steps = steps
 	if v.Regenerate != nil && v.Replayed != "" {
-		wrote, err := changes(v.g, v.Replayed, final)
+		wrote, err := v.changes(v.Replayed, final)
 		if err != nil {
 			return nil, err
 		}
@@ -469,7 +489,7 @@ func (s *scope) rebuilt(forkCh, out []change, marked map[string]bool) ([]report.
 	if s.steps == nil || len(s.wrote) == 0 {
 		return nil, nil
 	}
-	cs, err := changes(s.v.g, s.parent, s.v.Replayed)
+	cs, err := s.v.changes(s.parent, s.v.Replayed)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +511,7 @@ func (s *scope) rebuilt(forkCh, out []change, marked map[string]bool) ([]report.
 	// the old upstream has the step's lines besides.
 	touched := map[string]bool{}
 	for i, step := range s.each {
-		by, err := renames(s.v.g, step.Base, s.parent)
+		by, err := s.v.renames(step.Base, s.parent)
 		if err != nil {
 			return nil, err
 		}
@@ -514,7 +534,7 @@ func (v *Verifier) Upstream(fork Change, steps func() ([]Change, error), upstrea
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	out, err := changes(v.g, upstream, final)
+	out, err := v.changes(upstream, final)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +564,7 @@ func (v *Verifier) Advisory(path string) bool {
 // intent preservation of its result are Final's job, so a semantic file
 // listed in outputs is still checked there.
 func (v *Verifier) Prepared(name string, outputs []string, fork Change, steps func() ([]Change, error), parent, tree string) ([]report.Check, error) {
-	cs, err := changes(v.g, parent, tree)
+	cs, err := v.changes(parent, tree)
 	if err != nil {
 		return nil, err
 	}
@@ -662,13 +682,13 @@ func (s *scope) trace(path string, byOriginal *renamed) (*move, error) {
 	// lacks it where the base has it.
 	upstream := func() (err error) {
 		if s.byUpstream == nil {
-			s.byUpstream, err = renames(s.v.g, s.orig.Base, s.parent)
+			s.byUpstream, err = s.v.renames(s.orig.Base, s.parent)
 		}
 		return err
 	}
 	original := func() (err error) {
 		if byOriginal == nil && s.byOriginal == nil {
-			s.byOriginal, err = renames(s.v.g, s.orig.Base, s.orig.Tree)
+			s.byOriginal, err = s.v.renames(s.orig.Base, s.orig.Tree)
 		}
 		if byOriginal == nil {
 			byOriginal = s.byOriginal
@@ -785,7 +805,7 @@ func (s *scope) readSteps() error {
 	// its path after the steps so far.
 	from := map[string]string{}
 	for _, st := range steps {
-		cs, err := changes(s.v.g, st.Base, st.Tree)
+		cs, err := s.v.changes(st.Base, st.Tree)
 		if err != nil {
 			return err
 		}
@@ -798,7 +818,7 @@ func (s *scope) readSteps() error {
 			!slices.ContainsFunc(cs, func(c change) bool { return c.NewMode == modeNone }) {
 			continue
 		}
-		by, err := renames(s.v.g, st.Base, st.Tree)
+		by, err := s.v.renames(st.Base, st.Tree)
 		if err != nil {
 			return err
 		}
@@ -842,7 +862,7 @@ func (s *scope) explain(names []string, q *quad) error {
 			if err != nil {
 				return err
 			}
-			for _, h := range diff(sq.b, sq.c) {
+			for _, h := range sq.diff(0, 1) {
 				gone := counts(sq.b[h.OldStart:h.OldEnd])
 				if slices.ContainsFunc(sq.c[h.NewStart:h.NewEnd], func(l string) bool { return !blank(l) && base[l] == 0 }) {
 					q.deleted.join(gone)
@@ -979,7 +999,8 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		if err != nil {
 			return nil, 0, err
 		}
-		q.r = slices.Concat(q.r, lines(kept))
+		// q.r is then no longer the lines of q.e[3], which diffs go by.
+		q.r, q.diffs = slices.Concat(q.r, lines(kept)), nil
 		fs := check(m.to, q)
 		if len(fs) > 0 && s.steps != nil {
 			if err := s.readSteps(); err != nil {
@@ -1141,6 +1162,25 @@ type quad struct {
 	b, c, p, r          []string
 	deleted, added, cut bag
 	kinds               map[string]bool
+	diffs               *cache[[2]entry, []hunk]
+}
+
+// diff returns the hunks from one version to another, by their place in e.
+func (q *quad) diff(from, to int) []hunk {
+	ls := [4][]string{q.b, q.c, q.p, q.r}
+	return diffFiles(q.diffs, q.e[from], q.e[to], ls[from], ls[to])
+}
+
+// diffFiles is diff for the lines a and b of two files, which it compares
+// once while known remembers them.
+func diffFiles(known *cache[[2]entry, []hunk], from, to entry, a, b []string) []hunk {
+	key := [2]entry{from.text(), to.text()}
+	hs, ok := known.get(key)
+	if !ok {
+		hs = diff(a, b)
+		known.put(key, hs, 32*len(hs))
+	}
+	return hs
 }
 
 func (v *Verifier) quad(es [4]entry) (*quad, error) {
@@ -1160,16 +1200,25 @@ func (v *Verifier) quad(es [4]entry) (*quad, error) {
 		}
 		ls[i] = l
 	}
-	return &quad{e: es, b: ls[0], c: ls[1], p: ls[2], r: ls[3]}, nil
+	return &quad{e: es, b: ls[0], c: ls[1], p: ls[2], r: ls[3], diffs: v.diffs}, nil
 }
 
-// text returns the lines of a file, or none when there is no file.
+// text returns the lines of a file, or none when there is no file. They
+// are shared: the caller must not change them.
 func (v *Verifier) text(e entry) ([]string, error) {
 	if e.oid == "" {
 		return nil, nil
 	}
+	if ls, ok := v.files.get(e.text()); ok {
+		return ls, nil
+	}
 	data, err := v.obj.content(e)
-	return lines(data), err
+	if err != nil {
+		return nil, err
+	}
+	ls := lines(data)
+	v.files.put(e.text(), ls, len(data)+16*len(ls))
+	return ls, nil
 }
 
 // lines splits a blob into lines. A binary blob is one line naming its hash.
@@ -1277,12 +1326,12 @@ func upstreamPreserved(path string, q *quad, whole bool) []report.Check {
 }
 
 func upstreamLines(path string, q *quad, whole bool) []report.Check {
-	up := diff(q.b, q.p)
+	up := q.diff(0, 2)
 	if len(up) == 0 && !whole {
 		return nil
 	}
-	rep := diff(q.p, q.r)
-	orig := diff(q.b, q.c)
+	rep := q.diff(2, 3)
+	orig := q.diff(0, 1)
 	origDel, origAdd := removedLines(q.b, orig), addedLines(q.c, orig)
 	stepDel, stepAdd, stepCut := q.deleted.beyond(origDel), q.added.beyond(origAdd), q.cut.beyond(origDel)
 	var mine claims
@@ -1430,7 +1479,7 @@ type claims struct {
 
 func (q *quad) claims(orig []hunk) claims {
 	m := claims{r: q.r, ours: make([]bool, len(q.r))}
-	at := kept(len(q.c), diff(q.c, q.r))
+	at := kept(len(q.c), q.diff(1, 3))
 	for _, h := range orig {
 		if h.NewStart == h.NewEnd {
 			m.emptied = append(m.emptied, h)
@@ -1498,9 +1547,9 @@ func editsPresent(path string, q *quad) []report.Check {
 }
 
 func lineEditsPresent(path string, q *quad) []report.Check {
-	orig := diff(q.b, q.c)
-	rep := diff(q.p, q.r)
-	at := placement{diff(q.b, q.p), rep, diff(q.c, q.r)}
+	orig := q.diff(0, 1)
+	rep := q.diff(2, 3)
+	at := placement{q.diff(0, 2), rep, q.diff(1, 3)}
 	origAdd, origDel := addedLines(q.c, orig), removedLines(q.b, orig)
 	cb, cc, cp, cr := counts(q.b), counts(q.c), counts(q.p), counts(q.r)
 	openAdd := sync.OnceValue(func() map[string]bool {
@@ -1539,7 +1588,7 @@ func lineEditsPresent(path string, q *quad) []report.Check {
 	if len(missingAdd) == 0 {
 		for _, h := range orig {
 			if !at.placed(q.c, h, q.r) {
-				block := q.c[h.NewStart:h.NewEnd]
+				block := slices.Clone(q.c[h.NewStart:h.NewEnd])
 				cs = append(cs, report.Check{Name: CheckIntent, Result: report.Flag, Path: path, Kind: "moved-edit", Line: h.NewStart + 1, Lines: block,
 					Evidence: "lines the original carry added are present, but not where the original put them"})
 			}

@@ -117,7 +117,7 @@ func (v *Verifier) lostEdit(f *vendoredFile, p string, fork entry) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		hs := diff(a, b)
+		hs := diffFiles(v.diffs, e.old, e.new, a, b)
 		was, is, added := counts(a), counts(b), addedLines(b, hs)
 		// Lines that are new to the file say more than a brace does.
 		fresh := maps.Clone(added)
@@ -157,7 +157,7 @@ func (v *Verifier) edits(root string) (map[string][]edit, error) {
 		if !ok {
 			continue
 		}
-		cs, err := changes(v.g, parent, sha)
+		cs, err := v.changes(parent, sha)
 		if err != nil {
 			return nil, err
 		}
