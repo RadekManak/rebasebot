@@ -1064,6 +1064,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		squashed []report.Check
 		folded   []report.Check
 		settled  []string
+		mismatch bool
 		err      error
 	}
 	outs := make([]carryWork, len(r.Results))
@@ -1122,6 +1123,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					switch {
 					case res.Outcome == report.Dropped:
 					case res.Outcome == report.Empty:
+						if res.FinalTree != res.ParentTree {
+							out.mismatch = true
+						}
 						wv, err := openV()
 						if err != nil {
 							recordErr(i, out, err)
@@ -1153,11 +1157,16 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 								recordErr(i, out, err)
 								return
 							}
+							if parent != res.ParentTree || tree != res.FinalTree {
+								out.mismatch = true
+							}
 						}
 						reused := false
-						if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
-							out.checks = slices.Clone(pe.checks)
-							reused = true
+						if !out.mismatch {
+							if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
+								out.checks = slices.Clone(pe.checks)
+								reused = true
+							}
 						}
 						if !reused {
 							wv, err := openV()
@@ -1178,6 +1187,8 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 								return
 							}
 						}
+					default:
+						out.mismatch = true
 					}
 				}
 				if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
@@ -1185,6 +1196,11 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					if err != nil {
 						recordErr(i, out, err)
 						return
+					}
+					for _, ch := range cs {
+						if ch.Name == checkSquashed && ch.Result != report.Pass {
+							out.mismatch = true
+						}
 					}
 					out.squashed = cs
 				}
@@ -1217,9 +1233,13 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	}
 	wg.Wait()
 	originsWG.Wait()
+	anyMismatch := false
 	for _, out := range outs {
 		if out.err != nil {
 			return out.err
+		}
+		if out.mismatch {
+			anyMismatch = true
 		}
 	}
 	if originsErr != nil {
@@ -1311,7 +1331,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if err := applyAcceptances(g, r); err != nil {
 		return err
 	}
-	if curGit != "" {
+	if curGit != "" && !anyMismatch && r.Comparison == nil {
 		if r.LocalProvenance == nil {
 			r.LocalProvenance = &report.LocalProvenance{}
 		}

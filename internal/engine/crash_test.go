@@ -39,7 +39,7 @@ const (
 const crashGit = `#!/bin/sh
 PATH=$REBASEBOT_TEST_PATH
 case " $* " in
-*" update-ref "*|*" fast-import "*|*" worktree add "*|*" worktree remove "*|*" read-tree --reset -u "*|*" update-index -z --index-info "*|*" push "*|*" fetch "*)
+*" update-ref "*|*" fast-import "*|*" worktree add "*|*" worktree move "*|*" worktree remove "*|*" read-tree --reset -u "*|*" update-index -z --index-info "*|*" checkout-index "*|*" push "*|*" fetch "*)
 	echo "git $*" >> "$REBASEBOT_TEST_CRASH_LOG"
 	if [ "$(wc -l < "$REBASEBOT_TEST_CRASH_LOG")" -eq "$REBASEBOT_TEST_CRASH_AT" ]; then
 		kill -9 $PPID
@@ -336,6 +336,12 @@ func TestCrashRecovery(t *testing.T) {
 		{"stopping replay", func(t *testing.T, dir string) []string { return []string{"sync", "all"} }, "", false},
 		{"next", func(t *testing.T, dir string) []string {
 			must(t, dir, "sync")
+			return []string{"next"}
+		}, "", true},
+		{"next from pool", func(t *testing.T, dir string) []string {
+			r := must(t, dir, "sync", "all")
+			resolveFive(t, r)
+			must(t, dir, "continue")
 			return []string{"next"}
 		}, "", true},
 		{"next --reset", func(t *testing.T, dir string) []string {

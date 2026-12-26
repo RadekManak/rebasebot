@@ -505,7 +505,7 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 			diffErr = err
 			return
 		}
-		_, diffErr = pg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "--quiet"})
+		_, diffErr = pg.Run(nil, []string{"--no-optional-locks", "-c", "core.autocrlf=" + crlf, "diff", "--quiet"})
 	}()
 	go func() {
 		defer wg.Done()
@@ -592,7 +592,7 @@ func (s *session) park(rep *report.Repair, st wtState) (parkOutcome, string) {
 		if idxTree, err := pg.Out("write-tree"); err != nil || idxTree != st2.tree {
 			return restore("edits made while parking the repair worktree")
 		}
-		if _, err := pg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "diff-files", "--quiet"}); err != nil {
+		if _, err := pg.Run(nil, []string{"--no-optional-locks", "-c", "core.autocrlf=" + crlf, "diff", "--quiet"}); err != nil {
 			return restore("edits made while parking the repair worktree")
 		}
 		if others, err := pg.Run(nil, []string{"ls-files", "-z", "--others"}); err != nil || len(others) > 0 {
@@ -609,8 +609,11 @@ func (s *session) park(rep *report.Repair, st wtState) (parkOutcome, string) {
 	return parked, ""
 }
 
-// reusePool moves the session's parked worktree to path and updates its
-// HEAD and working tree incrementally to start and targetTree.
+// reusePool updates the session's parked worktree in place to start and
+// targetTree, then moves it to path. Updating inside .pool before moving
+// guarantees that any crash leaves either no directory at path (allowing
+// retry to fall back to a fresh worktree) or a complete targetTree at
+// path (which leftover recognizes as clean).
 func (s *session) reusePool(path, start, targetTree string) bool {
 	pool := s.poolWorktreePath()
 	if !exists(pool) || s.inside(pool) {
@@ -635,34 +638,42 @@ func (s *session) reusePool(path, start, targetTree string) bool {
 	if ownedErr != nil || !ok {
 		return false
 	}
+	pg := git.Repo{Dir: pool}
+	d, err := pg.WorktreeGitDir()
+	if err != nil {
+		return false
+	}
+	marker := filepath.Join(d, poolTreeMarkerFile)
+	if _, err := pg.Run(nil, []string{"update-ref", "--no-deref", "HEAD", start}); err != nil {
+		return false
+	}
+	if poolTree != targetTree {
+		// Remove the pool marker before mutating files/index so a crash
+		// mid-switch cannot leave a marker claiming the old tree is intact.
+		if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err := switchWorktreeTree(pg, poolTree, targetTree); err != nil {
+			if _, rerr := pg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
+				return false
+			}
+			markRacyIndex(pg)
+		}
+		if wtTree, err := pg.Out("write-tree"); err != nil || wtTree != targetTree {
+			if _, rerr := pg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
+				return false
+			}
+			markRacyIndex(pg)
+			if wtTree, err := pg.Out("write-tree"); err != nil || wtTree != targetTree {
+				return false
+			}
+		}
+	}
 	if _, err := s.g.Run(nil, []string{"worktree", "move", pool, path}); err != nil {
 		return false
 	}
-	wg := git.Repo{Dir: path}
-	if d, err := wg.WorktreeGitDir(); err == nil {
-		_ = os.Remove(filepath.Join(d, poolTreeMarkerFile))
-	}
-	if _, err := wg.Run(nil, []string{"update-ref", "--no-deref", "HEAD", start}); err != nil {
-		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
-		return false
-	}
-	if poolTree == targetTree {
-		return true
-	}
-	if err := switchWorktreeTree(wg, poolTree, targetTree); err != nil {
-		if _, rerr := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
-			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
-			return false
-		}
-		markRacyIndex(wg)
-		return true
-	}
-	if wtTree, err := wg.Out("write-tree"); err != nil || wtTree != targetTree {
-		if _, rerr := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
-			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
-			return false
-		}
-		markRacyIndex(wg)
+	if wd, err := (git.Repo{Dir: path}).WorktreeGitDir(); err == nil {
+		_ = os.Remove(filepath.Join(wd, poolTreeMarkerFile))
 	}
 	return true
 }

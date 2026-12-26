@@ -663,3 +663,127 @@ func TestGitVersionTransitionABAAvoidsStaleReuse(t *testing.T) {
 		t.Fatalf("ChecksGit after step under A = %q, want %q", r3.LocalProvenance.ChecksGit, gitA)
 	}
 }
+
+func TestResumeVerifyDropTamperedReplayedSHARecomputesChecks(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", origin).CombinedOutput(); err != nil {
+		t.Fatalf("init bare: %v: %s", err, out)
+	}
+	forgeDir := filepath.Join(origin, local.DirName)
+
+	g, c0, c1 := makeTwoCleanCarryRepo(t)
+	if _, err := g.Run(nil, []string{"remote", "add", "origin", origin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run(nil, []string{"push", "-q", "origin", "main", "upstream"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(g.Dir, "upstream", "sync", SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Edit carry 1 to a resolution that differs from plain Git's clean replay,
+	// so fresh verification flags intent-preserved (differs-from-git).
+	n, err := Next(g.Dir, "", c1, false, "edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(n.Repair.Worktree, "c1.txt"), []byte("carry 1 edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cont, err := Continue(g.Dir, "", false)
+	if err != nil {
+		t.Fatalf("Continue: %v", err)
+	}
+	hasDiffersFlag := func(cs []report.Check) bool {
+		for _, ch := range cs {
+			if ch.Name == verify.CheckIntent && ch.Result == report.Flag && ch.Kind == "differs-from-git" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasDiffersFlag(cont.Results[1].Checks) {
+		t.Fatalf("expected differs-from-git flag on edited carry 1, got %+v", cont.Results[1].Checks)
+	}
+	if _, err := Publish(g.Dir, "", PublishOptions{To: "origin/sync", Base: "main", ForgeDir: forgeDir}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	// Tamper the published manifest on origin so carry 1's ReplayedSHA points to
+	// the original carry commit c1 (which passes v.Carry cleanly), while keeping
+	// the proposed resolution's ParentTree and FinalTree.
+	og := git.Repo{Dir: origin}
+	recSHA, err := og.Commit(recordRef("sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := og.Run(nil, []string{"cat-file", "blob", recSHA + ":manifest.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Session.Results[1].ReplayedSHA = c1
+	tampered, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobOut, err := og.Run(append(tampered, '\n'), []string{"hash-object", "-w", "--stdin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := strings.TrimSpace(string(blobOut))
+	treeOut, err := og.Run([]byte("100644 blob "+blob+"\tmanifest.json\n"), []string{"mktree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.TrimSpace(string(treeOut))
+	commitEnv := []string{
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+	}
+	commitOut, err := og.RunEnv(commitEnv, []byte("tampered replayed_sha manifest\n"), []string{"commit-tree", tree, "-p", recSHA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRec := strings.TrimSpace(string(commitOut))
+	if _, err := og.Run(nil, []string{"update-ref", recordRef("sync"), newRec}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh clone: Resume -> Verify -> Drop carry 0.
+	other := filepath.Join(root, "other")
+	if out, err := exec.Command("git", "clone", "-q", origin, other).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := (git.Repo{Dir: other}).Run(nil, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed, err := Resume(other, "origin/sync", ResumeOptions{ForgeDir: forgeDir})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	verified, err := Verify(other, "", false)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if prov := readProvenance(resumed.Session.Dir); prov != nil && prov.ChecksGit != "" {
+		t.Fatalf("Verify granted reusable ChecksGit %q despite ReplayedSHA/tree mismatch", prov.ChecksGit)
+	}
+	_ = verified
+	dropped, err := Drop(other, "", c0, "drop unrelated carry 0", false, false)
+	if err != nil {
+		t.Fatalf("Drop after Resume+Verify: %v", err)
+	}
+	if !hasDiffersFlag(dropped.Results[1].Checks) {
+		t.Fatalf("Drop reused mismatched Verify pass instead of flagging differs-from-git on carry 1: %+v", dropped.Results[1].Checks)
+	}
+}
