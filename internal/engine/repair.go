@@ -412,7 +412,255 @@ func (s *session) savedAnywhere(carry, tree string) bool {
 	})
 }
 
-const finishedMarkerFile = "rebasebot-finished"
+const (
+	finishedMarkerFile = "rebasebot-finished"
+	poolWorktreeName   = ".pool"
+	poolTreeMarkerFile = "rebasebot-pool-tree"
+)
+
+func (s *session) poolWorktreePath() string {
+	return filepath.Join(s.g.Dir, ".rebasebot", "wt", s.r.Session.ID, poolWorktreeName)
+}
+
+func moreWork(r *report.Report) bool {
+	return firstWork(r) >= 0 || stopIndex(r) >= 0
+}
+
+// removePool deletes a clean parked worktree when the session no longer
+// has pending repairs. A dirty or foreign path is left untouched.
+func (s *session) removePool() {
+	pool := s.poolWorktreePath()
+	if !exists(pool) || s.inside(pool) {
+		return
+	}
+	if _, err := s.ownedLeftover(pool); err != nil {
+		return
+	}
+	if poolTree, ok := s.cleanPoolTree(pool); ok && poolTree != "" {
+		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", pool})
+	}
+}
+
+// cleanPoolTree returns the tree recorded for a parked pool worktree if
+// its working tree and index are still clean and match that tree.
+func (s *session) cleanPoolTree(pool string) (string, bool) {
+	pg := git.Repo{Dir: pool}
+	d, err := pg.WorktreeGitDir()
+	if err != nil {
+		return "", false
+	}
+	b, err := os.ReadFile(filepath.Join(d, poolTreeMarkerFile))
+	if err != nil {
+		return "", false
+	}
+	poolTree := strings.TrimSpace(string(b))
+	if poolTree == "" {
+		return "", false
+	}
+	if _, err := pg.Run(nil, []string{"diff-files", "--quiet"}); err != nil {
+		return "", false
+	}
+	out, err := pg.Run(nil, []string{"ls-files", "-z", "--others"})
+	if err != nil || len(out) > 0 {
+		return "", false
+	}
+	return poolTree, true
+}
+
+// park moves a clean finished worktree into the session's .pool slot so
+// the next repair can update only changed files instead of checking out
+// the whole repository from scratch.
+func (s *session) park(rep *report.Repair, st wtState, idxTmp string) bool {
+	if !moreWork(s.r) || s.inside(rep.Worktree) || s.owned(rep) != nil {
+		return false
+	}
+	pool := s.poolWorktreePath()
+	if exists(pool) {
+		return false
+	}
+	if reg, err := registered(s.g, pool); err != nil || reg {
+		return false
+	}
+	wg := git.Repo{Dir: rep.Worktree}
+	d, err := wg.WorktreeGitDir()
+	if err != nil {
+		return false
+	}
+	if idxTmp != "" {
+		if b, err := os.ReadFile(idxTmp); err == nil {
+			idxPath := filepath.Join(d, "index")
+			if err := writeAtomic(idxPath, b); err != nil {
+				return false
+			}
+			if info, err := os.Stat(idxTmp); err == nil {
+				_ = os.Chtimes(idxPath, info.ModTime(), info.ModTime())
+			}
+		} else {
+			return false
+		}
+	} else if st.index != st.tree || len(st.unmerged) > 0 {
+		crlf, err := wg.Autocrlf()
+		if err != nil {
+			return false
+		}
+		if _, err := wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
+			return false
+		}
+	}
+	if err := writeAtomic(filepath.Join(d, poolTreeMarkerFile), []byte(st.tree+"\n")); err != nil {
+		return false
+	}
+	if _, err := s.g.Run(nil, []string{"worktree", "move", rep.Worktree, pool}); err != nil {
+		_ = os.Remove(filepath.Join(d, poolTreeMarkerFile))
+		return false
+	}
+	return true
+}
+
+// reusePool moves the session's parked worktree to path and updates its
+// HEAD and working tree incrementally to start and targetTree.
+func (s *session) reusePool(path, start, targetTree string) bool {
+	pool := s.poolWorktreePath()
+	if !exists(pool) || s.inside(pool) {
+		return false
+	}
+	if _, err := s.ownedLeftover(pool); err != nil {
+		return false
+	}
+	poolTree, ok := s.cleanPoolTree(pool)
+	if !ok {
+		return false
+	}
+	if _, err := s.g.Run(nil, []string{"worktree", "move", pool, path}); err != nil {
+		return false
+	}
+	wg := git.Repo{Dir: path}
+	if d, err := wg.WorktreeGitDir(); err == nil {
+		_ = os.Remove(filepath.Join(d, poolTreeMarkerFile))
+	}
+	if _, err := wg.Run(nil, []string{"update-ref", "--no-deref", "HEAD", start}); err != nil {
+		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
+		return false
+	}
+	if poolTree == targetTree {
+		return true
+	}
+	if err := switchWorktreeTree(wg, poolTree, targetTree); err != nil {
+		if _, rerr := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", targetTree}); rerr != nil {
+			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", path})
+			return false
+		}
+	}
+	return true
+}
+
+// switchWorktreeTree updates a clean worktree whose index and files match
+// fromTree so that both match toTree, touching only paths that differ.
+// Complex transitions (submodules, typechanges, .gitattributes changes,
+// or file/directory replacements) return an error so the caller falls
+// back to git read-tree --reset -u.
+func switchWorktreeTree(wg git.Repo, fromTree, toTree string) error {
+	out, err := wg.Run(nil, []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", fromTree, toTree})
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(string(out), "\x00")
+	var (
+		deleted    []string
+		added      []string
+		indexInfo  strings.Builder
+		checkoutIn strings.Builder
+	)
+	zero := strings.Repeat("0", len(fromTree))
+	for k := 0; k+1 < len(parts); k += 2 {
+		meta, p := parts[k], parts[k+1]
+		if !strings.HasPrefix(meta, ":") || p == "" {
+			continue
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			return errors.New("unexpected diff-tree output")
+		}
+		oldMode, newMode, newOID, status := fields[0], fields[1], fields[3], fields[4]
+		if oldMode == "160000" || newMode == "160000" || status == "T" {
+			return errors.New("fallback for submodule or typechange")
+		}
+		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
+			return errors.New("fallback for .gitattributes change")
+		}
+		switch status {
+		case "D":
+			deleted = append(deleted, p)
+			fmt.Fprintf(&indexInfo, "0 %s\t%s\x00", zero, p)
+		case "A":
+			added = append(added, p)
+			fmt.Fprintf(&indexInfo, "%s %s\t%s\x00", newMode, newOID, p)
+			checkoutIn.WriteString(p)
+			checkoutIn.WriteByte(0)
+		case "M":
+			fmt.Fprintf(&indexInfo, "%s %s\t%s\x00", newMode, newOID, p)
+			checkoutIn.WriteString(p)
+			checkoutIn.WriteByte(0)
+		default:
+			return errors.New("fallback for status " + status)
+		}
+	}
+	if hasFileDirConflict(deleted, added) {
+		return errors.New("fallback for file/directory replacement")
+	}
+	for _, p := range deleted {
+		full := filepath.Join(wg.Dir, filepath.FromSlash(p))
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		pruneEmptyParents(filepath.Dir(full), wg.Dir)
+	}
+	if indexInfo.Len() > 0 {
+		if _, err := wg.Run([]byte(indexInfo.String()), []string{"update-index", "-z", "--index-info"}); err != nil {
+			return err
+		}
+	}
+	if checkoutIn.Len() > 0 {
+		if _, err := wg.Run([]byte(checkoutIn.String()), []string{"checkout-index", "-f", "-z", "--stdin"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasFileDirConflict(deleted, added []string) bool {
+	if len(deleted) == 0 || len(added) == 0 {
+		return false
+	}
+	delSet := make(map[string]bool, len(deleted))
+	delDirs := make(map[string]bool, len(deleted))
+	for _, p := range deleted {
+		delSet[p] = true
+		for dir := filepath.Dir(p); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+			delDirs[dir] = true
+		}
+	}
+	for _, p := range added {
+		if delDirs[p] {
+			return true
+		}
+		for dir := filepath.Dir(p); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+			if delSet[dir] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pruneEmptyParents(dir, stop string) {
+	stop = filepath.Clean(stop)
+	for cur := filepath.Clean(dir); cur != stop && strings.HasPrefix(cur, stop+string(filepath.Separator)); cur = filepath.Dir(cur) {
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+	}
+}
 
 // markFinished records what wt holds, st, inside wt's private git directory
 // when close had to leave a finished worktree on disk because the caller ran
@@ -459,6 +707,12 @@ func (s *session) sweepFinished() {
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		if e.Name() == poolWorktreeName {
+			if !moreWork(s.r) {
+				s.removePool()
+			}
 			continue
 		}
 		wt := filepath.Join(root, e.Name())
@@ -510,12 +764,14 @@ func (s *session) openWorktree(i int, reset bool) (*report.Repair, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.g.Run(nil, []string{"worktree", "add", "--detach", "--no-checkout", path, start}); err != nil {
-		return nil, err
-	}
 	wg := git.Repo{Dir: path}
-	if _, err := wg.Run(nil, []string{"read-tree", "--reset", "-u", res.FinalTree}); err != nil {
-		return nil, err
+	if !s.reusePool(path, start, res.FinalTree) {
+		if _, err := s.g.Run(nil, []string{"worktree", "add", "--detach", "--no-checkout", path, start}); err != nil {
+			return nil, err
+		}
+		if _, err := wg.Run(nil, []string{"-c", "checkout.workers=0", "read-tree", "--reset", "-u", res.FinalTree}); err != nil {
+			return nil, err
+		}
 	}
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: start,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
@@ -580,6 +836,10 @@ func copyIndex(wg git.Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return copyIndexFile(idx, wg.Dir)
+}
+
+func copyIndexFile(idx, dir string) (string, error) {
 	tmp, err := os.CreateTemp("", "rebasebot-index-")
 	if err != nil {
 		return "", err
@@ -598,7 +858,7 @@ func copyIndex(wg git.Repo) (string, error) {
 	if err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		return "", fmt.Errorf("cannot read the index of %s: %w", wg.Dir, err)
+		return "", fmt.Errorf("cannot read the index of %s: %w", dir, err)
 	}
 	_, err = tmp.Write(b)
 	if cerr := tmp.Close(); err == nil {
@@ -619,11 +879,20 @@ func copyIndex(wg git.Repo) (string, error) {
 
 // state reads a repair worktree without changing its index or files.
 func state(rep *report.Repair) (wtState, error) {
+	st, _, err := stateWithIndex(rep, false)
+	return st, err
+}
+
+// stateWithIndex reads a repair worktree without changing its index or files.
+// When keepIndex is true and no untracked files or unmerged submodule links
+// alter the temporary index, it returns the path to that refreshed index so
+// park can install it directly without running git add -u a second time.
+func stateWithIndex(rep *report.Repair, keepIndex bool) (wtState, string, error) {
 	var st wtState
 	wg := git.Repo{Dir: rep.Worktree}
 	out, err := wg.Run(nil, []string{"ls-files", "-z", "-u"})
 	if err != nil {
-		return st, err
+		return st, "", err
 	}
 	st.links = map[string]map[string]string{}
 	for _, f := range strings.Split(string(out), "\x00") {
@@ -639,47 +908,61 @@ func state(rep *report.Repair) (wtState, error) {
 			st.links[p][e[2]] = e[1]
 		}
 	}
-	// The index as staged. Unmerged entries come from the session, so
-	// they are left out here and kept by the tree below.
-	staged, err := copyIndex(wg)
+	idxPath, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
-		return st, err
+		return st, "", err
 	}
-	defer os.Remove(staged)
-	senv := []string{"GIT_INDEX_FILE=" + staged}
+	tmp, err := copyIndexFile(idxPath, wg.Dir)
+	if err != nil {
+		return st, "", err
+	}
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			os.Remove(tmp)
+		}
+	}()
+	env := []string{"GIT_INDEX_FILE=" + tmp}
+	// The index as staged. Unmerged entries come from the session, so
+	// they are left out here and kept by the tree below. When there are
+	// no unmerged entries, tmp itself holds the staged index.
 	if len(st.unmerged) > 0 {
+		staged, err := copyIndexFile(idxPath, wg.Dir)
+		if err != nil {
+			return st, "", err
+		}
+		defer os.Remove(staged)
+		senv := []string{"GIT_INDEX_FILE=" + staged}
 		in := strings.Join(st.unmerged, "\x00") + "\x00"
 		if _, err := wg.RunEnv(senv, []byte(in), []string{"update-index", "-z", "--force-remove", "--stdin"}); err != nil {
-			return st, err
+			return st, "", err
+		}
+		if st.index, err = outEnv(wg, senv, "write-tree"); err != nil {
+			return st, "", err
+		}
+	} else {
+		if st.index, err = outEnv(wg, env, "write-tree"); err != nil {
+			return st, "", err
 		}
 	}
-	if st.index, err = outEnv(wg, senv, "write-tree"); err != nil {
-		return st, err
-	}
-	tmp, err := copyIndex(wg)
-	if err != nil {
-		return st, err
-	}
-	defer os.Remove(tmp)
-	env := []string{"GIT_INDEX_FILE=" + tmp}
 	if err := settleLinks(wg, env, st.links, rep.InitialTree); err != nil {
-		return st, err
+		return st, "", err
 	}
 	// The person's own Git may have written these files, as git checkout
 	// --theirs does.
 	crlf, err := wg.Autocrlf()
 	if err != nil {
-		return st, err
+		return st, "", err
 	}
 	if _, err := wg.RunEnv(env, nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
-		return st, err
+		return st, "", err
 	}
 	if st.tree, err = outEnv(wg, env, "write-tree"); err != nil {
-		return st, err
+		return st, "", err
 	}
 	out, err = wg.Run(nil, []string{"ls-files", "-z", "--others"})
 	if err != nil {
-		return st, err
+		return st, "", err
 	}
 	var files []string
 	for _, f := range strings.Split(string(out), "\x00") {
@@ -699,20 +982,24 @@ func state(rep *report.Repair) (wtState, error) {
 	if len(files) > 0 {
 		in := strings.Join(files, "\x00") + "\x00"
 		if _, err := wg.RunEnv(env, []byte(in), []string{"add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"}); err != nil {
-			return st, err
+			return st, "", err
 		}
 		if st.all, err = outEnv(wg, env, "write-tree"); err != nil {
-			return st, err
+			return st, "", err
 		}
 	}
 	if st.index != st.tree {
 		// Compare with what rebasebot wrote into the index: the fold when
 		// edit --fold-in applied one, else the saved files.
 		if st.staged, err = stagedOnly(wg, st, cmp.Or(rep.FoldTree, rep.InitialTree)); err != nil {
-			return st, err
+			return st, "", err
 		}
 	}
-	return st, nil
+	if keepIndex && len(files) == 0 && len(st.links) == 0 {
+		keepTmp = true
+		return st, tmp, nil
+	}
+	return st, "", nil
 }
 
 // settleLinks replaces each unmerged submodule that is not checked out by
@@ -774,12 +1061,12 @@ func outEnv(g git.Repo, env []string, args ...string) (string, error) {
 
 // inProgress names a Git operation left running in a worktree.
 func inProgress(wg git.Repo) (string, error) {
+	d, err := wg.WorktreeGitDir()
+	if err != nil {
+		return "", err
+	}
 	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"} {
-		p, err := wg.Out("rev-parse", "--path-format=absolute", "--git-path", name)
-		if err != nil {
-			return "", err
-		}
-		if exists(p) {
+		if exists(filepath.Join(d, name)) {
 			return name, nil
 		}
 	}
@@ -1025,20 +1312,42 @@ func (s *session) setAside(rep *report.Repair) error {
 // keeps one that holds anything the session does not. Callers save first:
 // until then the worktree may be the only place that holds the edits.
 func (s *session) close(rep *report.Repair) {
+	s.closeWithState(rep, nil, "")
+}
+
+func (s *session) closeWithState(rep *report.Repair, known *wtState, idxTmp string) {
+	if idxTmp != "" {
+		defer os.Remove(idxTmp)
+	}
 	if rep == nil {
+		if !moreWork(s.r) {
+			s.removePool()
+		}
 		return
 	}
 	if !exists(rep.Worktree) {
 		_ = s.remove(rep)
+		if !moreWork(s.r) {
+			s.removePool()
+		}
 		return
 	}
 	left := func(err error) {
 		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Left the finished repair worktree %s in place: %v. The session no longer needs it.", rep.Worktree, err))
 	}
-	st, err := state(rep)
-	if err != nil {
-		left(err)
-		return
+	var st wtState
+	if known != nil {
+		st = *known
+	} else {
+		var err error
+		st, idxTmp, err = stateWithIndex(rep, moreWork(s.r))
+		if idxTmp != "" {
+			defer os.Remove(idxTmp)
+		}
+		if err != nil {
+			left(err)
+			return
+		}
 	}
 	var held []string
 	if !s.holds(rep, st.tree) {
@@ -1058,9 +1367,11 @@ func (s *session) close(rep *report.Repair) {
 	if s.inside(rep.Worktree) {
 		markFinished(rep.Worktree, st)
 	}
-	if err := s.remove(rep); err != nil {
-		left(err)
-		return
+	if !s.park(rep, st, idxTmp) {
+		if err := s.remove(rep); err != nil {
+			left(err)
+			return
+		}
 	}
 	s.sweepFinished()
 }
@@ -1081,15 +1392,21 @@ func Next(dir, stateDir, carry string, reset bool, cmd string) (out *report.Repo
 // next opens carry, or without one the open repair, the stop or the
 // first carry that needs work, under the lock the caller holds.
 func (s *session) next(carry string, reset bool) (*report.Report, error) {
-	i, err := s.openCarry(carry, reset)
+	i, fresh, err := s.openCarryState(carry, reset)
 	if err != nil {
 		return nil, err
 	}
 	if i < 0 {
+		s.removePool()
 		s.r.Summary = append(s.r.Summary, checksLines(s.r.Publication, false)...)
 		return s.r, nil
 	}
-	out, err := s.focusRepair(i)
+	var known *wtState
+	if fresh && s.r.Repair != nil && s.r.Repair.FoldTree == "" && s.r.Repair.InitialTree == s.savedTree(s.r.Repair) {
+		st := wtState{tree: s.r.Repair.InitialTree, index: s.r.Repair.InitialTree, all: s.r.Repair.InitialTree}
+		known = &st
+	}
+	out, err := s.focusRepairWithState(i, known)
 	if err == nil {
 		s.extra(out)
 		out.Summary = append(out.Summary, checksLines(out.Publication, false)...)
@@ -1101,13 +1418,18 @@ func (s *session) next(carry string, reset bool) (*report.Report, error) {
 // carry's repair worktree and returns its result index, or -1 with a
 // summary when nothing needs repair.
 func (s *session) openCarry(carry string, reset bool) (int, error) {
+	i, _, err := s.openCarryState(carry, reset)
+	return i, err
+}
+
+func (s *session) openCarryState(carry string, reset bool) (int, bool, error) {
 	r := s.r
 	if err := s.replayed(); err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	i, err := s.target(carry)
 	if err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	if i < 0 {
 		i = nextTarget(r)
@@ -1115,15 +1437,15 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 	if i < 0 {
 		r.Summary = append(r.Summary, "Nothing needs repair. "+capital(r.Reason)+".")
 		r.NextActions = doneActions(r)
-		return -1, nil
+		return -1, false, nil
 	}
 	res := r.Results[i]
 	if classifiedDrop(r, carryOf(r, i)) {
 		msg, a := classifyOmitted(r, carryOf(r, i))
-		return -1, &AmbiguousError{Msg: msg + "; nothing changed", Choices: []report.Action{a}}
+		return -1, false, &AmbiguousError{Msg: msg + "; nothing changed", Choices: []report.Action{a}}
 	}
 	if res.Outcome == report.Dropped {
-		return -1, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
+		return -1, false, &AmbiguousError{Msg: fmt.Sprintf("%s is dropped in this session", short(res.Carry.SHA)),
 			Choices: []report.Action{{Command: "rebasebot drop --undo " + short(res.Carry.SHA), Description: "restore it, then open it"}}}
 	}
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA && exists(rep.Worktree) && s.inside(rep.Worktree) && (reset || rep.ParentTree != res.ParentTree) {
@@ -1131,7 +1453,7 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		if reset {
 			again += " --reset"
 		}
-		return -1, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
+		return -1, false, &AmbiguousError{Msg: fmt.Sprintf("this would recreate %s, and this command runs inside it; nothing changed", rep.Worktree),
 			Choices: []report.Action{{Command: "cd " + quote(s.g.Dir) + " && " + again, Description: "run it from the main worktree"}}}
 	}
 	if rep := r.Repair; rep != nil && (rep.Carry != res.Carry.SHA || reset) {
@@ -1139,10 +1461,10 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 			if !reset && exists(rep.Worktree) {
 				st, err := state(rep)
 				if err != nil {
-					return -1, err
+					return -1, false, err
 				}
 				if s.unsaved(rep, st) {
-					return -1, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
+					return -1, false, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, short(rep.Carry)),
 						Choices: []report.Action{
 							{Command: "rebasebot continue", Description: "save and verify those edits first"},
 							{Command: "rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "set them aside in a backup ref and open " + short(res.Carry.SHA)},
@@ -1150,11 +1472,11 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 				}
 			}
 			if _, _, err := s.checkWorktreeSlot(i, s.worktreePath(res.Carry.SHA), reset); err != nil {
-				return -1, err
+				return -1, false, err
 			}
 		}
 		if err := s.setAside(rep); err != nil {
-			return -1, err
+			return -1, false, err
 		}
 		r.Repair = nil
 	}
@@ -1163,43 +1485,47 @@ func (s *session) openCarry(carry string, reset bool) (int, error) {
 		case !exists(rep.Worktree):
 			before := s.setAsideBefore()
 			if err := s.forget(rep); err != nil {
-				return -1, err
+				return -1, false, err
 			}
 			r.Summary = append(r.Summary, "The repair worktree was gone, so it was recreated from the saved session."+before)
 			r.Repair = nil
 		case rep.ParentTree != res.ParentTree:
 			st, err := state(rep)
 			if err != nil {
-				return -1, err
+				return -1, false, err
 			}
 			if s.unsaved(rep, st) {
-				return -1, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened, and %s has edits on the old parent", short(rep.Carry), rep.Worktree),
+				return -1, false, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened, and %s has edits on the old parent", short(rep.Carry), rep.Worktree),
 					Choices: []report.Action{{Command: "rebasebot next --reset", Description: "save the edits to a backup ref and reopen it on the new parent"}}}
 			}
 			if err := s.setAside(rep); err != nil {
-				return -1, err
+				return -1, false, err
 			}
 			r.Repair = nil
 		default:
 			r.Summary = append(r.Summary, "Returning to the open repair. Your edits are where you left them.")
-			return i, nil
+			return i, false, nil
 		}
 	}
 	rep, err := s.openWorktree(i, reset)
 	if err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	r.Repair = rep
 	s.sweepFinished()
 	if err := save(s.g, r); err != nil {
-		return -1, err
+		return -1, false, err
 	}
-	return i, nil
+	return i, true, nil
 }
 
 func (s *session) focusRepair(i int) (*report.Report, error) {
+	return s.focusRepairWithState(i, nil)
+}
+
+func (s *session) focusRepairWithState(i int, known *wtState) (*report.Report, error) {
 	r, rep := s.r, s.r.Repair
-	f, err := s.focus(i, false)
+	f, err := s.focusWithState(i, false, known)
 	if err != nil {
 		return nil, err
 	}
@@ -1263,6 +1589,10 @@ func (s *session) focusRepair(i int) (*report.Report, error) {
 }
 
 func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
+	return s.focusWithState(i, dependents, nil)
+}
+
+func (s *session) focusWithState(i int, dependents bool, known *wtState) (*report.Focus, error) {
 	r, res, c := s.r, s.r.Results[i], carryOf(s.r, i)
 	f := &report.Focus{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Position: i + 1, Outcome: res.Outcome, Checks: res.Checks, Rules: res.Rules}
 	if c.Kind == report.KindCommit {
@@ -1316,9 +1646,15 @@ func (s *session) focus(i int, dependents bool) (*report.Focus, error) {
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
 		f.Worktree = rep.Worktree
 		if exists(rep.Worktree) {
-			st, err := state(rep)
-			if err != nil {
-				return nil, err
+			var st wtState
+			if known != nil {
+				st = *known
+			} else {
+				var err error
+				st, err = state(rep)
+				if err != nil {
+					return nil, err
+				}
 			}
 			f.Untracked = st.untracked
 			if base := s.savedTree(rep); st.tree != base {
@@ -1380,22 +1716,42 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if r.Results[i].ParentTree != rep.ParentTree {
 		return nil, &AmbiguousError{Msg: fmt.Sprintf("the commits before %s changed since its worktree opened; nothing changed", short(rep.Carry)), Choices: reset}
 	}
-	st, err := state(rep)
+	st, idxTmp, err := stateWithIndex(rep, true)
 	if err != nil {
 		return nil, err
+	}
+	if idxTmp != "" {
+		defer func() {
+			if idxTmp != "" {
+				os.Remove(idxTmp)
+			}
+		}()
 	}
 	var unresolved []string
 	// A path is unresolved while it is unmerged and still as next or
 	// edit --fold-in wrote it.
 	wrote := cmp.Or(rep.FoldTree, rep.InitialTree)
+	var unmergedConflicted []string
 	for _, p := range rep.Conflicted {
-		if !slices.Contains(st.unmerged, p) {
-			continue
+		if slices.Contains(st.unmerged, p) {
+			unmergedConflicted = append(unmergedConflicted, p)
 		}
-		a, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", wrote + ":" + p}, 1)
-		b, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", st.tree + ":" + p}, 1)
-		if string(a) == string(b) {
-			unresolved = append(unresolved, p)
+	}
+	if len(unmergedConflicted) > 0 {
+		wroteEntries, errW := s.g.Entries(wrote, unmergedConflicted)
+		curEntries, errC := s.g.Entries(st.tree, unmergedConflicted)
+		for _, p := range unmergedConflicted {
+			var a, b string
+			if errW == nil && errC == nil {
+				a, b = wroteEntries[p], curEntries[p]
+			} else {
+				ab, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", wrote + ":" + p}, 1)
+				bb, _ := s.g.Run(nil, []string{"rev-parse", "--verify", "-q", st.tree + ":" + p}, 1)
+				a, b = string(ab), string(bb)
+			}
+			if a == b {
+				unresolved = append(unresolved, p)
+			}
 		}
 	}
 	if st.tree == rep.InitialTree && len(st.staged) == 0 && r.Stop != nil && r.Stop.At == rep.Carry && !needsWork(r.Results[i]) {
@@ -1408,7 +1764,9 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err := save(s.g, r); err != nil {
 			return nil, err
 		}
-		s.close(rep)
+		tmp := idxTmp
+		idxTmp = ""
+		s.closeWithState(rep, &st, tmp)
 		r.Summary = append([]string{fmt.Sprintf("Kept %s · %s as replayed.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 		s.progress()
 		s.extra(r)
@@ -1492,7 +1850,7 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 		if err := save(s.g, r); err != nil {
 			return nil, err
 		}
-		f, err := s.focus(i, false)
+		f, err := s.focusWithState(i, false, &st)
 		if err != nil {
 			return nil, err
 		}
@@ -1515,7 +1873,9 @@ func Continue(dir, stateDir string, allowUnchanged bool) (out *report.Report, er
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
-	s.close(rep)
+	tmp := idxTmp
+	idxTmp = ""
+	s.closeWithState(rep, &st, tmp)
 	r.Summary = append([]string{fmt.Sprintf("Verified %s · %s.", short(res.Carry.SHA), res.Carry.Subject)}, r.Summary...)
 	if freed := unblocked(before, r.Results); len(freed) > 0 {
 		r.Summary = append(r.Summary, "These commits no longer wait on it and replay cleanly: "+strings.Join(freed, ", ")+".")
@@ -1550,12 +1910,31 @@ func reopened(before, after []report.Result, decisions []report.Decision) []stri
 // rule whose entries Git cannot read is left out, and the first such failure
 // is returned with the rest.
 func preservedRules(g git.Repo, rules []report.PathRule, was, tree string) ([]report.PathRule, error) {
+	var applied []report.PathRule
+	var paths []string
+	for _, pr := range rules {
+		if pr.Applied {
+			applied = append(applied, pr)
+			paths = append(paths, pr.Path)
+		}
+	}
+	if len(applied) == 0 {
+		return nil, nil
+	}
+	wasEntries, errA := g.Entries(was, paths)
+	treeEntries, errB := g.Entries(tree, paths)
+	if errA == nil && errB == nil {
+		var kept []report.PathRule
+		for _, pr := range applied {
+			if wasEntries[pr.Path] == treeEntries[pr.Path] {
+				kept = append(kept, pr)
+			}
+		}
+		return kept, nil
+	}
 	var kept []report.PathRule
 	var failed error
-	for _, pr := range rules {
-		if !pr.Applied {
-			continue
-		}
+	for _, pr := range applied {
 		a, errA := policy.Entry(g, was, pr.Path)
 		b, errB := policy.Entry(g, tree, pr.Path)
 		if err := cmp.Or(errA, errB); err != nil {
@@ -1817,15 +2196,23 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 		return r, nil
 	}
 	var done *report.Repair
+	var doneState *wtState
+	var doneIdx string
+	defer func() {
+		if doneIdx != "" {
+			os.Remove(doneIdx)
+		}
+	}()
 	if rep := r.Repair; rep != nil && rep.Carry == res.Carry.SHA {
 		if exists(rep.Worktree) {
 			if err := s.owned(rep); err != nil {
 				return nil, err
 			}
-			st, err := state(rep)
+			st, idxTmp, err := stateWithIndex(rep, true)
 			if err != nil {
 				return nil, err
 			}
+			doneState, doneIdx = &st, idxTmp
 			if s.unsaved(rep, st) {
 				return nil, &AmbiguousError{Msg: fmt.Sprintf("%s has unsaved edits for %s; nothing changed", rep.Worktree, sha),
 					Choices: []report.Action{
@@ -1859,7 +2246,9 @@ func Drop(dir, stateDir, carry, reason string, undo, dryRun bool) (out *report.R
 	if err := save(s.g, r); err != nil {
 		return nil, err
 	}
-	s.close(done)
+	tmp := doneIdx
+	doneIdx = ""
+	s.closeWithState(done, doneState, tmp)
 	r.Summary = append(r.Summary, fmt.Sprintf("Dropped %s · %s locally as decision %s. Replayed and verified the commits after it.", sha, res.Carry.Subject, id))
 	s.progress()
 	r.NextActions = append(r.NextActions, report.Action{Command: "rebasebot drop --undo " + sha, Description: "undo the drop"})

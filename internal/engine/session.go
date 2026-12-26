@@ -411,6 +411,18 @@ func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, w
 	s := &session{g: g, r: other, here: resolve(callerDir)}
 	remove := func(name string) error {
 		wt := filepath.Join(wtRoot, name)
+		if name == poolWorktreeName {
+			if s.inside(wt) {
+				return errors.New("caller inside pooled worktree")
+			}
+			if _, err := s.ownedLeftover(wt); err != nil {
+				return err
+			}
+			if poolTree, ok := s.cleanPoolTree(wt); ok && poolTree != "" {
+				_, err := g.Run(nil, []string{"worktree", "remove", "--force", wt})
+				return err
+			}
+		}
 		i := slices.IndexFunc(other.Results, func(res report.Result) bool { return short(res.Carry.SHA) == name })
 		var res report.Result
 		if i >= 0 {
