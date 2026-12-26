@@ -594,16 +594,18 @@ func joinDecisions(r *report.Report, pub []report.Decision, mine *report.Report,
 	if r != nil {
 		fitPlan(j.decisions, j.decisions[len(pub):], r.Plan.Carries)
 	}
-	// One arrangement applies: a local one appended after the published
-	// one replaces it.
-	last := -1
-	for k, d := range j.decisions {
-		if d.Kind == report.DecisionArrange && d.Status == report.DecisionActive {
-			if last >= 0 {
-				j.decisions[last].Status, j.decisions[last].Note = report.DecisionSuperseded, "a newer arrangement replaced it"
-			}
-			last = k
+	// One arrangement applies, and one drop of a carry: a local one appended
+	// after the published one replaces it.
+	last := map[[2]string]int{}
+	for i, d := range j.decisions {
+		what := map[string]string{report.DecisionArrange: "arrangement", report.DecisionDrop: "drop"}[d.Kind]
+		if what == "" || d.Status != report.DecisionActive {
+			continue
 		}
+		if k, ok := last[[2]string{d.Kind, d.Carry}]; ok {
+			j.decisions[k].Status, j.decisions[k].Note = report.DecisionSuperseded, "a newer "+what+" replaced it"
+		}
+		last[[2]string{d.Kind, d.Carry}] = i
 	}
 	return j
 }

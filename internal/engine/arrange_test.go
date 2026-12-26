@@ -223,6 +223,26 @@ func TestJoinKeepsThePublishedArrangement(t *testing.T) {
 	}
 }
 
+// A PR and a session made here can each drop the same carry for a reason of
+// their own. One of the drops applies, so undoing it brings the carry back.
+func TestJoinKeepsOneDropPerCarry(t *testing.T) {
+	t.Parallel()
+	drop := func(reason string) report.Decision {
+		return report.Decision{ID: "d1", Kind: report.DecisionDrop, Status: report.DecisionActive, Carry: "aaaa111111111111", Reason: reason}
+	}
+	r := &report.Report{Decisions: []report.Decision{drop("upstream has it")}}
+	r.Plan.Carries = []report.Carry{{SHA: "aaaa111111111111"}}
+	r.Decisions = joinDecisions(r, r.Decisions, &report.Report{Decisions: []report.Decision{drop("nobody uses it")}}, "this").decisions
+	d := activeDrop(r, "aaaa111111111111")
+	if d == nil || d.Reason != "nobody uses it" {
+		t.Fatalf("want the drop made here, got %+v", r.Decisions)
+	}
+	d.Status = report.DecisionUndone
+	if d := activeDrop(r, "aaaa111111111111"); d != nil {
+		t.Errorf("the carry is still dropped by %+v", d)
+	}
+}
+
 // Two sessions can each drop a carry that the PR then no longer replays. Once
 // the carry is back, one drop applies, and undoing it does not bring the
 // other one back.
