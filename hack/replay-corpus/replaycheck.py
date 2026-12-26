@@ -899,9 +899,11 @@ def check_audit(v, g, f, rep, judged):
     show = lambda fmt: functools.cache(lambda c: g.out("show", "-s", "--format=" + fmt, c))
     who, signed = show("%s%x00%ae"), show("%ae%x00%at")
     exact = lambda c: (who(c), signed(c))
+    # An original that the report pairs with one landed commit is not there for another.
     originals = {}
     for c in f["carries"]:
-        originals.setdefault(who(c), []).append(c)
+        if c not in paired:
+            originals.setdefault(who(c), []).append(c)
     used = {}  # landed commit -> (original the loss check used, whether the report named it)
     for L in f["landed"]:
         r = by_sha.get(L)
@@ -1082,13 +1084,14 @@ class Corpus:
             scratch_repo(gd, stores, token=self.token)
         return Git(gd, self.env)
 
-    def checkout(self, name, head, at=None):
+    def checkout(self, name, head, at=None, stale=()):
         """A new checkout of head on main for one CLI run, with no files written.
 
         The CLI works from Git objects, so every path is marked skip-worktree instead of written out. A large
         repository then checks out in a fraction of a second, so no checkout is reused or reset between
         runs. at is a path under the work root, checkouts/<name> by default. A checkout already there is
-        replaced only when it holds this work root's token. The returned lock keeps two runs off one path.
+        replaced only when it holds this work root's token, after the stale files of its last run. The returned
+        lock keeps two runs off one path.
         """
         safe_name("repository", name)
         path = at or os.path.join(self.managed("checkouts", mkdir=True), name)
@@ -1097,6 +1100,7 @@ class Corpus:
         lock = os.fdopen(os.open(path + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644), "w")
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
+            discard(stale)
             self.remove_owned(path, os.path.join(path, ".git"))
             gd = scratch_repo(path, [objects_dir(self.path(name))], bare=False, token=self.token)
             Git(gd, self.env).run("update-ref", "refs/heads/main", head)
@@ -1121,6 +1125,12 @@ class Corpus:
         return f
 
 
+def discard(paths):
+    for path in paths:
+        if os.path.lexists(path):
+            os.remove(path)
+
+
 def run_case(corpus, case, bin_cmd, judged, timeout, extra_env=None):
     v = Verdict(case)
     rundir = corpus.managed("runs", safe_name("case id", case["id"]), mkdir=True)
@@ -1128,14 +1138,13 @@ def run_case(corpus, case, bin_cmd, judged, timeout, extra_env=None):
     saved = [os.path.join(rundir, n) for n in ("stdout.json", "stderr.txt", "exit.txt")]
     gd, lock = corpus.managed("runs", case["id"], "checkout", ".git"), contextlib.nullcontext()
     f = case_facts(corpus, case, v)
+    # A run that ends without a report must not leave the last one for --recheck.
     if bin_cmd is not None and f:
         lock, gd = corpus.checkout(case["repo"], f[MODES[case["mode"]]["head"]],
-                                   corpus.managed("runs", case["id"], "checkout"))
+                                   corpus.managed("runs", case["id"], "checkout"), [verdict, *saved])
+    elif bin_cmd is not None:
+        discard([verdict, *saved])
     with lock:
-        # A run that ends without a report must not leave the last one for --recheck.
-        for path in [verdict, *saved] if bin_cmd is not None else []:
-            if os.path.lexists(path):
-                os.remove(path)
         if f:
             judge_case(corpus, case, v, f, gd, saved, bin_cmd, judged, timeout, extra_env)
         write_file(verdict, json.dumps(v.as_dict(), indent=1))
@@ -1544,9 +1553,10 @@ def attribution_controls():
     return bad
 
 
-def throwaway_fork(src):
-    """A fork whose last sync landed one of its two carries, lost the other and brought a new commit.
+def throwaway_fork(tmp, name, extra="carry new"):
+    """A fork whose last sync landed one of its two carries, lost the other and brought an extra commit.
     Returns its audit case."""
+    src = os.path.join(tmp, name + ".git")
     env = dict(BASE_ENV, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid", GIT_AUTHOR_DATE="1000000000 +0000",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@invalid", GIT_COMMITTER_DATE="1000000000 +0000")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", src], check=True, env=env, capture_output=True)
@@ -1569,19 +1579,19 @@ def throwaway_fork(src):
     dest = commit("Merge pull request 1", "kept lost up0 up1", fork, commit("carry lost", "kept lost up0 up1", kept))
     sync = commit("merge upstream/main into main", "up0 up1 up2", dest, new)
     kept = commit("carry kept", "kept up0 up1 up2", sync)
-    new_carry = commit("carry new", "kept new up0 up1 up2", kept)
+    new_carry = commit(extra, "kept new up0 up1 up2", kept)
     tip = commit("Merge pull request 2", "kept new up0 up1 up2", dest, new_carry)
     g.run("update-ref", "refs/heads/main", tip)
-    return {"id": "fork-audit", "repo": "fork", "mode": "audit", "sync": sync, "tip": tip}
+    return {"id": name + "-audit", "repo": name, "mode": "audit", "sync": sync, "tip": tip}
 
 
 def runner_controls():
     """Runs the checker itself on a throwaway fork, so these controls need no corpus repository."""
     import tempfile, types
     tmp = tempfile.mkdtemp(prefix="replaycheck-runner-")
-    src = os.path.join(tmp, "fork.git")
-    case = throwaway_fork(src)
-    args = types.SimpleNamespace(repo=[f"fork={src}"], repos_dir=None, work=os.path.join(tmp, "work"))
+    case, twin = throwaway_fork(tmp, "fork"), throwaway_fork(tmp, "twin", "carry kept")
+    args = types.SimpleNamespace(repo=[f"{c['repo']}={os.path.join(tmp, c['repo'])}.git" for c in (case, twin)],
+                                 repos_dir=None, work=os.path.join(tmp, "work"))
     corpus = Corpus(args)
     bad = 0
 
@@ -1599,6 +1609,9 @@ def runner_controls():
     report("recheck-correct-audit", "PASS", run(None))
     for mutation in ("audit-unlanded-note", "audit-unlanded-silent", "audit-unlanded-unlisted", "audit-new-silent"):
         report(mutation, ["inventory"], run(fakebot, mutation=mutation))
+    # The new commit has the subject and author of the kept carry, which the audit pairs with its own copy.
+    report("audit-twin-flagged", "PASS", run(fakebot, mutation="audit-original-form", **twin))
+    report("audit-twin-silent", ["inventory"], run(fakebot, mutation="audit-twin-silent", **twin))
     for name, bin_cmd, changed, want in (
             ("hang", [sys.executable, "-c", "import time; time.sleep(60)"], {}, ["timeout"]),
             ("no-json", [sys.executable, "-c", "print('not json')"], {}, ["stdout"]),
@@ -1608,6 +1621,15 @@ def runner_controls():
         report(name + "-verdict", "FAIL",
                json.load(open(os.path.join(corpus.work, "runs", case["id"], "verdict.json")))["verdict"])
         report(name + "-recheck", ["stdout"] if name == "no-json" else ["unverified"], run(None))
+    run(fakebot)
+    whole, corpus.env = corpus.env, dict(corpus.env, GIT_INDEX_FILE=os.path.join(tmp, "gone", "index"))
+    try:
+        got = run(fakebot)
+    except subprocess.CalledProcessError:
+        got = "error"
+    corpus.env = whole
+    report("no-checkout", "error", got)
+    report("no-checkout-recheck", ["unverified"], run(None))
 
     def printed(cmd, **options):
         text = io.StringIO()
@@ -1629,7 +1651,7 @@ def runner_controls():
            printed(cmd_controls, select=["tls-audit", "audit-mis-tls"], cases=CASES, timeout=1200))
     report("unknown-case", f"no case in {CASES} matches ['tls-adit']",
            printed(cmd_pins, select=["aws-tls-audit", "tls-adit"], cases=CASES, update=False))
-    report("discover-unknown-branch", f"'gone' is not a commit in {src}", printed(cmd_discover, tip="gone", limit=9))
+    report("discover-unknown-branch", f"'gone' is not a commit in {corpus.path('fork')}", printed(cmd_discover, tip="gone", limit=9))
     shutil.rmtree(tmp)
     return bad
 

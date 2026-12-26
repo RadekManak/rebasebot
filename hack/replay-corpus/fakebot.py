@@ -171,7 +171,7 @@ def audit(sync):
         checks = []
         # Like the real CLI, flag a commit with no partner: a landed one here, an original below.
         orig = (originals.get(key(L)) or [None]).pop(0) if originals.get(key(L)) else None
-        if not orig and MUTATION != "audit-new-silent":
+        if not orig and MUTATION not in ("audit-new-silent", "audit-twin-silent"):
             checks.append({"name": "inventory", "result": "flag", "evidence": "replays no original"})
         for p in lines("diff-tree", "-r", "--no-renames", "--name-only", f"{L}^", L):
             deleted = (textset(f"{orig}^:{p}") - textset(f"{orig}:{p}")) if orig else set()
@@ -201,7 +201,8 @@ def audit(sync):
         r = {"carry": {"sha": L, "subject": out("show", "-s", "--format=%s", L)}, "outcome": "Clean",
              "final_tree": out("rev-parse", f"{L}^{{tree}}"), "conflicts": [], "blocked_by": [], "checks": checks}
         if MUTATION in ("audit-original-form", "audit-bad-pairing", "audit-dropped-and-paired",
-                        "audit-landed-as-dropped", "audit-double-pairing", "audit-wrong-twin") and orig:
+                        "audit-landed-as-dropped", "audit-double-pairing", "audit-wrong-twin",
+                        "audit-twin-silent") and orig:
             named = cs[0] if MUTATION == "audit-bad-pairing" and orig != cs[0] else orig
             r["carry"]["sha"], r["replayed_sha"] = named, L
         results.append(r)
