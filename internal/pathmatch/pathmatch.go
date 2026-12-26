@@ -111,26 +111,28 @@ func backwards(body string) bool {
 	return false
 }
 
-// translate rewrites [!...] classes to path.Match's [^...].
+// translate rewrites [!...] classes to path.Match's [^...]. Inside an open
+// class, [ and ! are members like any other.
 func translate(c string) string {
 	if !strings.Contains(c, "[!") {
 		return c
 	}
-	var b strings.Builder
-	for i := 0; i < len(c); i++ {
-		b.WriteByte(c[i])
-		switch c[i] {
-		case '\\':
+	b := []byte(c)
+	open := false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '\\':
 			i++
-			b.WriteByte(c[i])
-		case '[':
-			if i+1 < len(c) && c[i+1] == '!' {
-				b.WriteByte('^')
-				i++
+		case open:
+			open = b[i] != ']'
+		case b[i] == '[':
+			open = true
+			if i+1 < len(b) && b[i+1] == '!' {
+				b[i+1] = '^'
 			}
 		}
 	}
-	return b.String()
+	return string(b)
 }
 
 // Match reports whether name, a repository-relative path, matches

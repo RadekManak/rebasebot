@@ -26,6 +26,9 @@ func TestMatch(t *testing.T) {
 		{`lit\*`, []string{"lit*"}, []string{"litx"}},
 		{`[a-z\-0]`, []string{"m", "-", "0"}, []string{"M", "9"}},
 		{`[\--0]`, []string{"-", ".", "0"}, []string{"a"}},
+		{"[[!a]", []string{"[", "!", "a"}, []string{"^", "b"}},
+		{"[a[!]", []string{"[", "!", "a"}, []string{"^", "b"}},
+		{`[\][!a]x[!b]`, []string{"]xa", "!xc"}, []string{"^xa", "axb"}},
 		{"[а-ё][!é-ü]", []string{"бa"}, []string{"бö", "zа"}},
 		{".gitignore", []string{".gitignore"}, []string{"a/.gitignore"}},
 	} {
