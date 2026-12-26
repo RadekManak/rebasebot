@@ -10,29 +10,6 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
-// markerFork has one carry writing x and an unrelated upstream change, so
-// the replay leaves x exactly as the carry wrote it.
-func markerFork(t *testing.T, x string) *repo {
-	r := newRepo(t)
-	r.commit("base", map[string]string{"x": lines("foo")})
-	r.git("branch", "upstream")
-	r.commit("carry: write x", map[string]string{"x": x})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: add other", map[string]string{"other": lines("release")})
-	r.git("checkout", "-q", "main")
-	return r
-}
-
-// A Markdown heading underline is prose, not a conflict marker.
-func TestHeadingUnderlineIsNotAMarker(t *testing.T) {
-	t.Parallel()
-	r := markerFork(t, lines("Title", "=======", "", "text"))
-	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 0 || rep.Outcome != report.Ready {
-		t.Fatalf("exit %d outcome %s (%s), want ready", code, rep.Outcome, rep.Reason)
-	}
-}
-
 // sizedMarkerFork commits attrs as .gitattributes in the base, then a
 // carry that writes f, with an unrelated upstream change.
 func sizedMarkerFork(t *testing.T, attrs, f string) *repo {

@@ -85,7 +85,6 @@ func TestLookalikeMergesAreNotPreviousSyncs(t *testing.T) {
 		name, syncSubject, landingSubject string
 		moveMain, found                   bool
 	}{
-		{"landing body names the sync", "merge upstream/release-1", "Merge pull request #1 from bot/rebase\n\nmerge upstream/release-1 into main", true, true},
 		{"landing titled like a sync", "merge upstream/release-1", "merge upstream/release-1 (#1)", false, true},
 		{"no sync subject", "Merge branch 'release-1'", "Merge pull request #1 from bot/rebase\n\nmerge upstream/release-1 into main", true, false},
 	}

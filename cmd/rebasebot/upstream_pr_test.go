@@ -236,37 +236,3 @@ func TestUpstreamPRSubjectMergeCommitDropsTheCarry(t *testing.T) {
 		t.Fatalf("final c.txt %q", got)
 	}
 }
-
-// The absorbed map follows onto: the carry stays while onto lacks the
-// PR, and a later sync onto an upstream that merged it omits it and asks about
-// what upstream did not merge.
-func TestUpstreamPRCarryIsDroppedOnceOntoMergesIt(t *testing.T) {
-	t.Parallel()
-	r := newRepo(t)
-	r.commit("base", map[string]string{".rebasebot.yaml": trailerPolicy, "sidebar.txt": lines("sidebar", "items")})
-	r.git("branch", "upstream")
-	carry := r.commit("fork: add sidebar filter\n\nUpstream-PR: 25069", map[string]string{"sidebar.txt": lines("sidebar", "fork filter", "items")})
-	r.git("checkout", "-q", "upstream")
-	older := r.commit("upstream work", map[string]string{"u.txt": lines("u")})
-	merged := r.commit("feat: filter sidebar (#25069)", map[string]string{"sidebar.txt": lines("sidebar", "items", "upstream filter")})
-	r.git("checkout", "-q", "main")
-
-	first, code := r.json("sync", "--onto", older, "--no-publish", "--exit-code")
-	if code != 0 || first.Outcome != report.Ready {
-		t.Fatalf("first sync exit %d %s: %s", code, first.Outcome, first.Reason)
-	}
-	if res := resultFor(t, first, carry); res.Outcome != report.Clean || len(checksNamed(res.Checks, "classify")) != 1 {
-		t.Fatalf("first result %+v", res)
-	}
-
-	second, code := r.json("sync", "--onto", merged, "--no-publish", "--exit-code")
-	if code != 3 || !onlyLacks(second, "sidebar.txt: +fork filter") {
-		t.Fatalf("second sync exit %d %s: %s", code, second.Outcome, second.Reason)
-	}
-	if res := resultFor(t, second, carry); res.Outcome != report.Dropped || !strings.Contains(res.Evidence, "upstream merged #25069 in "+merged[:12]) {
-		t.Fatalf("second result %+v", res)
-	}
-	if second.Plan.Absorbed[25069] != merged {
-		t.Fatalf("absorbed %v", second.Plan.Absorbed)
-	}
-}

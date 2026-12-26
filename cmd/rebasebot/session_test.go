@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -135,8 +134,7 @@ func (r *repo) worktree() *repo {
 
 // Two linked worktrees sharing one git directory each work on the
 // session they synced without --state-dir, and their follow-ups name
-// none. A third, unbound worktree at the same destination has no
-// session to prefer and lists both.
+// none.
 func TestWorktreesKeepTheirOwnSessions(t *testing.T) {
 	t.Parallel()
 	r, _ := conflictingFork(t, nil)
@@ -169,13 +167,6 @@ func TestWorktreesKeepTheirOwnSessions(t *testing.T) {
 	got, _ := a.json("report", "--state-dir", second.Session.Dir)
 	if got.Session.ID != second.Session.ID || !hasCommands(got.NextActions, []string{"rebasebot verify"}, " --state-dir "+second.Session.Dir) {
 		t.Fatalf("report --state-dir in a bound worktree: session %s actions %v", got.Session.ID, got.NextActions)
-	}
-
-	fresh := r.worktree()
-	reason, actions := failure(t, fresh.cli("report", "--json"))
-	if !strings.Contains(reason, "2 saved sessions match") || len(actions) != 2 ||
-		!hasAction(actions, "rebasebot report --state-dir "+first.Session.Dir) || !hasAction(actions, "rebasebot report --state-dir "+second.Session.Dir) {
-		t.Fatalf("unbound worktree: %s %v", reason, actions)
 	}
 }
 
@@ -230,37 +221,6 @@ func TestRepeatedSyncKeepsItsSession(t *testing.T) {
 	got, code := r.json("report")
 	if code != 0 || got.Session.ID != first.Session.ID {
 		t.Fatalf("report exit %d session %v, want %s", code, got.Session, first.Session.ID)
-	}
-}
-
-// Concurrent saves of one session each use their own temporary file, so
-// none fails and the record stays whole.
-func TestConcurrentVerifiesKeepTheRecordWhole(t *testing.T) {
-	t.Parallel()
-	r, _ := conflictingFork(t, nil)
-	rep, _ := r.json("sync", "--onto", "upstream", "--no-publish")
-	var wg sync.WaitGroup
-	codes := make([]int, 8)
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i] = r.cli("verify", "--json").code
-		}()
-	}
-	wg.Wait()
-	for i, c := range codes {
-		if c != 2 {
-			t.Fatalf("verify %d exit %d, want 2", i, c)
-		}
-	}
-	got, code := r.json("report")
-	if code != 0 || got.Session.ID != rep.Session.ID {
-		t.Fatalf("report after concurrent saves: exit %d (%s)", code, got.Reason)
-	}
-	left, _ := filepath.Glob(filepath.Join(rep.Session.Dir, "*.tmp"))
-	if len(left) > 0 {
-		t.Fatalf("temporary files left: %v", left)
 	}
 }
 

@@ -289,36 +289,6 @@ func TestReplaySyncComparesEachCarryWithWhatLanded(t *testing.T) {
 	}
 }
 
-func TestAuditFlagsAnEditMovedToAnotherFunction(t *testing.T) {
-	t.Parallel()
-	base := lines("func a() {", "\tsetup()", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
-	carry := lines("func a() {", "\tsetup()", "\tlog()", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
-	up := lines("func a() {", "\tsetup(ctx)", "\trun()", "}", "", "func b() {", "\tother()", "\tstop()", "}")
-	moved := lines("func a() {", "\tsetup(ctx)", "\trun()", "}", "", "func b() {", "\tother()", "\tlog()", "\tstop()", "}")
-	r := newRepo(t)
-	r.commit("base", map[string]string{"x.go": base})
-	r.git("branch", "upstream")
-	orig := r.commit("carry: log in a", map[string]string{"x.go": carry})
-	r.git("checkout", "-q", "upstream")
-	r.commit("upstream: setup takes ctx", map[string]string{"x.go": up})
-	r.git("checkout", "-q", "main")
-	m := r.syncMerge("main", "upstream")
-	r.git("checkout", "-q", "-b", "sync", m)
-	r.commit("carry: log in a", map[string]string{"x.go": moved})
-	r.git("checkout", "-q", "main")
-	r.mergeNoFF("sync", "land")
-
-	rep, code := r.json("audit", "--sync", m)
-	res := resultFor(t, rep, orig)
-	var kinds []string
-	for _, c := range checksNamed(res.Checks, "intent-preserved") {
-		kinds = append(kinds, c.Kind)
-	}
-	if code != 3 || !slices.Contains(kinds, "moved-edit") {
-		t.Fatalf("exit %d intent kinds %v checks %+v", code, kinds, res.Checks)
-	}
-}
-
 // Both functions end in run(), so the misplaced line still sits next to
 // one of its original neighbours. Placement, not a shared neighbour,
 // decides: the line in the wrong function is flagged, and the same

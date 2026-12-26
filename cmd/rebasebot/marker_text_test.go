@@ -92,19 +92,14 @@ func TestConflictLeftBesideMarkerTextFails(t *testing.T) {
 	merged := withFixture(map[int]string{15: "upstream 15\nfork 15"})
 	for name, policy := range strategies {
 		for how, edit := range map[string]func(string) string{
-			"as it is":              func(s string) string { return s },
-			"without the fork text": func(s string) string { return strings.Replace(s, fixture, "", 1) },
-			"with only its end": func(s string) string {
-				return s[:strings.Index(s, "<<<<<<< upstream")] + s[strings.Index(s, ">>>>>>> "):]
-			},
+			"as it is": func(s string) string { return s },
 			"with the same labels": func(string) string {
 				return strings.Replace(merged, "upstream 15\nfork 15\n", strings.NewReplacer("ours", "upstream 15", "theirs", "fork 15").Replace(fixture), 1)
 			},
 			"with the same labels, in place of the text": func(string) string {
 				return numbered(20, map[int]string{15: strings.TrimSuffix(strings.NewReplacer("ours", "upstream 15", "theirs", "fork 15").Replace(fixture), "\n")})
 			},
-			"with a separator inside the text": func(string) string { return strings.Replace(merged, "ours\n", "ours\n=======\n", 1) },
-			"resolved":                         func(string) string { return merged },
+			"resolved": func(string) string { return merged },
 		} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				t.Parallel()

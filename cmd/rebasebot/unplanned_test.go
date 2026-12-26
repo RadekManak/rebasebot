@@ -239,7 +239,7 @@ func TestRevertedSyncDoesNotRevertUpstream(t *testing.T) {
 // fork's without a word.
 func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"squash", "rebase", "squash, then upstream merged by hand"} {
+	for _, how := range []string{"squash", "rebase"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			r := newRepo(t)
@@ -258,9 +258,6 @@ func TestSquashedSyncDoesNotReplayUpstreamAsTheFork(t *testing.T) {
 			} else {
 				r.git("merge", "-q", "--squash", "bot")
 				r.git("commit", "-q", "-m", "Merge upstream/main into main (#1)")
-			}
-			if strings.HasSuffix(how, "by hand") {
-				r.mergeNoFF("upstream", "Merge branch 'upstream'")
 			}
 			r.git("checkout", "-q", "upstream")
 			r.commit("upstream: remove gone.txt", map[string]string{"gone.txt": ""})

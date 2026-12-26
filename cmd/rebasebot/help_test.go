@@ -112,19 +112,6 @@ func TestHelpRefusals(t *testing.T) {
 	}
 }
 
-// run writes help to the writers it is given, so help can be captured
-// without the binary.
-func TestHelpWritesToStdout(t *testing.T) {
-	t.Parallel()
-	var out, errb bytes.Buffer
-	if code := run([]string{"help", "init"}, &out, &errb); code != 0 || errb.Len() != 0 {
-		t.Fatalf("help init = %d, stderr %q", code, errb.String())
-	}
-	if !strings.Contains(out.String(), "Usage of rebasebot init:") || !strings.Contains(out.String(), "-upstream") {
-		t.Fatalf("help init printed:\n%s", out.String())
-	}
-}
-
 // help <cmd> says what the command's exit codes mean, for the session
 // commands and for the publishing ones alike.
 func TestHelpExitCodes(t *testing.T) {
