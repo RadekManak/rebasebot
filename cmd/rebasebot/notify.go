@@ -60,11 +60,7 @@ func notify(cmds []string, cmd string, r *report.Report, runErr error, stderr io
 	if runErr != nil {
 		v = errorReport(cmd, runErr)
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		say(stderr, "rebasebot %s: warning: no notifications sent: %v\n", cmd, err)
-		return
-	}
+	data, _ := json.MarshalIndent(v, "", "  ")
 	data = append(data, '\n')
 	timeout, err := notifyTimeout()
 	if err != nil {

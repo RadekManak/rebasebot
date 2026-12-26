@@ -108,10 +108,7 @@ func send(stdin io.Reader, stdout, stderr io.Writer, webhookFile, on string, dry
 		fmt.Fprintf(stderr, "rebasebot-notify-slack: outcome %s is not in --on %s; nothing sent\n", r.Outcome, names(want))
 		return nil
 	}
-	payload, err := json.Marshal(map[string]string{"text": message(r)})
-	if err != nil {
-		return err
-	}
+	payload, _ := json.Marshal(map[string]string{"text": message(r)})
 	if dryRun {
 		var b bytes.Buffer
 		json.Indent(&b, payload, "", "  ")

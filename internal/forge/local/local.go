@@ -126,10 +126,7 @@ func (f *Forge) write(pr forge.PR) error {
 	if pr.Labels == nil {
 		pr.Labels = []string{}
 	}
-	b, err := json.MarshalIndent(pr, "", "  ")
-	if err != nil {
-		return err
-	}
+	b, _ := json.MarshalIndent(pr, "", "  ")
 	if err := writeAtomic(f.pullPath(pr.Number), append(b, '\n')); err != nil {
 		return err
 	}
@@ -273,10 +270,7 @@ func (f *Forge) PostCheck(c forge.CheckRun) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
+	b, _ := json.MarshalIndent(c, "", "  ")
 	return writeAtomic(p, append(b, '\n'))
 }
 

@@ -160,8 +160,8 @@ func committerEnv(r *report.Report) []string {
 
 // ArrangeOptions are the choices of arrange.
 type ArrangeOptions struct {
-	// Todo is the todo to apply. Nil with Reset undoes the arrangement.
-	Todo *string
+	// Todo is the todo to apply, unless Reset is set.
+	Todo string
 	// Reset restores plan order.
 	Reset bool
 	// DryRun replays and verifies in memory and saves nothing.
@@ -400,10 +400,7 @@ func Arrange(dir, stateDir string, o ArrangeOptions) (out *report.Report, err er
 	active := activeArrangement(r)
 	var entries []report.ArrangeEntry
 	if !o.Reset {
-		if o.Todo == nil {
-			return nil, errors.New("arrange needs a todo; pass --file <path> or run it interactively")
-		}
-		if entries, err = parseTodo(r, *o.Todo); err != nil {
+		if entries, err = parseTodo(r, o.Todo); err != nil {
 			return nil, err
 		}
 		if active != nil && slices.Equal(entries, todoEntries(r)) {

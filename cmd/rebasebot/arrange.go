@@ -50,7 +50,7 @@ func arrange(dir string, f arrangeFlags, stdout, stderr io.Writer) (*report.Repo
 		if err != nil {
 			return nil, err
 		}
-		return engine.Arrange(dir, f.stateDir, engine.ArrangeOptions{Todo: &todo, DryRun: f.dry})
+		return engine.Arrange(dir, f.stateDir, engine.ArrangeOptions{Todo: todo, DryRun: f.dry})
 	}
 	return arrangeInEditor(dir, f, stdout, stderr)
 }
@@ -109,7 +109,7 @@ func arrangeInEditor(dir string, f arrangeFlags, stdout, stderr io.Writer) (*rep
 		fmt.Fprintln(stdout, "The todo was saved unchanged or empty. Nothing changed.")
 		return nil, nil
 	}
-	r, err := engine.Arrange(dir, f.stateDir, engine.ArrangeOptions{Todo: &saved, DryRun: f.dry})
+	r, err := engine.Arrange(dir, f.stateDir, engine.ArrangeOptions{Todo: saved, DryRun: f.dry})
 	if err != nil {
 		var amb *engine.AmbiguousError
 		if errors.As(err, &amb) {

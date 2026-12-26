@@ -69,11 +69,7 @@ func repositoryChecks(g git.Repo, r *report.Report, mode checkMode) ([]report.Ch
 		checks = append(checks, report.Check{Name: "policy-from-destination", Result: report.Pass, Path: policy.File,
 			Evidence: "the candidate keeps the destination's " + policy.File})
 	}
-	drv, err := driverChecks(g, r)
-	if err != nil {
-		return nil, err
-	}
-	checks = append(checks, drv...)
+	checks = append(checks, driverChecks(g, r)...)
 	if len(p.Verify) == 0 {
 		return append(checks, report.Check{Name: "repository-checks", Result: report.Note, Evidence: "no repository checks are configured"}), nil
 	}
@@ -259,7 +255,7 @@ func drivers(g git.Repo, r *report.Report) (*policy.Drivers, error) {
 
 // driverChecks flags each script a driver rule runs that the candidate
 // adds, changes or removes. Replay ran the destination's version.
-func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
+func driverChecks(g git.Repo, r *report.Report) []report.Check {
 	p := r.Inputs.Policy
 	pinned := pinnedScripts(p)
 	var checks []report.Check
@@ -268,10 +264,7 @@ func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
 		if rule.As != policy.RuleDriver {
 			continue
 		}
-		paths, err := policy.DriverScripts(rule.Driver)
-		if err != nil {
-			return nil, err
-		}
+		paths, _ := policy.DriverScripts(rule.Driver)
 		for _, path := range paths {
 			want, ok := pinned[path]
 			if !ok || seen[path] {
@@ -291,5 +284,5 @@ func driverChecks(g git.Repo, r *report.Report) ([]report.Check, error) {
 			}
 		}
 	}
-	return checks, nil
+	return checks
 }

@@ -117,7 +117,7 @@ func command(dir string, args ...string) (*report.Report, error) {
 	case "undrop":
 		return engine.Drop(dir, "", args[1], "", true, false)
 	case "arrange":
-		return engine.Arrange(dir, "", engine.ArrangeOptions{Todo: &args[1]})
+		return engine.Arrange(dir, "", engine.ArrangeOptions{Todo: args[1]})
 	case "verify":
 		return engine.Verify(dir, "", false)
 	case "publish":

@@ -153,10 +153,7 @@ func foundNothing(g git.Repo, dir string, r *report.Report) error {
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(nothing{DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto, Strategy: r.Plan.Strategy, Reason: r.Reason})
-	if err != nil {
-		return err
-	}
+	b, _ := json.Marshal(nothing{DestTip: r.Inputs.DestTip, Onto: r.Inputs.Onto, Strategy: r.Plan.Strategy, Reason: r.Reason})
 	if dirs, err := sessionDirs(filepath.Dir(p)); err != nil {
 		return err
 	} else if len(dirs) > 0 {

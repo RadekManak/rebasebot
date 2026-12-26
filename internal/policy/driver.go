@@ -347,10 +347,7 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 
 // scripts returns the pinned scripts a driver runs, or why it cannot run.
 func (d *Drivers) scripts(command string) ([]Script, error) {
-	paths, err := DriverScripts(command)
-	if err != nil {
-		return nil, err
-	}
+	paths, _ := DriverScripts(command)
 	var out []Script
 	for _, p := range paths {
 		s, ok := d.pinned[p]
