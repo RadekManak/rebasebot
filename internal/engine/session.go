@@ -382,8 +382,9 @@ const prunedSuffix = ".removed"
 
 // cleanSessionWorktrees removes leftover repair worktrees under wtRoot
 // for a superseded session before its record is pruned. Clean saved
-// leftovers are removed directly; dirty owned leftovers are backed up
-// under refs/rebasebot/backup/<id>/ first. Any entry that is not an
+// leftovers are removed directly; dirty owned leftovers, emptied ones and
+// those that match no carry are backed up under
+// refs/rebasebot/backup/<id>/ first. Any entry that is not an
 // owned detached worktree, holds a nested repository, or contains the
 // caller's working directory is left alone and keeps the session alive.
 func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, wtRoot string) bool {
@@ -394,58 +395,44 @@ func cleanSessionWorktrees(g git.Repo, callerDir string, other *report.Report, w
 	if err != nil {
 		return false
 	}
+	empty, err := g.EmptyTree()
+	if err != nil {
+		return false
+	}
 	s := &session{g: g, r: other, here: resolve(callerDir)}
-	remaining := 0
-	for _, e := range entries {
-		wt := filepath.Join(wtRoot, e.Name())
-		if !e.IsDir() || s.inside(wt) {
-			remaining++
-			continue
-		}
-		head, err := s.ownedLeftover(wt)
-		if err != nil {
-			remaining++
-			continue
-		}
-		var res *report.Result
-		for i := range other.Results {
-			if short(other.Results[i].Carry.SHA) == e.Name() {
-				res = &other.Results[i]
-				break
-			}
-		}
-		ft, _ := finishedTrees(wt)
-		rep := &report.Repair{Carry: e.Name(), Worktree: wt, Start: head, InitialTree: ft}
-		if res != nil {
-			rep.Carry, rep.Subject, rep.ParentTree, rep.InitialTree = res.Carry.SHA, res.Carry.Subject, res.ParentTree, res.FinalTree
-		}
-		if rep.InitialTree == "" {
-			t, err := g.Tree(head)
+	remove := func(name string) error {
+		wt := filepath.Join(wtRoot, name)
+		i := slices.IndexFunc(other.Results, func(res report.Result) bool { return short(res.Carry.SHA) == name })
+		var res report.Result
+		if i >= 0 {
+			res = other.Results[i]
+		} else {
+			res.Carry.SHA = name
+			tree, err := (git.Repo{Dir: wt}).Tree("HEAD")
 			if err != nil {
-				remaining++
-				continue
+				return err
 			}
-			rep.InitialTree = t
+			res.FinalTree = tree
 		}
-		st, err := state(rep)
-		if err != nil || len(st.nested) > 0 {
-			remaining++
-			continue
+		rep, st, clean, err := s.leftover(res, wt)
+		if err != nil {
+			return err
 		}
-		clean := len(st.untracked) == 0 && (finished(wt, st) ||
-			(len(st.staged) == 0 && res != nil && (st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
-		if !clean {
+		if !clean || i < 0 || st.tree == empty {
 			if _, _, err := s.backup(rep, st); err != nil {
-				remaining++
-				continue
+				return err
 			}
 		}
-		if _, err := g.Run(nil, []string{"worktree", "remove", "--force", wt}); err != nil {
-			remaining++
-			continue
+		_, err = g.Run(nil, []string{"worktree", "remove", "--force", wt})
+		return err
+	}
+	gone := true
+	for _, e := range entries {
+		if !e.IsDir() || remove(e.Name()) != nil {
+			gone = false
 		}
 	}
-	if remaining > 0 {
+	if !gone {
 		return false
 	}
 	_ = os.Remove(wtRoot)

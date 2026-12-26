@@ -897,6 +897,20 @@ func TestPruneSupersededCleansLeftoverWorktrees(t *testing.T) {
 		}
 	})
 
+	// Nothing tells which carry a commit made there would belong to, so it
+	// is backed up even with nothing left to save.
+	t.Run("matches no carry and is clean", func(t *testing.T) {
+		t.Parallel()
+		f, old, wt := setup(t)
+		other := filepath.Join(filepath.Dir(wt), "renamed")
+		f.git("worktree", "move", wt, other)
+		f.git("-C", other, "commit", "-q", "-a", "--allow-empty", "-m", "made by hand")
+		head := f.git("-C", other, "rev-parse", "HEAD")
+		if got := f.git("rev-parse", backup(t, f, old, other)+"^1"); got != head {
+			t.Fatalf("the backup is on %s, want the commit made there, %s", got, head)
+		}
+	})
+
 	t.Run("unremovable", func(t *testing.T) {
 		t.Parallel()
 		f, old, wt := setup(t)

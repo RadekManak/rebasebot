@@ -285,7 +285,7 @@ func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bo
 	}
 	if exists(path) {
 		if reg {
-			left, clean, lerr := s.leftover(i, path)
+			left, _, clean, lerr := s.leftover(s.r.Results[i], path)
 			if reset {
 				return false, left, clean, lerr
 			}
@@ -316,39 +316,38 @@ func (s *session) checkWorktreeSlot(i int, path, reclaim string, reset bool) (bo
 	return reg, nil, false, nil
 }
 
-// leftover describes the repair worktree of carry i left at path, so
-// openWorktree can remove or back it up and reopen carry i. It refuses
+// leftover describes the repair worktree of res left at path and its
+// state, so the caller can remove it or back it up first. It refuses
 // a worktree that is not this session's, one this command runs in, and
 // one holding a nested repository. clean reports whether everything in
 // the worktree is already saved, with no untracked or staged-only files.
-func (s *session) leftover(i int, path string) (*report.Repair, bool, error) {
-	res := s.r.Results[i]
+func (s *session) leftover(res report.Result, path string) (*report.Repair, wtState, bool, error) {
 	head, err := s.ownedLeftover(path)
 	if err != nil {
-		return nil, false, err
+		return nil, wtState{}, false, err
 	}
 	if s.inside(path) {
-		return nil, false, &AmbiguousError{Msg: fmt.Sprintf("this would remove %s, and this command runs inside it; nothing changed", path),
+		return nil, wtState{}, false, &AmbiguousError{Msg: fmt.Sprintf("this would remove %s, and this command runs inside it; nothing changed", path),
 			Choices: []report.Action{{Command: "cd " + quote(s.g.Dir) + " && rebasebot next " + short(res.Carry.SHA) + " --reset", Description: "run it from the main worktree"}}}
 	}
 	rep := &report.Repair{Carry: res.Carry.SHA, Subject: res.Carry.Subject, Worktree: path, Start: head,
 		ParentTree: res.ParentTree, InitialTree: res.FinalTree}
 	st, err := state(rep)
 	if err != nil {
-		return nil, false, err
+		return nil, wtState{}, false, err
 	}
 	if len(st.nested) > 0 {
-		return nil, false, s.nestedError(rep, st)
+		return nil, wtState{}, false, s.nestedError(rep, st)
 	}
 	empty, err := s.g.EmptyTree()
 	if err != nil {
-		return nil, false, err
+		return nil, wtState{}, false, err
 	}
 	// A next that was stopped between adding the worktree and filling it
 	// leaves it empty.
 	clean := len(st.untracked) == 0 && (finished(path, st) ||
 		(len(st.staged) == 0 && (st.tree == empty || st.tree == res.FinalTree || s.savedAnywhere(res.Carry.SHA, st.tree))))
-	return rep, clean, nil
+	return rep, st, clean, nil
 }
 
 // ownedLeftover verifies that path is a detached repair worktree built
@@ -470,7 +469,7 @@ func (s *session) sweepFinished() {
 		if i < 0 {
 			continue
 		}
-		if _, clean, err := s.leftover(i, wt); err == nil && clean {
+		if _, _, clean, err := s.leftover(s.r.Results[i], wt); err == nil && clean {
 			_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", wt})
 		}
 	}
