@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/openshift-eng/rebasebot/internal/forge/local"
 	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/policy"
 	"github.com/openshift-eng/rebasebot/internal/report"
@@ -138,34 +139,7 @@ func checksum(b []byte) string {
 // stop the process there.
 var beforeWrite = func(path string) {}
 
-// writeAtomic writes through a unique temporary file in the same
-// directory and renames it into place, so concurrent writers never share
-// a temporary file.
-func writeAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp, 0o644)
-	}
-	if err == nil {
-		beforeWrite(path)
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-	}
-	return err
-}
+func writeAtomic(path string, data []byte) error { return local.WriteAtomic(path, data, beforeWrite) }
 
 // AmbiguousError refuses a command that could mean several things and
 // lists the exact choices.

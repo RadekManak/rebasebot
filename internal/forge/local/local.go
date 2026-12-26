@@ -127,11 +127,11 @@ func (f *Forge) write(pr forge.PR) error {
 		pr.Labels = []string{}
 	}
 	b, _ := json.MarshalIndent(pr, "", "  ")
-	if err := writeAtomic(f.pullPath(pr.Number), append(b, '\n')); err != nil {
+	if err := WriteAtomic(f.pullPath(pr.Number), append(b, '\n'), nil); err != nil {
 		return err
 	}
 	// The body also lands as Markdown for people reading the directory.
-	return writeAtomic(strings.TrimSuffix(f.pullPath(pr.Number), ".json")+".md", []byte(pr.Title+"\n\n"+pr.Body))
+	return WriteAtomic(strings.TrimSuffix(f.pullPath(pr.Number), ".json")+".md", []byte(pr.Title+"\n\n"+pr.Body), nil)
 }
 
 func (f *Forge) numbers() ([]int, error) {
@@ -271,31 +271,36 @@ func (f *Forge) PostCheck(c forge.CheckRun) error {
 		return err
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
-	return writeAtomic(p, append(b, '\n'))
+	return WriteAtomic(p, append(b, '\n'), nil)
 }
 
-// writeAtomic writes through a temporary file in the same directory and
-// renames it into place.
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+// WriteAtomic writes through a unique temporary file in the same directory
+// and renames it into place, so concurrent writers never share a temporary
+// file. beforeRename, which may be nil, runs between the two.
+func WriteAtomic(path string, data []byte, beforeRename func(path string)) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	_, err = tmp.Write(data)
+	tmp := f.Name()
+	_, err = f.Write(data)
 	if err == nil {
-		err = tmp.Sync()
+		err = f.Sync()
 	}
-	if cerr := tmp.Close(); err == nil {
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o644)
+		err = os.Chmod(tmp, 0o644)
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		if beforeRename != nil {
+			beforeRename(path)
+		}
+		err = os.Rename(tmp, path)
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
+		os.Remove(tmp)
 	}
 	return err
 }
