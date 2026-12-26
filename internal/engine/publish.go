@@ -289,7 +289,7 @@ func published(r *report.Report) *report.Report {
 	c.Command, c.Summary, c.Focus, c.Repair, c.Publish, c.Publication = "", nil, nil, nil, nil, nil
 	c.Published, c.Comparison, c.Landing = false, nil, nil
 	c.NextActions = []report.Action{}
-	c.LocalProvenance = nil
+	c.LocalGitVersion = ""
 	return &c
 }
 

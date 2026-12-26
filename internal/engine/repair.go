@@ -466,13 +466,9 @@ func (s *session) removePool() {
 }
 
 // cleanPoolTree returns the tree recorded for a parked pool worktree if
-// its working tree and index are still clean, have no Git operation in
-// progress, and match that tree.
+// its marker is intact and its index matches that tree.
 func (s *session) cleanPoolTree(pool string) (string, bool) {
 	pg := git.Repo{Dir: pool}
-	if op, err := inProgress(pg); err != nil || op != "" {
-		return "", false
-	}
 	d, err := pg.WorktreeGitDir()
 	if err != nil {
 		return "", false
@@ -485,128 +481,45 @@ func (s *session) cleanPoolTree(pool string) (string, bool) {
 	if !git.IsObjectID(poolTree) {
 		return "", false
 	}
-	var (
-		idxTree   string
-		idxErr    error
-		diffErr   error
-		othersOut []byte
-		othersErr error
-		wg        sync.WaitGroup
-	)
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		idxTree, idxErr = pg.Out("write-tree")
-	}()
-	go func() {
-		defer wg.Done()
-		crlf, err := pg.Autocrlf()
-		if err != nil {
-			diffErr = err
-			return
-		}
-		_, diffErr = pg.Run(nil, []string{"--no-optional-locks", "-c", "core.autocrlf=" + crlf, "diff", "--quiet"})
-	}()
-	go func() {
-		defer wg.Done()
-		othersOut, othersErr = pg.Run(nil, []string{"ls-files", "-z", "--others"})
-	}()
-	wg.Wait()
-	if idxErr != nil || idxTree != poolTree || diffErr != nil || othersErr != nil || len(othersOut) > 0 {
+	idxTree, err := pg.Out("write-tree")
+	if err != nil || idxTree != poolTree {
 		return "", false
 	}
 	return poolTree, true
 }
 
-type parkOutcome int
-
-const (
-	parked parkOutcome = iota
-	parkSkipped
-	parkUnsafe
-)
-
-// beforePark is called right before close attempts to park a finished
-// repair worktree. Tests use it to simulate concurrent edits between the
-// closing scan and parking.
-var beforePark = func(worktree string) {}
-
 // park moves a clean finished worktree into the session's .pool slot so
 // the next repair can update only changed files instead of checking out
-// the whole repository from scratch. It returns parkSkipped when pooling
-// does not apply (the caller may remove the worktree), parked when moved
-// to the pool, and parkUnsafe when the worktree changed, holds an
-// in-progress Git operation, or cannot be verified cleanly (the caller
-// must preserve the worktree).
-func (s *session) park(rep *report.Repair, st wtState) (parkOutcome, string) {
+// the whole repository from scratch.
+func (s *session) park(rep *report.Repair, st wtState) bool {
 	if !moreWork(s.r) || s.inside(rep.Worktree) || s.owned(rep) != nil {
-		return parkSkipped, ""
+		return false
 	}
 	pool := s.poolWorktreePath()
 	if exists(pool) {
-		return parkSkipped, ""
+		return false
 	}
 	if reg, err := registered(s.g, pool); err != nil || reg {
-		return parkSkipped, ""
+		return false
 	}
-	if op, err := inProgress(git.Repo{Dir: rep.Worktree}); err != nil {
-		return parkUnsafe, fmt.Sprintf("an unreadable worktree state: %v", err)
-	} else if op != "" {
-		return parkUnsafe, fmt.Sprintf("a Git %s in progress", op)
+	if st.index != st.tree || len(st.unmerged) > 0 {
+		wg := git.Repo{Dir: rep.Worktree}
+		crlf, err := wg.Autocrlf()
+		if err != nil {
+			return false
+		}
+		if _, err := wg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
+			return false
+		}
 	}
 	if _, err := s.g.Run(nil, []string{"worktree", "move", rep.Worktree, pool}); err != nil {
-		return parkUnsafe, fmt.Sprintf("a worktree that could not be parked: %v", err)
-	}
-	restore := func(reason string) (parkOutcome, string) {
-		if _, merr := s.g.Run(nil, []string{"worktree", "move", pool, rep.Worktree}); merr != nil {
-			return parkUnsafe, fmt.Sprintf("a worktree moved to %s with %s that could not be moved back: %v", pool, reason, merr)
-		}
-		return parkUnsafe, reason
+		return false
 	}
 	pg := git.Repo{Dir: pool}
-	if op, err := inProgress(pg); err != nil {
-		return restore(fmt.Sprintf("an unreadable worktree state: %v", err))
-	} else if op != "" {
-		return restore(fmt.Sprintf("a Git %s in progress", op))
+	if d, err := pg.WorktreeGitDir(); err != nil || writeAtomic(filepath.Join(d, poolTreeMarkerFile), []byte(st.tree+"\n")) != nil {
+		_, _ = s.g.Run(nil, []string{"worktree", "remove", "--force", pool})
 	}
-	poolRep := *rep
-	poolRep.Worktree = pool
-	st2, err := state(&poolRep)
-	if err != nil {
-		return restore(fmt.Sprintf("an unreadable worktree state: %v", err))
-	}
-	if held := s.heldReasons(rep, st2); len(held) > 0 {
-		return restore(strings.Join(held, "; "))
-	}
-	if st2.tree != st.tree {
-		return restore("edits made while closing the repair worktree")
-	}
-	if st2.index != st2.tree || len(st2.unmerged) > 0 {
-		crlf, err := pg.Autocrlf()
-		if err != nil {
-			return restore(fmt.Sprintf("an unreadable core.autocrlf setting: %v", err))
-		}
-		if _, err := pg.Run(nil, []string{"-c", "core.autocrlf=" + crlf, "add", "-u"}); err != nil {
-			return restore(fmt.Sprintf("an index that could not be updated while parking: %v", err))
-		}
-		if idxTree, err := pg.Out("write-tree"); err != nil || idxTree != st2.tree {
-			return restore("edits made while parking the repair worktree")
-		}
-		if _, err := pg.Run(nil, []string{"--no-optional-locks", "-c", "core.autocrlf=" + crlf, "diff", "--quiet"}); err != nil {
-			return restore("edits made while parking the repair worktree")
-		}
-		if others, err := pg.Run(nil, []string{"ls-files", "-z", "--others"}); err != nil || len(others) > 0 {
-			return restore("untracked files added while parking the repair worktree")
-		}
-	}
-	d, err := pg.WorktreeGitDir()
-	if err != nil {
-		return restore(fmt.Sprintf("an unreadable worktree git dir: %v", err))
-	}
-	if err := writeAtomic(filepath.Join(d, poolTreeMarkerFile), []byte(st2.tree+"\n")); err != nil {
-		return restore(fmt.Sprintf("a pool marker that could not be written: %v", err))
-	}
-	return parked, ""
+	return true
 }
 
 // reusePool updates the session's parked worktree in place to start and
@@ -1646,18 +1559,11 @@ func (s *session) close(rep *report.Repair) {
 	if s.inside(rep.Worktree) {
 		markFinished(rep.Worktree, st)
 	}
-	beforePark(rep.Worktree)
-	switch out, why := s.park(rep, st); out {
-	case parked:
-	case parkSkipped:
+	if !s.park(rep, st) {
 		if err := s.remove(rep); err != nil {
 			left(err)
 			return
 		}
-	case parkUnsafe:
-		s.r.Summary = append(s.r.Summary, fmt.Sprintf("Kept %s because it holds %s. Remove it with git worktree remove --force %s when you no longer need them.",
-			rep.Worktree, why, quote(rep.Worktree)))
-		return
 	}
 	s.sweepFinished()
 }

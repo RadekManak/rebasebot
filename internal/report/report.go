@@ -639,16 +639,6 @@ type Session struct {
 	Ref string `json:"ref,omitempty"`
 }
 
-// LocalProvenance records which local Git version produced a session's
-// results and checks. It is never serialized into JSON output or published
-// manifests; the engine persists it only in a local sidecar file.
-type LocalProvenance struct {
-	ReplayGit  string
-	ReplayHash string
-	ChecksGit  string
-	ChecksHash string
-}
-
 // Action is a next step the user can run now.
 type Action struct {
 	Command     string `json:"command"`
@@ -693,9 +683,10 @@ type Report struct {
 	Summary     []string `json:"summary,omitempty"`
 	Focus       *Focus   `json:"focus,omitempty"`
 	NextActions []Action `json:"next_actions"`
-	// LocalProvenance tracks local replay and check provenance for reuse.
-	// It is never written to report.json, --json output, or manifests.
-	LocalProvenance *LocalProvenance `json:"-"`
+	// LocalGitVersion is the local Git version that last replayed this
+	// session. It is persisted only in a local sidecar file, never in
+	// report.json, --json output, or published manifests.
+	LocalGitVersion string `json:"-"`
 }
 
 // Worst returns the most severe level in checks.

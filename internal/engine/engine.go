@@ -741,9 +741,8 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	}
 	if old != nil {
 		r.Decisions, r.Repair = old.Decisions, old.Repair
-		if old.LocalProvenance != nil {
-			p := *old.LocalProvenance
-			r.LocalProvenance = &p
+		if old.LocalGitVersion != "" {
+			r.LocalGitVersion = old.LocalGitVersion
 			prev = old.Results
 		}
 	}
@@ -809,14 +808,11 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		curGit = ""
 	}
 	var prevReplay, prevChecks []report.Result
-	if curGit != "" && len(prev) > 0 && r.LocalProvenance != nil {
-		if !r.Plan.Merge() && r.Comparison == nil && len(prev) == len(carries) &&
-			r.LocalProvenance.ReplayGit == curGit && r.LocalProvenance.ReplayHash == replayDigest(r, prev) {
+	if curGit != "" && len(prev) > 0 && r.Comparison == nil && r.LocalGitVersion == curGit {
+		if !r.Plan.Merge() && len(prev) == len(carries) {
 			prevReplay = prev
 		}
-		if r.LocalProvenance.ChecksGit == curGit && r.LocalProvenance.ChecksHash == checksDigest(r, prev) {
-			prevChecks = prev
-		}
+		prevChecks = prev
 	}
 	results, err := replay.RunWithPrefix(g, ontoTree, carries, fix, r.Inputs.Policy, drv, func(i int) replay.Labels { return carryLabels(r, carries[i], i) }, prevReplay)
 	if err != nil {
@@ -903,13 +899,9 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	if curGit != "" && r.Comparison == nil {
-		if r.LocalProvenance == nil {
-			r.LocalProvenance = &report.LocalProvenance{}
-		}
-		r.LocalProvenance.ReplayGit = curGit
-		r.LocalProvenance.ReplayHash = replayDigest(r, r.Results)
+		r.LocalGitVersion = curGit
 	} else {
-		r.LocalProvenance = nil
+		r.LocalGitVersion = ""
 	}
 	verified = true
 	r.Decide()
@@ -990,10 +982,8 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if gerr != nil {
 		curGit = ""
 	}
-	if len(prev) > 0 {
-		if curGit == "" || r.LocalProvenance == nil || r.LocalProvenance.ChecksGit != curGit || r.LocalProvenance.ChecksHash != checksDigest(r, prev) {
-			prev = nil
-		}
+	if len(prev) > 0 && (curGit == "" || r.Comparison != nil || r.LocalGitVersion != curGit) {
+		prev = nil
 	}
 	key := func(res report.Result) string {
 		parts := []string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}
@@ -1063,7 +1053,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 		squashed []report.Check
 		folded   []report.Check
 		settled  []string
-		mismatch bool
 		err      error
 	}
 	outs := make([]carryWork, len(r.Results))
@@ -1122,9 +1111,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					switch {
 					case res.Outcome == report.Dropped:
 					case res.Outcome == report.Empty:
-						if res.FinalTree != res.ParentTree {
-							out.mismatch = true
-						}
 						wv, err := openV()
 						if err != nil {
 							recordErr(i, out, err)
@@ -1134,9 +1120,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 						if err != nil {
 							recordErr(i, out, err)
 							return
-						}
-						if !r.Plan.Merge() && c.Kind != report.KindFolded && (orig.Base != c.BaseTree || orig.Tree != c.Tree) {
-							out.mismatch = true
 						}
 						if out.checks, err = wv.Empty(orig, res.ParentTree); err != nil {
 							recordErr(i, out, err)
@@ -1159,9 +1142,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 								recordErr(i, out, err)
 								return
 							}
-							if parent != res.ParentTree || tree != res.FinalTree {
-								out.mismatch = true
-							}
 						}
 						wv, err := openV()
 						if err != nil {
@@ -1173,17 +1153,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 							recordErr(i, out, err)
 							return
 						}
-						if !r.Plan.Merge() && c.Kind != report.KindFolded && (orig.Base != c.BaseTree || orig.Tree != c.Tree) {
-							out.mismatch = true
-						}
-						reused := false
-						if !out.mismatch {
-							if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, orig.Base, orig.Tree, pe.parent, pe.tree, parent, tree) {
-								out.checks = slices.Clone(pe.checks)
-								reused = true
-							}
-						}
-						if !reused {
+						if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, orig.Base, orig.Tree, pe.parent, pe.tree, parent, tree) {
+							out.checks = slices.Clone(pe.checks)
+						} else {
 							wv.DriverSettled = driverSettledPaths(res)
 							out.checks, err = wv.Carry(orig, parent, tree)
 							wv.DriverSettled = nil
@@ -1192,8 +1164,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 								return
 							}
 						}
-					default:
-						out.mismatch = true
 					}
 				}
 				if ks := folded[i]; ks != nil && res.ReplayedSHA != "" {
@@ -1201,11 +1171,6 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 					if err != nil {
 						recordErr(i, out, err)
 						return
-					}
-					for _, ch := range cs {
-						if ch.Name == checkSquashed && ch.Result != report.Pass {
-							out.mismatch = true
-						}
 					}
 					out.squashed = cs
 				}
@@ -1238,13 +1203,9 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	}
 	wg.Wait()
 	originsWG.Wait()
-	anyMismatch := false
 	for _, out := range outs {
 		if out.err != nil {
 			return out.err
-		}
-		if out.mismatch {
-			anyMismatch = true
 		}
 	}
 	if originsErr != nil {
@@ -1336,15 +1297,8 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if err := applyAcceptances(g, r); err != nil {
 		return err
 	}
-	if curGit != "" && !anyMismatch && r.Comparison == nil {
-		if r.LocalProvenance == nil {
-			r.LocalProvenance = &report.LocalProvenance{}
-		}
-		r.LocalProvenance.ChecksGit = curGit
-		r.LocalProvenance.ChecksHash = checksDigest(r, r.Results)
-	} else if r.LocalProvenance != nil {
-		r.LocalProvenance.ChecksGit = ""
-		r.LocalProvenance.ChecksHash = ""
+	if curGit == "" || r.Comparison != nil || r.LocalGitVersion != curGit {
+		r.LocalGitVersion = ""
 	}
 	return nil
 }
@@ -1368,105 +1322,6 @@ func checksMentionTree(checks []report.Check, tree string) bool {
 		}
 	}
 	return false
-}
-
-func replayDigest(r *report.Report, results []report.Result) string {
-	type resDigest struct {
-		Carry      report.CarryRef     `json:"carry"`
-		Outcome    report.CarryOutcome `json:"outcome"`
-		ParentTree string              `json:"parent_tree"`
-		FinalTree  string              `json:"final_tree"`
-		GitTree    string              `json:"git_tree,omitempty"`
-		Conflicts  []report.Conflict   `json:"conflicts"`
-		BlockedBy  []string            `json:"blocked_by"`
-		Evidence   string              `json:"evidence,omitempty"`
-		Rules      []report.PathRule   `json:"rules,omitempty"`
-	}
-	rs := make([]resDigest, len(results))
-	for i, res := range results {
-		rs[i] = resDigest{
-			Carry:      res.Carry,
-			Outcome:    res.Outcome,
-			ParentTree: res.ParentTree,
-			FinalTree:  res.FinalTree,
-			GitTree:    res.GitTree,
-			Conflicts:  res.Conflicts,
-			BlockedBy:  res.BlockedBy,
-			Evidence:   res.Evidence,
-			Rules:      res.Rules,
-		}
-	}
-	b, _ := json.Marshal(struct {
-		Onto           string        `json:"onto"`
-		DestTip        string        `json:"dest_tip"`
-		ForceRebase    bool          `json:"force_rebase,omitempty"`
-		ExcludeCommits []string      `json:"exclude_commits,omitempty"`
-		Policy         policy.Policy `json:"policy"`
-		Plan           report.Plan   `json:"plan"`
-		Results        []resDigest   `json:"results"`
-	}{
-		Onto:           r.Inputs.Onto,
-		DestTip:        r.Inputs.DestTip,
-		ForceRebase:    r.Inputs.ForceRebase,
-		ExcludeCommits: r.Inputs.ExcludeCommits,
-		Policy:         r.Inputs.Policy,
-		Plan:           r.Plan,
-		Results:        rs,
-	})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-func checksDigest(r *report.Report, results []report.Result) string {
-	type resDigest struct {
-		Carry        report.CarryRef     `json:"carry"`
-		Outcome      report.CarryOutcome `json:"outcome"`
-		ReplayedSHA  string              `json:"replayed_sha,omitempty"`
-		ParentTree   string              `json:"parent_tree"`
-		FinalTree    string              `json:"final_tree"`
-		SquashedInto string              `json:"squashed_into,omitempty"`
-		ArrangeOp    string              `json:"arrange_op,omitempty"`
-		Rules        []report.PathRule   `json:"rules,omitempty"`
-		Checks       []report.Check      `json:"checks"`
-	}
-	rs := make([]resDigest, len(results))
-	for i, res := range results {
-		cs := make([]report.Check, len(res.Checks))
-		for j, c := range res.Checks {
-			c.ID, c.Accepted = "", nil
-			cs[j] = c
-		}
-		rs[i] = resDigest{
-			Carry:        res.Carry,
-			Outcome:      res.Outcome,
-			ReplayedSHA:  res.ReplayedSHA,
-			ParentTree:   res.ParentTree,
-			FinalTree:    res.FinalTree,
-			SquashedInto: res.SquashedInto,
-			ArrangeOp:    res.ArrangeOp,
-			Rules:        res.Rules,
-			Checks:       cs,
-		}
-	}
-	b, _ := json.Marshal(struct {
-		Onto           string        `json:"onto"`
-		DestTip        string        `json:"dest_tip"`
-		ForceRebase    bool          `json:"force_rebase,omitempty"`
-		ExcludeCommits []string      `json:"exclude_commits,omitempty"`
-		Policy         policy.Policy `json:"policy"`
-		Plan           report.Plan   `json:"plan"`
-		Results        []resDigest   `json:"results"`
-	}{
-		Onto:           r.Inputs.Onto,
-		DestTip:        r.Inputs.DestTip,
-		ForceRebase:    r.Inputs.ForceRebase,
-		ExcludeCommits: r.Inputs.ExcludeCommits,
-		Policy:         r.Inputs.Policy,
-		Plan:           r.Plan,
-		Results:        rs,
-	})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
 }
 
 // canReuseCarryChecks reports whether v.Carry(orig, newParent, newTree) is

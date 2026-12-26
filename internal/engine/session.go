@@ -65,7 +65,7 @@ func save(g git.Repo, r *report.Report) error {
 		dropStaging(g, r)
 		return fmt.Errorf("the session in %s could not be saved and stays as it was: %w", r.Session.Dir, err)
 	}
-	writeProvenance(r.Session.Dir, r.LocalProvenance)
+	writeProvenance(r.Session.Dir, r.LocalGitVersion)
 	if err := promote(g, r); err != nil {
 		return fmt.Errorf("session %s is saved, but moving its refs failed; the next command that changes sessions moves them: %w", r.Session.ID, err)
 	}
@@ -522,49 +522,33 @@ func read(dir string) (*report.Report, error) {
 	if !validSessionID(r.Session.ID) || r.Session.Ref != sessionRefs+r.Session.ID {
 		return nil, fmt.Errorf("session record %s has an invalid session ID or ref", dir)
 	}
-	r.LocalProvenance = readProvenance(dir)
+	r.LocalGitVersion = readProvenance(dir)
 	return &r, nil
 }
 
-type provenanceRecord struct {
-	ReplayGit  string `json:"replay_git,omitempty"`
-	ReplayHash string `json:"replay_hash,omitempty"`
-	ChecksGit  string `json:"checks_git,omitempty"`
-	ChecksHash string `json:"checks_hash,omitempty"`
-}
-
-func readProvenance(dir string) *report.LocalProvenance {
+func readProvenance(dir string) string {
 	b, err := os.ReadFile(filepath.Join(dir, provenanceFile))
 	if err != nil {
-		return nil
+		return ""
 	}
-	var p provenanceRecord
+	var p struct {
+		GitVersion string `json:"git_version"`
+	}
 	if err := json.Unmarshal(b, &p); err != nil {
-		return nil
+		return ""
 	}
-	if p.ReplayGit == "" && p.ChecksGit == "" {
-		return nil
-	}
-	return &report.LocalProvenance{
-		ReplayGit:  p.ReplayGit,
-		ReplayHash: p.ReplayHash,
-		ChecksGit:  p.ChecksGit,
-		ChecksHash: p.ChecksHash,
-	}
+	return p.GitVersion
 }
 
-func writeProvenance(dir string, p *report.LocalProvenance) {
+func writeProvenance(dir, gitVersion string) {
 	path := filepath.Join(dir, provenanceFile)
-	if p == nil || (p.ReplayGit == "" && p.ChecksGit == "") {
+	if gitVersion == "" {
 		_ = os.Remove(path)
 		return
 	}
-	b, err := json.Marshal(provenanceRecord{
-		ReplayGit:  p.ReplayGit,
-		ReplayHash: p.ReplayHash,
-		ChecksGit:  p.ChecksGit,
-		ChecksHash: p.ChecksHash,
-	})
+	b, err := json.Marshal(struct {
+		GitVersion string `json:"git_version"`
+	}{GitVersion: gitVersion})
 	if err != nil {
 		return
 	}

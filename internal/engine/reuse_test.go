@@ -222,168 +222,6 @@ func TestCanReuseCarryChecks(t *testing.T) {
 	}
 }
 
-func TestCleanPoolTreeRejectsStagedChanges(t *testing.T) {
-	g := initTestRepo(t)
-	sha, tree := commitFiles(t, g, map[string]string{"a.txt": "one\n"})
-	s := &session{
-		g: g,
-		r: &report.Report{Session: &report.Session{ID: "pooltest"}},
-	}
-	pool := s.poolWorktreePath()
-	if err := os.MkdirAll(filepath.Dir(pool), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Run(nil, []string{"worktree", "add", "--detach", pool, sha}); err != nil {
-		t.Fatal(err)
-	}
-	pg := git.Repo{Dir: pool}
-	d, err := pg.WorktreeGitDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAtomic(filepath.Join(d, poolTreeMarkerFile), []byte(tree+"\n")); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := s.cleanPoolTree(pool); !ok || got != tree {
-		t.Fatalf("clean pool: got (%q, %v), want (%q, true)", got, ok, tree)
-	}
-	// Stage a modification matching disk: diff-files --quiet passes, but write-tree != poolTree.
-	if err := os.WriteFile(filepath.Join(pool, "a.txt"), []byte("two\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pg.Run(nil, []string{"add", "a.txt"}); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := s.cleanPoolTree(pool); ok {
-		t.Fatalf("cleanPoolTree accepted staged modification as clean: %q", got)
-	}
-}
-
-func makeTwoConflictRepo(t *testing.T) git.Repo {
-	t.Helper()
-	g := initTestRepo(t)
-	commitFiles(t, g, map[string]string{
-		"a.txt":     "a-base\n",
-		"b.txt":     "b-base\n",
-		"other.txt": "other1\n",
-	})
-	if _, err := g.Run(nil, []string{"branch", "upstream"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Run(nil, []string{"checkout", "-q", "upstream"}); err != nil {
-		t.Fatal(err)
-	}
-	commitFiles(t, g, map[string]string{
-		"a.txt": "a-upstream\n",
-		"b.txt": "b-upstream\n",
-	})
-	if _, err := g.Run(nil, []string{"checkout", "-q", "main"}); err != nil {
-		t.Fatal(err)
-	}
-	commitFiles(t, g, map[string]string{"a.txt": "a-fork\n"})
-	commitFiles(t, g, map[string]string{"b.txt": "b-fork\n"})
-	return g
-}
-
-func TestContinueClosePreservesEditsMadeBeforePark(t *testing.T) {
-	t.Run("tracked edit", func(t *testing.T) {
-		g := makeTwoConflictRepo(t)
-		r, err := Sync(g.Dir, "upstream", "sync", SyncOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r.Outcome != report.NeedsResolver {
-			t.Fatalf("got outcome %s, want needs-resolver", r.Outcome)
-		}
-		n, err := Next(g.Dir, "", "", false, "next")
-		if err != nil {
-			t.Fatal(err)
-		}
-		wt := n.Repair.Worktree
-		if err := os.WriteFile(filepath.Join(wt, "a.txt"), []byte("a-upstream\na-fork\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		prevHook := beforePark
-		beforePark = func(worktree string) {
-			if err := os.WriteFile(filepath.Join(worktree, "other.txt"), []byte("late unsaved edit\n"), 0o644); err != nil {
-				t.Errorf("write late edit: %v", err)
-			}
-		}
-		defer func() { beforePark = prevHook }()
-
-		cont, err := Continue(g.Dir, "", false)
-		if err != nil {
-			t.Fatalf("Continue: %v", err)
-		}
-		if !exists(wt) {
-			t.Fatalf("repair worktree %s was deleted despite late tracked edit before park", wt)
-		}
-		got, err := os.ReadFile(filepath.Join(wt, "other.txt"))
-		if err != nil {
-			t.Fatalf("read late edit: %v", err)
-		}
-		if string(got) != "late unsaved edit\n" {
-			t.Fatalf("late edit = %q, want %q", string(got), "late unsaved edit\n")
-		}
-		if !strings.Contains(strings.Join(cont.Summary, "\n"), "Kept "+wt) {
-			t.Fatalf("expected Kept summary for %s, got: %v", wt, cont.Summary)
-		}
-		pool := filepath.Join(g.Dir, ".rebasebot", "wt", cont.Session.ID, poolWorktreeName)
-		if exists(pool) {
-			t.Fatalf("pool %s should not exist after unsafe park", pool)
-		}
-	})
-
-	t.Run("staged edit", func(t *testing.T) {
-		g := makeTwoConflictRepo(t)
-		if _, err := Sync(g.Dir, "upstream", "sync", SyncOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		n, err := Next(g.Dir, "", "", false, "next")
-		if err != nil {
-			t.Fatal(err)
-		}
-		wt := n.Repair.Worktree
-		if err := os.WriteFile(filepath.Join(wt, "a.txt"), []byte("a-upstream\na-fork\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		prevHook := beforePark
-		beforePark = func(worktree string) {
-			wg := git.Repo{Dir: worktree}
-			if err := os.WriteFile(filepath.Join(worktree, "other.txt"), []byte("staged late edit\n"), 0o644); err != nil {
-				t.Errorf("write staged edit: %v", err)
-				return
-			}
-			if _, err := wg.Run(nil, []string{"add", "other.txt"}); err != nil {
-				t.Errorf("git add: %v", err)
-				return
-			}
-			if err := os.WriteFile(filepath.Join(worktree, "other.txt"), []byte("other1\n"), 0o644); err != nil {
-				t.Errorf("restore disk file: %v", err)
-			}
-		}
-		defer func() { beforePark = prevHook }()
-
-		cont, err := Continue(g.Dir, "", false)
-		if err != nil {
-			t.Fatalf("Continue: %v", err)
-		}
-		if !exists(wt) {
-			t.Fatalf("repair worktree %s was deleted despite late staged edit before park", wt)
-		}
-		staged, err := (git.Repo{Dir: wt}).Out("show", ":other.txt")
-		if err != nil {
-			t.Fatalf("git show :other.txt: %v", err)
-		}
-		if staged != "staged late edit" {
-			t.Fatalf("staged other.txt = %q, want %q", staged, "staged late edit")
-		}
-		if !strings.Contains(strings.Join(cont.Summary, "\n"), "Kept "+wt) {
-			t.Fatalf("expected Kept summary for %s, got: %v", wt, cont.Summary)
-		}
-	})
-}
-
 func TestContinueChmodOnlyMarkerlessConflictStillUnresolved(t *testing.T) {
 	g := initTestRepo(t)
 	commitFiles(t, g, map[string]string{
@@ -535,7 +373,7 @@ func TestResumeTamperedFinalTreeRecomputesFresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume in fresh clone: %v", err)
 	}
-	if readProvenance(resumed.Session.Dir) != nil {
+	if readProvenance(resumed.Session.Dir) != "" {
 		t.Fatalf("expected no local replay provenance after importing manifest")
 	}
 	dropped, err := Drop(other, "", c1, "drop c1", false, false)
@@ -593,9 +431,8 @@ func TestGitVersionTransitionABAAvoidsStaleReuse(t *testing.T) {
 	if r1.Inputs.GitVersion != gitA {
 		t.Fatalf("Inputs.GitVersion = %q, want %q", r1.Inputs.GitVersion, gitA)
 	}
-	prov := readProvenance(r1.Session.Dir)
-	if prov == nil || prov.ReplayGit != gitA || prov.ChecksGit != gitA {
-		t.Fatalf("provenance after A = %+v, want ReplayGit/ChecksGit=%q", prov, gitA)
+	if prov := readProvenance(r1.Session.Dir); prov != gitA {
+		t.Fatalf("provenance after A = %q, want %q", prov, gitA)
 	}
 
 	// Step 2: Repair with Git B. Inputs.GitVersion stays A, but provenance records B.
@@ -607,21 +444,15 @@ func TestGitVersionTransitionABAAvoidsStaleReuse(t *testing.T) {
 	if r2.Inputs.GitVersion != gitA {
 		t.Fatalf("Inputs.GitVersion changed to %q, want %q", r2.Inputs.GitVersion, gitA)
 	}
-	prov = readProvenance(r2.Session.Dir)
-	if prov == nil || prov.ReplayGit != gitB || prov.ChecksGit != gitB {
-		t.Fatalf("provenance after B = %+v, want ReplayGit/ChecksGit=%q", prov, gitB)
+	if prov := readProvenance(r2.Session.Dir); prov != gitB {
+		t.Fatalf("provenance after B = %q, want %q", prov, gitB)
 	}
 
 	// Plant a valid Git-B-provenance canary on carry 0 (wrong FinalTree + canary check).
 	// If returning to Git A erroneously trusted Inputs.GitVersion == A, it would reuse this.
 	r2.Results[0].FinalTree = ontoTree
 	r2.Results[0].Checks = []report.Check{{Name: "canary-from-B", Result: report.Flag, Evidence: "stale from B"}}
-	r2.LocalProvenance = &report.LocalProvenance{
-		ReplayGit:  gitB,
-		ReplayHash: replayDigest(r2, r2.Results),
-		ChecksGit:  gitB,
-		ChecksHash: checksDigest(r2, r2.Results),
-	}
+	r2.LocalGitVersion = gitB
 	if err := save(g, r2); err != nil {
 		t.Fatalf("save canary: %v", err)
 	}
@@ -640,16 +471,14 @@ func TestGitVersionTransitionABAAvoidsStaleReuse(t *testing.T) {
 			t.Fatalf("A->B->A reused Git B check: %+v", ch)
 		}
 	}
-	prov = readProvenance(r3.Session.Dir)
-	if prov == nil || prov.ReplayGit != gitA || prov.ChecksGit != gitA {
-		t.Fatalf("provenance after return to A = %+v, want %q", prov, gitA)
+	if prov := readProvenance(r3.Session.Dir); prov != gitA {
+		t.Fatalf("provenance after return to A = %q, want %q", prov, gitA)
 	}
 
-	// Step 4: Last-stop path (stop.go checkAll) must also respect ChecksGit across Git versions.
+	// Step 4: Last-stop path (stop.go checkAll) must also respect LocalGitVersion across Git versions.
 	r3.Stop = &report.Stop{Mode: report.StopCarry, Target: c0, At: c0}
 	r3.Results[0].Checks = []report.Check{{Name: "canary-stop-B", Result: report.Flag, Evidence: "stale stop from B"}}
-	r3.LocalProvenance.ChecksGit = gitB
-	r3.LocalProvenance.ChecksHash = checksDigest(r3, r3.Results)
+	r3.LocalGitVersion = gitB
 	s := &session{g: g, r: r3}
 	if err := s.step(0); err != nil {
 		t.Fatalf("step(0) under A: %v", err)
@@ -659,8 +488,8 @@ func TestGitVersionTransitionABAAvoidsStaleReuse(t *testing.T) {
 			t.Fatalf("stop.step reused Git B check under Git A: %+v", ch)
 		}
 	}
-	if r3.LocalProvenance.ChecksGit != gitA {
-		t.Fatalf("ChecksGit after step under A = %q, want %q", r3.LocalProvenance.ChecksGit, gitA)
+	if r3.LocalGitVersion != "" {
+		t.Fatalf("LocalGitVersion after mismatched stop.step = %q, want empty", r3.LocalGitVersion)
 	}
 }
 
@@ -775,8 +604,8 @@ func TestResumeVerifyDropTamperedReplayedSHARecomputesChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if prov := readProvenance(resumed.Session.Dir); prov != nil && prov.ChecksGit != "" {
-		t.Fatalf("Verify granted reusable ChecksGit %q despite ReplayedSHA/tree mismatch", prov.ChecksGit)
+	if prov := readProvenance(resumed.Session.Dir); prov != "" {
+		t.Fatalf("Verify granted LocalGitVersion %q on resumed remote session", prov)
 	}
 	_ = verified
 	dropped, err := Drop(other, "", c0, "drop unrelated carry 0", false, false)
@@ -895,8 +724,8 @@ func TestResumeVerifyUndoDropTamperedBaseTreeReportsDiffersFromGit(t *testing.T)
 	if _, err := Verify(other, "", false); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if prov := readProvenance(resumed.Session.Dir); prov != nil && prov.ChecksGit != "" {
-		t.Fatalf("Verify granted reusable ChecksGit %q despite tampered plan BaseTree", prov.ChecksGit)
+	if prov := readProvenance(resumed.Session.Dir); prov != "" {
+		t.Fatalf("Verify granted LocalGitVersion %q on resumed remote session", prov)
 	}
 	undone, err := Drop(other, "", cA, "", true, false)
 	if err != nil {
