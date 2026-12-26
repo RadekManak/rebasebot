@@ -76,11 +76,11 @@ func (k *keeper) has(sha string) bool {
 }
 
 // objects names each of revs, or "" for one that is not here.
-func (k *keeper) objects(revs []string) ([]string, error) {
+func objects(g git.Repo, revs []string) ([]string, error) {
 	if len(revs) == 0 {
 		return nil, nil
 	}
-	out, err := k.g.Run([]byte(strings.Join(revs, "\n")+"\n"), []string{"cat-file", "--batch-check=%(objectname)"})
+	out, err := g.Run([]byte(strings.Join(revs, "\n")+"\n"), []string{"cat-file", "--batch-check=%(objectname)"})
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (k *keeper) objects(revs []string) ([]string, error) {
 // here returns the commits of shas that this clone has.
 func (k *keeper) here(shas []string) ([]string, error) {
 	shas = slices.DeleteFunc(slices.Clone(shas), func(sha string) bool { return sha == "" })
-	ids, err := k.objects(shas)
+	ids, err := objects(k.g, shas)
 	return slices.DeleteFunc(ids, func(id string) bool { return id == "" }), err
 }
 
@@ -212,7 +212,7 @@ func (k *keeper) since(head, published string, not ...string) ([]personal, error
 			parents = append(parents, p+"^{tree}")
 		}
 	}
-	trees, err := k.objects(parents)
+	trees, err := objects(k.g, parents)
 	for i := range out {
 		n := min(len(out[i].parents), len(trees))
 		out[i].sides, trees = trees[:n], trees[n:]
@@ -435,7 +435,7 @@ func (k *keeper) folded(shas []string) (map[string]bool, error) {
 // the new resolution still says that it folds sha in. The change is gone when
 // Git finds nothing to undo.
 func (k *keeper) holds(tree, sha string) (bool, error) {
-	ids, err := k.objects([]string{sha + "^{tree}", sha + "^^{tree}"})
+	ids, err := objects(k.g, []string{sha + "^{tree}", sha + "^^{tree}"})
 	if err != nil || ids[0] == "" || ids[1] == "" {
 		return true, err
 	}

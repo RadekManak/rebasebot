@@ -540,21 +540,12 @@ func (s *session) openWorktree(i int, reclaim string, reset bool) (*report.Repai
 	if res.Outcome != report.Pending {
 		return rep, nil
 	}
-	var info strings.Builder
 	for _, c := range res.Conflicts {
-		if len(c.Stages) == 0 {
-			continue
+		if len(c.Stages) > 0 {
+			rep.Conflicted = append(rep.Conflicted, c.Path)
 		}
-		fmt.Fprintf(&info, "0 %s\t%s\x00", strings.Repeat("0", len(c.Stages[0].OID)), c.Path)
-		for _, st := range c.Stages {
-			fmt.Fprintf(&info, "%s %s %d\t%s\x00", st.Mode, st.OID, st.Stage, c.Path)
-		}
-		rep.Conflicted = append(rep.Conflicted, c.Path)
 	}
-	if _, err := wg.Run([]byte(info.String()), []string{"update-index", "-z", "--index-info"}); err != nil {
-		return nil, err
-	}
-	return rep, nil
+	return rep, markConflicts(wg, res.Conflicts)
 }
 
 // base is the commit a repair of carry i starts at: the written commit
@@ -791,17 +782,8 @@ func stagedOnly(wg git.Repo, st wtState, initial string) ([]string, error) {
 	if len(cand) == 0 {
 		return nil, nil
 	}
-	out, err = wg.Run(nil, []string{"diff-tree", "-r", "-z", "--no-renames", "--name-only", st.index, initial})
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, p := range strings.Split(string(out), "\x00") {
-		if slices.Contains(cand, p) {
-			paths = append(paths, p)
-		}
-	}
-	return paths, nil
+	changed, err := diffPaths(wg, st.index, initial)
+	return slices.DeleteFunc(cand, func(p string) bool { return !slices.Contains(changed, p) }), err
 }
 
 func outEnv(g git.Repo, env []string, args ...string) (string, error) {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
@@ -98,19 +99,11 @@ func plannedTrees(g git.Repo, r *report.Report) error {
 		}
 	}
 	missing := func() (string, error) {
-		if len(ids) == 0 {
-			return "", nil
+		have, err := objects(g, ids)
+		if i := slices.Index(have, ""); i >= 0 {
+			return ids[i], err
 		}
-		out, err := g.Run([]byte(strings.Join(ids, "\n")+"\n"), []string{"cat-file", "--batch-check"})
-		if err != nil {
-			return "", err
-		}
-		for _, l := range strings.Split(string(out), "\n") {
-			if id, ok := strings.CutSuffix(l, " missing"); ok {
-				return id, nil
-			}
-		}
-		return "", nil
+		return "", err
 	}
 	if id, err := missing(); err != nil || id == "" {
 		return err
