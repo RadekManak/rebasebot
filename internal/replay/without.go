@@ -117,7 +117,7 @@ func separate(g git.Repo, c report.Carry, pick Pick) (string, Overlap, error) {
 	o.Paths = slices.Sorted(maps.Keys(o.Lines))
 	o.Paths = append(o.Paths, whole...)
 	slices.Sort(o.Paths)
-	tree, err := writeEntries(g, pick.Tree, []byte(info.String()))
+	tree, err := updateTree(g, pick.Tree, []byte(info.String()))
 	return tree, o, err
 }
 

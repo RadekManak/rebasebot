@@ -73,13 +73,9 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			m.Close()
 			return nil, err
 		}
-		var blockers []string
+		blockers := []string{}
 		for _, p := range touched {
-			for _, b := range unresolved[p] {
-				if !slices.Contains(blockers, b) {
-					blockers = append(blockers, b)
-				}
-			}
+			blockers = appendNew(blockers, unresolved[p]...)
 		}
 		r := report.Result{
 			Carry:      report.CarryRef{SHA: c.SHA, Subject: c.Subject},
@@ -92,9 +88,6 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		if r.Conflicts == nil {
 			r.Conflicts = []report.Conflict{}
 		}
-		if r.BlockedBy == nil {
-			r.BlockedBy = []string{}
-		}
 		ruled := false
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
 			tree, recs, unsettled, err := settle(g, pol, drv, cur, res.Tree, res.Conflicts)
@@ -103,28 +96,18 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
 			}
 			r.Rules = recs
-			applied := 0
-			for _, pr := range recs {
-				if pr.Applied {
-					applied++
-				}
-			}
-			switch {
-			case len(unsettled) == 0:
-				ruled = true
+			if applied := len(res.Conflicts) - len(unsettled); applied > 0 {
 				r.GitTree, r.FinalTree = res.Tree, tree
-				r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
-					policy.File, ruleList(recs), short(res.Tree))
-				if handed := handedToRegenerate(recs); len(handed) > 0 {
-					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
+				ruled = len(unsettled) == 0
+				if ruled {
+					r.Evidence = fmt.Sprintf("%s rules settled every conflicted path (%s); git_tree %s is Git's own merge, kept for comparison",
+						policy.File, ruleList(recs), short(res.Tree))
+				} else {
+					r.Conflicts = unsettled
+					r.Evidence = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
+						policy.File, countPaths(applied), ruleList(recs), countPaths(len(unsettled)),
+						map[bool]string{true: "needs", false: "need"}[len(unsettled) == 1], short(res.Tree))
 				}
-				res.Tree = tree
-			case applied > 0:
-				r.GitTree, r.FinalTree = res.Tree, tree
-				r.Conflicts = unsettled
-				r.Evidence = fmt.Sprintf("%s rules settled %s (%s); %s still %s a resolver, and git_tree %s is Git's own merge",
-					policy.File, countPaths(applied), ruleList(recs), countPaths(len(unsettled)),
-					map[bool]string{true: "needs", false: "need"}[len(unsettled) == 1], short(res.Tree))
 				if handed := handedToRegenerate(recs); len(handed) > 0 {
 					r.Evidence += "; upstream's version of generated " + strings.Join(handed, ", ") + " stands until regenerate rebuilds it"
 				}

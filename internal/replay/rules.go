@@ -3,8 +3,6 @@ package replay
 import (
 	"cmp"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -35,57 +33,39 @@ var (
 // run.
 func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, parent, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
 	var records []report.PathRule
-	entries := make([]string, len(conflicts))
-	settled := make([]bool, len(conflicts))
-	for i, c := range conflicts {
+	var unsettled []report.Conflict
+	var applied strings.Builder
+	for _, c := range conflicts {
 		rule, ok := pol.RuleFor(c.Path)
 		if !ok {
+			unsettled = append(unsettled, c)
 			continue
 		}
 		rec := report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}
 		entry, why, err := apply(g, pol, rule.As, parent, c, &rec)
+		if err == nil && why == "" && rule.As == policy.RuleDriver {
+			if drv == nil {
+				why = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
+			} else {
+				entry, why, err = runDriver(g, rule, drv, c, &rec)
+			}
+		}
 		if err != nil {
 			return "", nil, nil, err
 		}
-		switch {
-		case why != "":
+		if why != "" {
 			rec.Evidence = why
-		case rule.As == policy.RuleDriver:
-			if drv == nil {
-				rec.Evidence = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
-			} else {
-				entry, why, err = runDriver(g, pol, drv, c, &rec)
-				if err != nil {
-					return "", nil, nil, err
-				}
-				if why != "" {
-					rec.Evidence = why
-				} else {
-					rec.Applied = true
-					entries[i] = entry
-					settled[i] = true
-				}
-			}
-		default:
+			unsettled = append(unsettled, c)
+		} else {
 			rec.Applied = true
-			entries[i] = entry
-			settled[i] = true
+			applied.WriteString(entry)
 		}
 		records = append(records, rec)
-	}
-	var unsettled []report.Conflict
-	var applied strings.Builder
-	for i, c := range conflicts {
-		if settled[i] {
-			applied.WriteString(entries[i])
-		} else {
-			unsettled = append(unsettled, c)
-		}
 	}
 	if applied.Len() == 0 {
 		return gitTree, records, unsettled, nil
 	}
-	tree, err := writeEntries(g, gitTree, []byte(applied.String()))
+	tree, err := updateTree(g, gitTree, []byte(applied.String()))
 	return tree, records, unsettled, err
 }
 
@@ -126,7 +106,7 @@ func apply(g git.Repo, pol policy.Policy, kind, parent string, c report.Conflict
 		return "", why, nil
 	}
 	ours, fork := st[2], st[3]
-	baseOID, err := baseBlob(g, st[1])
+	baseOID, err := blobOrEmpty(g, st[1].OID)
 	if err != nil {
 		return "", "", err
 	}
@@ -171,11 +151,10 @@ func textMode(kind string, st map[int]report.Stage) (string, string) {
 	return "", "both sides changed the file mode differently"
 }
 
-// baseBlob is the merge base's blob, or the empty blob when both sides
-// added the path.
-func baseBlob(g git.Repo, base report.Stage) (string, error) {
-	if base.OID != "" {
-		return base.OID, nil
+// blobOrEmpty is oid, or the empty blob for a side without the path.
+func blobOrEmpty(g git.Repo, oid string) (string, error) {
+	if oid != "" {
+		return oid, nil
 	}
 	empty, err := g.Run([]byte{}, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
 	return strings.TrimSpace(string(empty)), err
@@ -185,8 +164,7 @@ func baseBlob(g git.Repo, base report.Stage) (string, error) {
 // driver that exits 0 settles the path with what it wrote to %A. One that
 // exits 1 to 125 leaves the conflict for a resolver. One that cannot run
 // or finish is an error.
-func runDriver(g git.Repo, pol policy.Policy, drv *policy.Drivers, c report.Conflict, rec *report.PathRule) (string, string, error) {
-	rule, _ := pol.RuleFor(c.Path)
+func runDriver(g git.Repo, rule policy.Rule, drv *policy.Drivers, c report.Conflict, rec *report.PathRule) (string, string, error) {
 	st := stages(c)
 	mode, _ := textMode(rule.As, st)
 	blobs := make([][]byte, 3)
@@ -285,19 +263,12 @@ func blobDiff(g git.Repo, a, b string) (string, error) {
 	if a == b {
 		return "", nil
 	}
-	empty := ""
-	if a == "" || b == "" {
-		out, err := g.Run([]byte{}, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
-		if err != nil {
-			return "", err
-		}
-		empty = strings.TrimSpace(string(out))
+	a, err := blobOrEmpty(g, a)
+	if err != nil {
+		return "", err
 	}
-	if a == "" {
-		a = empty
-	}
-	if b == "" {
-		b = empty
+	if b, err = blobOrEmpty(g, b); err != nil {
+		return "", err
 	}
 	out, err := g.Run(nil, []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", a, b})
 	if err != nil {
@@ -307,25 +278,4 @@ func blobDiff(g git.Repo, a, b string) (string, error) {
 		return string(out[:maxDelta]) + fmt.Sprintf("\n... %d more bytes; run git diff %s %s\n", len(out)-maxDelta, short(a), short(b)), nil
 	}
 	return string(out), nil
-}
-
-// writeEntries writes tree with the index-info lines applied.
-func writeEntries(g git.Repo, tree string, info []byte) (string, error) {
-	dir, err := os.MkdirTemp("", "rebasebot-index-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, "index")}
-	if _, err := g.RunEnv(env, nil, []string{"read-tree", tree}); err != nil {
-		return "", err
-	}
-	if _, err := g.RunEnv(env, info, []string{"update-index", "-z", "--index-info"}); err != nil {
-		return "", err
-	}
-	out, err := g.RunEnv(env, nil, []string{"write-tree"})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
 }
