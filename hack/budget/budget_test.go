@@ -134,3 +134,31 @@ func TestBudgetGit(t *testing.T) {
 		t.Error("accepted a syntax error")
 	}
 }
+
+func TestDeletedAndIgnoredFiles(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := git(root, "", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-q")
+	for _, path := range []string{"deleted.go", ".scratch/probe.go", "_tmp/bad.go", ".hidden.go"} {
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("invalid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("add", "deleted.go")
+	run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "base")
+	run("rm", "-q", "deleted.go")
+	t.Setenv("GIT_COMMON_DIR", t.TempDir())
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(root, "other"))
+	if got, err := check(root, "HEAD"); err != nil || len(got) > 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}

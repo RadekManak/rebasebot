@@ -17,7 +17,13 @@ func git(dir string, input string, args ...string) ([]byte, error) {
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(input)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(s string) bool {
-		return strings.HasPrefix(s, "GIT_DIR=") || strings.HasPrefix(s, "GIT_WORK_TREE=") || strings.HasPrefix(s, "GIT_INDEX_FILE=")
+		key, _, _ := strings.Cut(s, "=")
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX":
+			return true
+		}
+		return false
 	})
 	out, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -27,8 +33,15 @@ func git(dir string, input string, args ...string) ([]byte, error) {
 }
 
 func production(path string) bool {
-	return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") &&
-		!slices.Contains(strings.Split(path, "/"), "testdata")
+	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		return false
+	}
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
+			return false
+		}
+	}
+	return true
 }
 
 func check(dir, rev string) ([]string, error) {
@@ -75,14 +88,21 @@ func check(dir, rev string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		problems = append(problems, compare(path, current, base[path])...)
+		var old fileMetrics
+		if source, ok := base[path]; ok {
+			old, err = measureFile(path, source)
+			if err != nil {
+				return nil, fmt.Errorf("base %s: %w", rev, err)
+			}
+		}
+		problems = append(problems, compare(path, current, old)...)
 	}
 	return problems, nil
 }
 
 // Send object IDs to cat-file so that paths containing newlines or tabs stay
 // out of its line-oriented input and no checkout of the base is needed.
-func readBase(root, commit string) (map[string]fileMetrics, error) {
+func readBase(root, commit string) (map[string][]byte, error) {
 	tree, err := git(root, "", "ls-tree", "-rz", commit)
 	if err != nil {
 		return nil, err
@@ -101,7 +121,7 @@ func readBase(root, commit string) (map[string]fileMetrics, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := make(map[string]fileMetrics, len(paths))
+	base := make(map[string][]byte, len(paths))
 	for _, path := range paths {
 		header, body, _ := bytes.Cut(data, []byte{'\n'})
 		_, sizeText, _ := strings.Cut(string(header), " blob ")
@@ -109,10 +129,7 @@ func readBase(root, commit string) (map[string]fileMetrics, error) {
 		if err != nil || size < 0 || size >= len(body) || body[size] != '\n' {
 			return nil, fmt.Errorf("invalid git cat-file record for %q", path)
 		}
-		base[path], err = measureFile(path, body[:size])
-		if err != nil {
-			return nil, err
-		}
+		base[path] = body[:size]
 		data = body[size+1:]
 	}
 	return base, nil
