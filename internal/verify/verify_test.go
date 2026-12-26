@@ -2,8 +2,6 @@ package verify
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,29 +15,25 @@ import (
 // trees writes each file set as a tree object in a fresh bare repository.
 func trees(t *testing.T, sets ...map[string]string) (git.Repo, []string) {
 	t.Helper()
-	dir := t.TempDir()
+	g := git.Repo{Dir: t.TempDir()}
 	run := func(env []string, stdin string, args ...string) string {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), append([]string{"GIT_CONFIG_NOSYSTEM=1", "HOME=" + dir}, env...)...)
-		cmd.Stdin = strings.NewReader(stdin)
-		out, err := cmd.Output()
+		out, err := g.RunEnv(env, []byte(stdin), args)
 		if err != nil {
-			t.Fatalf("git %v: %v", args, err)
+			t.Fatal(err)
 		}
 		return strings.TrimSpace(string(out))
 	}
 	run(nil, "", "init", "-q", "--bare")
 	var ids []string
 	for i, files := range sets {
-		env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, fmt.Sprintf("index%d", i))}
+		env := []string{"GIT_INDEX_FILE=" + filepath.Join(g.Dir, fmt.Sprintf("index%d", i))}
 		for path, body := range files {
 			oid := run(nil, body, "hash-object", "-w", "--stdin")
 			run(env, "", "update-index", "--add", "--cacheinfo", "100644,"+oid+","+path)
 		}
 		ids = append(ids, run(env, "", "write-tree"))
 	}
-	return git.Repo{Dir: dir}, ids
+	return g, ids
 }
 
 // verifier opens a verifier on a repository that holds each file set as a

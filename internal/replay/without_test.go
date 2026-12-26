@@ -2,9 +2,6 @@ package replay
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,28 +16,21 @@ type files map[string]string
 // stack writes a tree per step and returns them as carries on the first.
 func stack(t *testing.T, steps ...files) (git.Repo, string, []report.Carry) {
 	t.Helper()
-	dir := t.TempDir()
+	g := git.Repo{Dir: t.TempDir()}
 	run := func(stdin string, args ...string) string {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+dir, "GIT_INDEX_FILE="+filepath.Join(dir, "stack-index"))
-		cmd.Stdin = strings.NewReader(stdin)
-		out, err := cmd.Output()
+		out, err := g.Run([]byte(stdin), args)
 		if err != nil {
-			t.Fatalf("git %v: %v", args, err)
+			t.Fatal(err)
 		}
 		return strings.TrimSpace(string(out))
 	}
-	run("", "init", "-q", "--bare")
+	run("", "init", "-q", "--bare", "--object-format=sha1")
 	var trees []string
 	for _, step := range steps {
 		for path, body := range step {
 			if body == "-" {
 				run("0 0000000000000000000000000000000000000000\t"+path+"\n", "update-index", "--index-info")
-			}
-		}
-		for path, body := range step {
-			if body != "-" {
+			} else {
 				run("", "update-index", "--add", "--cacheinfo", "100644,"+run(body, "hash-object", "-w", "--stdin")+","+path)
 			}
 		}
@@ -50,7 +40,7 @@ func stack(t *testing.T, steps ...files) (git.Repo, string, []report.Carry) {
 	for i, tree := range trees[1:] {
 		cs = append(cs, report.Carry{SHA: fmt.Sprintf("c%d", i+1), BaseTree: trees[i], Tree: tree})
 	}
-	return git.Repo{Dir: dir}, trees[0], cs
+	return g, trees[0], cs
 }
 
 // lines joins its words into one line each.
