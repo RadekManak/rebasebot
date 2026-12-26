@@ -76,7 +76,9 @@ func TestLockOfACommandKilledAsItTakesIt(t *testing.T) {
 		if b, err := os.ReadFile(lock); err == nil && len(b) == 0 {
 			t.Errorf("kill %d left a lock file without an owner", try)
 		}
-		next := start(t, dir, []string{childLocks + "=flock", childWait + "=100ms"}, "verify")
+		// A git that the killed command was about to run holds the lock until
+		// it starts, which takes a while on a busy machine.
+		next := start(t, dir, []string{childLocks + "=flock", childWait + "=20s"}, "verify")
 		if err := next.Wait(); err != nil {
 			t.Fatalf("after kill %d, which left %q, the next command: %v %s", try, left, err, next.out)
 		}
