@@ -167,7 +167,10 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			case name == "stdbuf" && len(words[i]) > 2 && words[i][0] == '-' && strings.ContainsRune("ioe", rune(words[i][1])):
 			case slices.Contains(w.opts, words[i]):
 			case slices.Contains(w.opts, words[i]+"="):
-				i++
+				if i++; i < len(words) && !known[i] {
+					s.fail("%s is given %s, which is not a fixed word", name, source(args[i]))
+					return
+				}
 			case name == "command" && (words[i] == "-v" || words[i] == "-V"):
 				return
 			default:
@@ -176,7 +179,12 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			}
 			i++
 		}
-		i += w.operands
+		for end := min(i+w.operands, len(words)); i < end; i++ {
+			if !known[i] {
+				s.fail("%s is given %s, which is not a fixed word", name, source(args[i]))
+				return
+			}
+		}
 	}
 	if i >= len(words) {
 		return
