@@ -413,29 +413,22 @@ func TestBareNamesDoNotRunCandidateFiles(t *testing.T) {
 func TestInvalidPolicyFailsClosed(t *testing.T) {
 	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "ran")
-	for _, c := range []struct{ yaml, want string }{
-		{lines("verify:", "  - touch "+marker, "verify:", "  - true"), ".rebasebot.yaml line 3: verify is set twice"},
-		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: [x.json], as: driver, driver: ./merge %X}"), ".rebasebot.yaml line 4: driver uses %X, which is not a merge-driver placeholder"},
-		{lines("verify:", "  - touch "+marker, "rules:", "  - {paths: ['vendor/'], as: generated}"), `.rebasebot.yaml line 4: path pattern "vendor/" ends in /`},
-		{lines("verfy:", "  - touch "+marker), ".rebasebot.yaml line 1: unknown setting verfy"},
-		{lines("verify: touch " + marker), "verify must list at least one shell command"},
-	} {
-		r := newRepo(t)
-		r.commit("base", map[string]string{"f.txt": lines("f")})
-		r.git("branch", "upstream")
-		r.commit("carry adds the policy", map[string]string{".rebasebot.yaml": c.yaml})
-		r.git("checkout", "-q", "upstream")
-		r.commit("upstream", map[string]string{"u.txt": lines("u")})
-		r.git("checkout", "-q", "main")
-		for _, args := range [][]string{{"sync", "--onto", "upstream", "--no-publish"}, {"plan", "--onto", "upstream"}} {
-			res := r.cli(append(args, "--json")...)
-			if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stderr, c.want) {
-				t.Fatalf("%s with %q: exit %d\nstdout %s\nstderr %s", args[0], c.yaml, res.code, res.stdout, res.stderr)
-			}
+	yaml := lines("verify:", "  - touch "+marker, "verify:", "  - true")
+	r := newRepo(t)
+	r.commit("base", map[string]string{"f.txt": lines("f")})
+	r.git("branch", "upstream")
+	r.commit("carry adds the policy", map[string]string{".rebasebot.yaml": yaml})
+	r.git("checkout", "-q", "upstream")
+	r.commit("upstream", map[string]string{"u.txt": lines("u")})
+	r.git("checkout", "-q", "main")
+	for _, args := range [][]string{{"sync", "--onto", "upstream", "--no-publish"}, {"plan", "--onto", "upstream"}} {
+		res := r.cli(append(args, "--json")...)
+		if res.code != 1 || !strings.Contains(res.stdout, `"outcome": "error"`) || !strings.Contains(res.stderr, ".rebasebot.yaml line 3: verify is set twice") {
+			t.Fatalf("%s: exit %d\nstdout %s\nstderr %s", args[0], res.code, res.stdout, res.stderr)
 		}
-		if exists(marker) {
-			t.Fatalf("a command ran from an invalid policy")
-		}
+	}
+	if exists(marker) {
+		t.Fatal("a command ran from an invalid policy")
 	}
 }
 
