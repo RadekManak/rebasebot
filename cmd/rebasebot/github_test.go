@@ -278,8 +278,8 @@ func TestGitHubWithoutCredentials(t *testing.T) {
 	setenv(t, "GITHUB_TOKEN", "")
 	withoutGh(t)
 	res := f.cli("sync", "--onto", "upstream", "--to", "origin/rebase-main")
-	if res.code != 1 || !strings.Contains(res.stderr, "no GitHub credentials for github.test") || !strings.Contains(res.stderr, "GITHUB_TOKEN") ||
-		!strings.Contains(res.stderr, "--github-app-id") || !strings.Contains(res.stderr, "gh auth login") {
+	if res.code != 1 || !strings.Contains(res.stderr, "no GitHub credentials for github.test") || !strings.Contains(res.stderr, "set GITHUB_TOKEN or GH_TOKEN") ||
+		!strings.Contains(res.stderr, "--github-app-id") || !strings.Contains(res.stderr, "gh auth login --hostname github.test") {
 		t.Fatalf("exit %d\n%s", res.code, res.stderr)
 	}
 	if out := f.bare("for-each-ref"); strings.Contains(out, "rebase-main") || len(f.gh.PRs()) != 0 {

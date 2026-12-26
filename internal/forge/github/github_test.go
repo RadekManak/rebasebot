@@ -411,15 +411,6 @@ func TestAppCredentials(t *testing.T) {
 	}
 }
 
-func TestNoCredentialsSaysHowToProvideThem(t *testing.T) {
-	clearCredentials(t)
-	t.Setenv("PATH", t.TempDir())
-	_, err := Open(Repo{Host: "github.com", Owner: "a", Name: "b"}, Credentials{})
-	if err == nil || !strings.Contains(err.Error(), "set GITHUB_TOKEN or GH_TOKEN") || !strings.Contains(err.Error(), "gh auth login --hostname github.com") {
-		t.Fatal(err)
-	}
-}
-
 // A gh login on PATH supplies the token when the job sets none.
 func TestGhLoginFallback(t *testing.T) {
 	clearCredentials(t)

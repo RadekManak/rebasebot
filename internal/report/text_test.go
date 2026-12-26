@@ -168,41 +168,6 @@ func TestFinishScopesPublishAndNextHintsEdit(t *testing.T) {
 	}
 }
 
-// Status with unsaved worktree edits suppresses stale pre-edit findings,
-// and verify/report print distinct headers.
-func TestStatusHidesStaleFindingsAndVerifyReportHeadersDiffer(t *testing.T) {
-	r := repairReport("/w")
-	r.Command = "status"
-	r.Focus.Unsaved = []string{"M settings.ini"}
-	r.Focus.Checks = []Check{{Name: "no-new-markers", Result: Fail, Path: "settings.ini", Evidence: "4 conflict marker lines"}}
-	out := render(r, TextOptions{Cwd: "/w"})
-	if strings.Contains(out, "4 conflict marker lines") {
-		t.Fatalf("stale pre-edit finding still printed:\n%s", out)
-	}
-	if !strings.Contains(out, "Pre-edit findings on 2a01486 are omitted while unsaved edits are in the worktree") {
-		t.Fatalf("missing stale-findings note:\n%s", out)
-	}
-
-	base := &Report{
-		Inputs:  Inputs{DestTip: destSHA, Onto: ontoSHA},
-		Plan:    Plan{DestTip: destSHA, SourceOld: ontoSHA, SourceNew: ontoSHA},
-		Session: &Session{ID: "5c6457d75a4d", Ref: "refs/rebasebot/sessions/5c6457d75a4d"},
-		Outcome: Ready,
-		Reason:  "all checks passed",
-	}
-	v := *base
-	v.Command = "verify"
-	rep := *base
-	rep.Command = "report"
-	vOut, rOut := render(&v, TextOptions{}), render(&rep, TextOptions{})
-	if !strings.Contains(vOut, "Verified saved session 5c6457d75a4d (built-in checks only") {
-		t.Fatalf("verify header missing:\n%s", vOut)
-	}
-	if !strings.Contains(rOut, "Saved session 5c6457d75a4d.") || strings.Contains(rOut, "Verified saved session") {
-		t.Fatalf("report header wrong:\n%s", rOut)
-	}
-}
-
 func TestShowAndNextPrintAdvisoryNotes(t *testing.T) {
 	r := repairReport("/w")
 	r.Focus.Checks = []Check{

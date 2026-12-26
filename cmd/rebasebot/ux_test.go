@@ -231,18 +231,18 @@ func TestContinueInsideWorktreeShortensPathAndFindsDestBranch(t *testing.T) {
 	}
 }
 
-// report and verify show distinct headers, report never recommends
-// itself as Next, and an already-published PR does not loop back to report.
-func TestReportAndVerifyHeadersAndPublishedActions(t *testing.T) {
+// report and verify show distinct headers, and neither recommends itself
+// as Next.
+func TestReportAndVerifyHeaders(t *testing.T) {
 	t.Parallel()
 	f := newRepairFork(t)
-	f.cli("sync", "--onto", "upstream", "--no-publish")
+	synced, _ := f.json("sync", "--onto", "upstream", "--no-publish")
 	repOut := f.cli("report").stdout
 	verOut := f.cli("verify").stdout
-	if !strings.Contains(repOut, "Saved session ") || strings.Contains(repOut, "Verified saved session ") {
+	if !strings.Contains(repOut, "Saved session "+synced.Session.ID+".") || strings.Contains(repOut, "Verified saved session ") {
 		t.Fatalf("report header:\n%s", repOut)
 	}
-	if !strings.Contains(verOut, "Verified saved session ") {
+	if !strings.Contains(verOut, "Verified saved session "+synced.Session.ID+" (built-in checks only") {
 		t.Fatalf("verify header:\n%s", verOut)
 	}
 	if strings.Contains(repOut, "\n    rebasebot report\n") {
