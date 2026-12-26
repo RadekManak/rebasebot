@@ -564,7 +564,7 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 		}
 	})
 
-	stopped := func(t *testing.T) *repo {
+	t.Run("stopped", func(t *testing.T) {
 		setup(t)
 		r, _ := prepFork(t, policy, map[string]string{"f.txt": lines("f")},
 			map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
@@ -573,17 +573,8 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 			t.Fatalf("exit %d stop %+v", code, rep.Stop)
 		}
 		notRun(t, rep, "verify runs them")
-		return r
-	}
-
-	t.Run("verified while stopped", func(t *testing.T) {
-		r := stopped(t)
 		v, _ := r.json("verify")
 		notRun(t, v, "the replay is stopped for review")
-	})
-
-	t.Run("stopped", func(t *testing.T) {
-		r := stopped(t)
 		done, _ := r.json("continue")
 		if done.Stop != nil {
 			t.Fatalf("still stopped: %+v", done.Stop)
@@ -594,7 +585,7 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 			t.Fatalf("after the last stop: marker %v regen %q head %s preparation %+v", exists(marker), done.RegenCommit, done.Head, done.Preparation)
 		}
 		os.Remove(marker)
-		v, code := r.json("verify")
+		v, code = r.json("verify")
 		if code != 0 || exists(marker) || v.Head != done.Head || v.Outcome != report.Ready {
 			t.Fatalf("verify after the stop: exit %d (%s) marker %v head %s: %+v", code, v.Reason, exists(marker), v.Head, failing(v))
 		}
