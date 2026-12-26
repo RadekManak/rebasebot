@@ -252,8 +252,7 @@ func TestMergeStrategyChecksPreservation(t *testing.T) {
 	}
 }
 
-// The options and commands that pick carries one by one are refused
-// under strategy: merge, each naming what to do instead.
+// The sync options that pick carries one by one are refused under strategy: merge.
 func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	t.Parallel()
 	r, dest, onto, _ := mergeFork(t, "",
@@ -284,8 +283,7 @@ func TestMergeStrategyRefusesPerCarryOptions(t *testing.T) {
 	}
 }
 
-// conflictedMerge is a merge fork whose one path conflicts, with the
-// resolution a person would write.
+// conflictedMerge is a merge fork whose one path conflicts.
 func conflictedMerge(t *testing.T) (*repo, string, string, string) {
 	t.Helper()
 	return mergeFork(t, "",

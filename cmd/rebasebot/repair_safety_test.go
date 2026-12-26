@@ -337,7 +337,6 @@ func TestRefusalChoicesStayScopedAcrossMultipleSessions(t *testing.T) {
 	t.Parallel()
 	f := newRepairFork(t)
 	s1, _ := f.json("sync", "--onto", "upstream", "--no-publish")
-	// Start a second session in the same repo against an extra upstream commit.
 	f.git("checkout", "-q", "upstream")
 	f.commit("upstream extra", map[string]string{"extra": "1\n"})
 	f.git("checkout", "-q", "main")
@@ -565,7 +564,6 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 			t.Fatalf("plain edit over dirty leftover: exit %d actions=%+v", code, refused.NextActions)
 		}
 
-		// edit --reset must reclaim wtB even though SyncMerge changed, backing up notes.tmp.
 		reopened, code := r.json("edit", b[:8], "--reset")
 		if code != 0 || reopened.Repair == nil || reopened.Repair.Carry != b || exists(filepath.Join(wtB, "notes.tmp")) {
 			t.Fatalf("edit --reset after replay: exit %d reason=%q repair=%+v", code, reopened.Reason, reopened.Repair)
@@ -587,7 +585,6 @@ func TestLeftoverWorktreeReclaimedAfterEarlierReplay(t *testing.T) {
 		if _, code := r.jsonIn(wtA, "continue"); code > 3 || !exists(wtA) {
 			t.Fatalf("continue inside wtA: exit %d exists=%v", code, exists(wtA))
 		}
-		// Running next from outside wtA opens b and sweeps wtA automatically.
 		opB, code := r.json("next")
 		if code != 0 || opB.Repair == nil || opB.Repair.Carry != b {
 			t.Fatalf("next from repo root: exit %d repair=%+v", code, opB.Repair)

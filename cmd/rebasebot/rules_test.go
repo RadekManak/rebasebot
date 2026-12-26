@@ -134,8 +134,7 @@ func TestRuleThatEmptiesACarryIsFlagged(t *testing.T) {
 	}
 }
 
-// generated needs a regenerate command this build does not run, so the
-// carry stays pending with its change and the path is named.
+// Without a regenerate command, a generated conflict stays pending and names its path.
 func TestGeneratedWithoutRegenerateNeedsAResolver(t *testing.T) {
 	t.Parallel()
 	r, carry := ruleFork(t, lines("rules:", "  - {paths: ['vendor/**', go.sum], as: generated}", "  - {paths: ['**'], as: owned}"),

@@ -256,8 +256,7 @@ func TestSessionOutlivesAGitUpdate(t *testing.T) {
 }
 
 // An acceptance whose finding is gone asks for nothing, and the report says
-// so in one line for all of them. While the carry has conflicts, nobody
-// knows yet whether the finding comes back.
+// so in one line for all of them.
 func TestAcceptanceOfAGoneFindingNeedsNothing(t *testing.T) {
 	t.Parallel()
 	r, a, b := twoConflicts(t)

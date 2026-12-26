@@ -74,7 +74,6 @@ func TestPublishResumeWithRegenerateAndLinearShape(t *testing.T) {
 		t.Fatalf("check on published head: %+v", chk)
 	}
 
-	// A fresh clone resumes the PR and verifies regenerate reproducibility.
 	b := f.clone()
 	res, code := b.json("resume", pr.URL)
 	if code != 0 || res.RegenCommit != pub.RegenCommit || len(res.Preparation) != 1 {
@@ -88,7 +87,6 @@ func TestPublishResumeWithRegenerateAndLinearShape(t *testing.T) {
 		t.Fatalf("regenerate-reproducible check: %+v", cs)
 	}
 
-	// Linear push keeps the regenerate commit, final tree and review notes.
 	lin, code := b.json("push", "--to", "origin/linear-regen", "--shape", "linear")
 	if code != 0 || lin.Publish.Action != "pushed" {
 		t.Fatalf("push --shape linear: exit %d publish %+v", code, lin.Publish)

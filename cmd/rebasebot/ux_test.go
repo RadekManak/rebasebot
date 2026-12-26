@@ -169,8 +169,6 @@ func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
 	f := newRepairFork(t)
 	f.cli("sync", "--onto", "upstream", "--no-publish")
 
-	// Configure a deterministic local mergetool that writes the resolved
-	// content to $MERGED and exits 0.
 	toolScript := filepath.Join(t.TempDir(), "resolve-tool.sh")
 	body := "#!/bin/sh\nprintf '%s' '" + settingsCorrect + "' > \"$1\"\n"
 	program(t, toolScript, body)
@@ -184,15 +182,12 @@ func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
 	if !strings.Contains(res.stdout, "Launching git mergetool on "+settings) {
 		t.Fatalf("missing mergetool launch line:\n%s", res.stdout)
 	}
-	// Stale pre-edit conflict marker finding must not appear after the
-	// mergetool edited the file.
 	if strings.Contains(res.stdout, "conflict marker") {
 		t.Fatalf("stale pre-edit marker finding shown after --mergetool:\n%s", res.stdout)
 	}
 	if !strings.Contains(res.stdout, "Pre-edit findings on ") {
 		t.Fatalf("missing stale-findings note:\n%s", res.stdout)
 	}
-	// No .orig backup file left behind.
 	st, _ := f.json("status")
 	if _, err := os.Stat(filepath.Join(st.Repair.Worktree, settings+".orig")); !os.IsNotExist(err) {
 		t.Fatalf("mergetool left a .orig backup file behind")
@@ -202,14 +197,11 @@ func TestNextMergetoolResolvesAndValidatesFlags(t *testing.T) {
 		t.Fatalf("continue after mergetool exit %d outcome %s (%s)", code, done.Outcome, done.Reason)
 	}
 
-	// Clean carry has no unmerged entries -> --mergetool refuses cleanly
-	// and keeps the worktree open.
 	res = f.cliEnv(nil, "edit", f.third[:8], "--mergetool", "--tool=fake")
 	if res.code != 1 || !strings.Contains(res.stderr, "no unmerged conflicts") {
 		t.Fatalf("clean carry --mergetool: exit %d\n%s\n%s", res.code, res.stdout, res.stderr)
 	}
 
-	// Flag validation.
 	for _, tc := range []struct {
 		args []string
 		want string
