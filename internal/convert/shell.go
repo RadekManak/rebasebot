@@ -131,6 +131,7 @@ type scanner struct {
 // function is a declared function. Its body reads the variables as they are
 // when it is called.
 type function struct {
+	name string
 	body *syntax.Stmt
 	src  string // the code that body is part of
 	line int    // the line of that code when a string holds it
@@ -142,6 +143,7 @@ type function struct {
 type savedVar struct {
 	value         expand.Variable
 	set, exported bool
+	cond          string // the condition under which the variable is local
 }
 
 // scanShell parses src as bash and follows it to its rebasebot calls. env
@@ -183,8 +185,8 @@ func scanShell(src string, env map[string]string, hints map[string]Part) (*scann
 // declare records a function. One declared under a condition leaves an
 // earlier one of its name possible.
 func (s *scanner) declare(c *syntax.FuncDecl, cond string) {
-	fn := &function{body: c.Body, src: s.src, line: s.line, cond: cond}
 	name := c.Name.Value
+	fn := &function{name: name, body: c.Body, src: s.src, line: s.line, cond: cond}
 	if cond == "" {
 		for _, old := range s.funcs[name] {
 			old.read = true
@@ -202,6 +204,9 @@ func (s *scanner) declare(c *syntax.FuncDecl, cond string) {
 func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, cond string) bool {
 	if fn.running {
 		return false
+	}
+	if returnsEarly(fn.body) {
+		cond = and(cond, fn.name+" does not return early")
 	}
 	found, vars := len(s.found), s.env.vars
 	if cond == "" || !s.effects {
@@ -227,11 +232,42 @@ func (s *scanner) run(fn *function, params []string, assigns []*syntax.Assign, c
 	return calls
 }
 
+// returnsEarly reports whether a function can return before the last command
+// of its body.
+func returnsEarly(body *syntax.Stmt) bool {
+	var last *syntax.Stmt
+	if b, ok := body.Cmd.(*syntax.Block); ok {
+		last = b.Stmts[len(b.Stmts)-1]
+	}
+	early := false
+	syntax.Walk(body, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.FuncDecl, *syntax.Subshell:
+			return false
+		case *syntax.Stmt:
+			c, ok := n.Cmd.(*syntax.CallExpr)
+			early = early || ok && n != last && len(c.Args) > 0 && c.Args[0].Lit() == "return"
+		}
+		return true
+	})
+	return early
+}
+
+// apart follows code that a shell of its own runs, whose variables and
+// functions end with it.
+func (s *scanner) apart(follow func()) {
+	env, funcs, saved := *s.env, s.funcs, s.saved
+	s.env.vars, s.env.exported = maps.Clone(env.vars), maps.Clone(env.exported)
+	s.funcs, s.saved = maps.Clone(funcs), maps.Clone(saved)
+	follow()
+	*s.env, s.funcs, s.saved = env, funcs, saved
+}
+
 func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, cond string) {
 	src, line, saved, before := s.src, s.line, s.saved, s.env.params
 	s.saved = map[string]savedVar{}
 	for _, a := range assigns {
-		s.save(a.Name.Value)
+		s.save(a.Name.Value, "")
 		s.assign(a, "")
 		s.env.exported[a.Name.Value] = true
 	}
@@ -241,23 +277,27 @@ func (s *scanner) body(fn *function, params []string, assigns []*syntax.Assign, 
 	fn.running = false
 	for name, v := range s.saved {
 		s.env.exported[name] = v.exported
+		now, set := s.env.vars[name]
 		if v.set {
 			s.env.vars[name] = v.value
 		} else {
 			delete(s.env.vars, name)
 		}
+		if v.cond != "" && (set != v.set || !reflect.DeepEqual(now, v.value)) {
+			s.doubt(name, name+" is local to a function under a condition ("+oneLine(v.cond)+")")
+		}
 	}
 	s.src, s.line, s.saved, s.env.params = src, line, saved, before
 }
 
-// save keeps a variable that is local to the current function call. It
-// reports whether it was not local yet.
-func (s *scanner) save(name string) bool {
+// save keeps a variable that is local to the current function call under
+// cond. It reports whether it was not local yet.
+func (s *scanner) save(name, cond string) bool {
 	if _, ok := s.saved[name]; ok || s.saved == nil {
 		return false
 	}
 	v, ok := s.env.vars[name]
-	s.saved[name] = savedVar{value: v, set: ok, exported: s.env.exported[name]}
+	s.saved[name] = savedVar{value: v, set: ok, exported: s.env.exported[name], cond: cond}
 	return true
 }
 
@@ -468,7 +508,15 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 		return
 	}
 	s.heredoc(st)
-	switch c := st.Cmd.(type) {
+	if st.Background {
+		s.apart(func() { s.command(st.Cmd, cond) })
+		return
+	}
+	s.command(st.Cmd, cond)
+}
+
+func (s *scanner) command(cmd syntax.Command, cond string) {
+	switch c := cmd.(type) {
 	case *syntax.CallExpr:
 		if len(c.Args) == 0 {
 			for _, a := range c.Assigns {
@@ -486,7 +534,7 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 			}
 			// These options print, name a function or set the global variable.
 			if c.Variant.Value != "export" && c.Variant.Value != "readonly" && !strings.ContainsAny(options, "pfFg") {
-				if s.save(a.Name.Value) && a.Naked {
+				if s.save(a.Name.Value, cond) && a.Naked {
 					s.empty(a.Name.Value, cond)
 				}
 			}
@@ -498,14 +546,16 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 			}
 		}
 	case *syntax.BinaryCmd:
-		s.stmt(c.X, cond)
 		switch c.Op {
 		case syntax.AndStmt:
+			s.stmt(c.X, cond)
 			s.stmt(c.Y, and(cond, s.text(c.X)))
 		case syntax.OrStmt:
+			s.stmt(c.X, cond)
 			s.stmt(c.Y, and(cond, "! "+s.text(c.X)))
-		default:
-			s.stmt(c.Y, cond)
+		default: // a pipe
+			s.apart(func() { s.stmt(c.X, cond) })
+			s.apart(func() { s.stmt(c.Y, cond) })
 		}
 	case *syntax.IfClause:
 		s.ifClause(c, cond)
@@ -523,7 +573,7 @@ func (s *scanner) stmt(st *syntax.Stmt, cond string) {
 	case *syntax.Block:
 		s.stmts(c.Stmts, cond)
 	case *syntax.Subshell:
-		s.stmts(c.Stmts, cond)
+		s.apart(func() { s.stmts(c.Stmts, cond) })
 	case *syntax.FuncDecl:
 		s.declare(c, cond)
 	case *syntax.TimeClause:
@@ -621,13 +671,23 @@ func (s *scanner) under(cond string) string {
 // setList sets an array. One with an element that the scanner could not
 // place is unknown as a whole.
 func (s *scanner) setList(name string, list []string, ok bool) {
-	if !ok {
-		list = []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: "the converter cannot follow an index that " + name + " is assigned or unset at"})}
-	}
 	if list == nil {
 		list = []string{} // expand gives one empty word for a nil list
 	}
 	s.env.vars[name] = expand.Variable{Set: true, Kind: expand.Indexed, List: list}
+	if !ok {
+		s.doubt(name, "the converter cannot follow an index that "+name+" is assigned or unset at")
+	}
+}
+
+// doubt makes the value of a variable unknown.
+func (s *scanner) doubt(name, why string) {
+	if v := s.env.vars[name]; v.Kind == expand.Indexed {
+		v.List = []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: why})}
+		s.env.vars[name] = v
+		return
+	}
+	s.set(name, s.marks.part(Part{Text: "$" + name, Var: name, Why: why}))
 }
 
 // otherwise returns what is left of an array that the job sets again or
@@ -671,7 +731,7 @@ func (s *scanner) empty(name, cond string) {
 	switch {
 	case !had && cond != "":
 	case cond != "" && old.Kind != expand.Indexed:
-		s.set(name, s.marks.part(Part{Text: "$" + name, Var: name, Why: name + " is unset under a condition (" + oneLine(cond) + ")"}))
+		s.doubt(name, name+" is unset under a condition ("+oneLine(cond)+")")
 	default:
 		s.setList(name, s.otherwise(name, old.List, cond), true)
 	}
@@ -839,7 +899,12 @@ func (s *scanner) call(c *syntax.CallExpr, cond string) {
 		}
 	}
 	if code, params, ok := s.nested(args); ok {
-		s.scan(code, params, int(c.Pos().Line()))
+		scan := func() { s.scan(code, params, int(c.Pos().Line())) }
+		if path.Base(args[0]) == "eval" {
+			scan()
+		} else {
+			s.apart(scan)
+		}
 		return
 	}
 	words := make([]Word, len(args))
