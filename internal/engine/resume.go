@@ -27,8 +27,7 @@ type ResumeOptions struct {
 	// decisions.
 	Dest     string
 	ForgeDir string
-	// GitHub names a GitHub App; without one a token is used.
-	GitHub github.Credentials
+	GitHub   github.Credentials
 }
 
 // maxUnmappedDiff bounds the diff resume shows for each unmapped commit.
@@ -127,29 +126,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 	}
 	r := m.Session
 	carries := publishedCarries(r)
-	var need []string
-	for _, c := range r.Plan.Carries {
-		need = append(need, c.SHA)
-	}
-	need = append(need, r.Head, r.Inputs.DestTip, r.Inputs.Onto)
-	if r.Plan.SourceOld != "" {
-		need = append(need, r.Plan.SourceOld)
-	}
-	for _, pr := range r.Preparation {
-		if pr.Parent != "" {
-			need = append(need, pr.Parent)
-		}
-		if pr.Commit != "" {
-			need = append(need, pr.Commit)
-		}
-	}
-	for _, c := range m.Saved {
-		need = append(need, c)
-	}
-	if r.StepsCommit != "" {
-		need = append(need, r.StepsCommit)
-	}
-	for _, sha := range need {
+	for _, sha := range sessionCommits(r, m) {
 		if _, err := g.Run(nil, []string{"cat-file", "-e", sha + "^{commit}"}); err != nil {
 			return nil, fmt.Errorf("the published session of %s names commit %s, which the fetched inputs do not contain; nothing resumed", name, short(sha))
 		}
@@ -247,13 +224,13 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		return nil, err
 	}
 	r.Publication.Unmapped = byHand.unmapped
-	r.Publication.PRChecks, r.Publication.PRChecksHead, r.Publication.PRChecksError = nil, observed, ""
-	if pr == nil {
-		r.Publication.PRChecksHead = ""
-	} else if cs, err := prChecks(url, o, observed); err != nil {
-		r.Publication.PRChecksError = err.Error()
-	} else {
-		r.Publication.PRChecks = cs
+	if pr != nil {
+		r.Publication.PRChecksHead = observed
+		if cs, err := prChecks(url, o, observed); err != nil {
+			r.Publication.PRChecksError = err.Error()
+		} else {
+			r.Publication.PRChecks = cs
+		}
 	}
 	// g runs in the main worktree; the caller's worktree is dir.
 	if err := saveAndBind(g, dir, r); err != nil {
@@ -384,15 +361,7 @@ func destMovedWarning(g git.Repo, destTip, target, label, prURL string) string {
 // than the rebasebot check. Stage 2 shows them; failing to read them
 // never stops a resume.
 func prChecks(url string, o ResumeOptions, head string) ([]report.PRCheck, error) {
-	var f forge.Forge
-	var err error
-	if base, _, ok := github.ParsePR(url); ok {
-		f, err = github.Open(base, o.GitHub)
-	} else if repo, _, perr := local.ParseURL(url); perr != nil {
-		return nil, perr
-	} else {
-		f, err = local.Open(repo, o.ForgeDir)
-	}
+	f, err := prForge(url, o.ForgeDir, o.GitHub)
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +698,7 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 		return nil, nil, err
 	}
 	r.Decisions = slices.Clone(old.Decisions)
-	r.Publication = old.Publication
+	r.Publication, r.Published = old.Publication, true
 	prev, err := localWork(g, r, seen)
 	if err != nil {
 		return nil, nil, err
@@ -744,8 +713,6 @@ func moveSession(g git.Repo, head *endpoint, old *report.Report, dest, onto, nam
 	}
 	// The session being left is not saved again.
 	dropStaging(g, old)
-	pub := *old.Publication
-	r.Publication, r.Published = &pub, true
 	if r.Plan.Reproduction.Result == report.Fail {
 		r.Decide()
 		return r, nil, nil

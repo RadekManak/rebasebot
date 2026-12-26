@@ -39,8 +39,7 @@ type PublishOptions struct {
 	PROnly bool
 	// IgnorePause lets sync --to update a PR that carries a pause label.
 	IgnorePause bool
-	// GitHub names a GitHub App; without one a token is used.
-	GitHub github.Credentials
+	GitHub      github.Credentials
 }
 
 // manifest is the published session: what a fresh checkout needs to

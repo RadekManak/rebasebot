@@ -21,8 +21,7 @@ type VerifyPROptions struct {
 	DryRun bool
 	// Regenerate also reruns regenerate and diffs its output.
 	Regenerate bool
-	// GitHub names a GitHub App; without one a token is used.
-	GitHub github.Credentials
+	GitHub     github.Credentials
 }
 
 // VerifyPR reruns every check of an open PR from its published session,
@@ -147,7 +146,7 @@ func VerifyPR(dir, url string, o VerifyPROptions) (*report.Report, error) {
 		}
 	}
 
-	f, err := prForge(url, o)
+	f, err := prForge(url, o.ForgeDir, o.GitHub)
 	if err != nil {
 		return nil, err
 	}
@@ -265,15 +264,15 @@ func moved(g git.Repo, r *report.Report, published, observed, base string) error
 }
 
 // prForge opens the forge that holds the PR at url.
-func prForge(url string, o VerifyPROptions) (forge.Forge, error) {
+func prForge(url, forgeDir string, creds github.Credentials) (forge.Forge, error) {
 	if base, _, ok := github.ParsePR(url); ok {
-		return github.Open(base, o.GitHub)
+		return github.Open(base, creds)
 	}
 	repo, _, err := local.ParseURL(url)
 	if err != nil {
 		return nil, err
 	}
-	return local.Open(repo, o.ForgeDir)
+	return local.Open(repo, forgeDir)
 }
 
 // dropRefs deletes every ref under prefix.
