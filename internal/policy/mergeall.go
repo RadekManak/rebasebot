@@ -110,23 +110,38 @@ func (d *Drivers) runAll(blobs Blobs, jobs []Job, todo []int, out []Merged) erro
 		}
 		return nil
 	}
-	workers := min(runtime.GOMAXPROCS(0), len(todo)-1)
+	warm := d.watch != nil && !slices.ContainsFunc(todo, func(i int) bool { return !d.warmed[jobs[i].Rule.Driver] })
+	rest := todo
+	if !warm {
+		rest = todo[min(1, len(todo)):]
+	}
+	workers := min(driverWorkers(), len(rest))
 	if d.serial || workers < 2 {
+		if !warm {
+			// What a new driver writes here is not a write by a later one.
+			d.watch = nil
+		}
 		return inTurn(todo)
 	}
-	// The first run is alone, so what it writes once for all later runs,
-	// such as Python's __pycache__, does not count.
-	if err := inTurn(todo[:1]); err != nil {
-		return err
-	}
-	if d.watch == nil || d.watch.changed() {
-		w, err := newWatch(d.box.src)
-		if err != nil {
+	if !warm {
+		// The first run of a driver is alone, so what it writes once for
+		// all later runs, such as Python's __pycache__, does not count.
+		if err := inTurn(todo[:1]); err != nil {
 			return err
 		}
-		d.watch = w
+		if d.watch == nil || d.watch.changed() {
+			w, err := newWatch(d.box.src)
+			if err != nil {
+				return err
+			}
+			d.watch = w
+		}
+		if d.warmed == nil {
+			d.warmed = map[string]bool{}
+		}
+		d.warmed[jobs[todo[0]].Rule.Driver] = true
 	}
-	err := atOnce(workers, todo[1:], one)
+	err := atOnce(workers, rest, one)
 	if errors.Is(err, ErrDriverInterrupted) {
 		return err
 	}
@@ -135,7 +150,21 @@ func (d *Drivers) runAll(blobs Blobs, jobs []Job, todo []int, out []Merged) erro
 		d.serial = true
 		return inTurn(todo)
 	}
+	if err == nil {
+		// Each of these drivers ran without a write to the checkout.
+		for _, i := range rest {
+			d.warmed[jobs[i].Rule.Driver] = true
+		}
+	}
 	return err
+}
+
+// driverWorkers is how many drivers run at once. It is half as many again
+// as there are processors, because a driver also waits for its files and a
+// few jobs more than processors would otherwise need a second round.
+func driverWorkers() int {
+	n := runtime.GOMAXPROCS(0)
+	return n + n/2
 }
 
 // atOnce calls one for each of todo on several workers and returns the
@@ -186,33 +215,90 @@ type stamp struct {
 	time int64
 }
 
-func newWatch(root string) (*watch, error) {
-	w := &watch{}
-	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
-		w.paths = append(w.paths, p)
-		return err
-	})
-	w.seen = w.stamps()
-	return w, err
+func stampOf(fi fs.FileInfo) stamp {
+	return stamp{fi.Mode(), fi.Size(), fi.ModTime().UnixNano()}
 }
 
-func (w *watch) changed() bool { return !slices.Equal(w.seen, w.stamps()) }
-
-func (w *watch) stamps() []stamp {
-	out := make([]stamp, len(w.paths))
-	size := len(w.paths)/runtime.GOMAXPROCS(0) + 1
-	var wg sync.WaitGroup
-	for from := 0; from < len(out); from += size {
-		wg.Go(func() {
-			for i := from; i < min(from+size, len(out)); i++ {
-				if fi, err := os.Lstat(w.paths[i]); err == nil {
-					out[i] = stamp{fi.Mode(), fi.Size(), fi.ModTime().UnixNano()}
+// newWatch walks the tree one level at a time. It stamps a directory
+// before it reads its entries, so a file added in between shows later.
+func newWatch(root string) (*watch, error) {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return nil, err
+	}
+	w := &watch{paths: []string{root}, seen: []stamp{stampOf(fi)}}
+	type level struct {
+		watch
+		dirs []string
+		err  error
+	}
+	for dirs := []string{root}; len(dirs) > 0; {
+		found := make([]level, len(dirs))
+		each(len(dirs), func(i int) {
+			l := &found[i]
+			var entries []fs.DirEntry
+			entries, l.err = os.ReadDir(dirs[i])
+			for _, e := range entries {
+				p := filepath.Join(dirs[i], e.Name())
+				var st stamp
+				if fi, err := e.Info(); err == nil {
+					st = stampOf(fi)
 				}
+				l.paths = append(l.paths, p)
+				l.seen = append(l.seen, st)
+				if e.IsDir() {
+					l.dirs = append(l.dirs, p)
+				}
+			}
+		})
+		dirs = nil
+		for _, l := range found {
+			if l.err != nil {
+				return nil, l.err
+			}
+			w.paths = append(w.paths, l.paths...)
+			w.seen = append(w.seen, l.seen...)
+			dirs = append(dirs, l.dirs...)
+		}
+	}
+	return w, nil
+}
+
+// changed reports whether anything in the tree differs from what newWatch
+// saw.
+func (w *watch) changed() bool {
+	var changed atomic.Bool
+	each(len(w.paths), func(i int) {
+		if changed.Load() {
+			return
+		}
+		var now stamp
+		if fi, err := os.Lstat(w.paths[i]); err == nil {
+			now = stampOf(fi)
+		}
+		if now != w.seen[i] {
+			changed.Store(true)
+		}
+	})
+	return changed.Load()
+}
+
+// each calls f for 0 to n-1 on as many workers as there are processors.
+func each(n int, f func(int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), n) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				f(i)
 			}
 		})
 	}
 	wg.Wait()
-	return out
 }
 
 // cacheAge is how long a driver's answer is kept.

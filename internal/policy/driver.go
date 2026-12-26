@@ -207,8 +207,10 @@ type Drivers struct {
 	box *sandbox
 	// watch tells whether a driver wrote to box. One that does may leave
 	// files there for the next one to read, so from then on serial is set
-	// and drivers run one at a time.
+	// and drivers run one at a time. warmed holds the driver commands that
+	// already ran in box, so what they write only once is there.
 	watch  *watch
+	warmed map[string]bool
 	serial bool
 }
 
@@ -231,7 +233,7 @@ func (d *Drivers) Close() {
 	defer d.mu.Unlock()
 	if d.box != nil {
 		d.box.remove()
-		d.box, d.watch = nil, nil
+		d.box, d.watch, d.warmed = nil, nil, nil
 	}
 }
 
