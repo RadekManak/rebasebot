@@ -35,7 +35,6 @@ type event struct {
 	Elapsed                       float64
 }
 
-// results is what one package has printed so far.
 type results struct {
 	output []event
 	// hidden is how much of output came before each test's PASS or SKIP
@@ -44,8 +43,7 @@ type results struct {
 	passed int
 }
 
-// failure is the output of everything that did not pass.
-func (p *results) failure() string {
+func (p *results) failureOutput() string {
 	var b strings.Builder
 	for i, e := range p.output {
 		if i >= p.hidden[e.Test] && !strings.HasPrefix(e.Output, "=== ") {
@@ -55,7 +53,6 @@ func (p *results) failure() string {
 	return b.String()
 }
 
-// reason is the text a skipped test gave.
 func (p *results) reason(test string) string {
 	var b strings.Builder
 	for _, e := range p.output {
@@ -66,8 +63,6 @@ func (p *results) reason(test string) string {
 	return b.String()
 }
 
-// summarize reports whether every package and every required test passed and
-// only tests that optional matches were skipped.
 func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []string) bool {
 	open := map[string]*results{}
 	passed := map[string]bool{}
@@ -109,11 +104,11 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 				}
 			case e.Test == "" && (e.Action == "pass" || e.Action == "skip"):
 				if p.passed > 0 {
-					fmt.Fprintf(out, "ok   %s: %d tests and subtests passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
+					fmt.Fprintf(out, "ok   %s: %d passed in %.1fs\n", e.Package, p.passed, e.Elapsed)
 				}
 				delete(open, e.Package)
 			case e.Test == "" && e.Action == "fail":
-				fmt.Fprintf(out, "%sFAIL %s after %.1fs\n", p.failure(), e.Package, e.Elapsed)
+				fmt.Fprintf(out, "%sFAIL %s after %.1fs\n", p.failureOutput(), e.Package, e.Elapsed)
 				problems = append(problems, e.Package+" failed")
 				delete(open, e.Package)
 			}
@@ -126,7 +121,7 @@ func summarize(in io.Reader, out io.Writer, optional *regexp.Regexp, required []
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(open)) {
-		fmt.Fprint(out, open[name].failure())
+		fmt.Fprint(out, open[name].failureOutput())
 		problems = append(problems, name+" did not finish")
 	}
 	if len(passed) == 0 {

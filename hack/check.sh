@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# check.sh [profile]: run the checks of one profile, for people and CI alike.
 set -euo pipefail
 
 usage() {
@@ -29,6 +28,7 @@ wrong() {
 }
 
 caller=$PWD
+absolute() { case $1 in /*) echo "$1" ;; *) echo "$caller/$1" ;; esac; }
 profile=${1-full}
 [ $# = 0 ] || shift
 sources=() work=()
@@ -36,10 +36,10 @@ case $profile in
 -h | --help | help) usage; exit ;;
 quick | full | deep) [ $# = 0 ] || wrong "$profile takes no arguments, got: $*" ;;
 corpus)
-    absolute() { case $1 in /*) echo "$1" ;; *) echo "$caller/$1" ;; esac; }
     while [ $# -gt 0 ]; do
         case $1 in
-        --repos-dir | --repo | --work) [ -n "${2-}" ] || wrong "$1 needs a value" ;;
+        -h | --help) usage; exit ;;
+        --repos-dir | --repo | --work) [[ -n ${2-} && $2 != --* ]] || wrong "$1 needs a value" ;;
         *) wrong "unknown argument for corpus: $1" ;;
         esac
         case $1 in
@@ -86,7 +86,6 @@ lint() {
     go vet ./...
 }
 
-# tests <optional skips> <required tests> <go test argument>...
 # The flags given here win over GOFLAGS. Go cannot see that a test depends on
 # the installed Git or on a repository outside the module, so nothing is cached.
 tests() {
@@ -102,43 +101,52 @@ controls() {
     python3 hack/replay-corpus/replaycheck.py controls safety attribution runner
 }
 
-# These variables change which cases the tests run. The profile decides that.
 unset REBASEBOT_CRASHES REBASEBOT_SEED REBASEBOT_HISTORIES REBASEBOT_PUBLISHING
-unset REBASEBOT_REPLAY_FUZZ REBASEBOT_REPLAY_SEED MARKER_MERGES
+unset REBASEBOT_REPLAY_FUZZ REBASEBOT_REPLAY_SEED MARKER_MERGES REBASEBOT_KEEP
 
-# What may be skipped: a test of a clone that nobody configured, one that root
-# cannot run, and random cases on which Git itself crashes.
-optional='TestAWSHistory|TestFailedWriteKeepsTheSession|TestReuseMatchesFullRunOnRandomCarries/rounds/[0-9]+'
+allowed_skips='TestReuseMatchesFullRunOnRandomCarries/rounds/[0-9]+'
+if [[ -z ${REBASEBOT_AWS_REPO:-} ]]; then
+    allowed_skips+='|TestAWSHistory'
+else
+    REBASEBOT_AWS_REPO=$(absolute "$REBASEBOT_AWS_REPO")
+fi
+if (( EUID == 0 )); then
+    allowed_skips+='|TestFailedWriteKeepsTheSession'
+fi
 
 need go git
+focus=(
+    TestArchitecture TestArchitectureNamesEachViolation TestSummarize TestSummarizeRefusesOutputThatStops
+    TestVerifyImportsThePathMatcher TestCarryEditMissingFromTheReplayIsFlagged
+    TestUpstreamLinesAreCheckedWhereUpstreamChangedThem
+    TestPreviousSync TestAppliedReadsEmptyCarries
+    TestUpdateTreeMatchesGit TestRunWithPrefixMatchesFullRun
+    TestParseFailsClosed TestReferences TestReadmeListsTheSettings
+    TestCleanSyncAcrossARenameHasNoFlags TestLossAcrossARenameIsFlagged
+    TestHelpListsEveryCommand TestSyncFirstRunReplaysCleanCarries
+)
+names=$(IFS='|' && echo "${focus[*]}")
+required=${names//|/,}
 case $profile in
 quick)
-    focus=(
-        TestArchitecture TestArchitectureNamesEachViolation TestSummarize
-        TestVerifyImportsThePathMatcher TestCarryEditMissingFromTheReplayIsFlagged
-        TestUpstreamLinesAreCheckedWhereUpstreamChangedThem
-        TestPreviousSync TestAppliedReadsEmptyCarries
-        TestUpdateTreeMatchesGit TestRunWithPrefixMatchesFullRun
-        TestParseFailsClosed TestReferences TestReadmeListsTheSettings
-        TestCleanSyncAcrossARenameHasNoFlags TestLossAcrossARenameIsFlagged
-        TestHelpListsEveryCommand
-    )
-    names=$(IFS='|' && echo "${focus[*]}")
     lint
-    tests '' "${names//|/,}" -run "^($names)\$" ./...
+    tests '' "$required" -run "^($names)\$" ./...
     ;;
-full)
+full | deep)
     need python3
     lint
     controls
-    tests "$optional|TestCrashRecovery/.+" '' -run . -timeout 30m ./...
-    ;;
-deep)
-    need python3
-    lint
-    controls
-    REBASEBOT_CRASHES=all tests "$optional" TestCrashRecovery,TestGeneratedHistories,TestPublishing \
-        -run . -race -timeout 2h ./...
+    required+=,TestCrashRecovery,TestCrashRecovery/first_sync,TestGeneratedHistories,TestGeneratedVendoredMerges,TestPublishing
+    if [[ -n ${REBASEBOT_AWS_REPO:-} ]]; then
+        required+=,TestAWSHistory
+    fi
+    if [[ $profile == deep ]]; then
+        export REBASEBOT_CRASHES=all
+        required+=,TestCrashRecovery/resume_onto_a_newer_upstream
+        tests "$allowed_skips" "$required" -run . -race -timeout 2h ./...
+    else
+        tests "$allowed_skips|TestCrashRecovery/.+" "$required" -run . -timeout 30m ./...
+    fi
     ;;
 corpus)
     need python3

@@ -151,18 +151,18 @@ Exit 0 means every setting was converted, 2 means at least one needs a person, a
 
 ## Development
 
-You need Go 1.26 or later, Git 2.49 or later and Python 3. `hack/check.sh` runs the same checks for contributors and CI.
+You need Go 1.26 or later, Git 2.49 or later and Python 3. Contributors and CI can use the same commands.
 
 ```sh
-hack/check.sh quick    # while you work: formatting, vet, architecture and a few tests of each layer
-hack/check.sh          # before you send a change: all Go tests and the offline replay controls
-hack/check.sh deep     # crash recovery, sessions or publication: the race detector and every crash case
+hack/check.sh quick    # check formatting, vet, package boundaries and focused tests
+hack/check.sh          # run the Go suite and offline replay controls
+hack/check.sh deep     # add race detection and all crash cases
 hack/check.sh corpus --repos-dir CORPUS --repo t3code=T3CODE_CLONE   # planning, replay or verification
 ```
 
-`deep` needs a C compiler for the race detector. `corpus` replays 36 pinned syncs from local clones. The [historical replay runner](hack/replay-corpus/README.md) describes the repositories it needs and how to run single cases.
+`deep` needs a C compiler for the race detector. `corpus` runs 36 pinned cases from local clones. The [historical replay runner](hack/replay-corpus/README.md) describes the repositories it needs and how to run single cases.
 
-Each profile lists the Go tests it skipped, and fails if it needed one of them. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression.
+The script lists skipped Go tests and fails if a required test is missing or skipped. Set `REBASEBOT_AWS_REPO` to a local clone of `openshift/cloud-provider-aws` containing sync `f69bf03ad` to include the TLS regression.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) maps the packages and the rules on their imports. [AGENTS.md](AGENTS.md) has the invariants a change must keep and the evidence to give with it.
 

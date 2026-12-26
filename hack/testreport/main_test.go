@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// Each case is a package that the real go test runs.
 func TestSummarize(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -22,7 +21,7 @@ func TestSummarize(t *testing.T) {
 		not      string
 	}{
 		"pass": {body: `func TestA(t *testing.T) { t.Log("chatter") }`, required: []string{"TestA"}, ok: true,
-			want: []string{"ok   example: 1 tests", "0 skipped"}, not: "chatter"},
+			want: []string{"ok   example: 1 passed", "0 skipped"}, not: "chatter"},
 		"failure": {body: `func TestA(t *testing.T) { t.Log("chatter") }
 			func TestB(t *testing.T) { t.Run("sub", func(t *testing.T) { t.Error("the cause") }) }`,
 			want: []string{"the cause", "--- FAIL: TestB/sub", "PROBLEM example failed"}, not: "chatter"},
@@ -61,8 +60,8 @@ func TestSummarize(t *testing.T) {
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
 			events, _ := cmd.Output()
-			check(t, string(events), c.optional, c.required, c.ok, c.want...)
-			if c.not != "" && strings.Contains(string(events), c.not) && strings.Contains(report(string(events)), c.not) {
+			report := check(t, string(events), c.optional, c.required, c.ok, c.want...)
+			if c.not != "" && strings.Contains(report, c.not) {
 				t.Errorf("the report repeats %q of a test that passed", c.not)
 			}
 		})
@@ -77,13 +76,7 @@ func TestSummarizeRefusesOutputThatStops(t *testing.T) {
 	check(t, begun+"go: broken\n"+`{"Action":"pass","Package":"p"}`+"\n", "", nil, false, "PROBLEM go test printed a line that is not JSON: go: broken")
 }
 
-func report(events string) string {
-	var out strings.Builder
-	summarize(strings.NewReader(events), &out, regexp.MustCompile("^()$"), nil)
-	return out.String()
-}
-
-func check(t *testing.T, events, optional string, required []string, ok bool, want ...string) {
+func check(t *testing.T, events, optional string, required []string, ok bool, want ...string) string {
 	t.Helper()
 	var out strings.Builder
 	if got := summarize(strings.NewReader(events), &out, regexp.MustCompile("^("+optional+")$"), required); got != ok {
@@ -97,4 +90,5 @@ func check(t *testing.T, events, optional string, required []string, ok bool, wa
 	if t.Failed() {
 		t.Logf("report:\n%s", out.String())
 	}
+	return out.String()
 }
