@@ -626,7 +626,8 @@ func TestPreparationWaitsForACompleteCandidate(t *testing.T) {
 
 // regenerate and refresh receive the sync's pinned commit SHAs in the
 // environment. In a refresh-only sync where nothing is replayed,
-// REBASEBOT_BASE is omitted rather than leaking an ambient value.
+// REBASEBOT_BASE is omitted rather than leaking an ambient value. The commits
+// resolve in the checkout although it gets no refs, not even the tag of onto.
 func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 	t.Parallel()
 	t.Run("replay with regenerate, refresh and verify --regenerate", func(t *testing.T) {
@@ -647,7 +648,7 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 				`  run: 'printf "%s %s %s\n" "$REBASEBOT_ONTO" "$REBASEBOT_DEST" "$REBASEBOT_BASE" > ref.txt'`,
 				"  outputs: [ref.txt]",
 				"verify:",
-				`  - 'git log --oneline "$REBASEBOT_ONTO..HEAD" && test "$(cat gen.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE" && test "$(cat ref.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE"'`,
+				`  - 'test -z "$(git for-each-ref)" && git log --oneline "$REBASEBOT_ONTO..HEAD" && test "$(cat gen.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE" && test "$(cat ref.txt)" = "$REBASEBOT_ONTO $REBASEBOT_DEST $REBASEBOT_BASE"'`,
 			),
 		})
 		r.git("branch", "upstream")
@@ -655,9 +656,10 @@ func TestPreparationCommandsReceivePinnedInputs(t *testing.T) {
 		dest := r.git("rev-parse", "HEAD")
 		r.git("checkout", "-q", "upstream")
 		onto := r.commit("upstream: add u", map[string]string{"u.txt": lines("u")})
+		r.git("tag", "v1.0.0")
 		r.git("checkout", "-q", "main")
 
-		rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
+		rep, code := r.json("sync", "--onto", "v1.0.0", "--no-publish", "--exit-code")
 		if code != 0 || rep.Outcome != report.Ready {
 			t.Fatalf("sync: exit %d outcome %s (%s): %+v", code, rep.Outcome, rep.Reason, failing(rep))
 		}
