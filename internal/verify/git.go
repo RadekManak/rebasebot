@@ -3,32 +3,77 @@ package verify
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/openshift-eng/rebasebot/internal/git"
 )
 
-// objects reads the content of Git objects through one long-lived
-// `git cat-file` process.
+// objects reads the content of Git objects through long-lived `git cat-file`
+// processes: one for each goroutine that reads at the same time as others.
 type objects struct {
+	g    git.Repo
+	mu   sync.Mutex
+	idle []*reader
+}
+
+// reader is one of those processes, which answers one request at a time.
+type reader struct {
 	batch *git.Process
 	out   *bufio.Reader
 }
 
+// openObjects starts the first process, so that a failure shows at once.
 func openObjects(g git.Repo) (*objects, error) {
-	batch, err := g.Start("cat-file", "--batch")
+	o := &objects{g: g}
+	r, err := o.take()
 	if err != nil {
 		return nil, err
 	}
-	return &objects{batch: batch, out: bufio.NewReader(batch.Out)}, nil
+	o.give(r)
+	return o, nil
 }
 
-func (o *objects) close() error { return o.batch.Close() }
+// take returns a reader that nobody else uses until give gets it back.
+func (o *objects) take() (*reader, error) {
+	o.mu.Lock()
+	if n := len(o.idle); n > 0 {
+		r := o.idle[n-1]
+		o.idle = o.idle[:n-1]
+		o.mu.Unlock()
+		return r, nil
+	}
+	o.mu.Unlock()
+	batch, err := o.g.Start("cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	return &reader{batch: batch, out: bufio.NewReader(batch.Out)}, nil
+}
+
+func (o *objects) give(r *reader) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.idle = append(o.idle, r)
+}
+
+// close stops the processes. No read may be under way.
+func (o *objects) close() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var errs []error
+	for _, r := range o.idle {
+		errs = append(errs, r.batch.Close())
+	}
+	o.idle = nil
+	return errors.Join(errs...)
+}
 
 // File modes as Git writes them.
 const (
@@ -98,12 +143,17 @@ func (o *objects) content(e entry) ([]byte, error) {
 	if !e.file() {
 		return []byte("commit " + e.oid + "\n"), nil
 	}
-	if _, err := fmt.Fprintf(o.batch.In, "%s\n", e.oid); err != nil {
+	r, err := o.take()
+	if err != nil {
 		return nil, err
 	}
-	head, err := o.out.ReadString('\n')
+	defer o.give(r)
+	if _, err := fmt.Fprintf(r.batch.In, "%s\n", e.oid); err != nil {
+		return nil, err
+	}
+	head, err := r.out.ReadString('\n')
 	if err != nil {
-		return nil, fmt.Errorf("git cat-file: %w: %s", err, o.batch.Stderr())
+		return nil, fmt.Errorf("git cat-file: %w: %s", err, r.batch.Stderr())
 	}
 	f := strings.Fields(head)
 	if len(f) != 3 || f[0] != e.oid {
@@ -114,7 +164,7 @@ func (o *objects) content(e entry) ([]byte, error) {
 		return nil, err
 	}
 	buf := make([]byte, n+1)
-	if _, err := io.ReadFull(o.out, buf); err != nil {
+	if _, err := io.ReadFull(r.out, buf); err != nil {
 		return nil, err
 	}
 	return buf[:n], nil
@@ -124,12 +174,17 @@ func (o *objects) content(e entry) ([]byte, error) {
 // open cat-file --batch process. It returns ok=false if the object is not
 // a commit or cannot be parsed, letting the caller fall back to git CLI.
 func (o *objects) commitHeader(sha string) (tree string, parents []string, ok bool, err error) {
-	if _, err := fmt.Fprintf(o.batch.In, "%s\n", sha); err != nil {
+	r, err := o.take()
+	if err != nil {
 		return "", nil, false, err
 	}
-	head, err := o.out.ReadString('\n')
+	defer o.give(r)
+	if _, err := fmt.Fprintf(r.batch.In, "%s\n", sha); err != nil {
+		return "", nil, false, err
+	}
+	head, err := r.out.ReadString('\n')
 	if err != nil {
-		return "", nil, false, fmt.Errorf("git cat-file: %w: %s", err, o.batch.Stderr())
+		return "", nil, false, fmt.Errorf("git cat-file: %w: %s", err, r.batch.Stderr())
 	}
 	f := strings.Fields(head)
 	if len(f) != 3 || f[0] != sha {
@@ -140,7 +195,7 @@ func (o *objects) commitHeader(sha string) (tree string, parents []string, ok bo
 		return "", nil, false, err
 	}
 	buf := make([]byte, n+1)
-	if _, err := io.ReadFull(o.out, buf); err != nil {
+	if _, err := io.ReadFull(r.out, buf); err != nil {
 		return "", nil, false, err
 	}
 	if f[1] != "commit" {

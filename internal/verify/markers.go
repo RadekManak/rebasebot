@@ -241,7 +241,7 @@ func (s *scope) markerText(path string, size int) (*markerText, error) {
 	file := func(byOriginal *renamed) (*move, error) {
 		m, err := s.trace(path, byOriginal)
 		if err == nil && (m == nil || m.to != path) {
-			m = &move{names: []string{path}, e: s.listed[path].e}
+			m = &move{names: []string{path}, e: s.entries(path)}
 		}
 		return m, err
 	}
@@ -451,12 +451,13 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 	}
 	// Hardly any file has a line that a marker size could make a marker.
 	var suspects []change
-	for _, c := range cs {
-		plain, err := s.v.markerless(s.listed[c.Path].e[3])
-		if err != nil {
-			return nil, nil, err
+	plain, errs := make([]bool, len(cs)), make([]error, len(cs))
+	s.v.each(len(cs), pathGrain, func(i int) { plain[i], errs[i] = s.v.markerless(s.entries(cs[i].Path)[3]) })
+	for i, c := range cs {
+		if errs[i] != nil {
+			return nil, nil, errs[i]
 		}
-		if !plain {
+		if !plain[i] {
 			suspects = append(suspects, c)
 		}
 	}
@@ -466,28 +467,26 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 	var found, notes []report.Check
 	marked := map[string]bool{}
 	var own []string
-	for _, c := range suspects {
+	suspects = slices.DeleteFunc(suspects, func(c change) bool {
+		// markerless has read the file, so an error shows again below.
 		r, err := s.v.text(s.listed[c.Path].e[3])
-		if err != nil {
+		return err == nil && len(markerLines(r, s.v.sizes[c.Path])) == 0
+	})
+	if len(suspects) > 0 && s.steps != nil {
+		// Read the steps with every helper, and not while the helpers wait.
+		if err := s.readSteps(); err != nil {
 			return nil, nil, err
 		}
-		size := s.v.sizes[c.Path]
-		if len(markerLines(r, size)) == 0 {
-			continue
+	}
+	looks := make([]*markerLook, len(suspects))
+	errs = make([]error, len(suspects))
+	s.v.each(len(suspects), 1, func(i int) { looks[i], errs[i] = s.markerLook(suspects[i].Path) })
+	for i, c := range suspects {
+		if errs[i] != nil {
+			return nil, nil, errs[i]
 		}
-		r = unended(r)
-		t, err := s.markerText(c.Path, size)
-		if err != nil {
-			return nil, nil, err
-		}
-		left := t.left(r)
-		if len(left) > 0 && !t.landed && len(t.made) == 0 {
-			if merged, err := s.v.mergedMarkers(t.e, s.listed[c.Path].e[3]); err != nil {
-				return nil, nil, err
-			} else if merged {
-				left = nil
-			}
-		}
+		r, t, left := looks[i].r, looks[i].t, looks[i].left
+		size := t.size
 		if len(left) == 0 {
 			if len(tagged(r, size).beyond(t.parent)) > 0 {
 				own = append(own, c.Path)
@@ -518,6 +517,38 @@ func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report
 		passEvidence += fmt.Sprintf("; in %s, lines that look like markers are text that the fork itself adds", report.Some(own, 3))
 	}
 	return append(orPass(found, CheckMarkers, passEvidence), notes...), marked, nil
+}
+
+// markerLook is a result's file with marker lines, what explains them, and
+// the places of those that nothing does.
+type markerLook struct {
+	r    []string
+	t    *markerText
+	left []int
+}
+
+// markerLook looks at the file at path, which has marker lines.
+func (s *scope) markerLook(path string) (*markerLook, error) {
+	e := s.entries(path)[3]
+	r, err := s.v.text(e)
+	if err != nil {
+		return nil, err
+	}
+	size := s.v.sizes[path]
+	r = unended(r)
+	t, err := s.markerText(path, size)
+	if err != nil {
+		return nil, err
+	}
+	left := t.left(r)
+	if len(left) > 0 && !t.landed && len(t.made) == 0 {
+		if merged, err := s.v.mergedMarkers(t.e, e); err != nil {
+			return nil, err
+		} else if merged {
+			left = nil
+		}
+	}
+	return &markerLook{r, t, left}, nil
 }
 
 // conflicts notes what the parent lacks and what reads as a conflict: whole
@@ -622,7 +653,10 @@ func (v *Verifier) mergedMarkers(e [3]entry, r entry) (bool, error) {
 // markerless reports whether e has no conflict marker of any size. A
 // separator is one only after an opening marker, so it needs no look.
 func (v *Verifier) markerless(e entry) (bool, error) {
-	if v.plain[e.text()] {
+	v.mu.Lock()
+	plain := v.plain[e.text()]
+	v.mu.Unlock()
+	if plain {
 		return true, nil
 	}
 	ls, err := v.text(e)
@@ -632,6 +666,8 @@ func (v *Verifier) markerless(e entry) (bool, error) {
 	}) {
 		return false, err
 	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	v.plain[e.text()] = true
 	return true, nil
 }
