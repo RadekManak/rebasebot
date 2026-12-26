@@ -208,8 +208,9 @@ func replacesText(url, state string) string {
 	return fmt.Sprintf("\n\nThis replaces %s, which was %s with other inputs.", url, state)
 }
 
-// replacesRE also finds the "#1 (url)" of an older rebasebot.
-var replacesRE = regexp.MustCompile(`\n\nThis replaces (?:#\d+ \()?(\S+?)\)?, which was ([a-z]+) with other inputs\.\n\n` + regexp.QuoteMeta(recordPrefix))
+// replacesRE also finds the "#1 (url)" of an older rebasebot, and the line
+// ends of a body that someone edited in a browser.
+var replacesRE = regexp.MustCompile(`\n\r?\nThis replaces (?:#\d+ \()?(\S+?)\)?, which was ([a-z]+) with other inputs\.\r?\n\r?\n` + regexp.QuoteMeta(recordPrefix))
 
 // Desired is what the publisher wants the PR to show.
 type Desired struct {

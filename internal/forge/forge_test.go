@@ -189,6 +189,12 @@ func TestApplyNeverReopens(t *testing.T) {
 	if ch, err := Apply(m, l, desired("h4", true), false); err != nil || strings.Count(ch.PR.Body, link) != 1 || strings.Contains(ch.PR.Body, "#1") {
 		t.Fatalf("update of an older body: %+v %v", ch, err)
 	}
+	// An edit in a browser leaves CRLF line ends.
+	m.prs[1].Body = strings.ReplaceAll("A note.\n\n"+m.prs[1].Body, "\n", "\r\n")
+	l, _ = Find(m, "repo", "rebase", "main")
+	if ch, err := Apply(m, l, desired("h5", true), false); err != nil || strings.Count(ch.PR.Body, link) != 1 || !strings.HasPrefix(ch.PR.Body, "A note.") {
+		t.Fatalf("update of a body with CRLF: %+v %v", ch, err)
+	}
 	if m.prs[0].State != Closed {
 		t.Fatal("reopened")
 	}
