@@ -191,7 +191,8 @@ func TestReplaySyncFromABranchThatMergedMain(t *testing.T) {
 }
 
 // A sync merge can enter its own PR by a merge, with the carries on top.
-// They belong to the sync on main and on a branch that merged main.
+// They belong to the sync on main and on a branch that merged main, also when
+// the PR merged main before its first carry.
 func TestReplaySyncMergedIntoItsPR(t *testing.T) {
 	t.Parallel()
 	f := newReplayFork(t)
@@ -200,30 +201,62 @@ func TestReplaySyncMergedIntoItsPR(t *testing.T) {
 	m := f.syncMerge("main", "upstream")
 	f.git("checkout", "-q", "-b", "sync", "main")
 	f.mergeNoFF(m, "Start the sync")
+	f.git("checkout", "-q", "main")
+	f.commit("work on main", map[string]string{"work.txt": lines("work")})
+	f.git("checkout", "-q", "sync")
+	f.mergeNoFF("main", "Merge branch 'main' into sync")
 	for _, c := range f.carries {
 		f.git("cherry-pick", c)
 	}
 	tip := f.git("rev-parse", "HEAD")
 	f.land("sync", "Merge pull request #1 from bot/sync")
 	f.commit("later work on main", map[string]string{"later.txt": lines("later")})
-	f.wantLandedCarries(m, tip)
+	f.wantLandedCarries(m, tip, "work on main")
 
 	f.git("checkout", "-q", "release")
 	f.commit("release only", map[string]string{"release.txt": lines("release")})
 	f.mergeNoFF("main", "Merge main into release")
-	f.wantLandedCarries(m, tip)
+	f.wantLandedCarries(m, tip, "work on main")
+}
+
+// A sync that dropped a carry still lacks it when somebody picks the carry
+// onto main later, whatever branch the audit runs on.
+func TestReplaySyncEndsBeforeALaterPick(t *testing.T) {
+	t.Parallel()
+	f := newReplayFork(t)
+	f.git("branch", "release")
+	f.upstream("upstream", 4, "up 4")
+	lost := f.carries[1]
+	f.carries = f.carries[:1]
+	m := f.sync("upstream", nil)
+	f.git("cherry-pick", lost)
+	onMain, code := f.json("audit", "--sync", m, "--onto", "upstream")
+	if code != 3 || onMain.Head != f.carries[0] {
+		t.Fatalf("on main: exit %d, head %s, want %s", code, onMain.Head, f.carries[0])
+	}
+	f.git("checkout", "-q", "release")
+	f.commit("release only", map[string]string{"release.txt": lines("release")})
+	f.mergeNoFF("main", "Merge main into release")
+	if rep, code := f.json("audit", "--sync", m, "--onto", "upstream"); code != 3 || rep.Head != onMain.Head {
+		t.Errorf("on release: exit %d, head %s, want %s", code, rep.Head, onMain.Head)
+	}
 }
 
 // wantLandedCarries checks that the replay sync m ends at tip and landed
-// both carries and nothing else.
-func (f *replayFork) wantLandedCarries(m, tip string) {
+// both carries, and besides them only the commits with the subjects others,
+// which the audit asks a person about.
+func (f *replayFork) wantLandedCarries(m, tip string, others ...string) {
 	f.t.Helper()
+	exit, outcome := 0, report.Ready
+	if len(others) > 0 {
+		exit, outcome = 3, report.VerificationFailed
+	}
 	rep, code := f.json("audit", "--sync", m, "--onto", "upstream")
-	if code != 0 || rep.Outcome != report.Ready || rep.Head != tip || len(rep.Results) != 2 {
+	if code != exit || rep.Outcome != outcome || rep.Head != tip || len(rep.Results) != 2+len(others) {
 		f.t.Errorf("audit: exit %d %s (%s), head %s, want %s; %d results", code, rep.Outcome, rep.Reason, rep.Head, tip, len(rep.Results))
 	}
 	rep, code = f.json("replay", "--sync", m, "--onto", "upstream")
-	if c := rep.Comparison; code != 0 || c == nil || c.LandedTip != tip || c.Matched != 2 || len(c.UnmatchedLanded) != 0 {
+	if c := rep.Comparison; code != 0 || c == nil || c.LandedTip != tip || c.Matched != 2 || !slices.EqualFunc(c.UnmatchedLanded, others, func(r report.Result, subject string) bool { return r.Carry.Subject == subject }) {
 		f.t.Errorf("replay: exit %d %+v", code, c)
 	}
 }

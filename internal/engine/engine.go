@@ -1478,7 +1478,7 @@ func landingTip(g git.Repo, s *pastSync, explicit string) (string, error) {
 			if inner == "" {
 				return tip, nil
 			}
-			if on, err := s.carriesAfter(g, inner, merge, tip); err != nil {
+			if on, err := s.carriesOnTop(g, inner, merge, tip); err != nil {
 				return "", err
 			} else if on {
 				return tip, nil
@@ -1512,37 +1512,26 @@ func broughtIn(g git.Repo, m, tip string) (merge, head string, err error) {
 	return "", "", nil
 }
 
-// carriesAfter reports whether a commit between merge and the next merge on
-// tip's own line replays a carry of s that did not land up to inner.
-func (s *pastSync) carriesAfter(g git.Repo, inner, merge, tip string) (bool, error) {
-	line, err := parentRows(g, "--reverse", "--first-parent", merge+".."+tip)
-	if err != nil {
-		return false, err
-	}
-	last := merge
-	for _, r := range line {
-		if len(r) != 2 {
-			break
-		}
-		last = r[0]
-	}
-	if last == merge {
-		return false, nil
-	}
+// carriesOnTop reports whether tip is the PR of s, which brought the sync
+// merge in by merge, with the carries on top: none landed up to inner, and
+// one is on tip's own line after merge. A dropped carry that somebody picks
+// onto main once the PR landed is not a part of the sync. When the PR landed
+// no carry at all, nothing in Git tells such picks from the carries of a PR.
+func (s *pastSync) carriesOnTop(g git.Repo, inner, merge, tip string) (bool, error) {
 	own, err := landedCommits(g, s.onto, s.dest)
 	if err != nil {
 		return false, err
 	}
-	landed, err := landedCommits(g, s.merge, inner)
+	replays := replaysOf(own)
+	if landed, err := landedCommits(g, s.merge, inner); err != nil || slices.ContainsFunc(landed, replays) {
+		return false, err
+	}
+	line, err := g.Lines("rev-list", "--first-parent", merge+".."+tip)
 	if err != nil {
 		return false, err
 	}
-	after, err := landedCommits(g, merge, last)
-	if err != nil {
-		return false, err
-	}
-	carry, done := replaysOf(own), replaysOf(landed)
-	return slices.ContainsFunc(after, func(c landedCommit) bool { return carry(c) && !done(c) }), nil
+	after, err := landedCommits(g, merge, tip)
+	return slices.ContainsFunc(after, func(c landedCommit) bool { return replays(c) && slices.Contains(line, c.sha) }), err
 }
 
 func limit[T any](xs []T, n int) []T { return xs[:min(n, len(xs))] }
