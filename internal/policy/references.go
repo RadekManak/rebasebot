@@ -182,7 +182,7 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	if slices.Contains([]string{"cd", "pushd", "popd"}, cmd) {
 		s.moved = true
 	}
-	if cmd == "export" || cmd == "readonly" {
+	if slices.Contains([]string{"export", "readonly", "local", "declare", "typeset"}, cmd) {
 		s.checkExport(cmd, args[rest:], words[rest:], known[rest:])
 		return
 	}
@@ -260,9 +260,9 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	}
 }
 
-// checkExport refuses export/readonly assignments to variables that can
-// redirect command execution, while allowing harmless assignments such as
-// export FOO="$BAR".
+// checkExport refuses a builtin such as export or local that assigns a
+// variable that can redirect command execution, while allowing harmless
+// assignments such as export FOO="$BAR".
 func (s *refScan) checkExport(cmd string, args []*syntax.Word, words []string, known []bool) {
 	for j, a := range args {
 		if known[j] {
