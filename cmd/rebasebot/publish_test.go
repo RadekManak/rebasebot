@@ -420,6 +420,26 @@ func TestResumeRefusesARecordThatNamesOtherRefs(t *testing.T) {
 	}
 }
 
+// A repair worktree belongs to one checkout. A record that names one does
+// not make a worktree here part of the session.
+func TestResumeTakesNoWorktreeFromARecord(t *testing.T) {
+	t.Parallel()
+	f := newPublishFork(t)
+	pub, _ := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main")
+	p := f.clone()
+	mine := filepath.Join(t.TempDir(), "mine")
+	p.git("worktree", "add", "-q", "--detach", mine, "main")
+	f.alterRecord(func(_, s map[string]any) {
+		s["repair"] = map[string]any{"carry": pub.Results[0].Carry.SHA, "worktree": mine, "start": p.git("rev-parse", "main")}
+	})
+	if rep, code := p.json("resume", f.url); code != 0 || rep.Repair != nil {
+		t.Errorf("resume: exit %d, repair %+v", code, rep.Repair)
+	}
+	if p.json("next", "--reset"); !exists(mine) {
+		t.Error("next --reset removed a worktree that the session did not open")
+	}
+}
+
 // A closed PR stays closed. An unchanged sync is up to date; new
 // upstream commits open a new PR that links the closed one.
 func TestSyncNeverReopensAClosedPR(t *testing.T) {

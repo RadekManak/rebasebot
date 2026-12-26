@@ -229,6 +229,9 @@ func readManifest(g git.Repo, env []string, remote, ref, sha string) (*manifest,
 	if err := m.checkNames(); err != nil {
 		return nil, fmt.Errorf("the session manifest %s %w, so rebasebot does not use it; nothing changed", short(sha), err)
 	}
+	// An edited manifest can hold what belongs to one checkout, such as the
+	// path of a repair worktree.
+	m.Session = published(m.Session)
 	return &m, nil
 }
 
