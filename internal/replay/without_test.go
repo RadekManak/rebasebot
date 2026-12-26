@@ -76,6 +76,18 @@ func TestWithout(t *testing.T) {
 			over:  "[]",
 		},
 		{
+			name:  "an addition below a last line that got its newline",
+			steps: []files{{"f": "a\nb"}, {"f": lines("a b")}, {"f": lines("a b x")}},
+			want:  files{"f": lines("a b x")},
+			over:  "[]",
+		},
+		{
+			name:  "additions below a last line without a newline",
+			steps: []files{{"f": "a\nb"}, {"f": lines("a b d")}, {"f": lines("a b d x")}},
+			want:  files{"f": lines("a b x")},
+			over:  "[]",
+		},
+		{
 			name:  "a line both changed",
 			steps: []files{{"f": lines("a b c d e"), "g": "1\n"}, {"f": lines("a B c D e"), "g": "2\n"}, {"f": lines("a BB c D e")}},
 			want:  files{"f": lines("a BB c d e"), "g": "1\n"},

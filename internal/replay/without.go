@@ -232,7 +232,14 @@ func combine(base []string, ours, theirs []edit) (merged, contested []string) {
 		merged = append(append(merged, base[at:start]...), block...)
 		at, all = end, all[n:]
 	}
-	return append(merged, base[at:]...), contested
+	merged = append(merged, base[at:]...)
+	// The last line of one version can lack a newline and now have a line below.
+	for i := range len(merged) - 1 {
+		if !strings.HasSuffix(merged[i], "\n") {
+			merged[i] += "\n"
+		}
+	}
+	return merged, contested
 }
 
 var hunkHeader = regexp.MustCompile(`(?m)^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
