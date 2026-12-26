@@ -12,15 +12,11 @@ import (
 // Labels name the sides of a conflict in the markers Git writes, for
 // people: Ours is what the change lands on, Base what it was made on, and
 // Theirs the change. Git labels each side with the tree ID it was given.
-// An empty name keeps that ID.
 type Labels struct{ Ours, Base, Theirs string }
 
 // relabel rewrites the marker labels in tree's conflicted files from the
 // tree IDs base, ours and theirs to l's names, and returns the new tree.
 func relabel(g git.Repo, tree, base, ours, theirs string, l Labels, conflicts []report.Conflict) (string, error) {
-	if l == (Labels{}) || len(conflicts) == 0 {
-		return tree, nil
-	}
 	sides := map[byte][2]string{'<': {ours, l.Ours}, '|': {base, l.Base}, '>': {theirs, l.Theirs}}
 	var paths []string
 	for _, c := range conflicts {
@@ -67,7 +63,7 @@ func relabelMarkers(b []byte, sides map[byte][2]string) ([]byte, bool) {
 			continue
 		}
 		side, ok := sides[l[0]]
-		if !ok || side[0] == "" || side[1] == "" {
+		if !ok {
 			continue
 		}
 		k := 0

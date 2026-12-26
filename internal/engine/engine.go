@@ -357,7 +357,7 @@ func auditReplay(g git.Repo, s *pastSync, tip string) (*report.Report, error) {
 		}
 		c := r.Plan.Carries[i]
 		res.Carry = report.CarryRef{SHA: c.SHA, Subject: c.Subject}
-		pick, err := merger.Pick(c.BaseTree, parent, c.Tree, replay.Labels{})
+		pick, err := merger.Try(c.BaseTree, parent, c.Tree)
 		if err != nil {
 			return nil, err
 		}
