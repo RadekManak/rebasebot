@@ -45,7 +45,7 @@ func TestADraftThatAPersonMadeStays(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := prFork(t, true, c.pr...)
+			f := prFork(t, c.pr...)
 			f.sync()
 			f.setDraft(1, true)
 			if c.moved {
@@ -87,7 +87,7 @@ func notReady(f *publishFork, p *repo, carry string) (accept func() report.Repor
 // would have made a draft itself. It ends when a person ends it.
 func TestADraftThatAPersonMadeOutlivesLaterRevisions(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.setDraft(1, true)
 	expect := func(when string, rep report.Report, draft bool) {
@@ -120,7 +120,7 @@ func TestADraftThatAPersonMadeOutlivesLaterRevisions(t *testing.T) {
 // that the record names needed none.
 func TestADraftFromBeforeAStoppedPublicationStays(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.setDraft(1, true)
 	f.advanceUpstream()
@@ -165,7 +165,7 @@ func raceGit(t *testing.T, pattern, do string) (ran func() bool) {
 // push.
 func TestAPauseLabelSetDuringTheRunStays(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.advanceUpstream()
 	path := filepath.Join(f.remote, local.DirName, "pulls", "1.json")

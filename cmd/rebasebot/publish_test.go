@@ -112,13 +112,11 @@ func failure(t *testing.T, res result) (string, []report.Action) {
 }
 
 // prFork is a fork with the given lines in its policy's pr: section. Its
-// sync has a conflict, or is ready when clean is set.
-func prFork(t *testing.T, clean bool, pr ...string) *publishFork {
+// sync is ready, because a rule settles the conflict.
+func prFork(t *testing.T, pr ...string) *publishFork {
 	f := newPublishFork(t)
 	text := lines(append([]string{"pr:", "  pause-labels: [hold]"}, pr...)...)
-	if clean {
-		text += "rules:\n  - {paths: [\"service settings.ini\"], as: owned}\n"
-	}
+	text += "rules:\n  - {paths: [\"service settings.ini\"], as: owned}\n"
 	c := f.clone()
 	c.commit("Set the policy", map[string]string{".rebasebot.yaml": text})
 	c.git("push", "-q", "origin", "main")

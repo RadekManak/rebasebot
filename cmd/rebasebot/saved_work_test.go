@@ -85,7 +85,7 @@ func TestDecisionsThatNoPRShowsNeedAPerson(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := prFork(t, true)
+			f := prFork(t)
 			c.do(f)
 			before := f.remoteState()
 			told := filepath.Join(t.TempDir(), "told.json")
@@ -168,7 +168,7 @@ func TestDecisionsThatAPRShowsAlertNobody(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := prFork(t, true)
+			f := prFork(t)
 			c.do(f)
 			rep, code := f.clone().json("sync", "--onto", "origin/upstream", "--to", "origin/rebase-main", "--exit-code")
 			if code != 0 || rep.Outcome != c.outcome || rep.Publish == nil || rep.Publish.Action != c.action {
@@ -182,7 +182,7 @@ func TestDecisionsThatAPRShowsAlertNobody(t *testing.T) {
 // the same way.
 func TestCommitsPushedToABranchWithoutAPRNeedAPerson(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	p := f.clone()
 	p.json("sync", "--onto", "origin/upstream", "--no-publish")
 	pushed(f, p)

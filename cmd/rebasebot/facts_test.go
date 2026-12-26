@@ -43,7 +43,7 @@ func retarget(f *publishFork, n int, base string) {
 // person moved to another branch is theirs.
 func TestAPRMovedToAnotherBranchGetsASuccessor(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.git("branch", "release", "main")
 	f.git("push", "-q", "origin", "release")
@@ -68,7 +68,7 @@ func TestAPRMovedToAnotherBranchGetsASuccessor(t *testing.T) {
 // into main, or end it.
 func TestWorkOnAPRMovedToAnotherBranchNeedsAPerson(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.pushWork("Fix the notes", "fix")
 	f.git("branch", "release", "main")
@@ -102,7 +102,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 	for _, open := range []bool{true, false} {
 		t.Run(map[bool]string{true: "with an open PR", false: "before there is a PR"}[open], func(t *testing.T) {
 			t.Parallel()
-			f := prFork(t, true)
+			f := prFork(t)
 			if open {
 				f.sync()
 				f.advanceUpstream()
@@ -132,7 +132,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 	}
 	t.Run("somebody pushes right after it", func(t *testing.T) {
 		t.Parallel()
-		f := prFork(t, true)
+		f := prFork(t)
 		f.sync()
 		f.advanceUpstream()
 		f.git("push", "-q", "origin", "main:late")
@@ -152,7 +152,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 	})
 	t.Run("nothing was pushed", func(t *testing.T) {
 		t.Parallel()
-		f := prFork(t, true)
+		f := prFork(t)
 		if err := os.WriteFile(filepath.Join(f.remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestAReportOfAFailureAfterThePushNamesThePRAndItsHead(t *testing.T) {
 // The PR into main still belongs to rebasebot and still needs its syncs.
 func TestAPRIntoAnotherBranchDoesNotHideTheOneIntoMain(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	f.sync()
 	f.git("branch", "release", "main")
 	f.git("push", "-q", "origin", "release")
@@ -210,7 +210,7 @@ func TestARefusedPublishPrintsHowToPublishTheSessionFirst(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := prFork(t, true)
+			f := prFork(t)
 			f.sync()
 			p := f.clone()
 			// The job and the person have identities of their own.

@@ -511,7 +511,7 @@ func TestAFoldLandsWithASquashOfAHeadThatIsGone(t *testing.T) {
 // that did not look says nothing.
 func TestTheReportSaysWhetherItLookedForKeptCommits(t *testing.T) {
 	t.Parallel()
-	f := prFork(t, true)
+	f := prFork(t)
 	job := func(action string) string {
 		t.Helper()
 		res := f.clone().cli("sync", "--onto", "origin/upstream", "--to", "origin/rebase-main", "--json")
