@@ -269,7 +269,6 @@ type Merged struct {
 	Clean    bool
 	Content  []byte
 	ExitCode int
-	Duration time.Duration
 	// Output holds the last lines the driver printed.
 	Output []string
 }
@@ -353,13 +352,13 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 	case res.Status == Failed && res.ExitCode >= 128:
 		return fail(fmt.Sprintf("it exited %d, as a process killed by a signal does", res.ExitCode), res.Output)
 	case res.Status == Failed:
-		return Merged{ExitCode: res.ExitCode, Duration: res.Duration, Output: res.Output}, nil
+		return Merged{ExitCode: res.ExitCode, Output: res.Output}, nil
 	}
 	merged, err := os.ReadFile(files['A'])
 	if err != nil {
 		return fail("it exited 0 but left no result in %A: "+err.Error(), res.Output)
 	}
-	return Merged{Clean: true, Content: merged, Duration: res.Duration, Output: res.Output}, nil
+	return Merged{Clean: true, Content: merged, Output: res.Output}, nil
 }
 
 // scripts returns the pinned scripts a driver runs, or why it cannot run.

@@ -95,7 +95,7 @@ func commandEntry(name string, k, v *yaml.Node) (*Command, error) {
 	if v.Kind != yaml.MappingNode {
 		return nil, &Error{Line: v.Line, Msg: name + " must be a mapping with run: <shell command> and outputs: [<path pattern>, ...]"}
 	}
-	f, err := entries(v, name, []string{"run", "outputs"}, nil)
+	f, err := entries(v, name, []string{"run", "outputs"})
 	if err != nil {
 		return nil, err
 	}

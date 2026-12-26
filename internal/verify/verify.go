@@ -1231,17 +1231,6 @@ func (m bag) beyond(o bag) bag {
 	return d
 }
 
-// common returns what both m and o hold.
-func (m bag) common(o bag) bag {
-	d := bag{}
-	for s, n := range m {
-		if n = min(n, o[s]); n > 0 {
-			d[s] = n
-		}
-	}
-	return d
-}
-
 func (m bag) join(o bag) {
 	for s, n := range o {
 		m[s] += n

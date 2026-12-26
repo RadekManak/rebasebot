@@ -220,8 +220,8 @@ func render(text string, data SubjectData) (string, error) {
 }
 
 // entries reads a mapping's keys strictly: each key once, a plain string
-// and one of allowed. unsupported keys get their own message.
-func entries(v *yaml.Node, what string, allowed []string, unsupported map[string]string) (map[string]*yaml.Node, error) {
+// and one of allowed.
+func entries(v *yaml.Node, what string, allowed []string) (map[string]*yaml.Node, error) {
 	if v.Kind != yaml.MappingNode {
 		return nil, &Error{Line: v.Line, Msg: fmt.Sprintf("each %s must be a mapping with %s", what, strings.Join(allowed, ", "))}
 	}
@@ -233,9 +233,6 @@ func entries(v *yaml.Node, what string, allowed []string, unsupported map[string
 		}
 		if _, dup := out[k.Value]; dup {
 			return nil, &Error{Line: k.Line, Msg: fmt.Sprintf("%s sets %s twice", what, k.Value)}
-		}
-		if msg, ok := unsupported[k.Value]; ok {
-			return nil, &Error{Line: k.Line, Msg: msg}
 		}
 		if !slices.Contains(allowed, k.Value) {
 			return nil, &Error{Line: k.Line, Msg: fmt.Sprintf("unknown key %s in %s; this build reads %s", k.Value, what, strings.Join(allowed, ", "))}
@@ -259,7 +256,7 @@ func classifyEntries(v *yaml.Node) ([]Classify, error) {
 	}
 	var out []Classify
 	for _, it := range items {
-		f, err := entries(it, "classify entry", []string{"subject", "trailer", "as", "pr"}, nil)
+		f, err := entries(it, "classify entry", []string{"subject", "trailer", "as", "pr"})
 		if err != nil {
 			return nil, err
 		}
@@ -357,7 +354,7 @@ func ruleEntries(v *yaml.Node) ([]Rule, error) {
 	}
 	var out []Rule
 	for _, it := range items {
-		f, err := entries(it, "rule", []string{"paths", "as", "driver"}, nil)
+		f, err := entries(it, "rule", []string{"paths", "as", "driver"})
 		if err != nil {
 			return nil, err
 		}
@@ -410,7 +407,7 @@ func ruleEntries(v *yaml.Node) ([]Rule, error) {
 }
 
 func subjectEntries(v *yaml.Node) (*Subjects, map[string]int, error) {
-	f, err := entries(v, "subjects", []string{"regenerate", "refresh", "recovered"}, nil)
+	f, err := entries(v, "subjects", []string{"regenerate", "refresh", "recovered"})
 	if err != nil {
 		return nil, nil, err
 	}

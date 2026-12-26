@@ -204,15 +204,6 @@ func text(name string, v *yaml.Node) (string, error) {
 	return v.Value, nil
 }
 
-// command reads one shell command.
-func command(name string, v *yaml.Node) (string, error) {
-	s, err := text(name, v)
-	if err == nil && strings.ContainsRune(s, 0) {
-		err = &Error{Line: v.Line, Msg: name + " contains a NUL byte"}
-	}
-	return s, err
-}
-
 func commands(v *yaml.Node) ([]string, error) {
 	if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
 		return nil, &Error{Line: v.Line, Msg: "verify must list at least one shell command"}

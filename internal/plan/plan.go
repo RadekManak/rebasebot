@@ -26,9 +26,6 @@ func (c commit) merge() bool { return len(c.parents) > 1 }
 // Unplannable is a history that no plan reads.
 type Unplannable struct{ error }
 
-// Unwrap returns the reason.
-func (u Unplannable) Unwrap() error { return u.error }
-
 // Build plans a replay of dest's carries onto onto. Both are full commit IDs.
 func Build(g git.Repo, dest, onto string) (report.Plan, error) {
 	p := report.Plan{Strategy: "replay", SourceNew: onto, DestTip: dest, Carries: []report.Carry{}}

@@ -102,7 +102,7 @@ func renderTitle(text string, d PRTitleData) (string, error) {
 var prKeys = []string{"title", "pause-labels", "needs-resolver", "needs-resolver-labels", "rebuild-when-dest-moves"}
 
 func prEntries(v *yaml.Node) (*PR, error) {
-	f, err := entries(v, "pr", prKeys, nil)
+	f, err := entries(v, "pr", prKeys)
 	if err != nil {
 		return nil, err
 	}
