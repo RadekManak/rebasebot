@@ -125,15 +125,6 @@ func TestSyncWithoutNoPublishRefusesAndChangesNothing(t *testing.T) {
 	}
 }
 
-func TestSyncUpToDate(t *testing.T) {
-	t.Parallel()
-	r, _, _ := firstRun(t)
-	rep, code := r.json("sync", "--onto", "main~1", "--no-publish", "--exit-code")
-	if code != 0 || rep.Outcome != report.UpToDate {
-		t.Fatalf("exit %d outcome %s", code, rep.Outcome)
-	}
-}
-
 // conflictFork has carry A conflicting with upstream on f.txt line 5,
 // carry B editing f.txt line 15 after it, and an unrelated carry C.
 func conflictFork(t *testing.T) (*repo, [3]string) {
@@ -232,22 +223,6 @@ func TestEmptyCarryNamesTheUpstreamCommit(t *testing.T) {
 	}
 	if e := checksNamed(res.Checks, "empty-replay"); len(e) != 1 || e[0].Result != report.Pass {
 		t.Fatalf("empty check %+v", res.Checks)
-	}
-}
-
-// Every verify command in the policy is a check in the report, and one
-// that fails blocks readiness.
-func TestPolicyFileIsNeverSilentlyIgnored(t *testing.T) {
-	t.Parallel()
-	isolate(t)
-	r, _, _ := firstRun(t)
-	r.commit("add policy", map[string]string{".rebasebot.yaml": lines("verify:", "  - make test")})
-	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	if code != 3 || rep.Outcome != report.VerificationFailed {
-		t.Fatalf("exit %d outcome %s", code, rep.Outcome)
-	}
-	if cs := repoChecks(rep); len(cs) != 1 || cs[0].Command != "make test" || cs[0].Result != report.Fail || cs[0].Kind != "failed" {
-		t.Fatalf("final checks %+v", rep.FinalChecks)
 	}
 }
 

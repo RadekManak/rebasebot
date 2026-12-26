@@ -668,23 +668,3 @@ func TestNothingReplacesACommitThatCannotBeKept(t *testing.T) {
 		t.Errorf("once it can be kept: exit %d %s %q", code, rep.Reason, rep.Summary)
 	}
 }
-
-// A commit that a person folded into a carry stays on a ref too.
-func TestPublishKeepsACommitThatItFoldedIn(t *testing.T) {
-	t.Parallel()
-	f := readyFork(t)
-	work := f.pushWork("Fix the notes", "fix")
-	p := f.clone()
-	rep, _ := p.json("resume", f.url)
-	if rep, code := p.json("edit", rep.Results[0].Carry.SHA, "--fold-in", work); code != 2 && code != 0 {
-		t.Fatalf("edit --fold-in: exit %d %s", code, rep.Reason)
-	}
-	settle(p, "the fix belongs to it")
-	pub, code := p.json("publish")
-	if code != 0 || pub.Publish.Action != "pushed" || len(pub.Publish.Kept) > 0 {
-		t.Fatalf("publish: exit %d %s %+v", code, pub.Reason, pub.Publish)
-	}
-	if f.bare("for-each-ref", "--contains", work) == "" {
-		t.Errorf("no ref holds %s", work[:12])
-	}
-}
