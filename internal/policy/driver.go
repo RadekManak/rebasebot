@@ -1,12 +1,14 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -199,7 +201,15 @@ type Drivers struct {
 	dest    string
 	pinned  map[string]Script
 	timeout time.Duration
-	box     *sandbox
+	cache   driverCache
+
+	mu  sync.Mutex // guards box
+	box *sandbox
+	// watch tells whether a driver wrote to box. One that does may leave
+	// files there for the next one to read, so from then on serial is set
+	// and drivers run one at a time.
+	watch  *watch
+	serial bool
 }
 
 // NewDrivers prepares to run p's drivers from dest, p's destination
@@ -209,26 +219,51 @@ func NewDrivers(g git.Repo, dest string, p Policy, timeout time.Duration) *Drive
 	for _, s := range p.Scripts {
 		pinned[s.Path] = s
 	}
-	return &Drivers{g: g, dest: dest, pinned: pinned, timeout: timeout}
+	return &Drivers{g: g, dest: dest, pinned: pinned, timeout: timeout, cache: driverCache{g: g}}
 }
 
 // Close removes the checkout.
 func (d *Drivers) Close() {
-	if d != nil && d.box != nil {
-		d.box.remove()
-		d.box = nil
+	if d == nil {
+		return
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.box != nil {
+		d.box.remove()
+		d.box, d.watch = nil, nil
+	}
+}
+
+// checkout returns the shared checkout, or why there is none.
+func (d *Drivers) checkout() (*sandbox, string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.box == nil {
+		box, why := isolate(d.g, d.dest, Inputs{})
+		if why != "" {
+			box.remove()
+			return nil, why
+		}
+		d.box = &box
+	}
+	return d.box, ""
 }
 
 // Merged is a driver's answer for one path. Clean means it exited 0 and
 // Content is what it left in %A. Otherwise it exited 1 to 125 to say the
 // conflict remains.
 type Merged struct {
-	Clean    bool
-	Content  []byte
+	Clean   bool
+	Content []byte
+	// OID is the blob MergeAll wrote Content to, or found in the cache,
+	// where Content is empty.
+	OID      string
 	ExitCode int
 	// Output holds the last lines the driver printed.
 	Output []string
+	// intact means the pinned scripts still matched after the run.
+	intact bool
 }
 
 // DriverError is a driver that could not run or did not finish: a
@@ -258,8 +293,14 @@ var ErrDriverInterrupted = errors.New("interrupted while running a merge driver;
 // versions; ours is upstream's, and theirs is the carry's. Git's merge
 // driver protocol applies: each version is written to a private file
 // outside the checkout, the driver writes its result into %A, and its
-// exit code says whether it merged.
+// exit code says whether it merged. It is safe for concurrent use; what
+// drivers that write to the shared checkout do to each other is for
+// MergeAll to tell.
 func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merged, error) {
+	return d.merge(context.Background(), rule, path, base, ours, theirs)
+}
+
+func (d *Drivers) merge(ctx context.Context, rule Rule, path string, base, ours, theirs []byte) (Merged, error) {
 	fail := func(detail string, out []string) (Merged, error) {
 		return Merged{}, &DriverError{Rule: rule, Path: path, Detail: detail, Output: out}
 	}
@@ -267,20 +308,16 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 	if err != nil {
 		return fail(err.Error(), nil)
 	}
-	if d.box == nil {
-		box, why := isolate(d.g, d.dest, Inputs{})
-		if why != "" {
-			box.remove()
-			return fail(why, nil)
-		}
-		d.box = &box
+	box, why := d.checkout()
+	if why != "" {
+		return fail(why, nil)
 	}
-	if why, err := onDisk(d.g, d.box.src, scripts); err != nil {
+	if why, err := onDisk(d.g, box.src, scripts); err != nil {
 		return Merged{}, err
 	} else if why != "" {
 		return fail("the destination checkout no longer matches its pins: "+strings.Replace(why, "an earlier command", "an earlier driver", 1), nil)
 	}
-	dir, err := os.MkdirTemp(d.box.root, "merge-")
+	dir, err := os.MkdirTemp(box.root, "merge-")
 	if err != nil {
 		return Merged{}, err
 	}
@@ -291,8 +328,14 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 			return Merged{}, err
 		}
 	}
+	// Each run has its own TMPDIR, so drivers that run at once and use a
+	// fixed name there stay apart.
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		return Merged{}, err
+	}
 	values := map[byte]string{'O': files['O'], 'A': files['A'], 'B': files['B'], 'P': path}
-	res, err := run(substitute(rule.Driver, values), d.box.src, filepath.Join(dir, "output"), d.box.tmp, nil, d.timeout)
+	res, err := run(ctx, substitute(rule.Driver, values), box.src, filepath.Join(dir, "output"), tmp, nil, d.timeout)
 	if errors.Is(err, ErrInterrupted) {
 		return Merged{}, ErrDriverInterrupted
 	} else if err != nil {
@@ -316,7 +359,11 @@ func (d *Drivers) Merge(rule Rule, path string, base, ours, theirs []byte) (Merg
 	if err != nil {
 		return fail("it exited 0 but left no result in %A: "+err.Error(), res.Output)
 	}
-	return Merged{Clean: true, Content: merged, Output: res.Output}, nil
+	why, err = onDisk(d.g, box.src, scripts)
+	if err != nil {
+		return Merged{}, err
+	}
+	return Merged{Clean: true, Content: merged, Output: res.Output, intact: why == ""}, nil
 }
 
 // scripts returns the pinned scripts a driver runs, or why it cannot run.

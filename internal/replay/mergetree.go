@@ -2,6 +2,7 @@ package replay
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -22,6 +23,7 @@ type Picker struct {
 	g    git.Repo
 	proc *git.Process
 	r    *bufio.Reader
+	objs *objects
 }
 
 // Pick is Git's replay of one change.
@@ -42,11 +44,11 @@ func NewPicker(g git.Repo) (*Picker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Picker{g: g, proc: proc, r: bufio.NewReader(proc.Out)}, nil
+	return &Picker{g: g, proc: proc, r: bufio.NewReader(proc.Out), objs: &objects{g: g}}, nil
 }
 
 // Close stops the picker.
-func (p *Picker) Close() error { return p.proc.Close() }
+func (p *Picker) Close() error { return errors.Join(p.proc.Close(), p.objs.close()) }
 
 // request runs one merge: "<base> -- <ours> <theirs>" applies base→theirs onto
 // ours, and "<ours> <theirs>" merges two commits from their merge bases.
@@ -166,7 +168,7 @@ func (p *Picker) fail(err error) error {
 func (p *Picker) Pick(base, ours, theirs string, l Labels) (Pick, error) {
 	pick, err := p.Try(base, ours, theirs)
 	if err == nil && !pick.Clean {
-		pick.Tree, err = relabel(p.g, pick.Tree, base, ours, theirs, l, pick.Conflicts)
+		pick.Tree, err = relabel(p.objs, pick.Tree, base, ours, theirs, l, pick.Conflicts)
 	}
 	return pick, err
 }
