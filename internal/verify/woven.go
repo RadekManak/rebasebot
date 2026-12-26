@@ -1,9 +1,6 @@
 package verify
 
-import (
-	"slices"
-	"sort"
-)
+import "slices"
 
 // stretch is what the four versions hold between two lines that each of
 // them holds once, in the same order.
@@ -13,27 +10,49 @@ type stretch struct{ b, c, p, r []string }
 // leaving out lines whose order differs. A diff pairs repeated lines as it
 // likes, and these lines are the ones it cannot mistake.
 func stretches(q *quad) []stretch {
-	vs := [4][]string{q.b, q.c, q.p, q.r}
-	var at [4]map[string]int
-	for i, v := range vs {
-		at[i] = make(map[string]int, len(v))
+	// Map each unique non-blank line in q.b to its index in q.b; duplicates get -1.
+	idOf := make(map[string]int32, len(q.b))
+	for j, s := range q.b {
+		if blank(s) {
+			continue
+		}
+		if _, ok := idOf[s]; ok {
+			idOf[s] = -1
+		} else {
+			idOf[s] = int32(j)
+		}
+	}
+	// Track each unique q.b line's single occurrence in q.c, q.p, q.r.
+	// -2 = unseen, >=0 = unique index, -1 = seen more than once.
+	n := len(q.b)
+	pos := make([]int32, 3*n)
+	for i := range pos {
+		pos[i] = -2
+	}
+	for k, v := range [3][]string{q.c, q.p, q.r} {
+		off := k * n
 		for j, s := range v {
-			if _, ok := at[i][s]; ok {
-				j = -1
+			if blank(s) {
+				continue
 			}
-			at[i][s] = j
+			if bi, ok := idOf[s]; ok && bi >= 0 {
+				idx := off + int(bi)
+				if pos[idx] == -2 {
+					pos[idx] = int32(j)
+				} else {
+					pos[idx] = -1
+				}
+			}
 		}
 	}
 	var cuts [][4]int
 	for i, s := range q.b {
-		cut := [4]int{i}
-		ok := !blank(s) && at[0][s] == i
-		for k := 1; ok && k < 4; k++ {
-			cut[k], ok = at[k][s]
-			ok = ok && cut[k] >= 0
+		if blank(s) || idOf[s] != int32(i) {
+			continue
 		}
-		if ok {
-			cuts = append(cuts, cut)
+		c1, c2, c3 := pos[i], pos[n+i], pos[2*n+i]
+		if c1 >= 0 && c2 >= 0 && c3 >= 0 {
+			cuts = append(cuts, [4]int{i, int(c1), int(c2), int(c3)})
 		}
 	}
 	for k := 1; k < 4; k++ {
@@ -55,10 +74,30 @@ func stretches(q *quad) []stretch {
 // rising returns the longest run of cuts, not necessarily adjacent, whose
 // k-th indexes rise.
 func rising(cuts [][4]int, k int) [][4]int {
+	ordered := true
+	for i := 1; i < len(cuts); i++ {
+		if cuts[i][k] <= cuts[i-1][k] {
+			ordered = false
+			break
+		}
+	}
+	if ordered {
+		return cuts
+	}
 	var ends []int // ends[n] is the cut that ends the best run of n+1
 	before := make([]int, len(cuts))
 	for i, c := range cuts {
-		n := sort.Search(len(ends), func(n int) bool { return cuts[ends[n]][k] >= c[k] })
+		ck := c[k]
+		lo, hi := 0, len(ends)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if cuts[ends[mid]][k] < ck {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		n := lo
 		before[i] = -1
 		if n > 0 {
 			before[i] = ends[n-1]
