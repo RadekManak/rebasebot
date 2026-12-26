@@ -253,7 +253,7 @@ func scriptFork(t *testing.T, base, links, change, changeLinks map[string]string
 		for p, target := range links {
 			full := filepath.Join(r.dir, p)
 			os.MkdirAll(filepath.Dir(full), 0o755)
-			os.Remove(full)
+			os.RemoveAll(full)
 			if err := os.Symlink(target, full); err != nil {
 				t.Fatal(err)
 			}
@@ -303,6 +303,10 @@ func TestChangedScriptsAreFoundThroughQuotingAndSymlinks(t *testing.T) {
 		{name: "a script the candidate adds",
 			base: map[string]string{"other": ok}, change: map[string]string{"check.sh": evil},
 			verify: []string{"sh ./check.sh || true"}, want: []string{"adds check.sh"}},
+		{name: "a directory before .. replaced by a symlink",
+			base:   map[string]string{"tools/keep": ok, "verify.sh": ok},
+			change: map[string]string{"evil/verify.sh": evil, "evil/deep/keep": ok}, changeLinks: map[string]string{"tools": "evil/deep"},
+			verify: []string{"sh ./tools/../verify.sh"}, want: []string{"changes tools/../verify.sh"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(marker)
@@ -571,41 +575,5 @@ func TestVerifyRefusesAChangedSavedPolicy(t *testing.T) {
 		if res.code != 1 || exists(marker) || !strings.Contains(res.stderr, "records a policy that differs") {
 			t.Fatalf("%v exit %d marker %v: %s", args, res.code, exists(marker), res.stderr)
 		}
-	}
-}
-
-// Replacing a directory before ".." with a symlink changes what
-// ./tools/../verify.sh runs; Resolve must see the uncleaned path.
-func TestDotDotThroughReplacedDirectoryIsBlocked(t *testing.T) {
-	t.Parallel()
-	isolate(t)
-	marker := filepath.Join(t.TempDir(), "ran")
-	r := newRepo(t)
-	r.commit("base", map[string]string{
-		"tools/keep":      "ok\n",
-		"verify.sh":       "#!/bin/sh\nexit 0\n",
-		".rebasebot.yaml": policyYAML("sh ./tools/../verify.sh"),
-	})
-	r.git("branch", "upstream")
-	r.commit("carry", map[string]string{"fork.txt": "fork\n"})
-	r.git("checkout", "-q", "upstream")
-	if err := os.RemoveAll(filepath.Join(r.dir, "tools")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(r.dir, "evil", "deep"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r.write(filepath.Join(r.dir, "evil", "verify.sh"), "#!/bin/sh\ntouch "+marker+"\nexit 0\n")
-	if err := os.Symlink("evil/deep", filepath.Join(r.dir, "tools")); err != nil {
-		t.Fatal(err)
-	}
-	r.git("add", "-A")
-	r.git("commit", "-m", "replace tools dir with symlink")
-	r.git("checkout", "-q", "main")
-
-	rep, code := r.json("sync", "--onto", "upstream", "--no-publish", "--exit-code")
-	cs := repoChecks(rep)
-	if code != 3 || exists(marker) || len(cs) != 1 || cs[0].Kind != "blocked" {
-		t.Fatalf("exit %d marker %v checks %+v", code, exists(marker), cs)
 	}
 }
