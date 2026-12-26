@@ -44,7 +44,7 @@ func Without(g git.Repo, start string, carries []report.Carry, out func(report.C
 		res, err := m.Try(c.BaseTree, cur, c.Tree)
 		if err == nil && !res.Clean {
 			var o Overlap
-			if res.Tree, o, err = separate(g, c, res); len(o.Paths) > 0 {
+			if res.Tree, o, err = separate(g, m.objs, c, res); len(o.Paths) > 0 {
 				overlaps = append(overlaps, o)
 			}
 		}
@@ -59,7 +59,7 @@ func Without(g git.Repo, start string, carries []report.Carry, out func(report.C
 
 // separate settles the conflicts of c's replay in pick, and returns the
 // tree and what took c's own version.
-func separate(g git.Repo, c report.Carry, pick Pick) (string, Overlap, error) {
+func separate(g git.Repo, objs *objects, c report.Carry, pick Pick) (string, Overlap, error) {
 	var info strings.Builder
 	o := Overlap{Carry: c.SHA, Lines: map[string][]string{}}
 	var whole []string
@@ -117,7 +117,7 @@ func separate(g git.Repo, c report.Carry, pick Pick) (string, Overlap, error) {
 	o.Paths = slices.Sorted(maps.Keys(o.Lines))
 	o.Paths = append(o.Paths, whole...)
 	slices.Sort(o.Paths)
-	tree, err := updateTree(g, pick.Tree, []byte(info.String()))
+	tree, err := objs.updateTree(pick.Tree, []byte(info.String()))
 	return tree, o, err
 }
 

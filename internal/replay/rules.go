@@ -31,47 +31,77 @@ var (
 // matched rule is recorded in records. parent is the tree the carry was
 // replayed onto and gitTree Git's merge. drv is nil where no driver may
 // run.
-func settle(g git.Repo, pol policy.Policy, drv *policy.Drivers, parent, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
-	var records []report.PathRule
-	var unsettled []report.Conflict
-	var applied strings.Builder
-	for _, c := range conflicts {
+func settle(g git.Repo, objs *objects, pol policy.Policy, drv *policy.Drivers, parent, gitTree string, conflicts []report.Conflict) (string, []report.PathRule, []report.Conflict, error) {
+	// ruling is what the policy makes of one conflict: an index entry, or
+	// why there is none. rec is nil where no rule matches.
+	type ruling struct {
+		rec        *report.PathRule
+		entry, why string
+	}
+	rulings := make([]ruling, len(conflicts))
+	var jobs []policy.Job
+	var merging []int
+	var failed error
+	for i, c := range conflicts {
 		rule, ok := pol.RuleFor(c.Path)
 		if !ok {
-			unsettled = append(unsettled, c)
 			continue
 		}
-		rec := report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}
-		entry, why, err := apply(g, pol, rule.As, parent, c, &rec)
-		if err == nil && why == "" && rule.As == policy.RuleDriver {
+		r := ruling{rec: &report.PathRule{Path: c.Path, Rule: rule.As, Line: rule.Line}}
+		if r.entry, r.why, failed = apply(g, pol, rule.As, parent, c, r.rec); failed != nil {
+			// The error of a driver on an earlier path comes first.
+			break
+		}
+		if r.why == "" && rule.As == policy.RuleDriver {
 			if drv == nil {
-				why = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
+				r.why = "not run: historical audits and replays never run merge drivers, so Git's merge is kept"
 			} else {
-				entry, why, err = runDriver(g, rule, drv, c, &rec)
+				st := stages(c)
+				jobs = append(jobs, policy.Job{Rule: rule, Path: c.Path, Base: st[1].OID, Ours: st[2].OID, Theirs: st[3].OID})
+				merging = append(merging, i)
 			}
 		}
+		rulings[i] = r
+	}
+	if len(jobs) > 0 {
+		merged, err := drv.MergeAll(objs, jobs)
 		if err != nil {
 			return "", nil, nil, err
 		}
-		if why != "" {
-			rec.Evidence = why
-			unsettled = append(unsettled, c)
-		} else {
-			rec.Applied = true
-			applied.WriteString(entry)
+		for k, i := range merging {
+			rulings[i].entry, rulings[i].why = driverRuling(jobs[k].Rule, merged[k], conflicts[i], rulings[i].rec)
 		}
-		records = append(records, rec)
+	}
+	if failed != nil {
+		return "", nil, nil, failed
+	}
+	var records []report.PathRule
+	var unsettled []report.Conflict
+	var applied strings.Builder
+	for i, r := range rulings {
+		if r.rec == nil {
+			unsettled = append(unsettled, conflicts[i])
+			continue
+		}
+		if r.why != "" {
+			r.rec.Evidence = r.why
+			unsettled = append(unsettled, conflicts[i])
+		} else {
+			r.rec.Applied = true
+			applied.WriteString(r.entry)
+		}
+		records = append(records, *r.rec)
 	}
 	if applied.Len() == 0 {
 		return gitTree, records, unsettled, nil
 	}
-	tree, err := updateTree(g, gitTree, []byte(applied.String()))
+	tree, err := objs.updateTree(gitTree, []byte(applied.String()))
 	return tree, records, unsettled, err
 }
 
 // apply works out one rule's index entry for one conflicted path, or why
 // the rule cannot settle it. For a driver rule it only checks the
-// conflict's shape; runDriver merges.
+// conflict's shape; settle runs it.
 func apply(g git.Repo, pol policy.Policy, kind, parent string, c report.Conflict, rec *report.PathRule) (string, string, error) {
 	st := stages(c)
 	if kind == policy.RuleGenerated {
@@ -165,42 +195,21 @@ func blobOrEmpty(g git.Repo, oid string) (string, error) {
 	return strings.TrimSpace(string(empty)), err
 }
 
-// runDriver runs a driver rule's command on one conflicted text file. A
-// driver that exits 0 settles the path with what it wrote to %A. One that
-// exits 1 to 125 leaves the conflict for a resolver. One that cannot run
-// or finish is an error.
-func runDriver(g git.Repo, rule policy.Rule, drv *policy.Drivers, c report.Conflict, rec *report.PathRule) (string, string, error) {
-	st := stages(c)
-	mode, _ := textMode(rule.As, st)
-	blobs := make([][]byte, 3)
-	for i, s := range []report.Stage{st[1], st[2], st[3]} {
-		if s.OID == "" {
-			blobs[i] = []byte{}
-			continue
-		}
-		b, err := g.Run(nil, []string{"cat-file", "blob", s.OID})
-		if err != nil {
-			return "", "", err
-		}
-		blobs[i] = b
-	}
-	m, err := drv.Merge(rule, c.Path, blobs[0], blobs[1], blobs[2])
-	if err != nil {
-		return "", "", err
-	}
-	said := ""
-	if len(m.Output) > 0 {
-		said = "; it printed: " + strings.Join(m.Output, " / ")
-	}
+// driverRuling is the index entry a driver's answer gives one conflicted
+// text file, or why there is none. A driver that exits 0 settles the path
+// with what it wrote to %A. One that exits 1 to 125 leaves the conflict
+// for a resolver.
+func driverRuling(rule policy.Rule, m policy.Merged, c report.Conflict, rec *report.PathRule) (string, string) {
 	if !m.Clean {
-		return "", fmt.Sprintf("the driver exited %d, so the conflict stays for a resolver and Git's merge is kept%s", m.ExitCode, said), nil
+		said := ""
+		if len(m.Output) > 0 {
+			said = "; it printed: " + strings.Join(m.Output, " / ")
+		}
+		return "", fmt.Sprintf("the driver exited %d, so the conflict stays for a resolver and Git's merge is kept%s", m.ExitCode, said)
 	}
-	out, err := g.Run(m.Content, []string{"hash-object", "-w", "-t", "blob", "--stdin"})
-	if err != nil {
-		return "", "", err
-	}
+	mode, _ := textMode(rule.As, stages(c))
 	rec.Evidence = fmt.Sprintf("merged by the driver %s from the destination, which exited 0; markers still fail and line-level preservation findings are advisory notes", rule.Driver)
-	return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(string(out)), c.Path), "", nil
+	return fmt.Sprintf("%s %s\t%s\x00", mode, m.OID, c.Path), ""
 }
 
 // generated hands a generated path to regenerate: it takes upstream's

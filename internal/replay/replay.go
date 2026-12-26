@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -62,7 +60,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		res, err := m.Try(c.BaseTree, cur, c.Tree)
 		if err == nil && !res.Clean && label != nil {
-			res.Tree, err = relabel(g, res.Tree, c.BaseTree, cur, c.Tree, label(i), res.Conflicts)
+			res.Tree, err = relabel(m.objs, res.Tree, c.BaseTree, cur, c.Tree, label(i), res.Conflicts)
 		}
 		if err != nil {
 			m.Close()
@@ -90,7 +88,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 		}
 		ruled := false
 		if !res.Clean && f.Tree == "" && len(pol.Rules) > 0 {
-			tree, recs, unsettled, err := settle(g, pol, drv, cur, res.Tree, res.Conflicts)
+			tree, recs, unsettled, err := settle(g, m.objs, pol, drv, cur, res.Tree, res.Conflicts)
 			if err != nil {
 				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
@@ -131,7 +129,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 			if why := regeneration(pol, r.Rules); why != "" {
 				r.Evidence = join(r.Evidence, why)
 			}
-			tree, paths, err := keepFork(g, res.Tree, r.Conflicts)
+			tree, paths, err := keepFork(m.objs, res.Tree, r.Conflicts)
 			if err != nil {
 				m.Close()
 				return nil, fmt.Errorf("replaying %s: %w", c.SHA, err)
@@ -169,7 +167,7 @@ func Run(g git.Repo, start string, carries []report.Carry, fix Fixer, pol policy
 // upstream's blob there, which makes the pending commit look like the
 // carry's change was already dropped. Every stage stays in the conflict
 // record.
-func keepFork(g git.Repo, tree string, conflicts []report.Conflict) (string, []string, error) {
+func keepFork(o *objects, tree string, conflicts []report.Conflict) (string, []string, error) {
 	var info bytes.Buffer
 	var paths []string
 	for _, c := range conflicts {
@@ -186,27 +184,8 @@ func keepFork(g git.Repo, tree string, conflicts []report.Conflict) (string, []s
 	if len(paths) == 0 {
 		return tree, nil, nil
 	}
-	tree, err := updateTree(g, tree, info.Bytes())
+	tree, err := o.updateTree(tree, info.Bytes())
 	return tree, paths, err
-}
-
-// updateTree writes tree with the entries in info, in git update-index
-// --index-info -z form, through a temporary index.
-func updateTree(g git.Repo, tree string, info []byte) (string, error) {
-	dir, err := os.MkdirTemp("", "rebasebot-index-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, "index")}
-	if _, err := g.RunEnv(env, nil, []string{"read-tree", tree}); err != nil {
-		return "", err
-	}
-	if _, err := g.RunEnv(env, info, []string{"update-index", "-z", "--index-info"}); err != nil {
-		return "", err
-	}
-	out, err := g.RunEnv(env, nil, []string{"write-tree"})
-	return strings.TrimSpace(string(out)), err
 }
 
 var short = git.Short

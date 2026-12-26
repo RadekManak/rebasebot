@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/openshift-eng/rebasebot/internal/git"
 	"github.com/openshift-eng/rebasebot/internal/report"
 )
 
@@ -16,13 +15,13 @@ type Labels struct{ Ours, Base, Theirs string }
 
 // relabel rewrites the marker labels in tree's conflicted files from the
 // tree IDs base, ours and theirs to l's names, and returns the new tree.
-func relabel(g git.Repo, tree, base, ours, theirs string, l Labels, conflicts []report.Conflict) (string, error) {
+func relabel(o *objects, tree, base, ours, theirs string, l Labels, conflicts []report.Conflict) (string, error) {
 	sides := map[byte][2]string{'<': {ours, l.Ours}, '|': {base, l.Base}, '>': {theirs, l.Theirs}}
 	var paths []string
 	for _, c := range conflicts {
 		paths = append(paths, c.Path)
 	}
-	got, err := g.Entries(tree, paths)
+	got, err := o.g.Entries(tree, paths)
 	if err != nil {
 		return "", err
 	}
@@ -32,7 +31,7 @@ func relabel(g git.Repo, tree, base, ours, theirs string, l Labels, conflicts []
 		if len(f) != 3 || f[1] != "blob" {
 			continue
 		}
-		b, err := g.Run(nil, []string{"cat-file", "blob", f[2]})
+		b, err := o.ReadBlob(f[2])
 		if err != nil {
 			return "", err
 		}
@@ -40,16 +39,16 @@ func relabel(g git.Repo, tree, base, ours, theirs string, l Labels, conflicts []
 		if !changed {
 			continue
 		}
-		oid, err := g.Run(nb, []string{"hash-object", "-w", "--stdin"})
+		oid, err := o.WriteBlob(nb)
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&info, "%s %s\t%s\x00", f[0], strings.TrimSpace(string(oid)), path)
+		fmt.Fprintf(&info, "%s %s\t%s\x00", f[0], oid, path)
 	}
 	if info.Len() == 0 {
 		return tree, nil
 	}
-	return updateTree(g, tree, info.Bytes())
+	return o.updateTree(tree, info.Bytes())
 }
 
 // relabelMarkers replaces the label of each marker line, a run of one
