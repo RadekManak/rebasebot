@@ -303,10 +303,7 @@ func TestArrangePublishLinearAndResume(t *testing.T) {
 		t.Fatalf("the resumed todo differs:\n%s", printed)
 	}
 
-	up := p.clone()
-	up.git("checkout", "-q", "-b", "up", "origin/upstream")
-	up.commit("Upstream change", map[string]string{"UPSTREAM": lines("new")})
-	up.git("push", "-q", "origin", "up:upstream")
+	p.advanceUpstream("new")
 	d := p.clone()
 	moved, code := d.json("resume", p.url, "--onto", "origin/upstream")
 	if code != 0 || moved.Outcome != report.Ready || moved.Inputs.Onto == onto || activeArrange(moved) == nil {

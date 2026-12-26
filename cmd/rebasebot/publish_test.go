@@ -44,12 +44,13 @@ func (f *publishFork) clone() *repo {
 }
 
 // advanceUpstream adds an upstream commit that conflicts with nothing,
-// on the remote and on the local upstream branch.
-func (f *publishFork) advanceUpstream() string {
+// on the remote and on the local upstream branch. A second call needs more,
+// or it changes nothing.
+func (f *publishFork) advanceUpstream(more ...string) string {
 	f.t.Helper()
 	c := f.clone()
 	c.git("checkout", "-q", "-b", "up", "origin/upstream")
-	sha := c.commit("Document the service", map[string]string{"README": lines("service")})
+	sha := c.commit("Document the service", map[string]string{"README": lines(append([]string{"service"}, more...)...)})
 	c.git("push", "-q", "origin", "up:upstream")
 	f.git("fetch", "-q", "origin", "upstream:upstream")
 	return sha

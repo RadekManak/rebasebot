@@ -260,10 +260,7 @@ func TestSyncNamesExactlyTheCommitsThatNoPRHas(t *testing.T) {
 				f.end(1, "closed")
 			}
 			for run := range 2 {
-				up := f.clone()
-				up.git("checkout", "-q", "-b", "up", "origin/upstream")
-				up.commit("Move upstream", map[string]string{"README": lines("move", fmt.Sprint(run))})
-				up.git("push", "-q", "origin", "up:upstream")
+				f.advanceUpstream("move", fmt.Sprint(run))
 				rep, code := f.job()
 				if code != 0 || rep.Publish.Action != "pushed" || f.bare("for-each-ref", "--contains", head) == "" {
 					t.Fatalf("the next sync: exit %d %s %+v", code, rep.Reason, rep.Publish)
@@ -394,10 +391,7 @@ func TestAFoldEndsTheMentionOfAKeptCommit(t *testing.T) {
 			other := f.pushWork("Fix more", "more")
 			move := func(n int) report.Report {
 				t.Helper()
-				c := f.clone()
-				c.git("checkout", "-q", "-b", "up", "origin/upstream")
-				c.commit("Move upstream", map[string]string{"README": lines("move", fmt.Sprint(n))})
-				c.git("push", "-q", "origin", "up:upstream")
+				f.advanceUpstream("move", fmt.Sprint(n))
 				rep, code := f.job()
 				if code != 0 || rep.Publish.Action != "pushed" || rep.Publish.PR.Number != n {
 					t.Fatalf("the sync for PR %d: exit %d %s %+v", n, code, rep.Reason, rep.Publish)
@@ -595,10 +589,7 @@ func TestKeptCommitStaysNamedUntilItsRefIsGone(t *testing.T) {
 		t.Errorf("one more run changes something, or says %+v", rep.Publish.Kept)
 	}
 
-	c := f.clone()
-	c.git("checkout", "-q", "-b", "up", "origin/upstream")
-	c.commit("Document it again", map[string]string{"README": lines("again")})
-	c.git("push", "-q", "origin", "up:upstream")
+	f.advanceUpstream("again")
 	if rep, code = f.job(); code != 0 || rep.Publish.PR.Action != "updated" || !strings.Contains(f.pr(2).Body, kept) {
 		t.Fatalf("the PR of a later sync: exit %d %q\n%s", code, rep.Summary, f.pr(2).Body)
 	}
@@ -644,10 +635,7 @@ func TestKeptCommitsAreNamedInOneOrder(t *testing.T) {
 				break
 			}
 		}
-		c := f.clone()
-		c.git("checkout", "-q", "-b", "up", "origin/upstream")
-		c.commit("Move upstream", map[string]string{"README": lines("move", fmt.Sprint(n))})
-		c.git("push", "-q", "origin", "up:upstream")
+		f.advanceUpstream("move", fmt.Sprint(n))
 		if rep, code := f.job(); code != 0 || rep.Publish.Action != "pushed" || len(rep.Publish.Kept) != n {
 			t.Fatalf("the sync after PR %d: exit %d %s %+v", n, code, rep.Reason, rep.Publish)
 		}
