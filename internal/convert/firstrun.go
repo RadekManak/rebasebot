@@ -96,7 +96,7 @@ func (c *converter) environment() {
 	}
 	if len(others) > 0 {
 		c.out.NotConverted = append(c.out.NotConverted, Item{Setting: list(others),
-			Why: "The job exports " + them(others) + ", and the Go CLI does not pass the job's variables to the commands it runs.",
+			Why: "The job exports " + oneMany(others, "it", "them") + ", and the Go CLI does not pass the job's variables to the commands it runs.",
 			Do:  "If a hook script reads one, set it in the command, as in run: NAME=<value> ./hack/<script>. Everyone who can read the repository can read the policy, so let the script read a credential from a file."})
 	}
 }

@@ -57,13 +57,11 @@ fi`
 
 // hook is where one hook script lives.
 type hook struct {
-	// name is the script as a person would name it, and path its path in
-	// repo, or in the job when repo is empty.
-	name, path string
-	repo       string // owner/name, or a URL off GitHub
-	branch     string
-	inDest     bool
-	builtin    bool
+	path    string // in repo, or in the job when repo is empty
+	repo    string // owner/name, or a URL off GitHub
+	branch  string
+	inDest  bool
+	builtin bool
 	// written marks a script that the job writes before it runs rebasebot.
 	written bool
 }
@@ -73,16 +71,16 @@ type hook struct {
 func (c *converter) locate(w Word) hook {
 	s := w.String()
 	if p, ok := strings.CutPrefix(s, "_BUILTIN_/"); ok {
-		return hook{name: p, path: p, builtin: true}
+		return hook{path: p, builtin: true}
 	}
 	if rest, ok := strings.CutPrefix(s, "git:dest/"); ok {
 		branch, p, _ := strings.Cut(rest, ":")
-		return hook{name: p, path: p, repo: c.dest.String(), branch: branch, inDest: true}
+		return hook{path: p, repo: c.dest.String(), branch: branch, inDest: true}
 	}
 	if rest, ok := strings.CutPrefix(s, "git:https://"); ok {
 		loc, p, _ := strings.Cut(rest, ":")
 		parts := strings.SplitN(loc, "/", 4)
-		h := hook{name: p, path: p, repo: "https://" + loc}
+		h := hook{path: p, repo: "https://" + loc}
 		if len(parts) == 4 {
 			h.repo, h.branch = parts[1]+"/"+parts[2], parts[3]
 			h.inDest = parts[0] == "github.com" && h.repo == c.dest.String()
@@ -97,7 +95,7 @@ func (c *converter) locate(w Word) hook {
 		p = strings.TrimPrefix(p, pre)
 	}
 	_, written := c.cmd.files[s]
-	return hook{name: p, path: p, written: written}
+	return hook{path: p, written: written}
 }
 
 // kept is where the destination repository would hold a script from
@@ -106,8 +104,6 @@ func (h hook) kept() string { return "hack/" + path.Base(strings.Trim(h.path, "$
 
 func (h hook) from() string {
 	switch {
-	case h.inDest:
-		return "the destination repository"
 	case h.repo != "":
 		if h.branch == "" {
 			return h.repo
@@ -129,30 +125,23 @@ func (c *converter) put(hooks []hook) string {
 			continue
 		}
 		if h.written {
-			out = append(out, "The job writes "+h.name+" itself. Commit that script to "+c.dest.String()+", for example as "+h.kept()+". ")
+			out = append(out, "The job writes "+h.path+" itself. Commit that script to "+c.dest.String()+", for example as "+h.kept()+". ")
 			continue
 		}
 		f := h.from()
 		if byFrom[f] == nil {
 			order = append(order, f)
 		}
-		byFrom[f] = append(byFrom[f], h.name)
+		byFrom[f] = append(byFrom[f], h.path)
 	}
 	for _, f := range order {
 		if f == "the job" {
-			out = append(out, "If "+c.dest.String()+" does not already hold "+list(byFrom[f])+", commit "+them(byFrom[f])+" there. ")
+			out = append(out, "If "+c.dest.String()+" does not already hold "+list(byFrom[f])+", commit "+oneMany(byFrom[f], "it", "them")+" there. ")
 			continue
 		}
 		out = append(out, "Commit "+list(byFrom[f])+" from "+f+" to "+c.dest.String()+", for example under hack/. ")
 	}
 	return strings.Join(out, "")
-}
-
-func them(names []string) string {
-	if len(names) == 1 {
-		return "it"
-	}
-	return "them"
 }
 
 // list joins names in prose.
@@ -235,8 +224,8 @@ func (c *converter) hook(name string) {
 
 func itThey(hooks []hook) string { return oneMany(hooks, "it changes", "they change") }
 
-func oneMany(hooks []hook, one, many string) string {
-	if len(hooks) == 1 {
+func oneMany[T any](of []T, one, many string) string {
+	if len(of) == 1 {
 		return one
 	}
 	return many
@@ -247,7 +236,7 @@ func oneMany(hooks []hook, one, many string) string {
 func obtain(hooks []hook) string {
 	var out []string
 	for _, h := range hooks {
-		n := h.name
+		n := h.path
 		if h.repo != "" && !h.inDest {
 			n += " from " + h.from()
 		}

@@ -458,7 +458,7 @@ func (c *converter) sourceHook() {
 	}
 	h := c.locate(loc)
 	c.onto = `"$onto"`
-	c.setup = append(c.setup, "# Set onto from the ref "+oneLine(h.name)+" prints: refs/tags/<tag> or refs/remotes/"+c.upstreamRemote()+"/<branch>.")
+	c.setup = append(c.setup, "# Set onto from the ref "+oneLine(h.path)+" prints: refs/tags/<tag> or refs/remotes/"+c.upstreamRemote()+"/<branch>.")
 	c.not(name, "The Go CLI runs no script to choose the upstream ref.",
 		"Run "+obtain([]hook{h})+" in the job with REBASEBOT_SOURCE_REPO="+c.repo.String()+" set, and pass the ref it prints to sync as --onto refs/tags/<tag> or --onto refs/remotes/upstream/<branch>.")
 }

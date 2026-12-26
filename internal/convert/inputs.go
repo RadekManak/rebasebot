@@ -3,6 +3,7 @@ package convert
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -170,12 +171,8 @@ func (e stepEnv) with(n *yaml.Node) stepEnv {
 		return e
 	}
 	out := stepEnv{values: map[string]string{}, hints: map[string]Part{}}
-	for k, v := range e.values {
-		out.values[k] = v
-	}
-	for k, v := range e.hints {
-		out.hints[k] = v
-	}
+	maps.Copy(out.values, e.values)
+	maps.Copy(out.hints, e.hints)
 	set := func(name string, v *yaml.Node) {
 		delete(out.values, name)
 		delete(out.hints, name)
@@ -216,9 +213,7 @@ func (r *yamlReader) code(v *yaml.Node, job string, env stepEnv) {
 		return
 	}
 	hints := map[string]Part{}
-	for k, h := range env.hints {
-		hints[k] = h
-	}
+	maps.Copy(hints, env.hints)
 	src := expression.ReplaceAllStringFunc(v.Value, func(expr string) string {
 		name := fmt.Sprintf("__expression_%d", len(hints))
 		hints[name] = Part{Text: expr, Why: "GitHub Actions fills in " + expr}
