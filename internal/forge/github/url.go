@@ -104,11 +104,8 @@ func ParseRemote(raw string) (Repo, bool) {
 		return Repo{}, false
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	owner, name, ok := strings.Cut(path, "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return Repo{}, false
-	}
-	return Repo{Host: strings.ToLower(host), Owner: owner, Name: name}, true
+	r, err := Repo{Host: strings.ToLower(host)}.WithFullName(path)
+	return r, err == nil
 }
 
 // ParsePR reads https://<host>/<owner>/<repo>/pull/<n> on a GitHub host.

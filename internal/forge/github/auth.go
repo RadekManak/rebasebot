@@ -75,9 +75,7 @@ func Token(repo Repo, creds Credentials) (string, error) {
 		return t, nil
 	}
 	if gh, err := exec.LookPath("gh"); err == nil {
-		cmd := exec.Command(gh, "auth", "token", "--hostname", repo.Host)
-		cmd.Stdin = nil
-		if out, err := cmd.Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		if out, err := exec.Command(gh, "auth", "token", "--hostname", repo.Host).Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 			t := strings.TrimSpace(string(out))
 			tokens.plain[repo.Host] = t
 			return t, nil
@@ -171,10 +169,7 @@ func appKey(v string) (*rsa.PrivateKey, error) {
 	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
 		return k, nil
 	}
-	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("%s is not an RSA private key", what)
-	}
+	k, _ := x509.ParsePKCS8PrivateKey(block.Bytes)
 	rk, ok := k.(*rsa.PrivateKey)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an RSA private key", what)
@@ -204,9 +199,7 @@ func GitEnv(remoteURL string, repo Repo, creds Credentials) ([]string, error) {
 		return nil, err
 	}
 	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
-	if n < 0 {
-		n = 0
-	}
+	n = max(n, 0)
 	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	key := "http.https://" + strings.ToLower(host) + "/.extraheader"
 	// Reset any inherited extraheader (such as actions/checkout's in

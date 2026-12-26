@@ -44,10 +44,7 @@ func status(err error) int {
 func send(method, rawURL, auth string, body, out any) (http.Header, error) {
 	var rd io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
+		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, rawURL, rd)
@@ -57,16 +54,15 @@ func send(method, rawURL, auth string, body, out any) (http.Header, error) {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "rebasebot")
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	req.Header.Set("Authorization", auth)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	path := req.URL.Path
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("GitHub %s %s: %w", method, path, redact(err))
+		// Leave out the URL, which holds no secret today but could hold a query.
+		return nil, fmt.Errorf("GitHub %s %s: %w", method, path, err.(*url.Error).Err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -98,16 +94,6 @@ func send(method, rawURL, auth string, body, out any) (http.Header, error) {
 		}
 	}
 	return resp.Header, nil
-}
-
-// redact drops the URL from a transport error, which holds no secret
-// today but could hold a query.
-func redact(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return ue.Err
-	}
-	return err
 }
 
 // client calls one GitHub host's API with a token for one repository.
