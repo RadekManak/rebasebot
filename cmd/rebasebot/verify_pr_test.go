@@ -265,6 +265,52 @@ func TestVerifyPRFailsClosed(t *testing.T) {
 	}
 }
 
+// Only a refresh on an up-to-date destination has no tree for regenerate to
+// rebuild. A record that leaves out regenerate, or the carries as well, does
+// not pass for one.
+func TestVerifyPRRegenerateNeedsItsRecord(t *testing.T) {
+	t.Parallel()
+	policy := lines("regenerate:", "  run: 'date +%s%N > gen.txt'", "  outputs: [gen.txt]") + refreshPolicy("echo v2 > deps.txt")
+	repro := func(f *publishFork) (report.Report, int, report.Check) {
+		t.Helper()
+		rep, code := f.clone().json("verify", "--pr", f.url, "--regenerate")
+		cs := checksNamed(rep.FinalChecks, "regenerate-reproducible")
+		if len(cs) != 1 {
+			t.Fatalf("exit %d (%s), checks %+v", code, rep.Reason, cs)
+		}
+		return rep, code, cs[0]
+	}
+
+	r, _ := prepFork(t, policy, map[string]string{"f.txt": lines("x")}, map[string]string{"fork.txt": lines("fork")}, map[string]string{"u.txt": lines("u")})
+	f := attachBareRemote(t, r)
+	if rep, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || rep.Outcome != report.Ready {
+		t.Fatalf("sync: exit %d (%s)", code, rep.Reason)
+	}
+	for _, step := range []struct {
+		name  string
+		alter func(m, s map[string]any)
+	}{
+		{"without regenerate", func(_, s map[string]any) { s["preparation"] = s["preparation"].([]any)[1:] }},
+		{"without the sync merge too", func(_, s map[string]any) { delete(s, "sync_merge") }},
+		{"without the carries too", func(_, s map[string]any) {
+			s["results"], s["plan"].(map[string]any)["carries"] = []any{}, []any{}
+		}},
+	} {
+		f.alterRecord(step.alter)
+		if rep, code, c := repro(f); code != 3 || rep.Outcome != report.VerificationFailed || c.Result != report.Fail || !strings.Contains(c.Evidence, "has no record") {
+			t.Errorf("%s: exit %d outcome %s, check %+v", step.name, code, rep.Outcome, c)
+		}
+	}
+
+	f = attachBareRemote(t, upToDateFork(t, policy))
+	if rep, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 || rep.RefreshCommit == "" {
+		t.Fatalf("refresh: exit %d (%s)", code, rep.Reason)
+	}
+	if rep, code, c := repro(f); code != 0 || rep.Outcome != report.Ready || c.Result != report.Note {
+		t.Errorf("a refresh alone: exit %d outcome %s, check %+v", code, rep.Outcome, c)
+	}
+}
+
 // On GitHub, verify --pr reads the PR by its URL with no remote for it,
 // repeats the stage 1 check without a write, and posts a failing check
 // on a hand-pushed head.

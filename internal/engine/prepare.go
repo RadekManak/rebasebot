@@ -388,6 +388,17 @@ func destFork(g git.Repo, r *report.Report) (forkDelta, error) {
 	return intendedDest(g, &planned)
 }
 
+// replayedNothing reports whether r is the session refreshOnly writes: no
+// carries, and one commit on the destination's tip. The parent comes from
+// Git, because a published record can leave out what it replayed.
+func replayedNothing(g git.Repo, r *report.Report) (bool, error) {
+	if r.Head == "" || r.SyncMerge != "" || len(r.Results) > 0 || len(r.Plan.Carries) > 0 {
+		return false, nil
+	}
+	parents, err := g.Lines("rev-parse", r.Head+"^@")
+	return slices.Equal(parents, []string{r.Inputs.DestTip}), err
+}
+
 // reproduceRegen reruns regenerate from the saved pre-generation commit in
 // a fresh checkout and compares the result with the saved regenerate
 // commit, or with no change when regenerate wrote none.
@@ -395,8 +406,12 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 	cmd := r.Inputs.Policy.Regenerate
 	c := report.Check{Name: CheckReproducible, Command: cmd.Run, Result: report.Fail}
 	i := slices.IndexFunc(r.Preparation, func(p report.Prep) bool { return p.Name == policy.Regenerate })
+	none, err := replayedNothing(g, r)
+	if err != nil {
+		return c, err
+	}
 	switch {
-	case i < 0 && r.SyncMerge == "" && r.Head != "":
+	case i < 0 && none:
 		c.Result, c.Kind = report.Note, "not-run"
 		c.Evidence = "nothing was replayed in this session, so regenerate had no new tree to rebuild"
 		return c, nil
