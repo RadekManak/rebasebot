@@ -260,6 +260,12 @@ func TestVendoredReadsWorkspaces(t *testing.T) {
 	if !slices.Equal(grouped(got), allOfA) || len(flagsOn(got, two)) == 0 {
 		t.Errorf("findings %v, grouped %v", flagged(got), grouped(got))
 	}
+	// Go refuses a use without a directory, but a fork's history can hold one.
+	broken := map[string]string{"go.work": "go 1.24\n\nuse\n"}
+	got = vendored(t, set("v1.0.0", "b\n", nil), set("v1.1.0", "b\n", broken), set("v1.2.0", "b\n", nil), set("v1.3.0", "b\n", nil))
+	if len(grouped(got)) != 0 || len(flagsOn(got, allOfA[0])) == 0 {
+		t.Errorf("findings %v, grouped %v though go.work names no go.mod", flagged(got), grouped(got))
+	}
 	stale := map[string]string{"sub/go.mod": vendorTree("v1.4.0", "v1.0.0", nil)["go.mod"]}
 	got = vendored(t, set("v1.0.0", "b\n", nil), set("v1.1.0", "b\n", nil), set("v1.2.0", "b\n", nil), set("v1.3.0", "b\n", stale))
 	if len(grouped(got)) != 0 {

@@ -602,7 +602,9 @@ func (mod *goMod) add(directive string, f []string) {
 			mod.replace[strings.Join(f[:i], " ")] = strings.Join(f[i:], " ")
 		}
 	case "use":
-		mod.use = append(mod.use, f[0])
+		if len(f) == 1 {
+			mod.use = append(mod.use, f[0])
+		}
 	}
 }
 
