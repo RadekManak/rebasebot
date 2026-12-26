@@ -102,8 +102,7 @@ type Check struct {
 	// inventory check it is the landed commit that holds the original, and
 	// on a ForkChangePartlyMerged one the carry that the sync drops.
 	Commit string `json:"commit,omitempty"`
-	// ID names a flag or failure by its exact evidence, carry, parent
-	// tree and result tree, so any change gives it a new ID.
+	// ID names a flag or failure. The engine's applyAcceptances sets its scope.
 	ID string `json:"id,omitempty"`
 	// Accepted is set when a recorded decision accepts this flag.
 	Accepted *Acceptance `json:"accepted,omitempty"`
@@ -208,9 +207,8 @@ const (
 	DecisionUndone     = "undone"
 )
 
-// Decision is one recorded choice about an original carry. A resolution
-// applies only on the parent tree it was made on, and an acceptance only
-// to the flag ID it names. Both go stale when that input changes.
+// Decision is one recorded choice about a carry, the final tree or the
+// stack. The engine decides whether it still applies after its inputs change.
 type Decision struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"`

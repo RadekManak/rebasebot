@@ -10,12 +10,6 @@ import (
 	"github.com/openshift-eng/rebasebot/internal/policy"
 )
 
-// WriteText renders the report for a terminal with no working directory,
-// so every path prints whole, and no color.
-func WriteText(w io.Writer, r *Report, explain bool) {
-	WriteTextWith(w, r, TextOptions{Explain: explain})
-}
-
 // WriteTextWith renders the report for a terminal. It leads with what
 // happened and ends with the commands that work next.
 func WriteTextWith(w io.Writer, r *Report, o TextOptions) {
@@ -82,7 +76,7 @@ func (p *printer) sync() {
 			p.line("The plan does not reproduce the destination branch, so nothing was replayed.")
 			p.line("  %s", r.Plan.Reproduction.Evidence)
 			for _, l := range limit(r.Plan.Reproduction.Lines, 10) {
-				p.raw("  " + l)
+				p.write("  " + l)
 			}
 			break
 		}
@@ -369,11 +363,7 @@ func (p *printer) finish() bool {
 	}
 	p.heading("Next")
 	p.line("  Publish it for review as a PR; %s is unchanged", where)
-	pubCmd := "rebasebot publish --to " + remote + "/" + branch
-	if suffix := stateDirSuffix(r.NextActions); suffix != "" {
-		pubCmd += suffix
-	}
-	p.command("    ", pubCmd)
+	p.command("    ", "rebasebot publish --to "+remote+"/"+branch+stateDirSuffix(r.NextActions))
 	p.line("  Or review the commits and apply them locally")
 	p.command("    ", "git log --oneline "+dest+".."+r.Session.Ref)
 	if p.o.DestRef != "" {
@@ -410,7 +400,7 @@ func (p *printer) preparation() {
 		default:
 			p.line("%s %s: %s.", name, pr.Status, pr.Evidence)
 			for _, l := range limit(pr.Output, 10) {
-				p.raw("  " + l)
+				p.write("  " + l)
 			}
 		}
 		if files := pr.Ignored(); files != "" {
@@ -477,7 +467,7 @@ func (p *printer) plan() {
 	}
 	p.line("Reproduction: %s. %s", r.Plan.Reproduction.Result, r.Plan.Reproduction.Evidence)
 	for _, l := range limit(r.Plan.Reproduction.Lines, 10) {
-		p.raw("  " + l)
+		p.write("  " + l)
 	}
 }
 
@@ -614,10 +604,10 @@ func (p *printer) checks(cs []Check) {
 		}
 		if c.Command != "" {
 			if len(c.Lines) > 5 {
-				p.raw(fmt.Sprintf("    | ... %d earlier lines", len(c.Lines)-5))
+				p.write(fmt.Sprintf("    | ... %d earlier lines", len(c.Lines)-5))
 			}
 			for _, l := range c.Lines[max(0, len(c.Lines)-5):] {
-				p.raw("    | " + l)
+				p.write("    | " + l)
 			}
 			continue
 		}
@@ -635,10 +625,10 @@ func (p *printer) excerpt(c Check) {
 		}
 	}
 	for _, l := range ls {
-		p.raw("    | " + strings.TrimSpace(l))
+		p.write("    | " + strings.TrimSpace(l))
 	}
 	if more > 0 {
-		p.raw(fmt.Sprintf("    | ... %d more", more))
+		p.write(fmt.Sprintf("    | ... %d more", more))
 	}
 }
 
@@ -844,13 +834,11 @@ func (p *printer) focus(f *Focus) {
 			p.line("  rule %s (line %d) on %s: %s", pr.Rule, pr.Line, pr.Path, pr.Evidence)
 		}
 	}
-	if len(f.Decisions) > 0 {
-		p.decisions(f.Decisions)
-	}
+	p.decisions(f.Decisions)
 	if f.Body != "" {
 		p.gap()
 		for _, l := range strings.Split(f.Body, "\n") {
-			p.raw("    " + l)
+			p.write("    " + l)
 		}
 	}
 	if f.OriginalDiff != "" {
@@ -858,7 +846,7 @@ func (p *printer) focus(f *Focus) {
 		p.line("Original change %s:", abbrev(f.Carry))
 		ls := strings.Split(strings.TrimRight(f.OriginalDiff, "\n"), "\n")
 		for _, l := range limit(ls, 60) {
-			p.raw(l)
+			p.write(l)
 		}
 		if len(ls) > 60 {
 			p.line("... %d more lines; run git show %s", len(ls)-60, short(f.Carry))

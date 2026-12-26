@@ -118,9 +118,6 @@ func (p *printer) line(format string, a ...any) {
 	p.write(p.prose(fmt.Sprintf(format, a...)))
 }
 
-// raw writes one line as is, for diffs, command output and bodies.
-func (p *printer) raw(s string) { p.write(s) }
-
 // write is the only way out to the terminal, so everything on it is
 // printable but the printer's own styles. It writes one line: a line break
 // in a file name or a message shows as \n, and cannot pass for a line of

@@ -135,7 +135,7 @@ type CheckState struct {
 // not saved.
 type PublishResult struct {
 	DryRun bool `json:"dry_run"`
-	// Action is pushed, unchanged, up-to-date or left-alone.
+	// Action is pushed, unchanged, up-to-date, left-alone, paused or verified.
 	Action   string      `json:"action"`
 	Target   string      `json:"target"`
 	Head     string      `json:"head,omitempty"`

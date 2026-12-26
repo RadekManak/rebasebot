@@ -115,7 +115,7 @@ func WriteInit(w io.Writer, r *InitResult, o TextOptions) {
 	if r.DryRun {
 		p.gap()
 		for _, l := range strings.Split(strings.TrimRight(r.Content, "\n"), "\n") {
-			p.raw("    " + l)
+			p.write("    " + l)
 		}
 	}
 	p.actions("Next", r.NextActions)
