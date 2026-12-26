@@ -90,39 +90,37 @@ func checkDriver(command string) error {
 	if !slices.Contains(letters, 'A') {
 		return errors.New("driver never names %A, the file a merge driver overwrites with its result")
 	}
-	if err := unquotedPlaceholders(command, letters); err != nil {
+	if err := unquotedPlaceholders(command); err != nil {
 		return err
 	}
 	_, err = DriverScripts(command)
 	return err
 }
 
+// filePlaceholders counts the placeholders in s, part of a command that
+// scanPlaceholders accepts, that stand for a file or its path.
+func filePlaceholders(s string) int {
+	s = strings.ReplaceAll(s, "%%", "")
+	return strings.Count(s, "%") - strings.Count(s, "%L")
+}
+
 // unquotedPlaceholders checks that every %O, %A, %B and %P is plain,
 // unquoted text in a command argument, assignment or redirection, where
 // its quoted value is exactly one word. Inside quotes, in a comment or in
 // a heredoc the quoting would break.
-func unquotedPlaceholders(command string, letters []byte) error {
-	want := 0
-	for _, c := range letters {
-		if c != '%' && c != 'L' {
-			want++
-		}
-	}
-	if want == 0 {
-		return nil
-	}
+func unquotedPlaceholders(command string) error {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(command), "")
 	if err != nil {
 		return fmt.Errorf("cannot parse driver %q as POSIX sh: %v", command, err)
 	}
-	allowed := map[*syntax.Lit]bool{}
+	got := 0
 	word := func(w *syntax.Word) {
 		if w == nil {
 			return
 		}
 		for _, p := range w.Parts {
 			if l, ok := p.(*syntax.Lit); ok {
-				allowed[l] = true
+				got += filePlaceholders(l.Value)
 			}
 		}
 	}
@@ -147,21 +145,7 @@ func unquotedPlaceholders(command string, letters []byte) error {
 		}
 		return true
 	})
-	got := 0
-	for l := range allowed {
-		v := l.Value
-		for i := 0; i+1 < len(v); i++ {
-			if v[i] != '%' {
-				continue
-			}
-			c := v[i+1]
-			i++
-			if c != '%' && c != 'L' {
-				got++
-			}
-		}
-	}
-	if got != want {
+	if got != filePlaceholders(command) {
 		if evalSeen {
 			return errors.New("driver passes %O, %A, %B or %P to eval, or uses one inside quotes, a comment, a heredoc or an expansion; eval would evaluate the value again as shell code")
 		}
