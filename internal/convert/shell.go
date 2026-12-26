@@ -78,10 +78,7 @@ func (e *shellEnv) Get(name string) expand.Variable {
 // value the input does not give.
 func (e *shellEnv) param(name string) (v expand.Variable, ok bool) {
 	// A "$@" among the values stands for any number of them.
-	open := slices.IndexFunc(e.params, func(p string) bool {
-		w, _ := e.marks.word(p)
-		return len(w.Parts) == 1 && (w.Parts[0].Var == "@" || w.Parts[0].Var == "*")
-	})
+	open := slices.IndexFunc(e.params, e.marks.many)
 	known := e.params != nil && open < 0
 	if name == "@" || name == "*" {
 		list := e.params
@@ -534,30 +531,93 @@ func (s *scanner) set(name, val string) {
 	s.env.vars[name] = expand.Variable{Set: true, Kind: expand.String, Str: val}
 }
 
-// assign follows NAME=value and NAME=(array). A scalar set under a
+// index evaluates an array index. ok is false when the input does not give
+// it, or when it is the key of an associative array.
+func (s *scanner) index(x syntax.ArithmExpr) (n int, ok bool) {
+	if s.unknownNumber(x) {
+		return 0, false
+	}
+	w, ok := x.(*syntax.Word)
+	if !ok {
+		n, err := expand.Arithm(s.config(), x)
+		return n, err == nil
+	}
+	v := s.value(w)
+	if syntax.ValidName(v) {
+		v = s.env.Get(v).Str
+	}
+	n, err := strconv.Atoi(v)
+	return n, err == nil
+}
+
+// element assigns val to one element of list, or adds it to the element's
+// text. ok is false when the scanner cannot tell which one that is.
+func (s *scanner) element(list []string, x syntax.ArithmExpr, val string, add bool) (out []string, ok bool) {
+	i, ok := s.index(x)
+	if i < 0 {
+		i += len(list)
+	}
+	switch {
+	case !ok || i < 0 || i > len(list) || slices.ContainsFunc(list[:i], s.marks.many):
+		return nil, false
+	case i == len(list):
+		return append(slices.Clone(list), val), true
+	}
+	out = slices.Clone(list)
+	if add {
+		val = out[i] + val
+	}
+	out[i] = val
+	return out, true
+}
+
+// setList sets an array. One with an element that the scanner could not
+// place is unknown as a whole.
+func (s *scanner) setList(name string, list []string, ok bool) {
+	if !ok {
+		list = []string{s.marks.part(Part{Text: "${" + name + "[@]}", Why: "the converter cannot follow an index that " + name + " is assigned at"})}
+	}
+	s.env.vars[name] = expand.Variable{Set: true, Kind: expand.Indexed, List: list}
+}
+
+// assign follows NAME=value, NAME[index]=value and NAME=(array). A scalar set under a
 // condition, or one whose whole value is unknown, becomes a reference to
 // the variable. An array element added under a condition keeps it.
 func (s *scanner) assign(a *syntax.Assign, cond string) {
 	name := a.Name.Value
 	old, had := s.env.vars[name]
+	var list []string
+	if had && old.Kind == expand.Indexed {
+		list = slices.Clone(old.List)
+	} else if had {
+		list = []string{old.Str}
+	}
+	mark := ""
+	if cond != "" {
+		mark = s.marks.cond(cond)
+	}
+	if a.Index != nil {
+		list, ok := s.element(list, a.Index, mark+s.value(a.Value), a.Append)
+		s.setList(name, list, ok)
+		return
+	}
 	if a.Array != nil {
-		var list []string
+		if !a.Append {
+			list = nil
+		}
+		ok := true
 		for _, e := range a.Array.Elems {
-			for _, f := range s.fields([]*syntax.Word{e.Value}) {
-				if cond != "" {
-					f = s.marks.cond(cond) + f
+			if e.Index != nil {
+				if list, ok = s.element(list, e.Index, mark+s.value(e.Value), false); !ok {
+					break
 				}
-				list = append(list, f)
+				continue
+			}
+			for _, f := range s.fields([]*syntax.Word{e.Value}) {
+				list = append(list, mark+f)
 			}
 		}
-		if a.Append && had {
-			if old.Kind == expand.Indexed {
-				list = append(slices.Clone(old.List), list...)
-			} else {
-				list = append([]string{old.Str}, list...)
-			}
-		}
-		s.env.vars[name] = expand.Variable{Set: true, Kind: expand.Indexed, List: list}
+		s.setList(name, list, ok)
 		return
 	}
 	val := s.value(a.Value)

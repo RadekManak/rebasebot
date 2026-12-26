@@ -217,6 +217,13 @@ func (m *marks) word(s string) (Word, bool) {
 	return w, true
 }
 
+// many reports whether s stands for any number of words that the input does
+// not give, as "$@" does.
+func (m *marks) many(s string) bool {
+	w, _ := m.word(s)
+	return len(w.Parts) == 1 && (w.Parts[0].Var == "@" || w.Parts[0].Var == "*" || w.Parts[0].Why != "" && strings.HasSuffix(w.Parts[0].Text, "[@]}"))
+}
+
 // text decodes a string for a person, with unknown parts as shell source.
 func (m *marks) text(s string) string {
 	if w, ok := m.word(s); ok {

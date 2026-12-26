@@ -153,6 +153,12 @@ func (f flags) check(args []Word) error {
 			missing = append(missing, name)
 		}
 	}
+	for _, u := range f.unknown {
+		// The word can stand for the flags that seem to be missing.
+		if why := u.word.Why(); why != "" && len(missing) > 0 {
+			return fmt.Errorf("the Python rebasebot needs %s, and the input does not say whether %s gives it: %s", strings.Join(missing, " and "), u.setting(), why)
+		}
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("the Python rebasebot needs %s, which this command does not pass", strings.Join(missing, " and "))
 	}

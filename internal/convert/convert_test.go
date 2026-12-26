@@ -669,6 +669,18 @@ func TestFixtureDetails(t *testing.T) {
 	}
 }
 
+func TestConvertRefusesUnknownFlags(t *testing.T) {
+	t.Parallel()
+	cmds, err := Read("job.sh", []byte("a=("+base+")\na[$I]=x\nrebasebot \"${a[@]}\""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "the input does not say whether ${a[@]} gives it: the converter cannot follow an index that a is assigned at"
+	if _, err := Convert(cmds[0]); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%v, want %q", err, want)
+	}
+}
+
 func TestConvertRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ args, want string }{
