@@ -70,11 +70,11 @@ func WriteListing(w io.Writer, l *Listing, o TextOptions) {
 			p.line("  Replay stopped at %s (--stop-at %s).", abbrev(s.Stop.At), s.Stop.Arg())
 		}
 		if rep := s.Repair; rep != nil {
-			where := "in " + p.path(rep.Worktree)
+			where := " in " + p.path(rep.Worktree)
 			if !s.RepairPresent {
 				where = "; its worktree " + p.path(rep.Worktree) + " is gone"
 			}
-			p.line("  Open repair · %s · %s %s", abbrev(rep.Carry), rep.Subject, where)
+			p.line("  Open repair · %s · %s%s", abbrev(rep.Carry), rep.Subject, where)
 		}
 		for _, a := range s.NextActions {
 			p.line("  %s", Capitalize(a.Description))

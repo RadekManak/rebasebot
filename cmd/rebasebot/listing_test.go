@@ -158,6 +158,9 @@ func TestStatusAllListsEverySession(t *testing.T) {
 			t.Fatalf("missing worktree: %+v", s)
 		}
 	}
+	if text := f.cli("status", "--all").stdout; !strings.Contains(text, opened.Repair.Subject+"; its worktree ") {
+		t.Errorf("text:\n%s", text)
+	}
 }
 
 // --all lists every session, so it refuses a single --state-dir.
