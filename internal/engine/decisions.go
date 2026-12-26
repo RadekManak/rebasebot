@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -511,20 +512,22 @@ func pathEntries(g git.Repo, want map[string][]string) (map[string]map[string]st
 		ch <- i
 	}
 	close(ch)
-	var failed atomic.Bool
+	var firstErr atomic.Int64
+	firstErr.Store(math.MaxInt64)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range ch {
-				if failed.Load() {
+				if int64(i) >= firstErr.Load() {
 					return
 				}
 				entries, err := g.Entries(jobs[i].tree, jobs[i].paths)
 				results[i] = result{entries: entries, err: err}
 				if err != nil {
-					failed.Store(true)
+					for cur := firstErr.Load(); int64(i) < cur && !firstErr.CompareAndSwap(cur, int64(i)); cur = firstErr.Load() {
+					}
 				}
 			}
 		}()

@@ -195,7 +195,7 @@ func Resume(dir, target string, o ResumeOptions) (*report.Report, error) {
 		if string(a) != string(b) {
 			r.Decisions = joined.decisions
 			if r.SyncMerge != "" {
-				err = replayAll(g, r, r.Results)
+				err = replayAll(g, r, nil)
 			} else {
 				// A refresh on an up-to-date destination replays nothing, so
 				// its head stays and no resolution applies.
@@ -842,7 +842,7 @@ func takeReplacement(g git.Repo, r *report.Report, published, observed string) (
 	r.Decisions = append(r.Decisions, report.Decision{ID: id, Kind: report.DecisionResolve, Carry: res.Carry.SHA, Subject: res.Carry.Subject,
 		ParentTree: res.ParentTree, Tree: tree, Saved: saved, Actor: report.Actor{Name: name, Email: email, Kind: "person"}, Status: report.DecisionActive,
 		Reason: "pushed merge " + short(m) + " to the PR branch", Rules: rules})
-	if err := replayAll(g, r, slices.Clone(r.Results)); err != nil {
+	if err := replayAll(g, r, nil); err != nil {
 		return "", "", err
 	}
 	return m, fmt.Sprintf("Took merge %s, pushed to the PR branch, as the resolution of the merge (decision %s), and verified it: %s.", short(m), id, r.Outcome), nil

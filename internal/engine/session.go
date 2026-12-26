@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	recordFile   = "report.json"
-	checksumFile = "report.json.sha256"
+	recordFile     = "report.json"
+	checksumFile   = "report.json.sha256"
+	provenanceFile = "replay-provenance.json"
 )
 
 const (
@@ -64,6 +65,7 @@ func save(g git.Repo, r *report.Report) error {
 		dropStaging(g, r)
 		return fmt.Errorf("the session in %s could not be saved and stays as it was: %w", r.Session.Dir, err)
 	}
+	writeProvenance(r.Session.Dir, r.LocalProvenance)
 	if err := promote(g, r); err != nil {
 		return fmt.Errorf("session %s is saved, but moving its refs failed; the next command that changes sessions moves them: %w", r.Session.ID, err)
 	}
@@ -87,7 +89,7 @@ func writeRecord(dir string, b []byte) error {
 	}
 	for _, e := range entries {
 		// A command that was killed while it wrote left this.
-		if strings.HasPrefix(e.Name(), "."+recordFile) && strings.HasSuffix(e.Name(), ".tmp") {
+		if (strings.HasPrefix(e.Name(), "."+recordFile) || strings.HasPrefix(e.Name(), "."+provenanceFile)) && strings.HasSuffix(e.Name(), ".tmp") {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
@@ -520,7 +522,53 @@ func read(dir string) (*report.Report, error) {
 	if !validSessionID(r.Session.ID) || r.Session.Ref != sessionRefs+r.Session.ID {
 		return nil, fmt.Errorf("session record %s has an invalid session ID or ref", dir)
 	}
+	r.LocalProvenance = readProvenance(dir)
 	return &r, nil
+}
+
+type provenanceRecord struct {
+	ReplayGit  string `json:"replay_git,omitempty"`
+	ReplayHash string `json:"replay_hash,omitempty"`
+	ChecksGit  string `json:"checks_git,omitempty"`
+	ChecksHash string `json:"checks_hash,omitempty"`
+}
+
+func readProvenance(dir string) *report.LocalProvenance {
+	b, err := os.ReadFile(filepath.Join(dir, provenanceFile))
+	if err != nil {
+		return nil
+	}
+	var p provenanceRecord
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil
+	}
+	if p.ReplayGit == "" && p.ChecksGit == "" {
+		return nil
+	}
+	return &report.LocalProvenance{
+		ReplayGit:  p.ReplayGit,
+		ReplayHash: p.ReplayHash,
+		ChecksGit:  p.ChecksGit,
+		ChecksHash: p.ChecksHash,
+	}
+}
+
+func writeProvenance(dir string, p *report.LocalProvenance) {
+	path := filepath.Join(dir, provenanceFile)
+	if p == nil || (p.ReplayGit == "" && p.ChecksGit == "") {
+		_ = os.Remove(path)
+		return
+	}
+	b, err := json.Marshal(provenanceRecord{
+		ReplayGit:  p.ReplayGit,
+		ReplayHash: p.ReplayHash,
+		ChecksGit:  p.ChecksGit,
+		ChecksHash: p.ChecksHash,
+	})
+	if err != nil {
+		return
+	}
+	_ = writeAtomic(path, append(b, '\n'))
 }
 
 // LoadReport reads a saved session for the report command.

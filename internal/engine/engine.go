@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -740,7 +741,9 @@ func run(g git.Repo, r *report.Report, syncMerge string, exclude []string, reaso
 	}
 	if old != nil {
 		r.Decisions, r.Repair = old.Decisions, old.Repair
-		if old.Inputs.GitVersion == r.Inputs.GitVersion {
+		if old.LocalProvenance != nil {
+			p := *old.LocalProvenance
+			r.LocalProvenance = &p
 			prev = old.Results
 		}
 	}
@@ -801,14 +804,19 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 		return err
 	}
 	defer drv.Close()
-	if len(prev) > 0 {
-		if curGit, gerr := g.Out("version"); gerr != nil || curGit != r.Inputs.GitVersion {
-			prev = nil
-		}
+	curGit, gerr := g.Out("version")
+	if gerr != nil {
+		curGit = ""
 	}
-	var prevReplay []report.Result
-	if !r.Plan.Merge() && r.Comparison == nil && len(prev) == len(carries) {
-		prevReplay = prev
+	var prevReplay, prevChecks []report.Result
+	if curGit != "" && len(prev) > 0 && r.LocalProvenance != nil {
+		if !r.Plan.Merge() && r.Comparison == nil && len(prev) == len(carries) &&
+			r.LocalProvenance.ReplayGit == curGit && r.LocalProvenance.ReplayHash == replayDigest(r, prev) {
+			prevReplay = prev
+		}
+		if r.LocalProvenance.ChecksGit == curGit && r.LocalProvenance.ChecksHash == checksDigest(r, prev) {
+			prevChecks = prev
+		}
 	}
 	results, err := replay.RunWithPrefix(g, ontoTree, carries, fix, r.Inputs.Policy, drv, func(i int) replay.Labels { return carryLabels(r, carries[i], i) }, prevReplay)
 	if err != nil {
@@ -891,8 +899,18 @@ func replayAll(g git.Repo, r *report.Report, prev []report.Result) error {
 			return err
 		}
 	}
-	if err := checkAll(g, r, prev); err != nil {
+	if err := checkAll(g, r, prevChecks); err != nil {
 		return err
+	}
+	if curGit != "" {
+		r.LocalProvenance = &report.LocalProvenance{
+			ReplayGit:  curGit,
+			ReplayHash: replayDigest(r, r.Results),
+			ChecksGit:  curGit,
+			ChecksHash: checksDigest(r, r.Results),
+		}
+	} else {
+		r.LocalProvenance = nil
 	}
 	verified = true
 	r.Decide()
@@ -969,6 +987,15 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 			dropStaging(g, r)
 		}
 	}()
+	curGit, gerr := g.Out("version")
+	if gerr != nil {
+		curGit = ""
+	}
+	if len(prev) > 0 {
+		if curGit == "" || r.LocalProvenance == nil || r.LocalProvenance.ChecksGit != curGit || r.LocalProvenance.ChecksHash != checksDigest(r, prev) {
+			prev = nil
+		}
+	}
 	key := func(res report.Result) string {
 		parts := []string{res.Carry.SHA, string(res.Outcome), res.ParentTree, res.FinalTree}
 		if ds := driverSettledPaths(res); len(ds) > 0 {
@@ -1048,13 +1075,15 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 
 	workers := min(len(r.Results), max(1, min(runtime.NumCPU(), 8)))
 	var (
-		failed atomic.Bool
-		wg     sync.WaitGroup
+		firstErr atomic.Int64
+		wg       sync.WaitGroup
 	)
+	firstErr.Store(math.MaxInt64)
 	recordErr := func(i int, out carryWork, e error) {
 		out.err = e
 		outs[i] = out
-		failed.Store(true)
+		for cur := firstErr.Load(); int64(i) < cur && !firstErr.CompareAndSwap(cur, int64(i)); cur = firstErr.Load() {
+		}
 	}
 
 	for range workers {
@@ -1080,7 +1109,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 				return v, nil
 			}
 			for i := range jobs {
-				if failed.Load() {
+				if int64(i) >= firstErr.Load() {
 					return
 				}
 				res := r.Results[i]
@@ -1126,7 +1155,7 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 							}
 						}
 						reused := false
-						if pe, ok := byCarry[carryKey(res)]; ok && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
+						if pe, ok := byCarry[carryKey(res)]; ok && !checksMentionTree(pe.checks, pe.parent) && canReuseCarryChecks(g, c, pe.parent, pe.tree, parent, tree) {
 							out.checks = slices.Clone(pe.checks)
 							reused = true
 						}
@@ -1279,7 +1308,174 @@ func checkAll(g git.Repo, r *report.Report, prev []report.Result) (err error) {
 	if err := unnamed(r); err != nil {
 		return err
 	}
-	return applyAcceptances(g, r)
+	if err := applyAcceptances(g, r); err != nil {
+		return err
+	}
+	if curGit != "" {
+		if r.LocalProvenance == nil {
+			r.LocalProvenance = &report.LocalProvenance{}
+		}
+		r.LocalProvenance.ChecksGit = curGit
+		r.LocalProvenance.ChecksHash = checksDigest(r, r.Results)
+	} else if r.LocalProvenance != nil {
+		r.LocalProvenance.ChecksGit = ""
+		r.LocalProvenance.ChecksHash = ""
+	}
+	return nil
+}
+
+func checksMentionTree(checks []report.Check, tree string) bool {
+	if tree == "" {
+		return false
+	}
+	ab := short(tree)
+	has := func(s string) bool {
+		return strings.Contains(s, tree) || (len(ab) >= 7 && strings.Contains(s, ab))
+	}
+	for _, c := range checks {
+		if has(c.Evidence) || has(c.Path) {
+			return true
+		}
+		for _, p := range c.Paths {
+			if has(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type carryDigestInput struct {
+	SHA        string `json:"sha"`
+	Subject    string `json:"subject"`
+	Kind       string `json:"kind"`
+	BaseTree   string `json:"base_tree"`
+	Tree       string `json:"tree"`
+	Tag        string `json:"tag,omitempty"`
+	AbsorbedBy string `json:"absorbed_by,omitempty"`
+}
+
+func carryDigests(cs []report.Carry) []carryDigestInput {
+	out := make([]carryDigestInput, len(cs))
+	for i, c := range cs {
+		out[i] = carryDigestInput{
+			SHA:        c.SHA,
+			Subject:    c.Subject,
+			Kind:       c.Kind,
+			BaseTree:   c.BaseTree,
+			Tree:       c.Tree,
+			Tag:        c.Tag,
+			AbsorbedBy: c.AbsorbedBy,
+		}
+	}
+	return out
+}
+
+func replayDigest(r *report.Report, results []report.Result) string {
+	type resDigest struct {
+		Carry      report.CarryRef     `json:"carry"`
+		Outcome    report.CarryOutcome `json:"outcome"`
+		ParentTree string              `json:"parent_tree"`
+		FinalTree  string              `json:"final_tree"`
+		GitTree    string              `json:"git_tree,omitempty"`
+		Conflicts  []report.Conflict   `json:"conflicts"`
+		BlockedBy  []string            `json:"blocked_by"`
+		Evidence   string              `json:"evidence,omitempty"`
+		Rules      []report.PathRule   `json:"rules,omitempty"`
+	}
+	rs := make([]resDigest, len(results))
+	for i, res := range results {
+		rs[i] = resDigest{
+			Carry:      res.Carry,
+			Outcome:    res.Outcome,
+			ParentTree: res.ParentTree,
+			FinalTree:  res.FinalTree,
+			GitTree:    res.GitTree,
+			Conflicts:  res.Conflicts,
+			BlockedBy:  res.BlockedBy,
+			Evidence:   res.Evidence,
+			Rules:      res.Rules,
+		}
+	}
+	b, _ := json.Marshal(struct {
+		Onto           string             `json:"onto"`
+		DestTip        string             `json:"dest_tip"`
+		SourceOld      string             `json:"source_old"`
+		Strategy       string             `json:"strategy"`
+		ForceRebase    bool               `json:"force_rebase,omitempty"`
+		ExcludeCommits []string           `json:"exclude_commits,omitempty"`
+		Policy         policy.Policy      `json:"policy"`
+		Carries        []carryDigestInput `json:"carries"`
+		Results        []resDigest        `json:"results"`
+	}{
+		Onto:           r.Inputs.Onto,
+		DestTip:        r.Inputs.DestTip,
+		SourceOld:      r.Plan.SourceOld,
+		Strategy:       r.Plan.Strategy,
+		ForceRebase:    r.Inputs.ForceRebase,
+		ExcludeCommits: r.Inputs.ExcludeCommits,
+		Policy:         r.Inputs.Policy,
+		Carries:        carryDigests(r.Plan.Carries),
+		Results:        rs,
+	})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func checksDigest(r *report.Report, results []report.Result) string {
+	type resDigest struct {
+		Carry        report.CarryRef     `json:"carry"`
+		Outcome      report.CarryOutcome `json:"outcome"`
+		ReplayedSHA  string              `json:"replayed_sha,omitempty"`
+		ParentTree   string              `json:"parent_tree"`
+		FinalTree    string              `json:"final_tree"`
+		SquashedInto string              `json:"squashed_into,omitempty"`
+		ArrangeOp    string              `json:"arrange_op,omitempty"`
+		Rules        []report.PathRule   `json:"rules,omitempty"`
+		Checks       []report.Check      `json:"checks"`
+	}
+	rs := make([]resDigest, len(results))
+	for i, res := range results {
+		cs := make([]report.Check, len(res.Checks))
+		for j, c := range res.Checks {
+			c.ID, c.Accepted = "", nil
+			cs[j] = c
+		}
+		rs[i] = resDigest{
+			Carry:        res.Carry,
+			Outcome:      res.Outcome,
+			ReplayedSHA:  res.ReplayedSHA,
+			ParentTree:   res.ParentTree,
+			FinalTree:    res.FinalTree,
+			SquashedInto: res.SquashedInto,
+			ArrangeOp:    res.ArrangeOp,
+			Rules:        res.Rules,
+			Checks:       cs,
+		}
+	}
+	b, _ := json.Marshal(struct {
+		Onto           string             `json:"onto"`
+		DestTip        string             `json:"dest_tip"`
+		SourceOld      string             `json:"source_old"`
+		Strategy       string             `json:"strategy"`
+		ForceRebase    bool               `json:"force_rebase,omitempty"`
+		ExcludeCommits []string           `json:"exclude_commits,omitempty"`
+		Policy         policy.Policy      `json:"policy"`
+		Carries        []carryDigestInput `json:"carries"`
+		Results        []resDigest        `json:"results"`
+	}{
+		Onto:           r.Inputs.Onto,
+		DestTip:        r.Inputs.DestTip,
+		SourceOld:      r.Plan.SourceOld,
+		Strategy:       r.Plan.Strategy,
+		ForceRebase:    r.Inputs.ForceRebase,
+		ExcludeCommits: r.Inputs.ExcludeCommits,
+		Policy:         r.Inputs.Policy,
+		Carries:        carryDigests(r.Plan.Carries),
+		Results:        rs,
+	})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // canReuseCarryChecks reports whether v.Carry(orig, newParent, newTree) is
@@ -1350,7 +1546,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if !strings.HasPrefix(meta, ":") || p == "" {
 			continue
 		}
-		if deltaPaths[p] {
+		if deltaPaths[p] || strings.Contains(p, oldParent) || strings.Contains(p, newParent) {
 			return false
 		}
 		fields := strings.Fields(meta[1:])
@@ -1382,7 +1578,7 @@ func canReuseCarryChecks(g git.Repo, c report.Carry, oldParent, oldTree, newPare
 		if !strings.HasPrefix(meta, ":") || p == "" {
 			continue
 		}
-		if deltaPaths[p] {
+		if deltaPaths[p] || strings.Contains(p, oldParent) || strings.Contains(p, newParent) {
 			return false
 		}
 		fields := strings.Fields(meta[1:])
