@@ -899,10 +899,10 @@ def check_audit(v, g, f, rep, judged):
     show = lambda fmt: functools.cache(lambda c: g.out("show", "-s", "--format=" + fmt, c))
     who, signed = show("%s%x00%ae"), show("%ae%x00%at")
     exact = lambda c: (who(c), signed(c))
-    # An original that the report pairs with one landed commit is not there for another.
-    originals = {}
+    # An original that the report pairs with one landed commit, or says did not land, is not there for another.
+    originals, gone = {}, {r["carry"]["sha"] for r in notes}
     for c in f["carries"]:
-        if c not in paired:
+        if c not in paired and c not in gone:
             originals.setdefault(who(c), []).append(c)
     used = {}  # landed commit -> (original the loss check used, whether the report named it)
     for L in f["landed"]:
@@ -1589,8 +1589,8 @@ def runner_controls():
     """Runs the checker itself on a throwaway fork, so these controls need no corpus repository."""
     import tempfile, types
     tmp = tempfile.mkdtemp(prefix="replaycheck-runner-")
-    case, twin = throwaway_fork(tmp, "fork"), throwaway_fork(tmp, "twin", "carry kept")
-    args = types.SimpleNamespace(repo=[f"{c['repo']}={os.path.join(tmp, c['repo'])}.git" for c in (case, twin)],
+    case, twin, again = throwaway_fork(tmp, "fork"), throwaway_fork(tmp, "twin", "carry kept"), throwaway_fork(tmp, "again", "carry lost")
+    args = types.SimpleNamespace(repo=[f"{c['repo']}={os.path.join(tmp, c['repo'])}.git" for c in (case, twin, again)],
                                  repos_dir=None, work=os.path.join(tmp, "work"))
     corpus = Corpus(args)
     bad = 0
@@ -1612,6 +1612,9 @@ def runner_controls():
     # The new commit has the subject and author of the kept carry, which the audit pairs with its own copy.
     report("audit-twin-flagged", "PASS", run(fakebot, mutation="audit-original-form", **twin))
     report("audit-twin-silent", ["inventory"], run(fakebot, mutation="audit-twin-silent", **twin))
+    # It has those of the lost carry, which the second audit reports as Dropped.
+    report("audit-again", "PASS", run(fakebot, **again))
+    report("audit-dropped-silent", ["inventory"], run(fakebot, mutation="audit-dropped-silent", **again))
     for name, bin_cmd, changed, want in (
             ("hang", [sys.executable, "-c", "import time; time.sleep(60)"], {}, ["timeout"]),
             ("no-json", [sys.executable, "-c", "print('not json')"], {}, ["stdout"]),

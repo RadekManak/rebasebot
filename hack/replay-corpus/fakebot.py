@@ -170,8 +170,9 @@ def audit(sync):
     for L in landed:
         checks = []
         # Like the real CLI, flag a commit with no partner: a landed one here, an original below.
-        orig = (originals.get(key(L)) or [None]).pop(0) if originals.get(key(L)) else None
-        if not orig and MUTATION not in ("audit-new-silent", "audit-twin-silent"):
+        missed = MUTATION == "audit-dropped-silent" and L == landed[-1]
+        orig = originals[key(L)].pop(0) if originals.get(key(L)) and not missed else None
+        if not orig and MUTATION not in ("audit-new-silent", "audit-twin-silent", "audit-dropped-silent"):
             checks.append({"name": "inventory", "result": "flag", "evidence": "replays no original"})
         for p in lines("diff-tree", "-r", "--no-renames", "--name-only", f"{L}^", L):
             deleted = (textset(f"{orig}^:{p}") - textset(f"{orig}:{p}")) if orig else set()
