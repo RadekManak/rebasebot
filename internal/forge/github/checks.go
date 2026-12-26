@@ -33,8 +33,7 @@ func (f *Forge) Checks(head string) ([]report.PRCheck, error) {
 	if err != nil && status(err) != 403 {
 		return nil, err
 	}
-	statuses := f.path("/commits/" + head + "/status?" + url.Values{"per_page": {"100"}}.Encode())
-	err = list(f.c, statuses, func(page ghStatuses) {
+	err = list(f.c, f.statusPath(head), func(page ghStatuses) {
 		for _, s := range page.Statuses {
 			if s.Context == forge.CheckName {
 				continue

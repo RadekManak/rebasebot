@@ -299,6 +299,11 @@ type ghStatuses struct {
 	} `json:"statuses"`
 }
 
+// statusPath lists the latest commit status of each context on head.
+func (f *Forge) statusPath(head string) string {
+	return f.path("/commits/" + head + "/status?per_page=100")
+}
+
 // statusAnchor ends a commit status's target URL with the digest of the
 // check it stands for.
 const statusAnchor = "#rebasebot-"
@@ -328,24 +333,22 @@ func (f *Forge) Check(head, name string) (*forge.CheckRun, error) {
 			return c, nil
 		}
 	}
-	var combined ghStatuses
-	if err := f.c.do("GET", f.path("/commits/"+head+"/status"), nil, &combined); err != nil {
-		return nil, err
-	}
-	for _, s := range combined.Statuses {
-		if s.Context != name {
-			continue
+	var c *forge.CheckRun
+	err := list(f.c, f.statusPath(head), func(page ghStatuses) {
+		for _, s := range page.Statuses {
+			if s.Context != name || c != nil {
+				continue
+			}
+			c = &forge.CheckRun{Name: name, HeadSHA: head, Conclusion: forge.Fail, Summary: s.Description, Annotations: []forge.Annotation{}}
+			if s.State == "success" {
+				c.Conclusion = forge.Pass
+			}
+			if _, d, ok := strings.Cut(s.TargetURL, statusAnchor); ok {
+				c.Digest = d
+			}
 		}
-		c := &forge.CheckRun{Name: name, HeadSHA: head, Conclusion: forge.Fail, Summary: s.Description, Annotations: []forge.Annotation{}}
-		if s.State == "success" {
-			c.Conclusion = forge.Pass
-		}
-		if _, d, ok := strings.Cut(s.TargetURL, statusAnchor); ok {
-			c.Digest = d
-		}
-		return c, nil
-	}
-	return nil, nil
+	})
+	return c, err
 }
 
 // Limits GitHub sets on a check run's output.

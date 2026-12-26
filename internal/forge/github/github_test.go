@@ -342,6 +342,22 @@ func TestCommitStatusWithoutChecksWrite(t *testing.T) {
 	}
 }
 
+// CI can post more commit statuses than fit on a page. The rebasebot one is
+// found behind them, so it is not posted again.
+func TestCommitStatusBehindOthers(t *testing.T) {
+	s := fake(t)
+	s.ChecksForbidden, s.PerPage = true, 2
+	for _, job := range []string{"unit", "e2e", "lint"} {
+		s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: job, State: "success"})
+	}
+	c := forge.CheckRun{Name: forge.CheckName, HeadSHA: "aaa111", Conclusion: forge.Pass, Summary: "ready", Annotations: []forge.Annotation{}}
+	for i, want := range []bool{true, false} {
+		if wrote, err := forge.Post(open(t, "acme/fork"), c, false); wrote != want || err != nil {
+			t.Fatalf("run %d: wrote %v, want %v: %v", i+1, wrote, want, err)
+		}
+	}
+}
+
 func TestAllowsMergeCommits(t *testing.T) {
 	s := fake(t)
 	f := open(t, "acme/fork")
