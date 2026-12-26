@@ -723,16 +723,12 @@ func actor(g git.Repo) (report.Actor, error) {
 
 // changeDiff is a carry's original change as a patch, cut at maxDiff.
 func changeDiff(g git.Repo, c report.Carry) (string, error) {
-	return treeDiff(g, c.BaseTree, c.Tree)
-}
-
-func treeDiff(g git.Repo, a, b string) (string, error) {
-	out, err := g.Run(nil, []string{"diff-tree", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", a, b})
+	out, err := g.Run(nil, []string{"diff-tree", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", c.BaseTree, c.Tree})
 	if err != nil {
 		return "", err
 	}
 	if len(out) > maxDiff {
-		return string(out[:maxDiff]) + fmt.Sprintf("\n... %d more bytes; run git diff %s %s\n", len(out)-maxDiff, short(a), short(b)), nil
+		return string(out[:maxDiff]) + fmt.Sprintf("\n... %d more bytes; run git diff %s %s\n", len(out)-maxDiff, short(c.BaseTree), short(c.Tree)), nil
 	}
 	return string(out), nil
 }
@@ -774,7 +770,7 @@ func findCarry(carries []report.Carry, arg string) (report.Carry, error) {
 			}
 		}
 		var as []report.Action
-		for _, c := range limitCarries(carries, 10) {
+		for _, c := range limit(carries, 10) {
 			as = append(as, report.Action{Command: short(c.SHA), Description: c.Subject})
 		}
 		return report.Carry{}, &AmbiguousError{Msg: fmt.Sprintf("no carry in this sync matches %q; carries are listed by rebasebot report", arg), Choices: as}
@@ -784,13 +780,6 @@ func findCarry(carries []report.Carry, arg string) (report.Carry, error) {
 		as = append(as, report.Action{Command: c.SHA, Description: c.Subject})
 	}
 	return report.Carry{}, &AmbiguousError{Msg: fmt.Sprintf("%d carries match %q; give more of the SHA", len(ms), arg), Choices: as}
-}
-
-func limitCarries(cs []report.Carry, n int) []report.Carry {
-	if len(cs) > n {
-		return cs[:n]
-	}
-	return cs
 }
 
 func appendNew(xs []string, ys ...string) []string {

@@ -1,5 +1,4 @@
-// Package engine runs the offline commands: plan, sync without publishing,
-// replay, audit and verify. Each returns one report.
+// Package engine runs rebasebot's commands. Most return one report.
 package engine
 
 import (

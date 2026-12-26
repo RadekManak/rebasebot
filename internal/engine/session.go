@@ -502,7 +502,6 @@ func sessionDirs(root string) ([]string, error) {
 			dirs = append(dirs, d)
 		}
 	}
-	slices.Sort(dirs)
 	return dirs, nil
 }
 
