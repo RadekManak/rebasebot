@@ -725,7 +725,7 @@ func (c *converter) finish() error {
 		s.drops = []string{modulesCarry}
 		c.pol.steps = append(c.pol.steps, s)
 	}
-	if c.f.has("--always-run-hooks") && !c.merge {
+	if c.f.has("--always-run-hooks") && c.f.conds["--always-run-hooks"] == "" && !c.merge {
 		c.alwaysRunHooks()
 	}
 	c.pol.from = path.Base(c.cmd.Source.File) + prefixed(", job ", c.cmd.Source.Job)

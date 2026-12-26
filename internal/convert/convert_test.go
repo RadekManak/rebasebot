@@ -200,6 +200,7 @@ func TestConditions(t *testing.T) {
 	}
 	for _, tc := range []struct{ always, sometimes, setting, why string }{
 		{"", "--update-go-modules", "--update-go-modules", "The job passes it only when " + nightly + "."},
+		{"--update-go-modules", "--always-run-hooks", "--always-run-hooks", "The job passes it only when " + nightly + "."},
 		{"--post-rebase-hook _BUILTIN_/update_go_modules.sh", "_BUILTIN_/update_go_modules_no_vendor.sh", "--post-rebase-hook",
 			"The job passes _BUILTIN_/update_go_modules_no_vendor.sh only when " + nightly + "."},
 		{"--post-rebase-hook ./a.sh", "./b.sh ./c.sh", "--post-rebase-hook", "The job passes ./b.sh and ./c.sh only when " + nightly + "."},
@@ -212,7 +213,7 @@ func TestConditions(t *testing.T) {
 		if c.Status != NeedsPerson || group != "not" || !strings.Contains(it.Why, tc.why) {
 			t.Errorf("%s and sometimes %s: status %s, group %q, %+v", tc.always, tc.sometimes, c.Status, group, it)
 		}
-		if p := checkPolicy(t, c); p.Regenerate != nil || strings.Contains(c.Policy, "BUG-1") {
+		if p := checkPolicy(t, c); p.Regenerate != nil && tc.setting != "--always-run-hooks" || p.Refresh != nil || strings.Contains(c.Policy, "BUG-1") {
 			t.Errorf("%s and sometimes %s: the policy holds it\n%s", tc.always, tc.sometimes, c.Policy)
 		}
 	}
