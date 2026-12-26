@@ -3,7 +3,6 @@
   "id": "t3code-803549fe0a-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "803549fe0a0e76d91ca5b73d8b221fcfb4bf42fc",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -41,7 +40,6 @@
   "id": "t3code-1efbed5059-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "1efbed5059a25e5c46689dce8ddfcc79e74499c7",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -79,7 +77,6 @@
   "id": "t3code-0ba7614838-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "0ba76148389e685f4c5bf54459d14d1015396e6b",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -113,7 +110,6 @@
   "id": "t3code-7fed18558f-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "7fed18558ffc82833f3beaa91e73ce15f8515ea0",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -147,7 +143,6 @@
   "id": "t3code-2730fb2d78-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "2730fb2d7814ae3eb1f4cf986eb111651c4af7a7",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -181,7 +176,6 @@
   "id": "t3code-8471acbafd-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "8471acbafd54d8c5e6768cc725dcc341baae2d62",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -215,7 +209,6 @@
   "id": "t3code-ceda6a1ee2-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "ceda6a1ee2f334c14a1dc7bd7b77cdb060a56581",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -266,7 +259,6 @@
   "id": "t3code-ceda6a1ee2-replay",
   "repo": "t3code",
   "mode": "replay",
-  "branch": "main",
   "sync": "ceda6a1ee2f334c14a1dc7bd7b77cdb060a56581",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -317,7 +309,6 @@
   "id": "t3code-b76bef4e69-sync",
   "repo": "t3code",
   "mode": "sync",
-  "branch": "main",
   "sync": "b76bef4e69e586671864128038e64ea641f1675e",
   "tip": "7abde1cc20676f346ec92d6e171e9c2973e7e522",
   "tags": [
@@ -441,7 +432,6 @@
   "id": "aws-tls-sync",
   "repo": "cloud-provider-aws",
   "mode": "sync",
-  "branch": "main",
   "sync": "f69bf03ad18c2b713a63028411ff146c0d903fb9",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -534,7 +524,6 @@
   "id": "aws-tls-replay",
   "repo": "cloud-provider-aws",
   "mode": "replay",
-  "branch": "main",
   "sync": "f69bf03ad18c2b713a63028411ff146c0d903fb9",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -627,7 +616,6 @@
   "id": "aws-tls-audit",
   "repo": "cloud-provider-aws",
   "mode": "audit",
-  "branch": "main",
   "sync": "f69bf03ad18c2b713a63028411ff146c0d903fb9",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -706,7 +694,6 @@
   "id": "cloud-provider-aws-375cdad713-sync",
   "repo": "cloud-provider-aws",
   "mode": "sync",
-  "branch": "main",
   "sync": "375cdad7132ed4daa89ee7201efa718073e2e86c",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -779,7 +766,6 @@
   "id": "cloud-provider-aws-8d235b3a27-sync",
   "repo": "cloud-provider-aws",
   "mode": "sync",
-  "branch": "main",
   "sync": "8d235b3a279a2c2d898e1949ce6b490c2642140d",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -881,7 +867,6 @@
   "id": "cloud-provider-aws-8d235b3a27-audit",
   "repo": "cloud-provider-aws",
   "mode": "audit",
-  "branch": "main",
   "sync": "8d235b3a279a2c2d898e1949ce6b490c2642140d",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -975,7 +960,6 @@
   "id": "cloud-provider-aws-4aa63a8b85-audit",
   "repo": "cloud-provider-aws",
   "mode": "audit",
-  "branch": "main",
   "sync": "4aa63a8b853ec8e813bfd88dc63eb728c4d27548",
   "tip": "6951d70c670c52b37606fa1fab73f713677135ac",
   "tags": [
@@ -1049,7 +1033,6 @@
   "id": "cloud-provider-azure-5b05e93f4d-audit",
   "repo": "cloud-provider-azure",
   "mode": "audit",
-  "branch": "main",
   "sync": "5b05e93f4dde84f922d393fe88621b138ddcc566",
   "tip": "c66a908826575f8f88e750822fbe9c2afdbdb49a",
   "tags": [
@@ -1117,7 +1100,6 @@
   "id": "cloud-provider-gcp-d1406a7530-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "d1406a7530edac31de71ee824e633fd8f408a2fc",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -1175,7 +1157,6 @@
   "id": "cloud-provider-gcp-b99ea38854-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "b99ea38854634f1bafaf2c376512c44e5e382093",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -1367,7 +1348,6 @@
   "id": "cloud-provider-gcp-b3a505f383-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "b3a505f383fc969e800e7f63b3fcf6729b0b459c",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -1529,7 +1509,6 @@
   "id": "cloud-provider-gcp-9fb05ce26c-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "9fb05ce26c44d242d386e1c350ba975419090461",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -1716,7 +1695,6 @@
   "id": "cloud-provider-gcp-da2a357597-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "da2a35759701966d9da417e6145dc31796c6b488",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -2062,7 +2040,6 @@
   "id": "cloud-provider-gcp-c3bf515470-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "c3bf515470696eb7683c909ff8bd266c373a02f8",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -2135,7 +2112,6 @@
   "id": "cloud-provider-gcp-fba8a16649-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "fba8a16649c6da1988e266a352aba37118069f7c",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -2545,7 +2521,6 @@
   "id": "cloud-provider-gcp-5496c1898f-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "5496c1898fd68b6b93688408680223277e3be5ce",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -2629,7 +2604,6 @@
   "id": "cloud-provider-gcp-e4000e1e32-audit",
   "repo": "cloud-provider-gcp",
   "mode": "audit",
-  "branch": "main",
   "sync": "e4000e1e323d89cfd1900cfd21d9e3cbff8af15b",
   "tip": "3e67bea588c9eac2978d14726db729ee420cd557",
   "tags": [
@@ -2755,7 +2729,6 @@
   "id": "kubernetes-autoscaler-8a999884de-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "8a999884de8916f7fe99abb9fa63caed4997719b",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3040,7 +3013,6 @@
   "id": "kubernetes-autoscaler-2ebb7af7e0-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "2ebb7af7e02fd4dbae19e250ebe6fc44fddddc71",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3320,7 +3292,6 @@
   "id": "kubernetes-autoscaler-78d401fd83-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "78d401fd83e3a003c01056fff3f955850d06a756",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3476,7 +3447,6 @@
   "id": "kubernetes-autoscaler-b5f9b03f56-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "b5f9b03f5689e88e13beceaff38b22d4d299a5b3",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3670,7 +3640,6 @@
   "id": "kubernetes-autoscaler-9607fdffe3-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "9607fdffe3825a99666c94352f4355089d111713",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3790,7 +3759,6 @@
   "id": "kubernetes-autoscaler-7cf35a36de-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "7cf35a36de67d7351289a018ebaf8c8705f55140",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "legacy_sync": "c4973f812f5ddb8aced5db0f6eb84adb88d4af4f",
@@ -3863,7 +3831,6 @@
   "id": "kubernetes-autoscaler-f94cd4e382-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "f94cd4e382a8cc36622a85cb8de8bdae60bb241f",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -3937,7 +3904,6 @@
   "id": "kubernetes-autoscaler-d9313d1ab3-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "d9313d1ab3d47011c097d22d0619755e18d272f9",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -4052,7 +4018,6 @@
   "id": "kubernetes-autoscaler-938bf710a1-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "938bf710a1240e022eef02e36cb0c1146e7273d5",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [
@@ -4120,7 +4085,6 @@
   "id": "kubernetes-autoscaler-19f3f6e10f-audit",
   "repo": "kubernetes-autoscaler",
   "mode": "audit",
-  "branch": "main",
   "sync": "19f3f6e10f9ab9f92d5f43388eaa494b985f0af6",
   "tip": "1db83e2e06bee54fa31f8d000ba593274a6dbd88",
   "tags": [

@@ -156,7 +156,7 @@ def inside(root, path):
     return os.path.commonpath([root, path]) == root
 
 
-def scratch_repo(path, objects_dirs, bare=True, branch="main", token=None):
+def scratch_repo(path, objects_dirs, bare=True, token=None):
     """New repository that reads the given object stores through alternates and writes only to itself.
 
     It never replaces anything: path must not exist. With a token the repository records it, which is
@@ -165,7 +165,7 @@ def scratch_repo(path, objects_dirs, bare=True, branch="main", token=None):
     if os.path.lexists(path):
         raise Unsafe(f"refusing to create a repository over existing {path}")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["git", "init", "-q", *(["--bare"] if bare else []), "-b", branch, path], check=True, env=BASE_ENV)
+    subprocess.run(["git", "init", "-q", *(["--bare"] if bare else []), "-b", "main", path], check=True, env=BASE_ENV)
     gitdir = path if bare else os.path.join(path, ".git")
     write_file(os.path.join(gitdir, "objects", "info", "alternates"), "".join(d + "\n" for d in objects_dirs))
     subprocess.run(["git", "--git-dir", gitdir, "config", "gc.auto", "0"], check=True, env=BASE_ENV)
@@ -1063,8 +1063,8 @@ class Corpus:
             scratch_repo(gd, stores, token=self.token)
         return Git(gd, self.env)
 
-    def checkout(self, name, branch, head, at=None):
-        """A new checkout of head on branch for one CLI run, with no files written.
+    def checkout(self, name, head, at=None):
+        """A new checkout of head on main for one CLI run, with no files written.
 
         The CLI works from Git objects, so every path is marked skip-worktree instead of written out. A large
         repository then checks out in a fraction of a second, so no checkout is reused or reset between
@@ -1072,8 +1072,6 @@ class Corpus:
         replaced only when it holds this work root's token. The returned lock keeps two runs off one path.
         """
         safe_name("repository", name)
-        if subprocess.run(["git", "check-ref-format", "--branch", branch], capture_output=True).returncode:
-            raise Unsafe(f"refusing branch name {branch!r}")
         path = at or os.path.join(self.managed("checkouts", mkdir=True), name)
         if not inside(self.work, os.path.realpath(os.path.dirname(path))) or os.path.islink(path):
             raise Unsafe(f"refusing checkout path {path} outside the work root")
@@ -1081,8 +1079,8 @@ class Corpus:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             self.remove_owned(path, os.path.join(path, ".git"))
-            gd = scratch_repo(path, [objects_dir(self.path(name))], bare=False, branch=branch, token=self.token)
-            Git(gd, self.env).run("update-ref", f"refs/heads/{branch}", head)
+            gd = scratch_repo(path, [objects_dir(self.path(name))], bare=False, token=self.token)
+            Git(gd, self.env).run("update-ref", "refs/heads/main", head)
             for cmd in (["sparse-checkout", "set", "--no-cone", "/.replaycheck-writes-no-files"], ["read-tree", "-mu", "HEAD"]):
                 subprocess.run(["git", "--git-dir", gd, "--work-tree", path, *cmd], cwd=path, check=True,
                                capture_output=True, env=self.env)
@@ -1128,7 +1126,7 @@ def run_case(corpus, case, bin_cmd, judged, timeout, extra_env=None):
             v.fail("unverified", f"{gd} is not a checkout this work root created, so saved objects cannot be trusted")
             return v
         return finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, extra_env)
-    lock, gd = corpus.checkout(case["repo"], case.get("branch", "main"), head, corpus.managed("runs", case["id"], "checkout"))
+    lock, gd = corpus.checkout(case["repo"], head, corpus.managed("runs", case["id"], "checkout"))
     with lock:
         return finish_case(corpus, case, v, f, mode, gd, rundir, bin_cmd, judged, timeout, extra_env)
 
@@ -1317,13 +1315,13 @@ def safety_controls():
         work = marked("w1")
         os.makedirs(os.path.join(work, "checkouts", "x"))
         write_file(os.path.join(work, "checkouts", "x", "keep"), "keep")
-        corpus(work).checkout("x", "main", head)
+        corpus(work).checkout("x", head)
 
     def foreign_repo_checkout():
         work = marked("w2")
         subprocess.run(["git", "init", "-q", os.path.join(work, "checkouts", "x")], check=True, env=env)
         write_file(os.path.join(work, "checkouts", "x", "keep"), "keep")
-        corpus(work).checkout("x", "main", head)
+        corpus(work).checkout("x", head)
 
     def unmarked_work():
         work = os.path.join(tmp, "w3")
@@ -1334,7 +1332,7 @@ def safety_controls():
     def symlink_escape():
         work = marked("w4")
         os.symlink(outside, os.path.join(work, "checkouts"))
-        corpus(work).checkout("x", "main", head)
+        corpus(work).checkout("x", head)
 
     def source_in_work():
         work = marked("w5")
@@ -1352,13 +1350,13 @@ def safety_controls():
         corpus(marked("w6"), os.path.join(src, "sub")).path("x")
 
     def escaping_name():
-        corpus(marked("w7")).checkout("../x", "main", head)
+        corpus(marked("w7")).checkout("../x", head)
 
     def owned_replace():
         work = marked("w8")
-        corpus(work).checkout("x", "main", head)[0].close()
+        corpus(work).checkout("x", head)[0].close()
         write_file(os.path.join(work, "checkouts", "x", "junk"), "junk")
-        corpus(work).checkout("x", "main", head)[0].close()
+        corpus(work).checkout("x", head)[0].close()
         if os.path.exists(os.path.join(work, "checkouts", "x", "junk")):
             raise AssertionError("a new checkout kept a file from the last one")
 
@@ -1593,7 +1591,7 @@ def cmd_pin(args):
         f = corpus.facts(args.name, sync, args.tip)
         for mode in args.modes.split(","):
             case = {"id": f"{args.name}-{sync[:10]}-{mode}", "repo": args.name, "mode": mode,
-                    "branch": args.branch, "sync": sync, "tip": f["tip"], "tags": args.tag or [], "expect": {}}
+                    "sync": sync, "tip": f["tip"], "tags": args.tag or [], "expect": {}}
             if mode == "sync" and corpus.oracle(args.name).is_ancestor(f["onto"], f["dest"]):
                 case["expect"]["outcome"] = "up-to-date"
             elif mode != "audit":
@@ -1644,7 +1642,6 @@ def main():
     p = sub.add_parser("pin", help="emit cases.json entries for chosen syncs")
     p.add_argument("name")
     p.add_argument("--tip", required=True)
-    p.add_argument("--branch", default="main")
     p.add_argument("--modes", default="sync")
     p.add_argument("--tag", action="append")
     p.add_argument("--pin-pending", action="store_true")
