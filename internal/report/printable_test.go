@@ -1,7 +1,6 @@
 package report
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,9 +37,7 @@ func TestTerminalTextIsPrintable(t *testing.T) {
 		FinalChecks: []Check{{Name: "verify", Result: Fail, Evidence: bad, Command: bad, Lines: []string{bad}}},
 		Summary:     []string{bad}, NextActions: []Action{{Command: bad, Description: bad}}}
 	for _, color := range []bool{false, true} {
-		var b bytes.Buffer
-		WriteTextWith(&b, r, TextOptions{Color: color, DestRef: bad, Cwd: "/" + bad})
-		out := b.String()
+		out := render(r, TextOptions{Color: color, DestRef: bad, Cwd: "/" + bad})
 		if !strings.Contains(out, `x\x1b[2J\x1b[1A\r`) || !strings.Contains(out, "a\ttabbed") {
 			t.Fatalf("color %v: the text is missing:\n%q", color, out)
 		}
@@ -67,9 +64,8 @@ func TestTerminalTextKeepsItsLines(t *testing.T) {
 				Conflicts: []Conflict{{Path: s, Types: []string{s}}}, Rules: []PathRule{{Rule: s, Path: s, Evidence: s}}, Checks: []Check{check}}},
 			FinalChecks: []Check{check}, Decisions: []Decision{{ID: "d1", Kind: DecisionAccept, Status: DecisionStale, Flag: &check, Reason: s, Note: s}},
 			Summary: []string{s}, NextActions: []Action{{Command: "git show '" + s + "'", Description: s}}}
-		var b bytes.Buffer
-		WriteTextWith(&b, r, TextOptions{})
-		return strings.Count(b.String(), "\n"), b.String()
+		out := render(r, TextOptions{})
+		return strings.Count(out, "\n"), out
 	}
 	plain, _ := lines("x")
 	n, out := lines(bad)

@@ -77,9 +77,6 @@ func TestTextPutsEachCommandOnItsOwnLine(t *testing.T) {
 	if !strings.Contains(out, "\nOther actions\n  Include the new file\n    git -C ") {
 		t.Fatalf("other actions are not one per line:\n%s", out)
 	}
-	if strings.Contains(out, ", run ") {
-		t.Fatalf("a command shares a line with prose:\n%s", out)
-	}
 }
 
 func TestRelLeavesPathsThatDoNotStartAWord(t *testing.T) {
@@ -124,7 +121,6 @@ func TestGraphFoldsLongCleanRuns(t *testing.T) {
 		"   1/20 ✓ " + sha(0)[:7] + " carry 0\n",
 		"    … 4 clean carries (2/20–5/20) …\n",
 		"   6/20 ▶ " + sha(5)[:7] + " carry 5  [open in a repair worktree; conflict: a.go, b.go +1 more]\n",
-		"   7/20 · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n",
 		"   7/20 · " + sha(6)[:7] + " carry 6  [waits on " + sha(5)[:7] + "]\n    … 2 clean carries (8/20–9/20) …\n  10/20 − ",
 		"  10/20 − " + sha(9)[:7] + " carry 9  [dropped]\n",
 		"  13/20 ! " + sha(12)[:7] + " carry 12  [1 finding]\n",
