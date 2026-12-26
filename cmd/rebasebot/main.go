@@ -331,6 +331,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// that a sync can reach sets err.
 		defer func() { notify(notifyCmds, cmd, r, err, stderr) }()
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if *full && !*asJSON {
 		err = errFullNeedsJSON
 		return fail(stdout, stderr, cmd, false, err)
@@ -490,7 +492,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "edit":
 		codes = false
 		switch {
-		case *foldIn != "":
+		case given["fold-in"] && strings.TrimSpace(*foldIn) == "":
+			err = errors.New("--fold-in needs a commit; nothing changed")
+		case given["fold-in"]:
 			r, err = engine.FoldIn(dir, *stateDir, carry, *foldIn, *reset, *dryRun)
 		case *dryRun:
 			err = errors.New("--dry-run previews --fold-in; edit without it only opens the carry, which you can undo with rebasebot next --reset")

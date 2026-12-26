@@ -167,6 +167,7 @@ func TestFoldInRefusals(t *testing.T) {
 	f.git("reset", "-q", "--hard", "HEAD^")
 	for _, c := range []struct{ commit, want string }{
 		{"nope", "not a commit"},
+		{"", "--fold-in needs a commit"},
 		{merge, "is a merge"},
 		{root, "a root commit"},
 		{f.one, "already holds"},
@@ -175,6 +176,9 @@ func TestFoldInRefusals(t *testing.T) {
 		if code != 1 || !strings.Contains(got.Reason, c.want) {
 			t.Fatalf("--fold-in %s: exit %d (%s), want %q", c.commit, code, got.Reason, c.want)
 		}
+	}
+	if got, code := f.json("edit", f.one[:8], "--fold-in", "", "--dry-run"); code != 1 || !strings.Contains(got.Reason, "--fold-in needs a commit") {
+		t.Fatalf("an empty --fold-in with --dry-run: exit %d (%s)", code, got.Reason)
 	}
 	if got, code := f.json("edit", f.one[:8], "--dry-run"); code != 1 || !strings.Contains(got.Reason, "--dry-run previews --fold-in") {
 		t.Fatalf("--dry-run alone: exit %d (%s)", code, got.Reason)
