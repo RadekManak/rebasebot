@@ -391,7 +391,7 @@ func (v *Verifier) mergeMade(sha string, names []string, size int) (bag, error) 
 				continue
 			}
 			if by == nil {
-				if by, err = renames(v.g, rev, sha); err != nil {
+				if by, err = v.renames(rev, sha); err != nil {
 					return nil, err
 				}
 			}
@@ -446,17 +446,27 @@ func (v *Verifier) mergeMade(sha string, names []string, size int) (bag, error) 
 // left as the original wrote them. Line checks skip marked paths: their
 // content is a conflict, and the marker failure already blocks readiness.
 func (s *scope) markers(cs []change, than, whose, passEvidence string) ([]report.Check, map[string]bool, error) {
-	paths := pathsOf(cs)
-	if err := s.list(paths); err != nil {
+	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, nil, err
 	}
-	if err := s.v.attributes(paths); err != nil {
+	// Hardly any file has a line that a marker size could make a marker.
+	var suspects []change
+	for _, c := range cs {
+		plain, err := s.v.markerless(s.listed[c.Path].e[3])
+		if err != nil {
+			return nil, nil, err
+		}
+		if !plain {
+			suspects = append(suspects, c)
+		}
+	}
+	if err := s.v.attributes(pathsOf(suspects)); err != nil {
 		return nil, nil, err
 	}
 	var found, notes []report.Check
 	marked := map[string]bool{}
 	var own []string
-	for _, c := range cs {
+	for _, c := range suspects {
 		r, err := s.v.text(s.listed[c.Path].e[3])
 		if err != nil {
 			return nil, nil, err
@@ -609,6 +619,23 @@ func (v *Verifier) mergedMarkers(e [3]entry, r entry) (bool, error) {
 	return v.mergesTo(e[0], e[2], e[1], r)
 }
 
+// markerless reports whether e has no conflict marker of any size. A
+// separator is one only after an opening marker, so it needs no look.
+func (v *Verifier) markerless(e entry) (bool, error) {
+	if v.plain[e.text()] {
+		return true, nil
+	}
+	ls, err := v.text(e)
+	if err != nil || slices.ContainsFunc(ls, func(l string) bool {
+		c, _ := run(l)
+		return c != 0 && c != '='
+	}) {
+		return false, err
+	}
+	v.plain[e.text()] = true
+	return true, nil
+}
+
 // attributes reads the conflict-marker-size of every path not yet known, in
 // one git check-attr run.
 // Attributes come from the pinned source commit, never the working tree.
@@ -642,21 +669,31 @@ func (v *Verifier) attributes(paths []string) error {
 // takes the end only. Run lengths are read from the line, so a large
 // configured size allocates nothing.
 func marker(s string, size int) byte {
-	if s == "" {
+	c, k := run(s)
+	if k != 7 && k != size {
 		return 0
+	}
+	return c
+}
+
+// run returns the character and the length of the run that makes s a
+// conflict marker of that size, or 0 when s is none of any size.
+func run(s string) (byte, int) {
+	if s == "" {
+		return 0, 0
 	}
 	c := s[0]
 	if c != '<' && c != '>' && c != '|' && c != '=' {
-		return 0
+		return 0, 0
 	}
 	k := 1
 	for k < len(s) && s[k] == c {
 		k++
 	}
-	if k != 7 && k != size || k < len(s) && (c == '=' || s[k] != ' ') {
-		return 0
+	if k < len(s) && (c == '=' || s[k] != ' ') {
+		return 0, 0
 	}
-	return c
+	return c, k
 }
 
 // markerLines returns the indexes of the conflict marker lines in ls. A

@@ -54,6 +54,14 @@ func entryOf(mode, oid string) entry {
 // file reports whether e has content of its own: a submodule has none.
 func (e entry) file() bool { return e.oid != "" && e.mode != modeProject }
 
+// text is e with only what decides its lines: not whether it can be run.
+func (e entry) text() entry {
+	if e.file() {
+		e.mode = ""
+	}
+	return e
+}
+
 // kind says what e is.
 func (e entry) kind() string {
 	switch e.mode {
@@ -139,6 +147,30 @@ func changes(g git.Repo, a, b string) ([]change, error) {
 	return cs, nil
 }
 
+// changes is the function of that name, which it asks once for two trees.
+// The caller owns the list.
+func (v *Verifier) changes(a, b string) ([]change, error) {
+	key := [2]string{a, b}
+	if cs, ok := v.listings.get(key); ok {
+		return slices.Clone(cs), nil
+	}
+	cs, err := changes(v.g, a, b)
+	if err == nil && fixed(a, b) {
+		size := 0
+		for _, c := range cs {
+			size += 256 + len(c.Path)
+		}
+		v.listings.put(key, slices.Clone(cs), size)
+	}
+	return cs, err
+}
+
+// fixed reports whether each rev is an object ID, which always names the
+// same object.
+func fixed(revs ...string) bool {
+	return !slices.ContainsFunc(revs, func(r string) bool { return !git.IsObjectID(r) })
+}
+
 // renamed holds the files Git finds renamed between two trees: to by old
 // path, from by new path. When the new tree adds the same content under
 // several names, any of them may be the rename, so to lists them all. When
@@ -148,10 +180,24 @@ type renamed struct {
 	from map[string]string
 }
 
-func renames(g git.Repo, a, b string) (*renamed, error) {
+// renames is the function of that name, which it asks once for two trees.
+func (v *Verifier) renames(a, b string) (*renamed, error) {
+	key := [2]string{a, b}
+	if r, ok := v.moves.get(key); ok {
+		return r, nil
+	}
+	r, size, err := renames(v.g, a, b)
+	if err == nil && fixed(a, b) {
+		v.moves.put(key, r, size)
+	}
+	return r, err
+}
+
+// renames also returns about how many bytes its answer keeps in memory.
+func renames(g git.Repo, a, b string) (*renamed, int, error) {
 	out, err := g.Run(nil, []string{"diff-tree", "-r", "-z", "--find-renames", "--no-rename-empty", "-l7000", "--diff-filter=AR", "--raw", a, b})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	r := &renamed{to: map[string][]string{}, from: map[string]string{}}
 	added, content := map[string][]string{}, map[string]string{}
@@ -159,7 +205,7 @@ func renames(g git.Repo, a, b string) (*renamed, error) {
 	for i := 0; i+1 < len(fields); i += 2 {
 		meta := strings.Fields(fields[i])
 		if len(meta) != 5 {
-			return nil, fmt.Errorf("git diff-tree: unexpected record %q", fields[i])
+			return nil, 0, fmt.Errorf("git diff-tree: unexpected record %q", fields[i])
 		}
 		oid := meta[3]
 		if meta[4] == "A" {
@@ -179,7 +225,70 @@ func renames(g git.Repo, a, b string) (*renamed, error) {
 			}
 		}
 	}
-	return r, nil
+	return r, len(out) + 128*(len(r.to)+len(r.from)), nil
+}
+
+// merges runs gitMerge's merges in one long-lived `git merge-tree --stdin`
+// process. It reads each answer in full before it sends the next request,
+// so neither pipe can fill up and block.
+type merges struct {
+	proc *git.Process
+	out  *bufio.Reader
+}
+
+func openMerges(g git.Repo) (*merges, error) {
+	proc, err := g.Start("merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--no-messages", "--allow-unrelated-histories")
+	if err != nil {
+		return nil, err
+	}
+	return &merges{proc: proc, out: bufio.NewReader(proc.Out)}, nil
+}
+
+// merge asks for one merge. Git answers with 1 for a clean merge or 0, the
+// tree, the conflicted paths and an empty field, each ended by a NUL. It
+// exits at a merge that it cannot do.
+func (m *merges) merge(base, ours, theirs string) (tree string, clean bool, conflicted []string, err error) {
+	if _, err := fmt.Fprintf(m.proc.In, "%s -- %s %s\n", base, ours, theirs); err != nil {
+		return "", false, nil, err
+	}
+	var fields []string
+	for len(fields) < 3 || fields[len(fields)-1] != "" {
+		f, err := m.out.ReadString(0)
+		if err != nil {
+			return "", false, nil, err
+		}
+		fields = append(fields, f[:len(f)-1])
+	}
+	if status := fields[0]; status != "0" && status != "1" {
+		return "", false, nil, fmt.Errorf("git merge-tree: unexpected status %q", status)
+	}
+	if names := fields[2 : len(fields)-1]; len(names) > 0 {
+		conflicted = names
+	}
+	return fields[1], fields[0] == "1", conflicted, nil
+}
+
+// merge is gitMerge through the verifier's own process. When that fails, for
+// a missing object or because it ran into git.Timeout, gitMerge gives the
+// answer or the error, and the next merge starts another process.
+func (v *Verifier) merge(base, ours, theirs string) (string, bool, []string, error) {
+	if !fixed(base, ours, theirs) {
+		return gitMerge(v.g, base, ours, theirs)
+	}
+	if v.merges == nil {
+		m, err := openMerges(v.g)
+		if err != nil {
+			return "", false, nil, err
+		}
+		v.merges = m
+	}
+	tree, clean, conflicted, err := v.merges.merge(base, ours, theirs)
+	if err != nil {
+		v.merges.proc.Close()
+		v.merges = nil
+		return gitMerge(v.g, base, ours, theirs)
+	}
+	return tree, clean, conflicted, nil
 }
 
 // gitMerge applies base→theirs onto ours with plain Git, no rules or
