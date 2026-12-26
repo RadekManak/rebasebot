@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -164,8 +163,8 @@ func ParseRecord(body string) (*Record, error) {
 	return nil, nil
 }
 
-// section splits body around the managed section. before holds the text
-// outside it with a marker where it was.
+// section splits body around the managed section. outside holds the text
+// around it with a marker where it was.
 func section(body string) (outside, sec string, ok bool) {
 	i := strings.Index(body, sectionBegin)
 	if i < 0 {
@@ -291,14 +290,12 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 			Draft: d.Draft, Title: d.Title, Labels: slices.Clone(d.Labels)}
 		rec := d.Record
 		rec.Title, rec.Labels = d.Title, slices.Clone(d.Labels)
-		text := d.Text("")
-		var replaces *PR
+		link := ""
 		if l.Last != nil {
-			replaces = l.Last
-			text += replacesText(replaces.URL, string(replaces.State))
+			link = replacesText(l.Last.URL, string(l.Last.State))
 		}
-		pr.Body = Body("", text, rec)
-		ch := Change{Action: "created", PR: &pr, Replaces: replaces}
+		pr.Body = Body("", d.Text("")+link, rec)
+		ch := Change{Action: "created", PR: &pr, Replaces: l.Last}
 		if dryRun {
 			return ch, nil
 		}
@@ -308,12 +305,8 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 		}
 		ch.PR = made
 		// The section names the PR's own URL, known only now.
-		text = d.Text(made.URL)
-		if replaces != nil {
-			text += replacesText(replaces.URL, string(replaces.State))
-		}
 		named := *made
-		named.Body = Body(made.Body, text, rec)
+		named.Body = Body(made.Body, d.Text(made.URL)+link, rec)
 		if made, err = f.Update(*made, named); err != nil {
 			return ch, err
 		}
@@ -405,12 +398,6 @@ func Apply(f Forge, l Lookup, d Desired, dryRun bool) (Change, error) {
 // caps annotations at MaxAnnotations and counts the rest. It reports
 // whether it wrote.
 func Post(f Forge, c CheckRun, dryRun bool) (bool, error) {
-	if c.Name == "" || c.HeadSHA == "" {
-		return false, errors.New("a check needs a name and a head")
-	}
-	if c.Annotations == nil {
-		c.Annotations = []Annotation{}
-	}
 	if n := len(c.Annotations); n > MaxAnnotations {
 		c.Omitted += n - MaxAnnotations
 		c.Annotations = c.Annotations[:MaxAnnotations]

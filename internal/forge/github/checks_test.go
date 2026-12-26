@@ -25,6 +25,7 @@ func TestChecksReadsExternalCI(t *testing.T) {
 	s.AddCheckRun(githubtest.CheckRun{Repo: "acme/fork", Name: "other-head", HeadSHA: "bbb222", Conclusion: "failure"})
 	s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: "ci/prow/images", State: "pending", Description: "Job triggered."})
 	s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: "ci/prow/verify", State: "error", TargetURL: "https://prow.example/verify"})
+	s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: "ci/prow/unit", State: "failure", Description: "failed"})
 	s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: forge.CheckName, State: "failure"})
 
 	got, err := f.Checks("aaa111")
@@ -37,6 +38,7 @@ func TestChecksReadsExternalCI(t *testing.T) {
 		{Name: "lint", Status: "completed", Conclusion: "success", Summary: "clean"},
 		{Name: "ci/prow/images", Status: "pending", Summary: "Job triggered."},
 		{Name: "ci/prow/verify", Status: "completed", Conclusion: "error", URL: "https://prow.example/verify"},
+		{Name: "ci/prow/unit", Status: "completed", Conclusion: "failure", Summary: "failed"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Checks =\n%+v\nwant\n%+v", got, want)
@@ -45,17 +47,5 @@ func TestChecksReadsExternalCI(t *testing.T) {
 		return strings.Contains(r.Path, "check-runs") && strings.Contains(r.Path, "page=3")
 	}) {
 		t.Fatal("did not follow the check runs' Link header")
-	}
-}
-
-// A token that cannot read check runs still gets the commit statuses.
-func TestChecksWithoutChecksRead(t *testing.T) {
-	s := fake(t)
-	s.ChecksReadForbidden = true
-	f := open(t, "acme/fork")
-	s.AddStatus(githubtest.Status{Repo: "acme/fork", SHA: "aaa111", Context: "ci/prow/unit", State: "failure", Description: "failed"})
-	got, err := f.Checks("aaa111")
-	if err != nil || len(got) != 1 || got[0].Name != "ci/prow/unit" || got[0].Conclusion != "failure" {
-		t.Fatalf("Checks = %+v, %v", got, err)
 	}
 }

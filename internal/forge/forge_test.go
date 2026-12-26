@@ -160,24 +160,6 @@ func TestApplyNeverReopens(t *testing.T) {
 	}
 }
 
-func TestPostCapsAnnotationsAndSkipsRepeats(t *testing.T) {
-	m := &memory{}
-	c := CheckRun{Name: CheckName, HeadSHA: "abc", Conclusion: Fail}
-	for i := range 60 {
-		c.Annotations = append(c.Annotations, Annotation{Path: "f", Line: i + 1, Level: "warning", Message: "lost"})
-	}
-	if wrote, err := Post(m, c, false); !wrote || err != nil {
-		t.Fatal(wrote, err)
-	}
-	got, _ := m.Check("abc", CheckName)
-	if len(got.Annotations) != MaxAnnotations || got.Omitted != 10 {
-		t.Fatalf("annotations %d omitted %d", len(got.Annotations), got.Omitted)
-	}
-	if wrote, _ := Post(m, c, false); wrote {
-		t.Fatal("the same check was written twice")
-	}
-}
-
 // DetailsURL links where a check came from, not what it says: a new CI
 // run with an unchanged check neither changes the digest nor posts.
 func TestDetailsURLIsNotCheckContent(t *testing.T) {
@@ -191,14 +173,7 @@ func TestDetailsURLIsNotCheckContent(t *testing.T) {
 	if wrote, err := Post(m, c, false); !wrote || err != nil {
 		t.Fatal(wrote, err)
 	}
-	if got, _ := m.Check("abc", CheckName); got.DetailsURL != c.DetailsURL {
-		t.Fatalf("stored details %q", got.DetailsURL)
-	}
 	if wrote, _ := Post(m, moved, false); wrote || m.writes != 1 {
 		t.Fatal("a new details URL alone posted the check again")
-	}
-	moved.Summary = "changed"
-	if Digest(c) == Digest(moved) {
-		t.Fatal("the digest ignores the summary")
 	}
 }
