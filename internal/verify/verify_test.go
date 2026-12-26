@@ -25,12 +25,17 @@ func trees(t *testing.T, sets ...map[string]string) (git.Repo, []string) {
 	}
 	run(nil, "", "init", "-q", "--bare")
 	var ids []string
+	oids := map[string]string{}
 	for i, files := range sets {
 		env := []string{"GIT_INDEX_FILE=" + filepath.Join(g.Dir, fmt.Sprintf("index%d", i))}
+		var index strings.Builder
 		for path, body := range files {
-			oid := run(nil, body, "hash-object", "-w", "--stdin")
-			run(env, "", "update-index", "--add", "--cacheinfo", "100644,"+oid+","+path)
+			if oids[body] == "" {
+				oids[body] = run(nil, body, "hash-object", "-w", "--stdin")
+			}
+			fmt.Fprintf(&index, "100644 %s\t%s\x00", oids[body], path)
 		}
+		run(env, index.String(), "update-index", "-z", "--index-info")
 		ids = append(ids, run(env, "", "write-tree"))
 	}
 	return g, ids

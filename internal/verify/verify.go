@@ -49,7 +49,8 @@ type Change struct {
 	Range []string
 }
 
-// Verifier runs the checks against one repository.
+// Verifier runs the checks against one repository. A check may use several
+// goroutines, but the caller runs one check at a time.
 type Verifier struct {
 	g   git.Repo
 	obj *objects
@@ -61,6 +62,10 @@ type Verifier struct {
 	diffs    *cache[[2]entry, []hunk]
 	listings *cache[[2]string, []change]
 	moves    *cache[[2]string, *renamed]
+	// spare is the package's, or nil to work on the caller's goroutine alone.
+	spare chan struct{}
+	// mu guards plain and origs.
+	mu sync.Mutex
 	// plain has the files known to hold no line like a conflict marker.
 	plain map[entry]bool
 	// sizes caches the conflict-marker-size of each path. Git takes 7 for an
@@ -164,7 +169,7 @@ func Open(g git.Repo) (*Verifier, error) {
 	return &Verifier{g: g, obj: o, sizes: map[string]int{}, vendor: map[string]*modules{}, edited: map[string]map[string][]edit{},
 		files: newCache[entry, []string](keepLines), diffs: newCache[[2]entry, []hunk](keepDiffs),
 		listings: newCache[[2]string, []change](keepListings), moves: newCache[[2]string, *renamed](keepListings),
-		plain: map[entry]bool{}}, nil
+		plain: map[entry]bool{}, spare: spare}, nil
 }
 
 // Close stops the verifier's git processes.
@@ -181,7 +186,10 @@ func (v *Verifier) Close() error {
 // so a merge's own edits are checked like any other carry.
 func (v *Verifier) Original(sha string) (Change, error) {
 	if git.IsObjectID(sha) {
-		if ch, ok := v.origs[sha]; ok {
+		v.mu.Lock()
+		ch, ok := v.origs[sha]
+		v.mu.Unlock()
+		if ok {
 			return ch, nil
 		}
 		tree, ps, ok, err := v.obj.commitHeader(sha)
@@ -218,6 +226,8 @@ func (v *Verifier) Original(sha string) (Change, error) {
 			default:
 				return Change{}, fmt.Errorf("%s has %d parents; octopus merges are not supported", sha, len(ps))
 			}
+			v.mu.Lock()
+			defer v.mu.Unlock()
 			if v.origs == nil {
 				v.origs = map[string]Change{}
 			}
@@ -487,23 +497,23 @@ func (v *Verifier) intent(s *scope, origCh, rep []change, marked map[string]bool
 // upstream took from an earlier one, or that a file rewritten since is one
 // a step renamed. It is called only when there is something to explain.
 func (v *Verifier) Final(fork Change, steps func() ([]Change, error), upstream, final string) ([]report.Check, error) {
-	out, err := v.changes(upstream, final)
-	if err != nil {
-		return nil, err
-	}
-	forkCh, err := v.changes(fork.Base, fork.Tree)
-	if err != nil {
-		return nil, err
-	}
-	s := v.scope(fork, upstream, final, forkCh, out)
-	s.steps = steps
+	pairs := [][2]string{{upstream, final}, {fork.Base, fork.Tree}}
 	if v.Regenerate != nil && v.Replayed != "" {
-		wrote, err := v.changes(v.Replayed, final)
+		pairs = append(pairs, [2]string{v.Replayed, final})
+	}
+	lists, errs := make([][]change, len(pairs)), make([]error, len(pairs))
+	v.each(len(pairs), 1, func(i int) { lists[i], errs[i] = v.changes(pairs[i][0], pairs[i][1]) })
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
+	}
+	out, forkCh := lists[0], lists[1]
+	s := v.scope(fork, upstream, final, forkCh, out)
+	s.steps = steps
+	if len(lists) > 2 {
 		s.wrote = map[string]bool{}
-		for _, c := range wrote {
+		for _, c := range lists[2] {
 			s.wrote[c.Path] = true
 		}
 	}
@@ -656,7 +666,10 @@ func what(c change) string {
 // trees of its replay. It reads a file's content only while a check looks
 // at it, because the files a sync vendors can come to a gigabyte.
 type scope struct {
-	v              *Verifier
+	v *Verifier
+	// mu guards listed, the renames and what readSteps reads while several
+	// goroutines look at files.
+	mu             sync.Mutex
 	orig           Change
 	parent, result string
 	// listed holds what the two diff listings say about a path: the
@@ -722,6 +735,8 @@ func (s *scope) moved(path string, byOriginal *renamed) (*move, error) {
 
 // trace is moved for a file whose old name the result may still use.
 func (s *scope) trace(path string, byOriginal *renamed) (*move, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	e := s.listed[path].e
 	// Finding renames costs a listing of all that a side changed, so ask
 	// only for a side that has this path where the base lacks it, or
@@ -839,6 +854,8 @@ func (s *scope) follow(names []string, version int) (string, error) {
 // readSteps reads what each step of the original changed, and follows the
 // files that steps renamed through all of them.
 func (s *scope) readSteps() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.byStep != nil {
 		return nil
 	}
@@ -846,27 +863,17 @@ func (s *scope) readSteps() error {
 	if err != nil {
 		return err
 	}
-	s.each = steps
+	stepped, moves, errs := make([]map[string]change, len(steps)), make([]*renamed, len(steps)), make([]error, len(steps))
+	s.v.each(len(steps), 1, func(i int) { stepped[i], moves[i], errs[i] = s.v.step(steps[i]) })
 	// from holds the path in the original's base of each renamed file, by
 	// its path after the steps so far.
 	from := map[string]string{}
-	for _, st := range steps {
-		cs, err := s.v.changes(st.Base, st.Tree)
-		if err != nil {
-			return err
+	for i, by := range moves {
+		if errs[i] != nil {
+			return errs[i]
 		}
-		byPath := make(map[string]change, len(cs))
-		for _, c := range cs {
-			byPath[c.Path] = c
-		}
-		s.stepped = append(s.stepped, byPath)
-		if !slices.ContainsFunc(cs, func(c change) bool { return c.OldMode == modeNone }) ||
-			!slices.ContainsFunc(cs, func(c change) bool { return c.NewMode == modeNone }) {
+		if by == nil {
 			continue
-		}
-		by, err := s.v.renames(st.Base, st.Tree)
-		if err != nil {
-			return err
 		}
 		next := maps.Clone(from)
 		for old := range by.to {
@@ -884,6 +891,7 @@ func (s *scope) readSteps() error {
 	if err := s.list(slices.Concat(names, slices.Collect(maps.Values(from)))); err != nil {
 		return err
 	}
+	s.each, s.stepped = steps, stepped
 	s.byStep = &renamed{to: map[string][]string{}, from: map[string]string{}}
 	for _, name := range names {
 		first := from[name]
@@ -893,6 +901,25 @@ func (s *scope) readSteps() error {
 		}
 	}
 	return nil
+}
+
+// step returns what one step changed, by path, and the files it renamed: nil
+// when it cannot have renamed any, as it did not both add and delete some.
+func (v *Verifier) step(st Change) (map[string]change, *renamed, error) {
+	cs, err := v.changes(st.Base, st.Tree)
+	if err != nil {
+		return nil, nil, err
+	}
+	byPath := make(map[string]change, len(cs))
+	for _, c := range cs {
+		byPath[c.Path] = c
+	}
+	if !slices.ContainsFunc(cs, func(c change) bool { return c.OldMode == modeNone }) ||
+		!slices.ContainsFunc(cs, func(c change) bool { return c.NewMode == modeNone }) {
+		return byPath, nil, nil
+	}
+	by, err := v.renames(st.Base, st.Tree)
+	return byPath, by, err
 }
 
 // explain adds to q what each step of the original deleted, added and
@@ -962,16 +989,76 @@ func stepPairs(cs map[string]change, names []string) [][2]entry {
 
 // file is what the checks compare for path: the path itself, or the file
 // that a rename took from it or to it.
-func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
+func (s *scope) file(path string, byOriginal *renamed) (*move, error) {
 	m, err := s.trace(path, byOriginal)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if m == nil || m.kept.oid != "" {
-		m = &move{from: path, to: path, names: []string{path}, e: s.listed[path].e, split: m}
+		m = &move{from: path, to: path, names: []string{path}, e: s.entries(path), split: m}
 	}
-	q, err := s.v.quad(m.e)
-	return m, q, err
+	return m, nil
+}
+
+// entries returns what the four trees hold at path, which list has read.
+func (s *scope) entries(path string) [4]entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listed[path].e
+}
+
+// lineCheck checks one file. alone looks at nothing but the file, so that
+// files can be checked in any order. named, if set, adds what only the names
+// that judge has followed so far tell.
+type lineCheck struct {
+	alone func(path string, q *quad) []report.Check
+	named func(path string, e [4]entry, found []report.Check) []report.Check
+	// bySteps is set when alone reads what explain adds to a quad. Otherwise
+	// the steps matter only for the names they gave a file.
+	bySteps bool
+}
+
+// verdict is what alone finds in one file: found by the whole change, and
+// again in the file by, as the steps have it, once they are known.
+type verdict struct {
+	m, by     *move
+	found     []report.Check
+	explained []report.Check
+	// err is the first error, and byErr one met with the steps.
+	err, byErr error
+}
+
+// look checks one file against the whole change.
+func (s *scope) look(d *verdict, alone func(string, *quad) []report.Check) {
+	q, err := s.v.quad(d.m.e)
+	if err != nil {
+		d.err = err
+		return
+	}
+	d.found = alone(d.m.to, q)
+}
+
+// lookAgain checks the file at path once the original's own steps are known.
+func (s *scope) lookAgain(path string, d *verdict, check lineCheck) {
+	if d.byErr = s.readSteps(); d.byErr != nil {
+		return
+	}
+	if d.by, d.byErr = s.file(path, s.byStep); d.byErr != nil {
+		return
+	}
+	if !check.bySteps && d.by.to == d.m.to && d.by.e == d.m.e {
+		d.explained = d.found
+		return
+	}
+	q, err := s.v.quad(d.by.e)
+	if err == nil && check.bySteps {
+		err = s.explain(d.by.names, q)
+	}
+	if err != nil {
+		d.byErr = err
+		return
+	}
+	d.explained = check.alone(d.by.to, q)
 }
 
 // judge runs check on each path of cs and returns what it finds. A file
@@ -980,7 +1067,44 @@ func (s *scope) file(path string, byOriginal *renamed) (*move, *quad, error) {
 // each is checked by itself, and then both together, which shows old lines
 // that one name kept although a side replaced them under the other. A
 // finding must also hold once the original's own steps are known.
-func (s *scope) judge(cs []change, marked map[string]bool, check func(path string, q *quad) []report.Check) ([]report.Check, int, error) {
+//
+// Files are looked at in parallel. What depends on the files before one,
+// such as whether it was followed already, is settled in the order of cs.
+func (s *scope) judge(cs []change, marked map[string]bool, check lineCheck) ([]report.Check, int, error) {
+	verdicts := make([]verdict, len(cs))
+	var todo []int
+	claimed := map[string]bool{}
+	for i, c := range cs {
+		if marked[c.Path] || s.deferred(c.Path) {
+			continue
+		}
+		d := &verdicts[i]
+		if d.m, d.err = s.file(c.Path, nil); d.err != nil {
+			break // The loop below stops here too.
+		}
+		if len(d.m.names) > 1 {
+			if claimed[d.m.to] || marked[d.m.to] || s.deferred(d.m.to) {
+				continue // first turns these down as well.
+			}
+			claimed[d.m.to] = true
+		}
+		todo = append(todo, i)
+	}
+	s.v.each(len(todo), pathGrain, func(i int) { s.look(&verdicts[todo[i]], check.alone) })
+	if todo = slices.DeleteFunc(todo, func(i int) bool { return len(verdicts[i].found) == 0 }); len(todo) > 0 && s.steps != nil {
+		// Read the steps first, with every helper, and not while the helpers
+		// wait for them. lookAgain reports an error.
+		if s.readSteps() == nil {
+			s.v.each(len(todo), 1, func(i int) { s.lookAgain(cs[todo[i]].Path, &verdicts[todo[i]], check) })
+		}
+	}
+	complete := func(m *move, found []report.Check) []report.Check {
+		if check.named == nil {
+			return found
+		}
+		return check.named(m.to, m.e, found)
+	}
+
 	var found []report.Check
 	later := 0
 	followed := map[string]bool{}
@@ -996,7 +1120,7 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		return true
 	}
 	var split []*move
-	for _, c := range cs {
+	for i, c := range cs {
 		if marked[c.Path] {
 			continue
 		}
@@ -1004,32 +1128,34 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 			later++
 			continue
 		}
-		m, q, err := s.file(c.Path, nil)
-		if err != nil {
-			return nil, 0, err
+		d := &verdicts[i]
+		if d.m == nil {
+			return nil, 0, d.err
 		}
-		if !first(m) {
+		if !first(d.m) {
 			continue
 		}
-		if m.split != nil && m.split.e[3].oid != "" {
-			split = append(split, m.split)
+		if d.err != nil {
+			return nil, 0, d.err
 		}
-		fs := check(m.to, q)
+		if d.m.split != nil && d.m.split.e[3].oid != "" {
+			split = append(split, d.m.split)
+		}
+		fs := complete(d.m, d.found)
 		if len(fs) > 0 && s.steps != nil {
-			if err := s.readSteps(); err != nil {
-				return nil, 0, err
+			if d.by == nil && d.byErr == nil { // Only the names told, or the steps failed.
+				s.lookAgain(c.Path, d, check)
 			}
-			by, q, err := s.file(c.Path, s.byStep)
-			if err != nil {
-				return nil, 0, err
+			if d.by == nil {
+				return nil, 0, d.byErr
 			}
-			if !slices.Equal(by.names, m.names) && !first(by) {
+			if !slices.Equal(d.by.names, d.m.names) && !first(d.by) {
 				continue
 			}
-			if err := s.explain(by.names, q); err != nil {
-				return nil, 0, err
+			if d.byErr != nil {
+				return nil, 0, d.byErr
 			}
-			fs = check(by.to, q)
+			fs = complete(d.by, d.explained)
 		}
 		found = append(found, fs...)
 	}
@@ -1047,15 +1173,15 @@ func (s *scope) judge(cs []change, marked map[string]bool, check func(path strin
 		}
 		// q.r is then no longer the lines of q.e[3], which diffs go by.
 		q.r, q.diffs = slices.Concat(q.r, lines(kept)), nil
-		fs := check(m.to, q)
-		if len(fs) > 0 && s.steps != nil {
+		fs := complete(m, check.alone(m.to, q))
+		if len(fs) > 0 && s.steps != nil && check.bySteps {
 			if err := s.readSteps(); err != nil {
 				return nil, 0, err
 			}
 			if err := s.explain(m.names, q); err != nil {
 				return nil, 0, err
 			}
-			fs = check(m.to, q)
+			fs = complete(m, check.alone(m.to, q))
 		}
 		found = append(found, fs...)
 	}
@@ -1132,7 +1258,7 @@ func (s *scope) upstream(cs []change, marked map[string]bool, passEvidence strin
 	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, s.preserved)
+	found, later, err := s.judge(cs, marked, lineCheck{alone: s.preserved, named: s.movedAway, bySteps: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1150,7 +1276,7 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	if err := s.list(pathsOf(cs)); err != nil {
 		return nil, err
 	}
-	found, later, err := s.judge(cs, marked, editsPresent)
+	found, later, err := s.judge(cs, marked, lineCheck{alone: editsPresent})
 	if err != nil {
 		return nil, err
 	}
@@ -1158,12 +1284,16 @@ func (s *scope) edits(cs []change, marked map[string]bool, passEvidence string) 
 	return orPass(found, CheckIntent, skipped(passEvidence, marked, later)), nil
 }
 
-// preserved is upstreamPreserved with what the names of a file tell.
+// preserved is upstreamPreserved with what the scope tells of a path.
 func (s *scope) preserved(path string, q *quad) []report.Check {
-	found := upstreamPreserved(path, q, s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path))
-	// A file that upstream only moved is unchanged to both sides' lines.
+	return upstreamPreserved(path, q, s.ofCarry || s.wrote != nil && !s.wrote[path] && pathmatch.Any(s.v.Regenerate.Outputs, path))
+}
+
+// movedAway adds to what preserved found what the names of a file tell. A
+// file that upstream only moved is unchanged to both sides' lines.
+func (s *scope) movedAway(path string, e [4]entry, found []report.Check) []report.Check {
 	if names := s.names[path]; len(found) == 0 && len(names) > 1 && !s.wrote[path] && s.byUpstream != nil && s.byUpstream.from[path] == names[0] &&
-		q.e[1].oid != "" && q.e[2].oid != "" && q.e[3].oid == "" {
+		e[1].oid != "" && e[2].oid != "" && e[3].oid == "" {
 		found = append(found, report.Check{Name: CheckUpstream, Result: report.Flag, Path: path, Kind: "lost-kind",
 			Evidence: "upstream has " + names[0] + " here, and the result has nothing here, though the original carry kept the file"})
 	}
@@ -1612,7 +1742,8 @@ func within(i int, hs []hunk) bool {
 // not depend on how two separate diffs pair repeated or moved lines.
 // Upstream may make the same change and also add or remove other copies of
 // a line, which hides the change from the counts, so a line counts as
-// missing only when a block it belongs to is not settled as a whole. When
+// missing only when a block it belongs to is not settled as a whole. It
+// reads nothing that explain adds to q (see lineCheck.bySteps). When
 // no line tells, the result must have the kind of file the original
 // changed the path to: its mode, its type, or whether it exists.
 func editsPresent(path string, q *quad) []report.Check {
