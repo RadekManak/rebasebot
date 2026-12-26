@@ -16,7 +16,7 @@ import (
 // a command word with a slash, such as ./hack/verify.sh, the script an
 // interpreter such as sh or python3 is given, and the file a script is
 // sourced from. It parses the command as POSIX sh, the shell that runs it,
-// and looks inside sh -c and eval strings. Files a script reads, a
+// and looks inside sh -c, eval and trap strings. Files a script reads, a
 // Makefile behind make and modules a program imports are not direct
 // references; they come from the candidate.
 //
@@ -199,6 +199,20 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			}
 		}
 		s.code(strings.Join(words[rest:], " "), depth+1)
+	case cmd == "trap":
+		j := rest
+		if j < len(words) && words[j] == "--" {
+			j++
+		}
+		if j >= len(words) {
+			return
+		}
+		if !known[j] {
+			s.fail("trap runs %s, which is not a fixed word", source(args[j]))
+			return
+		}
+		// An option, a signal alone or - names no path either.
+		s.code(words[j], depth+1)
 	case cmd == "." || cmd == "source":
 		s.script(args, words, known, rest, redirs, "source")
 	case slices.Contains(shells, base):
