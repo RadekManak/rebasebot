@@ -318,13 +318,38 @@ func IsObjectID(s string) bool {
 	return true
 }
 
+var (
+	ancestorMu    sync.Mutex
+	ancestorCache = map[[3]string]bool{}
+)
+
 // IsAncestor reports whether a is an ancestor of b.
 func (r Repo) IsAncestor(a, b string) (bool, error) {
+	fixed := IsObjectID(a) && IsObjectID(b)
+	key := [3]string{r.Dir, a, b}
+	if fixed {
+		ancestorMu.Lock()
+		ok, found := ancestorCache[key]
+		ancestorMu.Unlock()
+		if found {
+			return ok, nil
+		}
+	}
 	_, err := r.Run(nil, []string{"merge-base", "--is-ancestor", a, b}, 1)
 	if err == nil {
+		if fixed {
+			ancestorMu.Lock()
+			ancestorCache[key] = true
+			ancestorMu.Unlock()
+		}
 		return true, nil
 	}
 	if ExitCode(err) == 1 {
+		if fixed {
+			ancestorMu.Lock()
+			ancestorCache[key] = false
+			ancestorMu.Unlock()
+		}
 		return false, nil
 	}
 	return false, err
@@ -379,10 +404,27 @@ func (r Repo) Entries(tree string, paths []string) (map[string]string, error) {
 	return got, nil
 }
 
+var (
+	emptyTreeMu    sync.Mutex
+	emptyTreeCache = map[string]string{}
+)
+
 // EmptyTree returns the empty tree ID for the repository's hash.
 func (r Repo) EmptyTree() (string, error) {
+	emptyTreeMu.Lock()
+	if id, ok := emptyTreeCache[r.Dir]; ok {
+		emptyTreeMu.Unlock()
+		return id, nil
+	}
+	emptyTreeMu.Unlock()
 	b, err := r.Run([]byte{}, []string{"hash-object", "-t", "tree", "--stdin"})
-	return strings.TrimSpace(string(b)), err
+	id := strings.TrimSpace(string(b))
+	if err == nil && id != "" {
+		emptyTreeMu.Lock()
+		emptyTreeCache[r.Dir] = id
+		emptyTreeMu.Unlock()
+	}
+	return id, err
 }
 
 // Shallow reports whether this clone lacks the older part of its history.
