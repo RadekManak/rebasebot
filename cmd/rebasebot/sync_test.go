@@ -113,7 +113,7 @@ func TestSyncWithoutNoPublishRefusesAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	r, _, _ := firstRun(t)
 	res := r.cli("sync", "--onto", "upstream")
-	if res.code != 1 || !strings.Contains(res.stderr, "--no-publish") {
+	if res.code != 1 || !strings.Contains(res.stderr, "--to <remote>/<branch>") || !strings.Contains(res.stderr, "--no-publish") {
 		t.Fatalf("exit %d stderr %q", res.code, res.stderr)
 	}
 	if out := r.git("for-each-ref", "refs/rebasebot"); out != "" {

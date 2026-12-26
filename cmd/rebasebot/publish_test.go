@@ -398,9 +398,6 @@ func TestSyncToDryRunTouchesNothing(t *testing.T) {
 	if _, err := os.Stat(rep.Session.Dir); !os.IsNotExist(err) {
 		t.Fatal("the dry run saved a session")
 	}
-	if res := f.cli("sync", "--onto", "upstream"); res.code != 1 || !strings.Contains(res.stderr, "--to <remote>/<branch>") {
-		t.Fatalf("sync without --to or --no-publish: %d %s", res.code, res.stderr)
-	}
 }
 
 // push --shape linear puts the carries straight on upstream, with the
