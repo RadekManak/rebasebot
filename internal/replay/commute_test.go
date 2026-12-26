@@ -115,7 +115,7 @@ func compare(t *testing.T, g git.Repo, start string, cs []report.Carry, fix Fixe
 			t.Errorf("carry %d:\ngot  %+v\nwant %+v\nprev %+v", i+1, got[i], want[i], prev[i])
 		}
 	}
-	m := &commuter{g: g, objs: &objects{g: g}, pol: pol}
+	m := &commuter{objs: &objects{g: g}, pol: pol}
 	defer m.objs.close()
 	var reused []int
 	for i, r := range want {
@@ -279,6 +279,116 @@ func TestReuseChain(t *testing.T) {
 	}
 }
 
+// A replay whose parent trees come back to the earlier ones after an edited
+// carry takes the earlier results, with BlockedBy worked out again.
+func TestReuseOnTheSameParent(t *testing.T) {
+	t.Parallel()
+	w := newTreeWriter(t)
+	base := w.write("", files{"a": "a\n", "b": "b\n", "c": "c\n", "d": "d\n", "e": "e\n", "x": "x\n"})
+	cs := w.carries(base,
+		files{"a": "a1\n"},
+		files{"a": "a2\n", "x": "x1\n"},
+		files{"x": "x2\n"},
+		files{"c": "c1\n", "x": "x3\n"},
+		files{"e": "e1\n"},
+		files{"d": "d1\n", "x": "x4\n"},
+		files{"b": "b1\n"},
+		files{"d": "d2\n"})
+	start := w.write(base, files{"a": "up\n", "c": "up\n", "d": "up\n", "e": "e1\n"})
+	pol := policy.Policy{Rules: []policy.Rule{{Paths: []string{"c"}, As: policy.RuleOwned, Line: 1}}}
+	resolveD := func(i int, parent string) Fix {
+		if i == 5 {
+			return Fix{Tree: w.write(parent, files{"d": "d1\n", "x": "x4\n"}), Evidence: "resolved d"}
+		}
+		return Fix{}
+	}
+	pending, err := Run(w.o.g, start, cs, resolveD, pol, nil, testLabels(cs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Accepting the tree with markers changes no later parent, but carry 1
+	// no longer blocks any.
+	accept := func(i int, parent string) Fix {
+		if i == 0 {
+			return Fix{Tree: pending[0].FinalTree, Evidence: "accepted"}
+		}
+		return resolveD(i, parent)
+	}
+	accepted, err := Run(w.o.g, start, cs, accept, pol, nil, testLabels(cs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []report.CarryOutcome{report.Pending, report.Pending, report.Clean, report.Rule, report.Empty, report.Proposed, report.Clean, report.Clean}
+	for i, r := range pending {
+		if r.Outcome != want[i] {
+			t.Errorf("carry %d is %s, want %s", i+1, r.Outcome, want[i])
+		}
+	}
+	for _, i := range []int{1, 2, 3, 5} {
+		if reflect.DeepEqual(pending[i].BlockedBy, accepted[i].BlockedBy) {
+			t.Errorf("carry %d has the same blockers %v either way", i+1, pending[i].BlockedBy)
+		}
+	}
+	if len(pending[5].Conflicts) == 0 {
+		t.Error("the resolved carry has no conflict")
+	}
+	for _, tc := range []struct {
+		name       string
+		fix        Fixer
+		prev, want []report.Result
+	}{{"a blocker goes", accept, pending, accepted}, {"a blocker comes", resolveD, accepted, pending}} {
+		// A mark in the earlier results shows which ones replay takes.
+		marked := make([]report.Result, len(tc.prev))
+		for i, r := range tc.prev {
+			marked[i] = clonePrefixResult(r)
+			marked[i].GitTree = "earlier"
+		}
+		for _, prev := range [][]report.Result{tc.prev, marked} {
+			got, err := RunWithPrefix(w.o.g, start, cs, tc.fix, pol, nil, testLabels(cs), prev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, r := range got {
+				if i > 0 && r.GitTree != prev[i].GitTree {
+					t.Errorf("%s: carry %d was replayed again", tc.name, i+1)
+				}
+				r.GitTree = tc.want[i].GitTree
+				if !reflect.DeepEqual(r, tc.want[i]) {
+					t.Errorf("%s: carry %d:\ngot  %+v\nwant %+v", tc.name, i+1, r, tc.want[i])
+				}
+			}
+		}
+	}
+
+	proposed := pending[5]
+	f := Fix{Tree: proposed.FinalTree, Evidence: proposed.Evidence}
+	lossy := clonePrefixResult(pending[1])
+	lossy.Conflicts[0].Path = "\uFFFD"
+	moved := pending[4]
+	moved.FinalTree = base
+	for _, tc := range []struct {
+		name string
+		p    report.Result
+		f    Fix
+		want bool
+	}{
+		{"the same resolution", proposed, f, true},
+		{"no resolution now", proposed, Fix{}, false},
+		{"another tree", proposed, Fix{Tree: base, Evidence: f.Evidence}, false},
+		{"other evidence", proposed, Fix{Tree: f.Tree, Evidence: "other"}, false},
+		{"other rules", proposed, Fix{Tree: f.Tree, Evidence: f.Evidence, Rules: []report.PathRule{{Path: "c"}}}, false},
+		{"a resolution of a pending carry", pending[1], Fix{Tree: pending[1].FinalTree}, false},
+		{"a path that a report cannot hold", lossy, Fix{}, false},
+		{"an empty carry with a change", moved, Fix{}, false},
+		{"a dropped carry", report.Result{Carry: pending[4].Carry, Outcome: report.Dropped, ParentTree: start, FinalTree: start}, Fix{}, false},
+	} {
+		c := report.Carry{SHA: tc.p.Carry.SHA, Subject: tc.p.Carry.Subject}
+		if got := canReuse(tc.p, c, tc.p.ParentTree, tc.f); got != tc.want {
+			t.Errorf("%s: reuse is %v", tc.name, got)
+		}
+	}
+}
+
 func TestReuseDoesNotRunDrivers(t *testing.T) {
 	t.Parallel()
 	w := newTreeWriter(t)
@@ -361,7 +471,7 @@ func (f fuzzer) path() string {
 func (f fuzzer) edit(tree string, n int) string {
 	t := f.w.t
 	for range 1 + f.IntN(n) {
-		entries, err := treeChanges(f.w.o.g, f.w.write("", nil), tree)
+		entries, err := f.w.o.treeChanges(f.w.write("", nil), tree)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -426,6 +536,8 @@ func TestReuseMatchesFullRunOnRandomCarries(t *testing.T) {
 	type tally struct {
 		reused   int
 		outcomes []report.CarryOutcome
+		// same are the outcomes taken on the same parent after an edit.
+		same []report.CarryOutcome
 	}
 	tallies := make([]tally, rounds)
 	t.Run("rounds", func(t *testing.T) {
@@ -444,6 +556,8 @@ func TestReuseMatchesFullRunOnRandomCarries(t *testing.T) {
 				for i := range 6 {
 					tree := f.edit(base, 2)
 					cs = append(cs, report.Carry{SHA: fmt.Sprintf("%040d", i+1), Subject: fmt.Sprintf("carry %d", i+1), BaseTree: base, Tree: tree})
+					sameTreeChanges(t, f.w.o, base, tree)
+					sameTreeChanges(t, f.w.o, start, tree)
 					base = tree
 				}
 				p := policy.Policy{}
@@ -455,14 +569,25 @@ func TestReuseMatchesFullRunOnRandomCarries(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				trees := map[int]uint64{}
 				for range 3 {
 					// Decide the first carry differently, and at times others.
+					// Some resolutions stay from the replay before.
 					fixes := map[int]Fix{}
-					trees := map[int]uint64{}
+					for i := range cs {
+						if f.IntN(3) == 0 {
+							delete(trees, i)
+						}
+					}
 					for i := 0; i < len(cs); i += 2 + f.IntN(8) {
-						if f.IntN(6) == 0 {
+						delete(trees, i)
+						switch f.IntN(6) {
+						case 0:
 							fixes[i] = Fix{Drop: true, Evidence: "dropped"}
-						} else {
+						case 1, 2:
+							// The later carries get their earlier parents back.
+							fixes[i] = Fix{Tree: prev[i].FinalTree, Evidence: "accepted"}
+						default:
 							trees[i] = f.Uint64()
 						}
 					}
@@ -482,21 +607,41 @@ func TestReuseMatchesFullRunOnRandomCarries(t *testing.T) {
 					for _, i := range reused {
 						tallies[n].outcomes = append(tallies[n].outcomes, prev[i-1].Outcome)
 					}
+					next, err := RunWithPrefix(g, start, cs, fix, p, nil, testLabels(cs), prev)
+					if err != nil {
+						t.Fatal(err)
+					}
+					edited := false
+					for i, r := range next {
+						decided := fix(i, r.ParentTree)
+						same := !decided.Drop && canReuse(prev[i], cs[i], r.ParentTree, decided)
+						if edited && same {
+							tallies[n].same = append(tallies[n].same, r.Outcome)
+						}
+						edited = edited || !same
+					}
+					prev = next
 				}
 			})
 		}
 	})
 	total := 0
-	outcomes := map[report.CarryOutcome]int{}
+	outcomes, same := map[report.CarryOutcome]int{}, map[report.CarryOutcome]int{}
 	for _, c := range tallies {
 		total += c.reused
 		for _, o := range c.outcomes {
 			outcomes[o]++
 		}
+		for _, o := range c.same {
+			same[o]++
+		}
 	}
-	t.Logf("reused %d results of %d carries: %v", total, 3*6*rounds, outcomes)
+	t.Logf("reused %d results of %d carries: %v, and on the same parent %v", total, 3*6*rounds, outcomes, same)
 	if rounds >= 40 && (outcomes[report.Clean] == 0 || outcomes[report.Pending] == 0) {
 		t.Errorf("too few results were reused: %v", outcomes)
+	}
+	if rounds >= 40 && (same[report.Clean] == 0 || same[report.Pending] == 0 || same[report.Proposed] == 0) {
+		t.Errorf("too few results were reused on the same parent: %v", same)
 	}
 }
 
@@ -507,12 +652,12 @@ func TestDeltaIndependentOfAdditionInLostDirectory(t *testing.T) {
 	w := newTreeWriter(t)
 	base := w.write("", files{"s/1": "same\n", "p/x": "same\n", "k/1": "k\n"})
 	from := w.write(base, files{"s/1": "-", "q/x": "same\n"})
-	d, err := newDelta(w.o.g, w.o, from, w.write(from, files{"p/x": "-"}))
+	d, err := newDelta(w.o, from, w.write(from, files{"p/x": "-"}))
 	if err != nil || !d.usable {
 		t.Fatal(d, err)
 	}
 	for path, want := range map[string]bool{"s/new": false, "k/new": true, "new/dir/f": true} {
-		own, err := treeChanges(w.o.g, base, w.write(base, files{path: "n\n"}))
+		own, err := w.o.treeChanges(base, w.write(base, files{path: "n\n"}))
 		if err != nil {
 			t.Fatal(err)
 		}
