@@ -123,6 +123,8 @@ var (
 	shellFlags  = regexp.MustCompile(`^[-+][abefhkmnpuvxBCEHPT]+$`)
 	shellCode   = regexp.MustCompile(`^-[abefhkmnpuvxBCEHPT]*c[abefhkmnpuvxBCEHPT]*$`)
 	pythonFlags = regexp.MustCompile(`^-[bBdEiIOPqRsSuv]+$`)
+	// Redirections that change standard input when they name no descriptor.
+	stdin = []syntax.RedirOperator{syntax.RdrIn, syntax.RdrInOut, syntax.DplIn, syntax.Hdoc, syntax.DashHdoc}
 )
 
 // call scans one simple command.
@@ -134,7 +136,8 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 	}
 	i := 0
 	// Where sh is bash, NAME+=value is an assignment and time is a keyword
-	// that assignments can follow. In POSIX sh all of them are ordinary words.
+	// that assignments can follow, unless an option does. In POSIX sh all of
+	// them are ordinary words.
 	assigns := true
 	// xargs adds words of its input to the command it is given.
 	xargs, fromInput := false, false
@@ -143,8 +146,8 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			s.fail("its command name %s is not a fixed word", source(args[i]))
 			return
 		}
-		if k, _, ok := strings.Cut(words[i], "="); ok && assigns && syntax.ValidName(strings.TrimSuffix(k, "+")) {
-			if k = strings.TrimSuffix(k, "+"); slices.Contains(riskyEnv, k) {
+		if k, ok := assigned(args[i]); ok && assigns {
+			if slices.Contains(riskyEnv, k) {
 				s.fail("setting %s can redirect what commands run", k)
 				return
 			}
@@ -152,7 +155,7 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			continue
 		}
 		name := words[i]
-		assigns = assigns && name == "time"
+		assigns = assigns && args[i].Lit() == "time" && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-")
 		if path.IsAbs(name) {
 			name = path.Base(name)
 		}
@@ -165,9 +168,9 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 		if name == "xargs" {
 			xargs, redirs = true, nil
 		}
-		// Assignments can follow the -- of env.
+		// Assignments and the - that stands for -i can follow the -- of env.
 		ended := false
-		for i < len(words) && known[i] && (!ended && strings.HasPrefix(words[i], "-") || name == "env" && strings.Contains(words[i], "=")) {
+		for i < len(words) && known[i] && (!ended && strings.HasPrefix(words[i], "-") || name == "env" && (words[i] == "-" || strings.Contains(words[i], "="))) {
 			switch {
 			case words[i] == "--":
 				ended = true
@@ -292,6 +295,9 @@ func (s *refScan) call(args []*syntax.Word, redirs []*syntax.Redirect, depth int
 			case value:
 				value = false
 			case words[j] == "-c" || words[j] == "-m":
+				if j+1 == len(words) {
+					s.fail("%s %s has no value", cmd, words[j])
+				}
 				return
 			case words[j] == "-W" || words[j] == "-X":
 				value = true
@@ -342,8 +348,21 @@ func (s *refScan) checkExport(cmd string, args []*syntax.Word, words []string, k
 	}
 }
 
-// script records the script an interpreter runs: the word at j, or a file
-// redirected to its standard input. A script piped in cannot be named.
+// assigned returns the name that a word such as NAME=value or NAME+=value
+// assigns to. One with a quoted name is an ordinary word.
+func assigned(w *syntax.Word) (string, bool) {
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	if !ok {
+		return "", false
+	}
+	k, _, ok := strings.Cut(lit.Value, "=")
+	k = strings.TrimSuffix(k, "+")
+	return k, ok && syntax.ValidName(k)
+}
+
+// script records the script an interpreter runs: the word at j, or the file
+// that is redirected to its standard input last. A script piped in cannot be
+// named.
 func (s *refScan) script(args []*syntax.Word, words []string, known []bool, j int, redirs []*syntax.Redirect, interp string) {
 	if j < len(words) && words[j] != "-s" && words[j] != "-" {
 		if !known[j] {
@@ -353,17 +372,22 @@ func (s *refScan) script(args []*syntax.Word, words []string, known []bool, j in
 		s.add(words[j])
 		return
 	}
+	var in *syntax.Redirect
 	for _, r := range redirs {
-		if r.Op == syntax.RdrIn && (r.N == nil || r.N.Value == "0") {
-			if w, ok := literal(r.Word); ok {
-				s.add(w)
-				return
-			}
-			s.fail("%s reads a script from %s, which is not a fixed word", interp, source(r.Word))
-			return
+		if r.N == nil && slices.Contains(stdin, r.Op) || r.N != nil && r.N.Value == "0" {
+			in = r
 		}
 	}
-	s.fail("%s reads its script from standard input", interp)
+	if in == nil || in.Op != syntax.RdrIn {
+		s.fail("%s reads its script from standard input", interp)
+		return
+	}
+	w, ok := literal(in.Word)
+	if !ok {
+		s.fail("%s reads a script from %s, which is not a fixed word", interp, source(in.Word))
+		return
+	}
+	s.add(w)
 }
 
 // literal returns a word's value when it is fixed: only literal text and
