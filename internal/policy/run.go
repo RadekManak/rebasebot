@@ -126,19 +126,6 @@ func (in Inputs) vars() [][2]string {
 	return out
 }
 
-func isCommitSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 // Run checks out commit fresh into a temporary directory outside the
 // repository and runs each step there in order with sh -c, each under
 // timeout. Non-empty fields of in are passed as REBASEBOT_ONTO,
@@ -217,7 +204,7 @@ type sandbox struct {
 func isolate(g git.Repo, commit string, in Inputs) (sandbox, string) {
 	var extra []string
 	for _, kv := range in.vars() {
-		if !isCommitSHA(kv[1]) {
+		if !git.IsObjectID(kv[1]) {
 			return sandbox{}, fmt.Sprintf("%s=%q is not a full commit SHA", kv[0], kv[1])
 		}
 		extra = append(extra, kv[0]+"="+kv[1])

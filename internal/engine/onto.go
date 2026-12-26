@@ -249,7 +249,7 @@ func localKey(p, base string) string {
 // the PR's branch is. Without upstream: every remote may have it. Only head
 // gets the forge's credentials.
 func fetchOnto(g git.Repo, head *endpoint, dest, onto string) error {
-	if !fullID.MatchString(onto) {
+	if !git.IsObjectID(onto) {
 		return nil
 	}
 	if _, err := g.Commit(onto); err == nil {

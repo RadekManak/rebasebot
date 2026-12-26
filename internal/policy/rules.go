@@ -195,13 +195,7 @@ func (p Policy) RecoveredSubject(merge, onto, dest string) (string, error) {
 	return render("subject", p.Subjects.Recovered, SubjectData{Merge: ref(merge), Onto: ref(onto), Dest: ref(dest)})
 }
 
-func ref(sha string) Ref {
-	s := sha
-	if len(s) > 12 {
-		s = s[:12]
-	}
-	return Ref{SHA: sha, Short: s}
-}
+func ref(sha string) Ref { return Ref{SHA: sha, Short: sha[:min(12, len(sha))]} }
 
 // render fills in a template. An error about it starts with name.
 func render(name, text string, data any) (string, error) {

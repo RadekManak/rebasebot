@@ -96,8 +96,8 @@ func TestIsObjectID(t *testing.T) {
 		"HEAD":                   false,
 		"":                       false,
 	} {
-		if got := isObjectID(s); got != want {
-			t.Errorf("isObjectID(%q) = %v, want %v", s, got, want)
+		if got := IsObjectID(s); got != want {
+			t.Errorf("IsObjectID(%q) = %v, want %v", s, got, want)
 		}
 	}
 }

@@ -209,12 +209,7 @@ func updateTree(g git.Repo, tree string, info []byte) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func short(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
+var short = git.Short
 
 // ruleList names each applied rule and its path.
 func ruleList(recs []report.PathRule) string {

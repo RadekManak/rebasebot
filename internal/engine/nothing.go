@@ -204,7 +204,7 @@ func nothingToPublish(g git.Repo, cmd string, o PublishOptions) *report.Report {
 // record.
 func nothingFrom(g git.Repo, b []byte, cmd string, o PublishOptions) *report.Report {
 	var n nothing
-	if json.Unmarshal(b, &n) != nil || !fullID.MatchString(n.DestTip) || !fullID.MatchString(n.Onto) {
+	if json.Unmarshal(b, &n) != nil || !git.IsObjectID(n.DestTip) || !git.IsObjectID(n.Onto) {
 		return nil
 	}
 	return &report.Report{Version: report.Version, Command: cmd, Outcome: report.UpToDate, Reason: n.Reason,

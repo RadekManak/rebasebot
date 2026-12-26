@@ -643,12 +643,7 @@ func repositoryLine(r *Report) string {
 
 // short is the twelve-character commit name that saved reasons and
 // --stop-at values use.
-func short(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
+func short(s string) string { return s[:min(12, len(s))] }
 
 func shorts(xs []string, n int) string {
 	var out []string
@@ -661,12 +656,7 @@ func shorts(xs []string, n int) string {
 	return strings.Join(out, " ")
 }
 
-func limit(xs []string, n int) []string {
-	if len(xs) > n {
-		return xs[:n]
-	}
-	return xs
-}
+func limit(xs []string, n int) []string { return xs[:min(n, len(xs))] }
 
 func capitalize(s string) string {
 	if s == "" {

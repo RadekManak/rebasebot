@@ -258,9 +258,4 @@ func (p *printer) abbrevKnown(s string) string {
 }
 
 // abbrev is the seven-character commit name prose shows.
-func abbrev(s string) string {
-	if len(s) > 7 {
-		return s[:7]
-	}
-	return s
-}
+func abbrev(s string) string { return s[:min(7, len(s))] }

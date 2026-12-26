@@ -1493,19 +1493,9 @@ func diffPaths(g git.Repo, a, b string) ([]string, error) {
 	return ps, nil
 }
 
-func limit[T any](xs []T, n int) []T {
-	if len(xs) > n {
-		return xs[:n]
-	}
-	return xs
-}
+func limit[T any](xs []T, n int) []T { return xs[:min(n, len(xs))] }
 
-func short(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
+var short = git.Short
 
 func shorts(xs []string) string {
 	out := make([]string, len(xs))

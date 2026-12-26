@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -477,9 +476,6 @@ func reproduceRegen(g git.Repo, r *report.Report) (report.Check, error) {
 		short(pr.Parent), saved, plural(len(paths), "path", "paths"), strings.Join(limit(paths, 10), ", "))
 	return c, nil
 }
-
-// fullID matches a whole object ID.
-var fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // plain keeps text that the tool did not write on one line of ordinary
 // characters. It drops control and formatting characters, which could move

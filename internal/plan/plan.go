@@ -386,9 +386,4 @@ func commits(g git.Repo, stdin []byte, args []string) ([]commit, error) {
 	return cs, nil
 }
 
-func short(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
+var short = git.Short

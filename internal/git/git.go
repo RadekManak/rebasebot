@@ -269,7 +269,7 @@ var (
 // for the rest of the process.
 func (r Repo) Tree(rev string) (string, error) {
 	key := [2]string{r.Dir, rev}
-	fixed := isObjectID(strings.TrimRight(rev, "^"))
+	fixed := IsObjectID(strings.TrimRight(rev, "^"))
 	if fixed {
 		treeMu.Lock()
 		tree, ok := treeCache[key]
@@ -287,8 +287,8 @@ func (r Repo) Tree(rev string) (string, error) {
 	return tree, err
 }
 
-// isObjectID reports whether s is a full SHA-1 or SHA-256 object ID.
-func isObjectID(s string) bool {
+// IsObjectID reports whether s is a full SHA-1 or SHA-256 object ID.
+func IsObjectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
@@ -321,22 +321,18 @@ func (r Repo) MergeBase(a, b string) (string, error) {
 	}
 	switch len(bs) {
 	case 0:
-		return "", fmt.Errorf("%s and %s share no history", abbrev(a), abbrev(b))
+		return "", fmt.Errorf("%s and %s share no history", Short(a), Short(b))
 	case 1:
 		return bs[0], nil
 	}
 	for i := range bs {
-		bs[i] = abbrev(bs[i])
+		bs[i] = Short(bs[i])
 	}
-	return "", fmt.Errorf("%s and %s have %d merge bases: %s", abbrev(a), abbrev(b), len(bs), strings.Join(bs, ", "))
+	return "", fmt.Errorf("%s and %s have %d merge bases: %s", Short(a), Short(b), len(bs), strings.Join(bs, ", "))
 }
 
-func abbrev(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
+// Short cuts a commit ID to the twelve characters that messages show.
+func Short(s string) string { return s[:min(12, len(s))] }
 
 // Entries returns the "<mode> <type> <id>" entry of each path that tree
 // has. A path it lacks is absent from the map.
