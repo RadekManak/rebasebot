@@ -230,7 +230,8 @@ func TestMarkerTextInARebuiltFile(t *testing.T) {
 	}
 }
 
-// verify --pr says of a published sync what the sync said.
+// verify --pr says of a published sync what the sync said, whatever the name
+// of the remote.
 func TestVerifyPRAllowsMarkerText(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -245,10 +246,10 @@ func TestVerifyPRAllowsMarkerText(t *testing.T) {
 			f := &publishFork{repairFork: &repairFork{repo: fixtureFork(t, "", tc.up)}, remote: filepath.Join(t.TempDir(), "fork.git")}
 			f.git("init", "-q", "--bare", "-b", "main", f.remote)
 			f.remote, _ = filepath.EvalSymlinks(f.remote)
-			f.git("remote", "add", "origin", f.remote)
-			f.git("push", "-q", "origin", "main", "upstream")
+			f.git("remote", "add", "bot", f.remote)
+			f.git("push", "-q", "bot", "main", "upstream")
 			f.url = local.URL(f.remote, 1)
-			if rep, code := f.json("sync", "--onto", "upstream", "--to", "origin/rebase-main"); code != 0 {
+			if rep, code := f.json("sync", "--onto", "upstream", "--to", "bot/rebase-main"); code != 0 {
 				t.Fatalf("sync: exit %d (%s)", code, rep.Reason)
 			}
 			rep, code := f.clone().json("verify", "--pr", f.url)
