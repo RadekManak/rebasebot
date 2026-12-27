@@ -16,7 +16,7 @@ The repository builds a container image for jobs and release archives for people
 
 ## The image
 
-Repositories' `regenerate`, `refresh` and `verify` commands run in the image, so it carries what they usually call. The base is UBI 9 minimal, pinned by digest. The [survey of consumers](design/research/consumers-and-needs.md) and the programs their hooks call decide the rest.
+Repositories' `regenerate`, `refresh` and `verify` commands run in the image, so it carries what they usually call. The base is UBI 9 minimal, pinned by digest. Check the [consumer migration requirements](design/design.md#6-migration-in-units-that-each-prove-themselves) and the programs each hook calls before changing the tool list.
 
 | Content | Why |
 |---|---|
@@ -49,7 +49,7 @@ The image runs as user 1001 in group 0, or as any user and group the host picks,
 
 The job sets the Git identity with `git config`, in the clone or with `--global`, or with `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. rebasebot commits under it, and so do repository commands that run `git commit`. Git refuses a repository that belongs to someone else, so clone inside the container, or mount a clone the container's user owns. With rootless podman, that takes `--userns keep-id --user "$(id -u)"`.
 
-`hack/try-image.sh <image>` shows this at work. It runs as a random user without capabilities, network or a writable root, makes a fork whose commands use make, Go and Python, syncs it, publishes to a [local forge](design/design.md#5-a-fresh-general-purpose-rebasebot-in-go) and verifies the result.
+`hack/try-image.sh <image>` shows this at work. It runs as a random user without capabilities, network or a writable root, makes a fork whose commands use make, Go and Python, syncs it, publishes to a [local forge](design/design.md#publication-and-recovery) and verifies the result.
 
 ### Update a pin
 

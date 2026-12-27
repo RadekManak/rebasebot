@@ -1,6 +1,6 @@
 # Architecture
 
-This map describes the current implementation. The [design](docs/design/design.md) explains the target workflow and the decisions behind it.
+This map describes the current implementation. The [design](docs/design/design.md) explains why the sync and publication checks work this way.
 
 ## Packages
 

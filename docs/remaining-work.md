@@ -1,10 +1,10 @@
 # Remaining work for the Go rewrite
 
-The [design](design/design.md) describes the target. The [work log](work-log.tsv) records decisions, experiments and measured results. Paths under `.scratch/` refer to local experiments.
+The [design](design/design.md) describes the invariants and migration plan. The [work log](work-log.tsv) records decisions, experiments and measured results. Paths under `.scratch/` refer to local experiments.
 
 ## Next decision
 
-Stage 1 and the stage 2 repair loop run on `go-rewrite` against RadekManak/t3code. Remaining tracks:
+Stage 1 and the stage 2 repair loop run on `go-rewrite` against the t3code fork. Remaining tracks:
 - **Live repair checks:** confirm on the next t3code repair that saved resolutions carry forward to reopened carries (`ab940e2`), that leftover repair worktrees are reclaimed after a replay (`b98272c`), and that pruning a superseded session cleans its worktrees (`4e2ee80`). Confirm that t3code's `{trailer: Upstream-PR, as: upstream-pr}` entry drops the environment-filter carry once upstream PR 25069 merges (`7fae8c3`), and that the sync stops at one question about what upstream did not merge of it.
 - **mcp-lifecycle-operator onboarding, after the end-of-year holidays:** a published [image](packaging.md#the-image), whose Go 1.27.5 the operator needs, `.rebasebot.yaml` per destination branch so release branches sync from ODH `main`, `resume` taking a merge whose parents are upstream then destination, retries for flaky checks, full check logs that keep `--- FAIL` lines, documenting a before-and-after `verify` recipe with `REBASEBOT_DEST` for coverage checks, and the open questions for the repository owners. A guard that fails a gate running zero assessments belongs in the repository's own runner. Intent checks count lines rather than pairing them across diffs (`87c6571`), and paths in `regenerate.outputs` are judged on the regenerated tree (`c5ec165`), so 25 of its 27 past `main` syncs replay ready and tree-identical, and its three `go.mod` conflicts settle with `go.mod` as `union`.
 - **Agent acceptances:** the t3code fork-sync workflow first adds an independent review of flags an agent accepted. After about five syncs, decide from its results whether rebasebot should hold the check run until a different actor confirms an agent's acceptance.
@@ -18,11 +18,11 @@ Stage 1 and the stage 2 repair loop run on `go-rewrite` against RadekManak/t3cod
 - Find a way to tell upstream's commits from the fork's when the fork was branched off a release line that the configured upstream lacks and never merged it. Nothing in the history names that line. velero's `oadp-1.4` came from `release-1.14`, and at least 21 of the 121 carries in its plan are by upstream's maintainers.
 - Check the guidance for conflicting edits on a changed parent.
 - Try the implemented policy on more repositories against the [invariants](design/design.md#invariants-come-before-code). Check toolchain requirements.
-- Evaluate agent reviews of clean picks, run by the job after `sync`. Use independently planted breakages to measure misses and reviewer workload. Keep required repository tests as the readiness gate.
+- Keep required repository tests as the readiness gate when evaluating agent reviews of clean picks.
 
 ## Publication and migration
 
 - Publish the image and release archives. Both build locally and nothing publishes them. Settle the [open decisions](packaging.md#decisions-before-the-first-release), first of all a name apart from the Python image and the OpenShift CI configuration that builds from `main`, then add the [publishing step](packaging.md#what-a-publishing-step-has-to-do).
-- Run shadow reports alongside the Python jobs. Explain differences before enabling writes for a consumer.
-- Test the forge integration in designated scratch forks. Confirm access, credentials, required checks and policy with repository owners. Run the full guide-free acceptance test before adopting it in a scheduled job.
-- Follow the [migration sequence](design/design.md#6-migration-in-units-that-each-prove-themselves) for consumer trials, resolver evaluation and retirement of the Python image. `rebasebot-convert` turns each Python job into a `.rebasebot.yaml` and `sync` command and lists what a person has to settle. Replay past syncs under its output before a job moves. The two merge-strategy jobs (mcp-lifecycle-operator and openperouter) can move to `strategy: merge`.
+- Compare resolver proposals on a fixed set of conflicts, flagged changes and failed checks. Record missed carries, verification results, build failures and differences from what landed. Evaluate reviews of clean picks separately on unseen breakages and harmless changes from several forks. Track false alarms, missed defects, reviewer time and cost per sync.
+- Test the forge integration in designated scratch forks. Confirm access, credentials, required checks and policy with repository owners. Run the [repair acceptance test](design/cli-design.md#acceptance-test) before adopting it in a scheduled job.
+- Follow the [migration sequence](design/design.md#6-migration-in-units-that-each-prove-themselves) for each consumer. Track the remaining Python callers before retiring the image and converter.

@@ -166,7 +166,7 @@ The script lists skipped Go tests and fails if a required test is missing or ski
 
 [ARCHITECTURE.md](ARCHITECTURE.md) maps the packages and the rules on their imports. [AGENTS.md](AGENTS.md) has the invariants a change must keep and the evidence to give with it.
 
-The [design](docs/design/design.md) describes the target workflow. See [remaining work](docs/remaining-work.md) for missing features and the [work log](docs/work-log.tsv) for test results.
+The [design](docs/design/design.md) explains how rebasebot protects carries and published work. See [remaining work](docs/remaining-work.md) for missing features and the [work log](docs/work-log.tsv) for test results.
 
 ### Change checks
 

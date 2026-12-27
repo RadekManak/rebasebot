@@ -1,367 +1,128 @@
-# Downstream sync, redesigned from first principles
+# How a sync protects the fork
 
-A sync keeps a downstream fork equal to upstream plus the changes the fork still needs. We call each downstream change a *carry*. A maintainer familiar with Git should be able to resolve and publish a sync using only the PR description and terminal output. [Research notes](research-note.md) explain the evidence behind the design.
+A sync should leave the fork equal to the selected upstream plus the changes the fork still needs. Each such change is a *carry*. A clean merge answers whether Git could combine the edits. Reviewers also need to know what happened to each carry and whether the result still works.
 
-## 1. What the problem actually is
+See the [package map](../../ARCHITECTURE.md) for where each step runs, the [CLI contract](cli-design.md) for how to drive it and the [historical cases](../../hack/replay-corpus/README.md) for ways it can go wrong.
 
-A sync has four jobs. It decides which carries still need to exist, replays them onto the new upstream, verifies that the result is upstream plus the carries' intent and builds, and tells the reviewer what happened to each carry.
+## Invariants come before code
 
-Replay is mostly solved, and verification is where things go wrong ([corpus](research/corpus-replay.md#replay-is-mostly-solved)). The worst finding is a resolution everyone accepted. The 2026-09-10 sync of openshift/cloud-provider-aws dropped upstream's TLS fix with `-Xtheirs`, a reviewer merged it, and it is still missing on `main`, `release-5.1` and `release-5.2` [measured].
-
-Git, a rule, an agent or a person can propose a resolution. The verifier checks every carry and the final tree, including changes made by repo commands. A reviewer can see what changed, what the tool could verify and which exceptions a resolver accepted.
-
-## 3. The design
-
-### 3.1 Data shapes first
-
-The report and the saved session are the types in [`internal/report/report.go`](../../internal/report/report.go).
-
-The CLI, PR body, check run and notifiers all read `Report`. The report identifies the exact tree checked and distinguishes a proposed resolution from an accepted exception. It lists pending paths even for conflicts with no markers.
-
-**Local work and published work have different lifetimes.** Each command saves progress locally. After a successful push, a fresh checkout can recover that revision from the [published session](#published-sessions). A local edit stays local until publication. `status` tells the maintainer which work is unpublished.
-
-**Git notes keep review history.** The job fetches and updates `refs/notes/rebasebot/<dest-branch>` in the rebase repo with a lease. A note records the carry's last conflict, paths, resolutions, pending paths, reviewer, accepted flags and reasons. A drop uses the original SHA because it has no replayed commit. The PR summarizes the [paths needing review](research/corpus-replay.md#conflict-sizes). Notes on published commits survive a merge that preserves their SHAs. A missing note cannot turn a flag into a pass. `audit` can check a hand-replayed carry that landed without a note.
-
-### 3.2 Pipeline
-
-```text
-Stage 1 in CI
-  Check inputs → plan → replay and apply rules → prepare → verify → update PR if needed
-
-Stage 2 in a fresh checkout
-  resume <PR> → next → edit or drop → recheck → preview → publish to the same PR
-                  ↑                       │
-                  └── more work remains ──┘
-```
-
-1. **Plan.** Pin the source and destination commits before replay. A job that checks a release tag against an expected commit must stop on mismatch and pass the verified commit to `--onto`. Phase 1 replays the previous sync PR's carries first. The rest follow first-parent merge order, then topo order within each merge. Topological order alone cannot order sibling commits.
-
-   Every omitted carry has a reason and a diff in the report. The following decisions can remove a carry.
-
-   - A repository convention in `classify` tags it `drop`, or the operator explicitly [excludes it for this sync](cli-design.md#dropping-a-carry).
-   - A repo tags a workaround `upstream-pr(N)`. The tag explicitly retires the workaround when `source_new`'s history holds the PR's merge, found offline by a subject ending in `(#N)` or by GitHub's merge commit, even if upstream fixed the problem differently. For `UPSTREAM: 123|456:`, any listed merge on this ancestry qualifies (#91). A merge on another branch, or one the history does not name, leaves the carry in place with a note (#90). So does a merge that upstream has reverted since, unless the PR landed again after that. A revert counts when its message names the merge, one of its commits or the PR, and nothing later takes it back. The files of a dropped carry are checked too, since a revert can go by another message and a pull request can land in part ([below](#changes-no-carry-shows)).
-
-   A matching patch ID in `source_old..source_new` or on dest identifies a possible duplicate. Test the original change on its actual replay parent. Only a clean, unmodified Git replay that leaves the parent tree unchanged establishes `Empty`. Record which change was already present there. If upstream applied and then reverted the patch, replay keeps the live carry. If a driver, rule or resolver produced the empty result, check intent under step 4.3. Never infer absorption from a missing commit or a [rule that erased the change](research/corpus-replay.md#a-rule-that-erases-a-carry).
-
-   The previous sync is the newest merge that took its upstream parent's whole tree and so replaced what its other parent, the old destination, had. The upstream parent does not contain the old destination, or the merge would only land a branch. It is also upstream: an ancestor of `source_new`, or, after a move to another release line or a force-push, the second parent of a merge with a sync's subject. rebasebot's own subject names both parents, so a merge that has it with the right two counts as it is, also when the sync kept no carry. Plan does not ask what became of the fork's changes after such a merge. When a person lands a branch of replayed carries under a sync's subject, or merges upstream and takes its side everywhere, the merge counts as the previous sync. The carries before it are then in no plan, and no finding names them. That is a known limit.
-
-   The plan must reproduce the fork ([§5](#invariants-come-before-code)). A merge commit's own changes break that, as does a wrong carry set or order, the longest-lived bug class in the [history](history-coverage.md). Plan recovers per merge, as draft PR #95 does. It re-merges each merge's parents and compares the result with the merge's tree. A difference becomes a flagged synthetic carry at that merge's position, with the subject `subjects.recovered` gives (OpenShift's is `UPSTREAM: <carry>: changes made in merge <sha>`). When a difference is left after recovery, plan tries three other readings of the history, in this order: a branch of replayed carries that replaced the destination's tree without a sync merge, even if other pull requests landed before it did, a newer upstream that someone merged after the last sync, and [folded merges](#folded-merges). It uses one only if it reproduces the fork exactly. Otherwise the sync stops with `needs-resolver` and the difference as evidence. `plan --explain` shows all of this.
-   Any history can be planned or is refused before anything is written. A merge of histories that share no commit is re-merged like any other. A merge of more than two parents is refused under `strategy: replay`, because Git gives no pairwise merge to compare it with. Of 79,228 merges in 65 public forks, 2 had more. The message names the merge and offers one merge per branch, or `strategy: merge`, which reads no carries.
-
-   <a id="folded-merges"></a>
-   **A merge whose commits cannot be picked one after the other becomes a single carry.** Two branches that changed the same lines, such as two that each regenerated `go.sum`, have no order that picks cleanly, and only their merge says what the fork made of both. Plan replays the commits in order and sets aside each one that conflicts. The first merge whose history is exactly the commits seen so far has the tree they were to give. The folded carry goes from the tree of the commits that did pick to that tree, so it holds what the others changed and what a person resolved in the merge. Every other commit stays a carry of its own. Plan also replays the merge's two sides in the other order and takes the order that folds the fewest commits, which can be none. Commits can also pick cleanly and give another tree than their merge has, for instance when each side took back a change that both had made. Then the last commit that changed such a path is folded too. A file and a path below it count as one path here, since no tree holds both. A path that differs although no folded commit changes it is never put into the carry, and the sync stops as before. So it does when a person merged another upstream release line into the fork, because no carry accounts for the commits of that line.
-
-   - *What a person sees.* The carry names the merge, the commit that conflicts, and each commit in it with its author. The plan, `plan --explain`, the report and the PR show this. Each folded carry that stays has one open flag, and so does a carry of a merge's own changes. A person who settled a conflict by keeping one side's file can have lost what the other side changed elsewhere in it. The carry repeats that in every sync as the fork's change, so nothing later shows it. The flag names both sides and lists the files that a person has to look at: those where Git's own merge of the two sides conflicts or gives something else, also for the merges inside the fold. Where there are none, it lists the files that the carry changes. `git show --remerge-diff` shows what was settled. After a person accepts it and the sync lands, the carry is an ordinary commit and the question does not come back.
-   - *Policy.* `classify` decides about each folded commit by itself. The carry goes only when the policy omits all of them and the merge changed nothing itself. When it omits only some, nothing can take those out of the carry, so the carry stays and a flag names them.
-   - *Identity.* The carry goes by the merge's ID, and what is folded into a merge depends only on the commits before it. Later work on the destination therefore leaves the carry as it is, with the decisions on it. The replayed commit names the merge in a `Folded-from-merge` trailer, and `audit` pairs the two by that. A carry of one commit, whose merge changed nothing itself, keeps that commit's subject, author, message and trailers, and so its tag. Any other gets the subject of `subjects.recovered` and lists its commits in the message. Once that has landed it is an ordinary commit, and an `upstream-pr` tag of a commit in it retires nothing any more.
-
-   <a id="changes-no-carry-shows"></a>
-   **A sync can take changes out of the fork that no carry shows**, and nobody decided on those. Plan compares itself with the last sync, and the checks name what goes.
-
-   - *`old-upstream`, a note.* When upstream moved to another release line or was force-moved, a replay takes out the commits that only the old upstream has. That is what such a move means, so all of them are one note: the PR counts them and names the first few, and the full report lists each. Commits that `source_new` has by patch, author and subject or effect are left out, and so are those that are carries. Where the last sync was an ordinary merge instead, the plan starts at the merge base, and such commits are carries like the fork's own.
-   - *`fork-change`, a flag.* An earlier sync left a carry out because upstream had merged its pull request. When upstream then moves to another release line or is force-moved, the new upstream can lack that pull request, and the change goes from both sides. The flag names the commit, its pull request and its files. A person accepts that it goes, or cherry-picks the commit onto the destination after the sync. Nothing asks when the result already has the change, or when `source_new` has a commit of its author and date or its subject.
-   - *What upstream did not merge, a flag.* A carry goes when upstream merged its pull request, also when upstream merged only a part of it. The flag lists the lines that the carry adds and the result lacks, and those that it removes and the result still has, once for every copy. It leaves out what the fork itself has changed since, what upstream took and reworked later, what another carry brings, files that `regenerate` writes, and differences in spacing or punctuation. A review often rewords a change, so a difference alone shows no loss: of 81 carries that past syncs dropped this way, 12 differed, and 3 of those differences mattered to the fork. Nothing in the commits tells which, so a person looks once. The flag gives the command that lets the rest go, the one that puts it into a carry that stays, and the `classify` entry that keeps the whole carry. An acceptance is for the carry and the missing lines. It holds on a newer upstream while no other line goes missing, and once the sync has landed the carry is gone and nothing asks again. A carry that a person dropped, or that the policy tags `drop`, raises no question. `plan` has no result yet, so it compares with upstream's version and gives a note.
-   - *What the dropped carry had replaced, a flag.* A carry that goes for a merged pull request can have rewritten lines of an earlier carry, or a merge of the fork can have taken its lines over that carry's. When upstream's version does not touch those lines, the replay of the earlier carry writes them again, and the fork has back what it had given up. The same happens to a file that the carry had moved, which then is there under both names. `fork-change` lists each such line or file that neither the destination nor `source_new` has. A carry that the policy or a person drops raises no question here, since what it had replaced is then to come back. Files with an unresolved conflict are left out until they are resolved.
-
-   A carry can also hold upstream's changes instead of the fork's. `carry-origin` flags it, since its replay takes upstream's work out of the new upstream or brings back what upstream has removed:
-
-   - A revert of a merge that brought upstream in, such as a reverted sync. Its message names the merge, or it changes the same files back. A revert that is itself reverted is not flagged.
-   - A sync that landed as one commit, known by its subject. A squash under any other title is not recognized, because nothing in the commit tells it from a large carry.
-   - A merge that by its subject took upstream into the fork, but of commits that `source_new` lacks, such as another release line or what upstream has force-pushed away since. The plan replays those commits as the fork's, since nothing shows whose they are. The flag lists those whose change the fork has not taken out again, and a person drops them or accepts that the fork keeps them.
-   - A commit of upstream's own, with the same author and date as one in `source_new`, whose change `source_new` no longer has. A sync that landed by rebase leaves these. When upstream has worked on the same lines since, the carry usually conflicts and a person looks at it anyway. It then gets a note, which names upstream's commit and the files where that change is gone, since the replay brings those back without a conflict.
-
-   Under `strategy: merge`, `carry-origin` holds too. Git's merge keeps the changes of the last merged upstream when the new one is another line, and it takes a change out when upstream took it back, even if the fork had made the change itself.
-2. **Replay without stopping.** Stopping early hides [later conflicts](research/corpus-replay.md#syncs-that-need-a-resolver). One `git merge-tree --write-tree --stdin` process takes one `C^ -- <prev> C` line per carry. Pin `--attr-source` to dest's tip before the sync. Merge files with `merge=union` as ordinary text, so that a conflict there reaches a person: Git's own driver keeps both sides and calls the merge clean, and a line that a carry replaced comes back beside its replacement. A `rules` entry with `as: union` keeps both sides where a repo wants that, and the checks look at the result. A merge driver from someone's Git configuration never runs. Its files get Git's text merge, and binary ones a conflict. Keep the unmodified Git result for comparison. Where a custom driver can affect the result, run it as a separate proposal against the same inputs. Read each full response before sending the next request to avoid blocking either pipe. A timeout, hung driver or rejected line is a tool error. See the [batch replay measurements](research/language-choice.md#2b-corpus-spike-gix-against-batch-git).
-
-   The result must not depend on who runs it. Every Git command pins the settings that change a merge, a diff or how either is printed. Only the files of a repair worktree are read with the person's own `core.autocrlf`, because their Git may have written them. Listings include every submodule, whatever its `ignore` setting says.
-
-   Replay passes trees. Each command writes its commits once, through one `git fast-import` stream. Git runs with `gc.auto=0`. Any conflicted path counts: content, directory and file, symlink, submodule or mode. A file name may hold any bytes, but the saved JSON record can name only UTF-8 ones, so a sync that needs a decision on another name is refused before it is saved. The matching rules (§3.3) run on the conflicted paths. An unresolved carry is `Pending`. Commit its tree with markers where possible and keep replaying. If a later carry touches an unresolved path, record the dependency in `blocked_by`. Replay it now and verify it after its dependencies resolve, including indirect ones. Recheck carries that share only conflict-free paths without holding them. Blocking on [every shared path](research/engine-measurements.md#blocking-granularity) would hold most carries. A recorded resolution applies as saved on the parent tree it was made on. When that parent changes, Git merges the change into the saved resolution with `git merge-tree --merge-base=<old parent>`. A clean merge carries the resolution forward, and the carry is verified in full on its new parent. Rule credit stays only for settled paths whose entry the merge left unchanged. An overlapping change makes the resolution stale and keeps its tree. Git then replays the carry fresh, and `continue` names each reopened carry and the overlapping paths ([§5](#invariants-come-before-code)).
-3. **Regenerate, then refresh.** Both commands are optional. Each runs in the repo's toolchain and declares its [output paths](cli-design.md#4-repo-configuration). Keep each nonempty diff in a separate trailing commit. Defer commands that need resolved inputs until those inputs are ready.
-   - `regenerate` derives files from the tree. Run it on a new tree or when replay relied on regeneration. Stage 2 and `verify --regenerate` rerun it from the same pre-generation tree in a fresh checkout. A different result fails with the diff.
-   - `refresh` pulls external inputs on every scheduled run. Show its diff separately. A refresh alone can open a PR. An empty refresh alone publishes nothing.
-   - If replay needs to replace generated content and no command covers it, preserve the original changes for repair. Report the affected paths and `regeneration required` with `needs-resolver`. A repo that needs no regeneration can proceed without a command.
-
-4. **Verify every carry and the final tree.** A [clean pick can still be wrong](research/corpus-replay.md#clean-picks-that-were-not-correct). A check returns `pass`, `note`, `flag` or `fail` with evidence. A note invites review and needs no action. A flag needs a fix or an explicit acceptance. A failure needs a fix.
-   1. *No new markers.* Check each commit and the final tree for new conflict markers. Pending conflicts block readiness even if their files have no markers.
-
-      A fork may keep text that looks like conflict markers, such as a merge tool's test data. Allow the marker lines that the original carry itself adds in that file, followed through renames, and no more copies of a line than it adds. As a conflict's labels can read like the text's, each line must also stand where the replay's parent or the original has it, or in a block that one of them holds word for word. A file that is Git's own clean merge of the two sides holds no conflict, so it passes however its lines read. On a folded commit and on the final tree the originals are the carries in it, and under `strategy: merge` the fork's whole delta. A `regenerate` output may repeat the text that the fork has there. A label that only a replay writes, such as `upstream main (<sha>)`, is never the fork's text: someone landed a sync with its conflict unresolved, and every later sync fails until the conflict is gone.
-
-      A conflict that a merge of the fork committed is not the fork's text either, even when its labels read like text that the fork keeps in the same file. So count the marker lines that a merge has beyond those of its parents, for a carry of the merge's own changes, for a merge in a folded carry, and for each merge in the fork's delta under `strategy: merge`. An ordinary commit can add a whole conflict, from the opening marker to the closing one, or a part of one, as when a person settled it and missed a marker. It can do so on purpose or by mistake. Nothing tells which, so it passes, and a note names the commit, the file and the lines. A separator without the other markers reads like the line under a heading, so it is not named.
-
-      Two cases go by the text alone. When a resolution takes the fork's text out and leaves a conflict with the same labels in its exact place, the markers pass, and the intent check flags the fork's missing lines. Marker text that upstream deleted, or that a resolution moves to an unrelated file, fails, because no carry adds it there.
-   2. *Upstream preserved.* Check missing upstream lines against deletions in the **original** carry, using the previous reviewed copy in phase 1. A resolver's deletion cannot justify itself. Report findings on `owned` paths, generated changes covered by regeneration, and paths settled by a `driver` rule as advisory notes rather than flags. A file that was renamed gets notes only if the generated or `driver` rule covers every path it had: regeneration does not rebuild what someone wrote by hand at the old path. Check `prefer-fork` and `union` output as flags like any other resolution. On driver output, `no-new-markers` stays a failure, a non-zero driver exit leaves the path to a resolver, and format-aware guarantees belong in `verify`. A [review of historical flags](research/corpus-replay.md#judged-flags) judged 16 of 37 files to contain real upstream losses.
-
-      Check the reverse direction too. Flag lines upstream deleted that the original carry did not add, subject to the same path exceptions. Both `prefer-fork` and `union` can [restore deleted lines](research/corpus-replay.md#resurrected-lines). Compare each carry with its own parent so an earlier accepted override is charged only once. Moving one block past another reads as moving either, so a diff can show a line as the carry's addition although the carry added no copy. A line that the old parent and the original each hold once is therefore upstream's to delete, wherever the original has it: flag it when upstream has none and the result has one, with either line ending, even where Git merged both changes cleanly.
-
-      Check a renamed file once, under its new name, through every carry that renamed or copied it. When another file has taken one of the names, check each path by itself. When the result keeps a file under the old name too, also check both names together: otherwise lines that one side replaced there can stay under the new name unnoticed. When one side copied the file it renamed, follow a name that the result still has, and report each other name that is gone. A file that upstream moved without changing it is upstream's under its new name, so flag it when the original carry kept the file and the result has nothing there. A file that changed so much over the range that Git does not pair it with its old name counts as a new file, as it does in Git's own merge, so its text stays even where the other side deleted the old file. Compare file modes, types, submodule commits and whether the file exists, because these have no lines to miss. On each carry, flag also what neither side changed and the resolution dropped. On the final tree, a kept carry's own edit explains a line missing or back even when the whole delta hides it, because upstream may have taken an earlier carry that a later one rewrites. It explains the line only where the carries together left something of their own in that place. Where they cancel out, as a carry and its revert do, upstream's text must stay, and a flag names each line that did not. Within one block that the carries still change, a line that one of them removed cannot be told from a line they rewrote.
-
-      A clean merge needs these checks too. When one side renames a file to a name the other side added, Git may keep only one of the two files.
-
-      Count lines as a multiset within each upstream hunk's region. A file-wide set misses a loss when identical text survives elsewhere. The [bounded model and real Git disagree](research/engine-measurements.md#exhaustive-check-of-the-counting-rule) on some clean merges. Show the region and both versions so the resolver can judge a flag. Annotate lines introduced by neither side.
-   3. *Intent preserved.* Compare the original change with the replayed change, including rule output. On paths settled by a `driver` rule and generated paths that regeneration covers, per-path findings are advisory notes under the same condition as in the upstream check. On `owned` paths they stay flags: the rule keeps the fork's file whole, so a result that loses the fork's own edits there breaks the rule. Judge presence by how many copies of each line the base, original, parent and result hold, so a rewrite that two diffs pair differently does not read as a loss. Nor does a result that is the base with the changes of both sides applied, in each stretch between lines that all versions hold once. Other upstream edits to the same file can change those counts and hide that upstream made the carry's edit too, so a block whose lines include some that are unique in the file is judged by those: an added block is kept when it sits whole in its place, and a deleted one is gone when none of its unique lines is left. A resolution can also change all line endings of a file, as `git add` does once upstream sets `text` for it. Then the file is flagged for each line it had, and nothing names a deleted line that the resolution put back. If an independent replay without custom drivers or resolution rules is clean, compare the proposal to that result on the same parent. Flag unexplained differences. For conflicts, match the edit to its original region using surrounding unchanged lines and rename information. Flag ambiguous matches, moved edits and changes lost during resolution. An empty result after a conflict still needs a decision. A [zero-context patch ID](research/engine-measurements.md#intent-check-granularity) can match an edit in another function. Use patch IDs to find candidates. A patch ID alone does not prove intent.
-   4. *Final tree.* Diff each preparation commit against its own parent, including additions, deletions, both sides of renames and mode changes. Flag every change outside that command's declared outputs. Compare the final tree with the verified replay or merge and account for every difference. A declared output permits the command to touch a path. Semantic files such as `go.mod` still need preservation checks. A dropped carry's changes are not expected in the final tree, so compare with the destination rebuilt without them. Lines that a kept carry changed too cannot be told apart, so take them as the kept carry left them, and give all of them one flag that names the paths and lists the lines missing or back there. A loss anywhere else in such a file keeps its own flag. Judge preservation of `regenerate`'s outputs only here, on the tree it rebuilt; each carry and the merge still check them for markers. An output that `regenerate` did not write still has what a resolution left there, so flag in it also what neither side changed and the result lacks. When the old upstream has a carry's change too, because upstream took it and then took it back, the fork's whole delta shows nothing in that file. Then compare what `regenerate` wrote with what the replay had made of upstream's file. Rerun marker and preservation checks on the final result, retaining earlier decisions only for identical evidence. Bind the report to that tree. A later change invalidates verification.
-   5. *Repo checks.* Run the repo's required `verify` commands on the final tree even if every pick was clean. Put lint, builds and tests here. [A clean pick can still break a carry](#advisory-checks-on-clean-picks), and only these commands show it.
-   6. *PR checks.* Stage 2 reads CI results for the current PR head through the forge.
-
-   Only `accept` records an exception. The resolver can [preview related flags and give them one reason](cli-design.md#accepting-flags). Record each flag's check, subject, affected paths, evidence, actor identity, actor kind (`person` or `agent`) and reason. A change to the input, proposal or evidence invalidates that acceptance. [What upstream did not merge](#changes-no-carry-shows) of a dropped carry is accepted for that carry and those lines, whatever else changes. Accepted flags remain visible for PR review. The repo's ordinary approval rules apply.
-
-   Group findings by carry, or the merge, then by preparation step, with the rest of the final tree as the last group.
-
-   **Each sync checks only what changed since the previous one**, because the previous carries were verified and reviewed. A resolver who removes upstream content on purpose says so in that PR, and the removal becomes part of the carry. Syncs made with `auto` were never checked, so their losses sit in the baseline ([example](research/corpus-replay.md#losses-carried-in-the-baseline)). `rebasebot audit --sync` runs the check over a past sync against its own upstream range. Under `strategy: merge` it checks the [landed merge and the commits its PR added](cli-design.md#past-merge-syncs), and `audit` alone finds those merges in the branch's history.
-5. **Publish when there is work.** A changed sync gets a PR even when it needs a resolver. Tool errors, pauses, local runs and [unchanged inputs](#when-to-publish) have separate outcomes. For replay, the synthetic merge has dest and source as parents and the source tree. The carries follow it.
-   - A verified chain gets a ready PR. Otherwise the PR stays marked as needing a resolver. Use a draft by default, the repo's `needs-resolver-labels`, or both. A PR that a person made a draft [stays one](#a-persons-draft). The check fails for unresolved work. A repo can require it to prevent accidental merges.
-   - The note and the PR body list pending paths. A binary conflict commits the fork's version and lists both blob IDs, unless a declared rule settles it. Check 4.2 counts a binary blob as one line, so it flags the missing upstream version.
-   - When dest moves, stage 1 rebuilds an open PR that holds no resolver work, because new dest commits are carries to verify. Pushes reset approvals, so `rebuild-when-dest-moves: false` waits for upstream or refresh changes.
-   - The PR opens with what needs attention and the exact `rebasebot resume <PR-URL>` command for that PR. Show accepted flags and explicit drops with their reasons, then per-carry outcomes, checks, the rule or resolver behind each path, and upstream's delta on `owned` paths. Distinguish fresh conflicts from earlier resolutions. Count a carry as unchanged only after checking its edit and location.
-   - Each carry that a rule, a resolver or an accepted flag changed gets two review commits under `refs/rebasebot/review/<dest-branch>/` in the rebase repo, rebuilt at every `publish`. `conflicts: <subject>` is git's merge of the original carry onto its published predecessor, markers included. `resolution: <subject>` puts the published tree on top, so GitHub's commit page shows each resolution. Under `strategy: merge` the merge's pair sits on `onto`. The PR body links one row per carry and inlines diffs only while it stays under GitHub's 65,536-character limit.
-   - The publishing run posts the `rebasebot` check run ([§5](#the-check-run)).
-   - Pause labels are optional, named by the repo, with no default. A pause stops `sync`, and a `publish` from a session that never read the PR. A person's `resume` on a paused PR goes ahead, and so does their `publish` after it. `sync --ignore-pause` overrides it.
-   - The synthetic merge's message names the upstream range, links the compare view and lists accepted flags and manual drops with actors and reasons. These decisions reach dest's history even when the carry has no new commit.
-6. **Resolve in stage 2.** A person or an optional agent runs `resume <PR>`, works through the carries in order, then runs `publish`. The [CLI walkthrough](cli-design.md#a-human-going-through-one-carry-at-a-time) covers editing, dropping a carry and returning after an interruption. If a job uses agents, run one per sync because later carries can depend on earlier resolutions. Independent repos can run in parallel.
-   - `next --json` returns the same evidence a person sees. `continue` takes the worktree's files and rechecks the affected chain. A manual drop also replays later carries. A changed parent invalidates a saved resolution.
-   - `publish` uses the PR target and [replaces only what the session read](#what-a-publication-may-replace). If someone published or pushed meanwhile, keep local work and print the exact command to resume the updated PR. Reapply only decisions that still match. The [published session](#published-sessions) distinguishes a dropped carry from a missing one.
-   - Stage 1 [leaves resolver work alone](#what-a-publication-may-replace), including work published by stage 2 and a person's merge commit, with or without a PR. Without one it reports `needs-resolver`. Report upstream and destination movement. `resume <PR> --onto <new>` and `--dest <new>` move the PR deliberately and recheck its decisions. The job decides when an agent hands work to a person.
-
-   Stage 1 uses no structured merge tool. Of [45 clean Mergiraf results](research/corpus-replay.md#mergiraf), 30 differed from what landed. Either result could be wrong. A resolver may use any tool under the same checks. [Migration step 5](#6-migration-in-units-that-each-prove-themselves) describes the comparison.
-
-### Advisory checks on clean picks
-
-A clean replay can keep every line of a carry and still break it. For example, an upstream return can bypass the code the fork added. In a [local TypeScript experiment](research/corpus-replay.md#checking-clean-picks-in-t3code), 31 possible interactions affected ten carries across five syncs. Requiring a decision on each would add work even when the code is correct.
-
-The tool does not judge such interactions. A repo that can test for them does so in `verify`, and a job can run a review of its own on the candidate after `sync`. The tool's own notes appear in the [CLI report](cli-design.md#advisory-findings) and the PR, separate from required repairs. They never affect readiness, exit codes, labels or the `next` queue. Bound their share of the PR body and count what is left out.
-
-### 3.3 What a repo declares
-
-`.rebasebot.yaml` in dest holds recurring policy. A maintainer can [try a local sync without a config](cli-design.md#first-local-run). A decision about one carry belongs to that sync.
-
-| In `.rebasebot.yaml` | In the job (CI config, flags or environment) |
+| Invariant | A change that would break it |
 |---|---|
-| upstream URL and `onto` selector | schedule |
-| `strategy`, `classify` | the fork to push to and any one-run exclusions |
-| `rules`, `regenerate`, `refresh`, `verify`, `subjects` | GitHub App ID and key, or a token |
-| PR title template and labels | git identity for commits |
-| | notification targets and their secrets |
+| The plan reproduces the destination before new omissions. | A merge resolution changes a file outside either parent's patch and the plan silently loses it. |
+| Every carry has an outcome. | A path rule leaves an empty commit where the carry switched a server to TLS. |
+| Verification reads Git objects independently of planning and replay. | The verifier trusts the replay's list of affected paths and misses a renamed file. |
+| The final tree preserves upstream and the fork's intent. | A deterministic generator erases an upstream option on every run. |
+| Repairs survive interruptions and concurrent work. | A command deletes an edited worktree before it saves the decision, or a scheduled run overwrites a reviewer's push. |
+| Every surface describes the same result. | A check passes for a newer head than the one verified, or the PR hides an open finding. |
 
-Credentials are configured only in the job's flags or environment, for the forge layer. The tool has no default App. A shared OpenShift App can be a CI step that mounts its secret. Wiring the job into a company's CI stays the user's.
+For a new verification rule, show a recorded sync whose result changes. A generated case can then isolate the failure. Keep the historical pins and judgments independent of the implementation.
 
-**The policy comes from dest.** The tool reads `.rebasebot.yaml`, drivers and scripts from dest's tip before the sync, never from the PR branch or a carry. A carry or resolution that changes them is flagged and applies from the next sync. Otherwise a carry, or a stage-2 agent, could declare a path `owned` and exempt its own loss.
+## 3.1 Data shapes first
 
-The file holds the whole policy, so reading one file at one commit shows every rule a sync applied. A convention such as `UPSTREAM: <drop>:` can classify a recurring kind of change. For an individual repair, use `drop` or the job's `--exclude-commits` for this sync. Neither writes repository policy or excludes a later commit with the same subject.
+The [report](../../internal/report/report.go) is also the saved session. It records the pinned inputs, plan, results, findings, decisions and publication state. The terminal, JSON, PR, check and notifications all read it. Keep a proposed fix distinct from a decision to accept a specific flag. Keep pending paths explicit even when the file contains no markers.
 
-A script a command names is a file in dest, read at the same tip and recorded with its blob ID, so a changed script is an input change the report names. A script another repo owns is committed to dest.
+The destination supplies the [policy and scripts](cli-design.md#4-repo-configuration). The job supplies the schedule, Git identity, credentials, publication target and notification commands. A candidate that changes its own policy must face the original checks. Directly invoked scripts include the chain of symlinks used to reach them. Pinning the scripts still leaves the candidate's build files and dependencies executable. Follow the [two-checkout publication procedure](../../README.md#keep-credentials-away-from-repository-commands).
 
-Commits the tool writes take their subjects from `subjects` templates. The defaults are neutral (`rebasebot: regenerate`), with matching `classify` entries after the repo's. `recovered` names the changes that a merge commit made itself and the carry of a folded merge. The plan must classify regenerate and refresh commits as drops and recovered merge changes as carries, so `plan` refuses templates that would not.
+## 3.2 Pipeline
 
-A path is generated because the policy says so. Only paths covered by a `generated` rule and a matching output declaration can rely on regeneration.
+### 1. Plan
 
-**Ownership is per path, and the repo picks the rule.** "Fork wins" is three rules, and each fits different files ([measurements](research/corpus-replay.md#ownership-rules)). The repo declares rules, and rerere is dropped, because phase 1 already replays resolved carries and conflicts almost never recur ([measured](research/corpus-replay.md#rerere)).
-- `owned` takes the fork's file whole, for files only the fork writes, including one upstream deleted. The report shows the upstream delta for review.
-- `prefer-fork` resolves colliding hunks toward the fork, for shared files the fork extends. It is a proposal, checked like any resolver.
-- `union`, `generated` (take upstream, then regenerate) and `driver` (git's merge-driver protocol) serve the files they fit.
-- No rule means a normal conflict, which waits for a resolver. That includes modify/delete, since either side's answer can erase work. No path is owned unless declared.
+Pin the destination, previous upstream and selected upstream before replay. A replay sync joins the destination and upstream histories with a synthetic merge whose tree is upstream's. The commits above that merge restore the fork's changes. Starting the next sync with those reviewed copies preserves earlier resolutions.
 
-**Onboarding starts with a local preview.** A maintainer can inspect the plan, replay and audit history before writing a config. `init` provides a starting file. Add rules only for conflicts the replay demonstrates. Use `plan --explain`, `audit` and `replay --sync` to check the choices. Include past losses in the onboarding PR for review. Configure a build in `verify` and arrange notifications for unattended jobs. An agent can help with any of these steps. A human reviews the policy.
+Take the previous sync's surviving carries first, then subsequent changes in first-parent merge order, with topological order within each merge. Rebuild the destination against the previous upstream before applying new omissions. Account for preparation output. Stop on a mismatch. A matching tree alone cannot prove that a later exclusion was intentional, so record the reason and diff for each omission.
 
-### 3.4 Replay or merge
+#### Folded merges
 
-A repo picks `strategy: replay`, the default, or `strategy: merge` ([users](research/consumers-and-needs.md#2-flag-usage)). Merge exists because replay re-commits every carry on every sync. Neither strategy rewrites dest. Replay lands through the synthetic merge, so old carries stay in history under the new copies. Merge lands one merge commit and leaves every downstream commit as it was.
+Recover changes made by a merge itself. When two branches cannot be replayed as individual commits, keep the merge as one carry. Name its members, show the paths that need review and identify the replay with the `Folded-from-merge` trailer. Inspect the merge with `git show --remerge-diff`.
 
-| | replay | merge |
-|---|---|---|
-| Unit of work | each carry | the one merge of downstream and upstream |
-| `onto`, `rules`, `regenerate`, `refresh`, `verify`, labels, report | yes | yes. Rules are per path, so they apply to one merge as to one carry. |
-| `classify`, manual drops, exclusions and phase 1 | yes | no. Revert a downstream commit in an ordinary PR. |
-| Upstream preserved | per carry and on the final tree | upstream's delta since the merge base, per hunk and on the final tree |
-| Downstream preserved | original edits and their locations, then the final tree | downstream's delta since the merge base, per hunk and on the final tree |
-| Stage 1 on conflict | pending carries committed with markers, PR marked as needing a resolver | the merge committed with markers in each unresolved path, PR marked as needing a resolver. A clean merge that fails verification is marked the same way. |
-| Stage 2 | `next` and `continue` per carry | `next` opens the conflicted merge on `onto`, and `continue` records the resolution and rewrites the merge commit. A fix a person pushes on top of the merge folds into it, as a fix-up folds into a carry. A merge a person pushes in its place, with the destination and `onto` as parents, is taken as the resolution and verified. |
-| Published shape | synthetic merge, carries, regenerate and refresh commits | one merge commit, regenerate and refresh commits |
+Evaluate classification for each member. Omit the group only if policy drops every member and the merge added nothing of its own. If policy drops only some, retain the group and flag the conflict with policy. Key the decision by the merge so that later commits on the destination do not change its identity.
 
-**Rewriting dest is the repo's call.** A fork that wants linear history can publish the chain without the synthetic merge (`publish --shape linear`) and force-push it over its branch itself. Its carries are then the commits since the merge base, so phase 1 is not needed. Every clone and open PR then has to rebase, and branch protection usually forbids the push. The tool never force-pushes a dest branch. It force-pushes only its own PR branch, with a lease.
+#### Changes no carry shows
 
-## 4. Keep, delete, change
+A matching patch ID can point to an earlier application of the change. Upstream might since have reverted it. Check what the carry does on the actual parent. For a workaround retired by an upstream PR, examine which lines the result lacks and what the workaround replaced. A merge of the PR into another release branch is insufficient evidence.
 
-Every flag and behavior of today's tool, with its replacement and the reason, is in the [feature map](cli-design.md#3-features-keep-replace-or-drop).
+When upstream switches release lines or rewrites history, identify changes unique to the old upstream. Look for an earlier omission that now costs the fork a change. In the other direction, a reverted sync, a squash or a hand merge of another release line can put upstream work into the carry list. A `carry-origin` finding asks a reviewer to check that attribution.
 
-## 5. A fresh, general-purpose rebasebot in Go
+### 2. Replay
 
-The tool keeps the name `rebasebot` and replaces the Python implementation. Its job is general: keep any fork equal to upstream plus its carries, for any forge and ecosystem. OpenShift is one user. Swapping the engine inside the Python tool would be cheap, so the case for a fresh tool rests on that goal ([seam prototype](research/engine-measurements.md#why-a-fresh-tool)).
+Replay each carry on the preceding result. Keep Git's original merge for comparison with a rule, driver or manual resolution. Pin merge settings and attributes. A machine's private drivers must never decide a sync. Treat a union merge as an explicit policy choice since it can retain both an obsolete line and its replacement.
 
-**Why Go.** Every candidate language shells out to git, because only gitoxide merges in process and it does not match git. Go's libraries fit, it ships one static binary, and rebasebot's users write Go ([language-choice.md](research/language-choice.md)). Rust is the runner-up, for a tool that cannot bring its own git.
+Continue past a conflict to expose independent work. Record dependencies on unresolved paths and recheck later results when their parent changes. Treat a failed Git process or driver as an operational error. For the same pinned inputs, preserve commit metadata and deterministic output. Isolate changes from external inputs in a refresh commit.
 
-**The core stays small.** It has four parts:
-- `plan`, `replay`, `verify` and `report`, as functions over a local repo that return data. The verifier shares no code with replay or the rules and stays small enough for one person to review, so a bug that produces a wrong result cannot also hide it. CI fails if `verify` imports `plan` or `replay`. One path matcher serves rules and checks, so they agree on which paths are `owned`, `generated` and `driver`.
-- a state directory that makes every session resumable.
-- repository policy and commands, including `classify`, rules, merge drivers, `regenerate`, `refresh`, `verify` and `notify`.
-- a forge layer, GitHub first, behind an interface for PRs, labels and checks.
+With `strategy: merge`, the downstream delta since the merge base is one change. Preserve both parents, require one merge base and check downstream intent alongside upstream preservation. This strategy has no individual carries to reorder or exclude.
 
-The core knows no ecosystem, forge convention or company. Anything specific to Go, Kubernetes or OpenShift is configuration. Repo commands run in the job's image, so a repo's toolchain is not tied to rebasebot releases.
+### 3. Prepare
 
-**Git.** The image pins a Git version. Every command refuses a Git older than 2.49, whose `merge-tree --stdin` holds its answers until its input ends and so hangs a replay. Use fully qualified refs and NUL-delimited plumbing for paths and records. Explicitly fetch the notes and [session refs](#published-sessions) that Git's default refspec skips. Use full history and blobs for the required refs. Merge bases and phase 1 need history back to the previous sync. In a shallow clone upstream's commits can look like the fork's, so plan refuses every shallow clone and prints the `git fetch --unshallow` that completes it. When only the content can show that a merge was a sync, the clone also has to reach the commit where the two sides of that merge parted. A [blob-less clone](research/engine-measurements.md#blob-less-clone) would need credentials during replay. CI can reuse an existing clone.
+After the candidate is complete, run `regenerate` for derived files, then `refresh` for external inputs. Give each its own commit so reviewers can attribute changes. A refresh can produce work even when upstream did not move. Compare each step with its parent, including deletions, modes and both names of a rename. Flag changes outside declared outputs.
 
-<a id="credentials-and-repository-commands"></a>
-**Each step holds only the credentials it needs.** Repo commands, drivers and the agent run code the tool did not write, and an App key can mint tokens for every repo the App is installed on. Credentials stay scoped per remote (#82). `verify`, `regenerate` and `refresh` receive only an allowlisted tool environment and the sync's pinned commit SHAs (`REBASEBOT_ONTO`, `REBASEBOT_DEST`, `REBASEBOT_BASE`, each set only when present), in an isolated checkout with no copied refs or tags.
+### 4. Verify
 
-That is no separation from the credentials. A command runs as the same user as rebasebot, so it can read the environment of the shell or CI step that started it, key files and a token in `.git/config`. Hiding rebasebot's own process would leave all of those. Only a step without credentials separates them. The job picks the separation, with the same commands:
-- One container with every credential. Every repo command can read them.
-- `sync --no-publish` with no secrets, then `publish` with forge credentials and no repo commands, [each in its own container and clone](../../README.md#keep-credentials-away-from-repository-commands). The second clone matters: a repo command can write to the first one's `.git/config`, where `core.sshCommand` or a `url.<base>.pushInsteadOf` with an `ext::` address names a program that Git runs in the publishing step. `publish` runs no repo command, takes the saved session as data, and leaves alone a PR that a person paused or repaired since. A stage-2 agent step holds only the model key.
-- In Prow, where steps cannot hand a replayed tree on, an earlier step that runs no repo code mints two one-hour tokens. One pushes only to the rebase repo, and one is limited to dest's PRs and checks. Repo commands can read both, but not the key that minted them.
+1. **Markers.** Detect newly introduced conflict markers in commits and the final tree. A fixture may deliberately add marker text. An unresolved binary conflict still blocks readiness.
+2. **Upstream preservation.** Compare against what the original carry deleted or added. Identify both lost upstream additions and resurrected deletions. Follow renames and copies across the stack. Compare counts in the region of the upstream change, since a copy elsewhere in the file can mask a loss.
+3. **Intent.** Check the content and location of the original edit against what survived. Moving a call to another function can keep the same patch ID. An empty result needs an explanation even when a rule produced it.
+4. **Final tree.** Repeat the relevant checks after preparation. Judge regenerated outputs on the tree that will ship. A repeatable build can still drop a fork patch.
+5. **Behavior.** Run required repository checks on the final candidate. A clean replay can introduce an early return that bypasses fork code. A focused test should pass before the change, fail on that result and pass after repair.
 
-**GitHub first, with a forge interface from the start.** Every dest is on GitHub today, so a second real forge would be speculative. Some choices cost little now and a rewrite later:
-- Git retains the published inputs and decisions. The forge supplies the PR's identity, target, current head and checks.
-- Findings are forge-neutral: path, line, level and message. A forge with no line-level API puts them in the PR description.
-- Draft PRs, labels and annotations are optional. A commit status and a PR description are the minimum.
-- The PR must land without rewriting its commits, because notes and phase 1 key on carry SHAs. The report warns when dest does not allow merge commits.
-- A `local` forge over a bare repo writes the PR and its check to files. Tests use it, so they need no credentials.
+Keep [advisory notes, flags and failures](cli-design.md#accepting-flags) distinct. Only a flag permits a recorded exception. Compare against the actual head before reporting a PR check.
+
+### 5. Publish
+
+Decide whether a sync is needed before writing the synthetic merge. Its first parent changes after landing, which would otherwise create an endless series of equivalent PRs. With no new upstream or refresh work, a routine sync is up to date. An explicit replay can restore a reverted release. Updating an open PR may still require a push when exclusions change the history but leave the tree identical.
+
+## Publication and recovery
+
+### Local progress
+
+A session lives in Git's shared directory. Each worktree can bind to a different session. Commands that change sessions serialize through a repository lock. Read-only inspection remains available. A writer first pins new objects under `refs/rebasebot/in-progress/`, replaces the record by rename and then moves the session refs. The next writer finishes or discards an interrupted save according to which record survived. Save the resolution before reclaiming its worktree.
+
+Keep backups and saved trees when pruning superseded sessions. Preserve unreadable records, open repairs and decisions that the replacement lacks. Refuse a damaged or unsupported record. A fresh checkout can recover only what was published.
 
 ### Published sessions
 
-A fresh `resume` or `verify --pr` starts with the PR URL, or `resume` with the branch when no PR is open. Look up the head repo, branch and base. Fetch the branch and its session record at `refs/rebasebot/heads/<head-branch>` from the head repo. The record identifies the sync ID and publication revision to fetch along with the notes. Check that the manifest names the same target. Refuse one that names a ref outside its own session, since anybody who can push to the head repo can change it. The manifest for a publication records the published head, pinned inputs, original-to-replayed commit mapping, dropped and pending carries, decisions, checks and target. A hand push is a change to that recorded head. Show any unmapped commits for [explicit repair](cli-design.md#what-continue-accepts).
+A branch and its record under `refs/rebasebot/heads/<branch>` identify the published revision. Pin its required inputs under `refs/rebasebot/sync/<sync-id>/`. An object ID written in prose cannot keep an object reachable. Missing inputs must prevent verification. A PR body may lag a successful push, so recover from the published refs first.
 
-Keep the manifest and original inputs under `refs/rebasebot/sync/<sync-id>/`. Use distinct revisions for each publication. Pin required commits outside the published ancestry with real refs. Snapshot the policy and the scripts it names. A [SHA in note text](research/git-builtins-and-jj.md#8-other-git-mechanisms-worth-using) cannot keep a commit reachable. Retain the inputs while the PR can be resumed. Never substitute today's branch tip, policy or script for a missing input.
-
-Write the immutable inputs and manifest before updating the branch. Advance the branch and its session record together under leases, atomically where supported. Otherwise reconcile a partial push by matching the observed head to its prepared revision before proceeding. A failed lease preserves local work. If the publication cannot be identified or an input is missing, stop with the missing ref and recovery instructions. A retry can restore a ref from a verified local copy. No check passes on incomplete evidence.
+Compare decisions by their content. Two checkouts can assign the same local ID to different decisions. Preserve local and remote work on resume, respect an undo and surface competing resolutions. Reuse a resolution directly only for the same carry and parent tree. On a changed parent, merge the edit forward and recheck it. Retain the saved tree when an overlap requires another decision.
 
 ### What a publication may replace
 
-Replacing what a branch holds must lose nobody's work. This rule covers every command that writes a published branch, and it goes by the branch and its session record on the remote. The PR body can be behind both, since it is written last.
+| State of the target | Safe action |
+|---|---|
+| Branch unrelated to rebasebot | Refuse to overwrite it. |
+| Previous publication still active, no new commits or active decisions | A scheduled run may update its own output. |
+| Someone pushed a fix or recorded a decision | Leave it for repair. Reconcile with `resume` before replacing work the session has not read. |
+| Published PR closed or merged | Preserve commits people pushed before reusing the branch. |
+| Head or session record changed during the operation | Reject the stale lease and preserve local work. |
 
-The PR of a branch is the one into the branch it was published for. People can open another PR from the same branch into another one, or move the PR there. Such a PR says nothing about the sync. It does not pause it, its merge or close ends nothing, and rebasebot never changes it. If no other PR is left, the branch has no PR, and the next publication opens one.
+Match the PR by head repository, branch and intended base. A PR into another branch neither pauses nor closes this sync. Keep unlanded work under `refs/rebasebot/kept/<branch>/` in the same atomic push that replaces the branch. If that fails, leave the branch intact. Report commits whose changes are missing from the PR and base in `publish.kept`, terminal output and PR text. Recheck that list after folding in or undoing a fix. Leave the kept refs for the maintainer.
 
-- *Nobody waits for the branch.* It is gone, or what rebasebot last published there is over: it landed, or a PR that showed it was merged or closed. Anyone may replace it.
-- *It is rebasebot's own output.* Its head is the published one and its session holds no active decision of a person or agent. Anyone may replace it. This is how scheduled runs keep a PR current without help. Once the branch had a PR and none is open, commits that people pushed do not change this, because they [stay on a ref](#kept-commits).
-- *It holds someone's work.* A command that runs unattended leaves it as it is and prints the command that continues that work. That is `sync --to`, and `publish` from a session that never read the branch and has no decisions of its own. No flag changes this. While a PR shows that work, the outcome is that of the command's own sync. Without an open PR nobody is asked to look at it, and every later sync stops there too. The outcome is then `needs-resolver`. The reason names the branch and the command, and says that deleting the branch ends it if nobody needs the work. `push` reads no PRs, so it cannot tell.
-- *A session with decisions of its own* may also replace exactly the head and the record it last read, because it then holds their decisions. A session that never read the branch may do so only if it holds every decision published there and nobody pushed since. Otherwise `publish` pushes nothing and prints the `resume` command that brings the missing work in.
+### Forge reconciliation
 
-A branch that rebasebot never published is refused, whoever asks.
+The local forge uses a bare repository for offline tests. GitHub can lag a push. Re-read the head with bounded retries, find or create the PR and reconcile managed fields even when no push was necessary. Preserve a person's title edits, draft and holds. Remove only labels the tool added. Respect pause labels and never reopen a closed PR merely to repeat the same publication.
 
-<a id="kept-commits"></a>
-**A publication never takes the last ref from a commit that somebody pushed.** If it left the branch of a closed PR alone, every later sync would stop there, and the job would stay green. If it replaced the branch as it is, a commit pushed there would be gone. So before it replaces a head that rebasebot did not publish, it gives that head a ref.
-
-- When all that people pushed there has landed, the head joins the pinned heads under `refs/rebasebot/sync/<sync-id>/heads/`.
-- Otherwise the head goes to `refs/rebasebot/kept/<branch>/<commit>`, in the same atomic push that replaces the branch, so if it cannot be saved, nothing is replaced. The ref is a tag object whose message names the PR and lists the commits. This holds for commits that were folded into a carry too, because a person can take a fold back or close the PR that has it.
-
-The list has every commit that the head reaches and that somebody else made, also one that arrived through a merge of another branch. It leaves out what rebasebot published in any revision, what is in upstream, in the destination or in a merged PR of the branch, and commits that change nothing. A merge changes nothing when it is what Git makes of its parents, or takes one of them as it is.
-
-Each publication reads the kept refs of its branch and asks of every commit on them whether the change is in the PR or in its base branch. It is there in one of three cases:
-
-- the commit landed, as it is or as a copy;
-- Git finds nothing to add when it applies the change to the published tree, or to the tree of the base branch;
-- a decision that applies folds it into a carry, or did when that carry landed, and the carry still holds some of the change. The session's decisions say so while the PR is open, and the review notes on the landed commits afterwards. A later edit of a carry inherits the list of what was folded into it, so the list alone does not show that a person took the change out again.
-
-The output, the JSON report (`publish.kept`) and the PR name the commits that are in none of them, with their number and their ref. A commit that is folded in is no longer named, and it is named again when the fold is undone. When rebasebot cannot tell, it names the commit. Only a run that published, or that found its publication unchanged, looks for them. Its `publish.kept` is a list, empty if there are none. Any other run leaves the field out.
-
-rebasebot never deletes a kept ref. `git ls-remote <remote> 'refs/rebasebot/kept/*'` lists them all, also those whose commits are back in a PR.
-
-This needs no permission beyond those for the session refs and the branch. A kept ref is not under `refs/heads/` or `refs/tags/`. So it cannot be the head of a PR, and it starts no GitHub workflow, whose `push` and `create` events are for branches and tags.
-
-Two checkouts number their decisions independently, so rebasebot compares what was decided and never the ID. When `resume` finds local decisions that the branch lacks, it applies both. One that either side undid stays undone. Where both resolved the same carry, it says which resolution applies and where the other one is kept. A publication that no longer applies a published decision names it, together with the revision that still holds it.
-
-### When to publish
-
-Decide whether a sync is needed **before** constructing a synthetic merge. Its first parent changes when the previous PR lands, so even an identical stack would acquire new commit IDs.
-
-- For an open PR, compare pinned inputs with its [record](#the-pr-record). With unchanged inputs and no refresh, avoid fetching objects if the refs and forge record suffice. Still reconcile managed fields. If the effective plan changes, update the head even when the tree is identical. Removing a dependency carry can leave the same files after regeneration (#107).
-- With no open PR, a destination that already contains the selected upstream is `up-to-date`, unless refresh has a delta. A landing merge alone creates no work.
-- Only an explicit `sync --force-rebase` replays when upstream is already an ancestor. This covers a reverted release (#110). To move to an older upstream commit, require both `--force-rebase` and an explicit `--onto`. Save that choice with the pinned input for a later `publish`. Normal verification, pause and lease rules still apply. A forced replay never authorizes a push to dest.
-
-### The check run
-
-The publisher posts the `rebasebot` check for the exact head verified. It passes only if all required inputs are available, no work is pending, no check failed and every flag is fixed or accepted. Count accepted flags by actor. Annotate lost, resurrected and conflicted lines and accepted flags, up to 50 annotations per request. Quote a lost line at its former location. A finding about several paths gets an annotation on each, with its first lines. The summary lists every open finding with its paths, evidence and first lines, because an annotation needs a path and a failed command or an empty carry has none. The PR body has the same list, since a commit status holds 140 characters. A carry that waits for another and the final tree of a pending sync are left out of the list, because settling the conflict changes them. Tide counts check runs [source: kubernetes-sigs/prow `checkRunToContext`]. A hand-pushed head needs `publish` or a presubmit running `rebasebot verify --pr <url>`. Without Checks write, post a commit status with the summary.
-
-### The PR record
-
-A hidden comment in the managed PR body section records the labels the tool added, title, body section, check run, published head, sync ID, session revision, inputs, whether a resolver contributed and whether a person made the PR a draft. Reconcile only the fields the tool owns. Report other drift. Once the PR verifies, remove only the tool's own labels so a person's hold stays. On a PR without a record, replace the title only if it equals the template's. A Jira key a person added survives (#38).
-
-People change a PR while a run works on it. rebasebot reads the PR again right before it writes it, and writes only what it has to change, labels one at a time. So a label that someone sets meanwhile stays.
-
-<a id="a-persons-draft"></a>
-**A person's draft stays a draft**, also when a later run publishes a ready revision to it. Only the person knows what they wait for, and a push does not settle it. To release the PR, mark it ready. rebasebot takes a draft for its own only if the publication that the record names asked for one. That is an older publication than the one on the branch when a run stopped between its push and its PR update, and the next run then marks the PR ready. A draft whose record cannot be read counts as a person's. The JSON report says whether the PR is a draft in `publish.pr.draft`.
-
-### Text the tool did not write
-
-Carry subjects, author names, reasons, paths, ref names and command output come from commits, repo commands and forges. Show each as written. None may notify anyone, link anywhere or change the page around it.
-
-- **PR body and check.** Put it in a code span, where GitHub reads no Markdown, HTML, mention or reference. Escape `|` in a table cell. Use a fence longer than any run of backticks inside. A reason made only of plain words may stay prose. A zero-width joiner splits `<!--` and `-->`, so no text can form the markers of the managed section or the hidden record.
-- **Commit messages the tool writes.** Git hosts link and notify from these too, and they have no code spans. A zero-width joiner after `@`, `#`, `GH-` and `://` keeps the text readable and inert. Replayed carries keep their own messages exactly.
-- **Slack.** Escape `&`, `<` and `>`, and show the text as code unless it is only plain words.
-- **Terminal.** Keep tabs, drop colour codes and show every other control or invisible formatting character as an escape such as `\x1b`. A report is written line by line, so a line break inside a file name or a message shows as `\n` and cannot start a line of its own. A suggested command writes such a name as a `$'...'` word, which bash and zsh read as the same name. The printer does this in one place. Errors keep their line breaks, because Git's own messages have them. `--json` stays exact.
-
-`pr.title` is the repo's own text and stays exact, because jobs parse it.
-
-### The forge layer reconciles on every run
-
-Each rule fixes a bug in today's tool and gets a test against the `local` forge and a GitHub fake:
-- Find the PR by head branch whether or not the run pushed, create it if missing, and restore drifted fields the record names (#30, #53).
-- After a push, wait with a bounded retry until the forge reports the new head (#44).
-- Name the head repo by owner and name (#51, #52).
-- Never reopen a closed PR. While a run would publish the head a person closed, it reports `up-to-date`. New inputs open a new PR that links the closed one (#53).
-- Every outcome has an exact report entry, with no PR URL when no PR exists (#74).
-
-Gerrit is out of scope. It reviews one change per commit, so the PR-as-state design does not carry over.
-
-### Invariants come before code
-
-Build the suite before the engine. Exercise small histories with the pinned Git binary and compare them with the [bounded model](research/language-choice.md#2b-corpus-spike-gix-against-batch-git). Each case has an observable outcome.
-
-A new check needs a recorded sync whose result it changes. A generated history may test a check, but it does not justify one.
-
-- *Upstream preserved.* Check missing and resurrected lines, known misses and the [clean Git counterexample](research/engine-measurements.md#exhaustive-check-of-the-counting-rule). Record where the model and Git differ. Add a carry, revert it, let upstream add the same text, and require the text to stay or a flag to name it. Move a patched file into a generated directory and require a flag for the patch.
-- *Intent preserved.* Keep a live carry after upstream applied and reverted it. Flag an edit moved from one function to another despite an equal patch ID. Flag a rule that empties a nonempty carry. Under `strategy: merge`, check downstream's delta per hunk.
-- *Clean replay, broken behavior.* Plant an early return that skips a carry, a change to the meaning of a field it reads and a new list missing a fork entry. Require a clean Git replay in each case. Run a focused test that passes before the change, fails on the broken result and passes after repair. The failing test blocks readiness.
-- *Hostile text.* A carry's subject, a path or a quoted line that holds markup stays text in the PR body, the check, the hidden record and the terminal.
-- *Final tree verified.* A repeatable generator or refresh that erases a protected change must block readiness. A repo without generated content needs no regeneration command.
-- *Determinism.* The same pinned inputs produce the same unsigned commits, including dates and regenerated output. Isolate changes from external refresh inputs in a separate commit.
-- *The plan reproduces the fork.* Before applying new drops, replay the original inventory with recovered merge changes onto `source_old`. Account separately for generated paths and previous preparation output. Compare with dest and require evidence for each subsequent omission. Generate histories in which people land syncs in unusual ways: a replay branch under a sync's title, a squash, a rebase, a revert, a move to another release line. Let branches of the fork change the same lines. Each commit of the fork must be a carry, be in the new upstream or be named by a check.
-- *The published branch reproduces the plan.* Planning a landed sync returns its surviving carries in order. Preparation commits are drops. A manual drop survives a retry and fresh resume, can be undone before publication and leaves no rule matching a later commit.
-- *Fresh resume.* Move or delete the upstream branch the sync read, then resume and verify from a clean clone. The original diff must remain available. Removing a required input ref must block verification.
-- *Resolutions are scoped.* An unchanged parent permits reuse only for the same original carry. Change the parent tree on other lines and require the resolution, merged forward, to pass every check on the new parent. Change it on the resolved lines and require a new decision. Change a flagged path and require a new acceptance. Changes elsewhere keep the acceptance.
-- *Every open finding is shown.* Drop a carry whose lines a kept one changed too. The check must annotate every path that an open finding is about, and its text must name each finding.
-- *Publication converges.* Run twice, merge the PR and poll twice more. No duplicate PR or push occurs. A history-only exclusion still updates an open PR. A stale lease leaves both the remote head and local repair intact.
-- *Published work survives.* Two people and a scheduled job work on one branch in a random order, while PRs close, merge, reopen or never open, people push to their branches, merge other branches into them, fold commits in and take them out again, and any push or request fails. No active published decision disappears unless the person whose command removed it was told. Every pushed commit stays on a ref, and a publication names exactly those whose change neither its PR nor the base branch has. The job replaces its own untouched output and the branch of a PR that is over, and nothing else (`TestPublishing`).
+Treat paths, subjects, snippets, forge data and command output as untrusted text. Render controls safely in terminals, quote suggested shell arguments and prevent markup, links or mentions in forge and chat output. Preserve exact values in JSON. A check belongs to the verified commit. A successful push followed by a failed PR update must be visible to the next run.
 
 ## 6. Migration, in units that each prove themselves
 
-The Python tool is not changed. Consumers migrate either way, because removing `auto` changes 61 of 62 release jobs. Behavior carries over, not code: the Python tests, #89's tests and #95's histories become acceptance cases.
+1. **Inventory the job.** Identify its destination branches, upstream selector, tag checks, toolchain, credentials, merge strategy, holds, title consumers and alert recipients. Decide how the job handles a missing release branch. Use [the converter](../../README.md#convert-a-python-configuration) without executing the old configuration. Review each behavior difference and unsupported hook with the repository owners.
+2. **Translate policy.** Keep pinned-release validation [before replay](cli-design.md#preflight-for-pinned-releases). Move shared scripts into the destination. Map generated modules, vendor trees, manifests and lockfiles to `regenerate`, external dependency updates to `refresh` and pre-push correctness checks to `verify`. Preserve the job's Go and proxy requirements explicitly. Replace blanket conflict preferences with tested path rules. Confirm tag and trailer conventions with `plan --explain`.
+3. **Run alongside the existing job.** Replay historical syncs under the proposed policy and audit what landed. Include the AWS TLS regression and the judged losses. Attach structured reports without publishing. Explain differences in carry inventory, proposed trees, readiness and alerts. Replace log parsing with [outcome handling](cli-design.md#exit-codes-and-outcomes).
+4. **Exercise publication in a scratch fork.** Test both a conflicted replay and a merge. Resume from a fresh clone, repair and republish to the same PR. Check that a missing PR can be recreated, a retry preserves a manual hold and a stale writer cannot replace work. Run the [acceptance test](cli-design.md#acceptance-test).
+5. **Move one consumer at a time.** Confirm write access for the branch and checks, retire the old job's PR branch safely and review the first live sync. Track missed changes and reviewer time. Keep the Python image and converter available until no consumer depends on them.
 
-**The converter carries the old flags, not the core.** The core has no switch that restores Python behavior. `rebasebot-convert`, a separate program that imports the core's policy parser and that nothing in the core imports, reads a job's Python configuration without running it. It writes the `.rebasebot.yaml`, the `sync` command, and a report. The report starts with what the job needs before its first run: the new image, write access to checks or commit statuses, and the end of the Python job's PR branch, which the first sync would refuse to overwrite. It then puts each flag in one of three groups:
+### Consumer checks
 
-- converted exactly;
-- converted with a behavior difference, which it states. The most common is `--conflict-policy auto`: a sync that Python finished with `-Xtheirs` now stops for a person;
-- not converted, with the reason and what a person should do. Examples are a hook script held in another repo, a second App for the rebase repo, `--exclude-commits` and a source ref the job computes in a way the converter cannot follow.
+| Consumer | Before enabling writes |
+|---|---|
+| OpenShift release jobs | Check each branch selector, the repository's `UPSTREAM:` grammar and the generated manifests. Confirm the image supplies the hook toolchain and that someone receives failures. |
+| OADP and Velero | Fail before replay if a pinned release tag moves. Preserve the split between deterministic generation and refreshing a dependency when upstream is unchanged. Check expected conflicts with path rules and retire log-based triage. |
+| t3code | Preserve the PR title, pause labels, resolver trigger and required cross-reference check. Verify that a fresh clone can resume the same PR. |
+| mcp-lifecycle-operator and openperouter | Exercise `strategy: merge` with both clean and conflicted histories, including preparation after a repair. |
 
-It emits a rule only where a flag's documented behavior implies one, and lists anything else as a suggestion. It is removed with the Python implementation.
+See [remaining work](../remaining-work.md) for consumer-specific decisions and [packaging](../packaging.md) for release prerequisites.
 
-1. **Invariants suite.** *Check:* it fails for the right reasons against a stub replay.
-2. **Engine and report, offline**, run against the corpus. *Check:* the suite passes, per-carry outcomes reproduce the research harness, the TLS case and the 16 judged losses are flagged, and `audit` finds the TLS loss on `main`.
-3. **Shadow reports.** Run `audit` and `replay` after the Python run in existing jobs, attaching `report.json`. Nothing is published. *Check:* each job's next run produces a report that matches or explains every difference.
-4. **Stage 1 and stage 2.** Replay the TLS sync and a conflicted mcp-lifecycle-operator merge into scratch forks. Resume each from a fresh checkout and republish as ready. Run the [guide-free repair test](cli-design.md#acceptance-test) with a maintainer unfamiliar with rebasebot.
-5. **Measure resolvers before recommending one.** Freeze all cases that need attention after running the actual stage 1 policy. Include conflicts, flags and failed checks. Select cases before trying either resolver. Run the same cases with an agent alone and with Mergiraf's proposal in the packet. Score verification, builds and differences from what landed. Report unmatched carries separately. The [historical counts](research/corpus-replay.md#syncs-that-need-a-resolver) illustrate how selection changes the sample. Publish scores with any recommendation.
+## Known limits
 
-   Evaluate reviews of clean replays separately. Freeze a held-out set of new breaks and harmless changes first. Include cases from another fork. Compare required checks alone with required checks and a focused agent review. Count additional confirmed breaks, missed breaks, incorrect warnings and the carries sent for review. Record runtime and model cost per sync. Keep the [three development cases](research/corpus-replay.md#checking-clean-picks-in-t3code) out of the held-out results.
-6. **Keep the Python image** until no job uses it. Convert each job with `rebasebot-convert`, replay its past syncs under the generated policy, settle the items it could not convert, and move the job's output handling by hand. Check the Python suite's behaviors against the new tool and explain intentional differences.
-7. **Move consumers in order of readiness.** Start with t3code and its stage 2 agent. For OADP, preserve [pre-replay tag verification](cli-design.md#preflight-for-pinned-releases) before mapping preparation hooks to `regenerate` and `refresh`, and commit the shared hook scripts to each destination that uses them. Test that a moved tag aborts before replay. The two merge-strategy jobs can move early. Move the remaining release jobs one repo at a time with human review of any config. Check the human time spent on each repo's next sync.
-8. **Retire the Python implementation**, and the converter with it, once no job calls it.
-
-## 7. Risks
-
-- **`auto` keeps losing upstream content until each repo moves.** Shadow reports show each loss from the first run.
-- **`owned` hides upstream changes on its paths by design.** It is opt-in per path, and the PR body always shows upstream's delta there.
-- **The ground truth is partly circular.** What landed was often the bot's own output, so the automation numbers are upper bounds ([caveat](research/corpus-replay.md#ground-truth)).
-- **Repo code runs near credentials.** In one container, upstream code and the agent can read the forge key, as hooks do today. A narrowed token expires after an hour, so a longer stage-2 run publishes from a later step.
-- **A fresh tool can regress behavior the old one handled quietly.** The old suite is the acceptance spec, and shadow reports run before any job moves.
-- **Private consumers are invisible to the survey.** The Python image stays published, and a deprecation notice in its output names the replacement.
-
-### Known limits
-
-A sync does not say these things, or not in the place where a person would look:
-
-- **A merge after a past sync.** `audit` checks the sync's own merge and what its PR added. When somebody resolved a conflict in the merge that landed that PR, or merged another branch of upstream, compare that merge with its parents by hand.
-- **Repeated text.** A diff pairs equal lines as it likes. When a conflict is resolved wrongly, a line that an added copy stands in for can be lost, and a part of a deleted block can come back, without a finding. This needs an equal line elsewhere in the file.
-- **A hand sync that forgot a carry.** The next sync starts from what landed, so it does not name the carry. `audit --sync <merge> --landed <branch>` does.
-- **A hand merge that dropped upstream's lines, under `strategy: merge`.** The next sync is `ready` without them. `audit --onto <upstream>` names them.
-- **A change of the fork that upstream had and took back.** Once a sync has left the carry out, a later upstream can revert the change, or a part of it. When that upstream still descends from the one before, the sync takes the change out of the fork without a word.
-- **A commit of the fork that upstream merged itself.** The commit is in both histories, so the plan has no carry for it, and nothing says what upstream's merge left out of it.
-- **A session of an earlier build.** One that was `ready` can be published without the questions that a newer build asks, so run `verify` first after an upgrade. When the earlier build syncs a session again that has such a question, the question is gone, for the newer build too.
-- **An accepted question while the PR is open.** Each scheduled `sync --to` leaves the PR alone and reports the question again, until the PR lands or `resume --onto` moves it.
-- **A file that the fork or upstream renamed.** `fork-change` looks for the lines of a dropped carry under the name that the carry has for the file. Under another name it can miss lines that go, or ask about lines that upstream still has.
+- A hand sync may already have lost a carry or upstream edit. Later syncs inherit the landed baseline. Audit the earlier sync and inspect the merge that landed the PR separately.
+- A squash can obscure the upstream boundary. A release line absent from the upstream history can make upstream commits look like fork work. A previously retired carry may be needed again after an upstream revert.
+- Repeated text can hide a lost line or a resurrected block. Renames complicate attribution when checking what a dropped carry left behind. Review the [counterexamples](../../hack/replay-corpus/README.md#regression-cases).
+- A session saved by an earlier build may lack newer checks. Verify it again before publishing after an upgrade.

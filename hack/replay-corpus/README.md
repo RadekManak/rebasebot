@@ -1,6 +1,6 @@
 # Historical replay corpus
 
-`replaycheck.py` drives a built `rebasebot` over pinned historical syncs and checks every report against facts it derives from Git on its own. A result counts as correct only when Git agrees. What landed is a reference, never the oracle. Python 3 standard library and Git 2.49 or later. No network.
+`replaycheck.py` drives a built `rebasebot` over pinned historical syncs and checks every report against facts it derives from Git on its own. A landed sync can itself contain a regression. The checker runs offline with the Python 3 standard library and Git 2.49 or later.
 
 ## Run
 
@@ -23,6 +23,34 @@ Select cases by id or tag. Exit status is 0 only when every selected case passes
 | `openshift-clean`, `openshift-conflicted` | other cloud-provider-aws syncs |
 | `judged`, `judged-<repo>` | `audit --sync` over every sync in `judged.tsv` |
 
+## Regression cases
+
+Use [the pinned cases](cases.json) to judge a change. The earlier survey paired 2,465 carries across 175 OpenShift syncs by subject and author email. Replaying each carry on its landed counterpart's parent gave 2,150 clean picks. Even so, 148 syncs had at least one conflict. The survey left 1,563 originals and 229 landed commits unmatched. Always report missing partners separately. A high success rate on paired commits can hide an entire missing stack.
+
+| Risk | Evidence to look for |
+|---|---|
+| A reviewed resolution can lose upstream code. | In the AWS sync `f69bf03ad`, the resolution of `c89a67e2` landed as `746d75b3`. It removed the upstream helper `nlbListenerIPProtocol` that maps TLS to TCP but kept its test. The next sync inherited that loss. Use the `tls` cases to compare the original, replay and landed result. |
+| A rule can erase a dependent carry. | A backport adds `pkg/metrics/server.go`, then another carry enables TLS there. Upstream lands the first change under `internal/metrics/`. Dropping the backport and choosing deletion on the second conflict removes TLS. Inspect the now-empty carry. |
+| Equal patches can mean different things. | Insert the same call into two different functions in separate versions of a patch. With zero lines of context the two patches can have the same patch ID. Also try applying a patch upstream and reverting it before the selected tip. Compare the actual trees. |
+| Repeated text can hide a loss. | With one digit per line, use base `1001`, upstream `11000` and carry `10100`. Git 2.56.1 merges cleanly to `1100100`. A bounded merge model excluded this triple from its clean results. Keep real Git fixtures alongside generated histories. |
+| Preparation can invalidate every earlier check. | Let a deterministic generator delete a fork option and replace an upstream one. Running it twice gives identical output. Verify the resulting tree against both inputs. |
+| A clean replay can change behavior. | Plant an early return before a carry, change the meaning of a field it reads or omit a fork entry from a new list. Require a focused test that fails on the broken result and passes after repair. |
+
+[The judged files](judged.tsv) record a second model's assessment of 37 flagged files. It classified 16 as real losses, 6 as intentional overrides and 15 as benign changes. Compare detection of real losses and review volume on the other two groups separately. Keep the original judgments fixed while tuning checks.
+
+### Comparing replay performance
+
+Build each revision and run the same case IDs with the same Git version, source clones and machine. Use separate work directories and record whether caches were warm. For example, with `CORPUS` set to the directory of OpenShift mirrors, run this once per binary and work directory.
+
+```sh
+hack/replay-corpus/replaycheck.py --repos-dir "$CORPUS" --work "$work" \
+    run --bin "$binary" tls
+```
+
+Use absolute paths for `binary` and `work`. Compare the verdict, carry inventory, resulting trees and findings before comparing `counts.seconds` in each `verdict.json`. This measures the CLI subprocess, including Git calls. Checkout setup and independent checking happen outside that interval. A recheck reads stored reports and cannot measure CLI performance.
+
+For commit-writing changes, compare a batch of 40 commits through `git commit-tree` and `git fast-import` with identical trees, parents, messages, identities and timestamps. Require identical commit IDs. For clone changes, measure clone time, replay time, bytes and lazy fetches together. In one local AWS trial, a blobless clone saved 4.6 seconds during setup but 40 picks took 4.0 seconds instead of 0.4 and triggered 17 fetches. A credential-free replay must have the needed objects locally.
+
 ## What a case checks
 
 `sync` cases run `rebasebot sync --onto <upstream> --no-publish --exit-code --json --full` in a checkout whose branch is at the old destination. `replay` cases run `replay --sync <synthetic merge> --json --full`, and `audit` cases run `audit --sync <synthetic merge> --json --full`, both with the branch at the merge that landed the sync.
@@ -32,7 +60,7 @@ For replay reports the checker
 - matches `plan.dest_tip`, `source_new` and `source_old` with Git's,
 - compares the plan and results with the carries Git finds, in the design's order, and counts every missing, extra or repeated carry as unmatched,
 - reruns `git merge-tree` for each pick on the parent tree the CLI actually used. `Clean` must equal Git's tree. `Empty` must leave the parent unchanged. `Pending`, `Rule` and `Proposed` must be real conflicts, differ from Git only on conflicted paths and keep no markers on resolved paths,
-- sorts each line that vanished from a resolved path, where the original carry removed no copy of it, by its count in the original's parent and in the replay parent. A line the replay parent holds more often is an upstream addition. It needs an `upstream-preserved` flag or failure, and a verifier following design §3.2 step 4.2 flags at least these. A line that was already as frequent in the original's parent is preexisting text removed beyond the original's own change. Any finding on its path will do, an intent flag included, and a path with none fails as `unreviewed_deletion`. Only kind `lost` counts. Kind `resurrected` reports deleted upstream lines that came back, a different defect, so it never stands in for a lost line. A file that upstream or the original renamed is one file: its lines are compared across both names, and the finding belongs on the name it has in the result. A marker, intent or inventory finding on the same path counts toward `review_paths`, not as loss evidence,
+- sorts each line that vanished from a resolved path, where the original carry removed no copy of it, by its count in the original's parent and in the replay parent. A line the replay parent holds more often is an upstream addition. It needs an `upstream-preserved` flag or failure, as required by the [upstream preservation check](../../docs/design/design.md#4-verify). A line that was already as frequent in the original's parent is preexisting text removed beyond the original's own change. Any finding on its path will do, an intent flag included, and a path with none fails as `unreviewed_deletion`. Only kind `lost` counts. Kind `resurrected` reports deleted upstream lines that came back, a different defect, so it never stands in for a lost line. A file that upstream or the original renamed is one file: its lines are compared across both names, and the finding belongs on the name it has in the result. A marker, intent or inventory finding on the same path counts toward `review_paths`, not as loss evidence,
 - counts the copies of each line that did not vanish. A line is miscounted when the result has fewer copies than the replay parent though the original carry removed none, or when a copy that the original removed is there again and upstream still has as many as before. A finding on its path must quote the line, or the case fails as `miscounted_copies`. The 36 cases have 247 such lines on 30 paths,
 - follows the commits: each replayed commit is new, has the reported tree and sits on the previous one, the first sits on a synthetic merge of dest and upstream with upstream's tree, and `head` is the last replayed commit with the final tree, so no unreported commit can follow it,
 - checks `blocked_by` against the paths each carry touches and the paths still pending before it,
@@ -75,12 +103,10 @@ The autoscaler 1.24 sync landed through a legacy rebase PR with no sync merge, s
 
 `discover` lists each synthetic sync merge with its carry count, fresh conflicts, whether replaying the carries onto the old upstream rebuilds dest (`reproduces`) and whether a clean replay equals what landed. Prefer syncs that reproduce and have no merges with their own changes. `pin` prints entries to add to `cases.json`. Lists and maps longer than 200 entries are pinned by count and digest. Cases that differ only in mode share the `pinned` block of the first. An entry's `expect` block holds the outcome, `final_equals_landed` for clean stacks that landed unchanged, and with `--pin-pending` the first content conflict. Add `preserve` by hand.
 
-`judged.tsv` records the second-model verdicts on the 37 flagged files from the research corpus, with the sync, original carry and landed carry for each.
-
 ## Limits
 
-- The loss rules compare whole files, so they are a lower bound on design §3.2 step 4.2. They cannot see a line that vanished in one place when a copy was added in another. A line that came back counts only when the original removed it and upstream has as many copies as before.
-- The order oracle encodes design §3.2 step 1: the previous sync's carries, then first-parent merge order. A merge with its own changes would add a recovered carry, so the current cases have none.
+- The loss rules compare whole files, so they are a lower bound on the [regional count check](../../docs/design/design.md#4-verify). They cannot see a line that vanished in one place when a copy was added in another. A line that came back counts only when the original removed it and upstream has as many copies as before.
+- The checker follows the [plan order](../../docs/design/design.md#1-plan), with the previous sync's carries first and then first-parent merge order. A merge with its own changes would add a recovered carry, so the current cases have none.
 - Conflict marker text is the CLI's choice, so trees after a pending carry are compared only outside conflicted paths.
 - Authorship changes are counted (`author_changed`), not failed.
 - Audit pairing by subject and author email can pick the wrong original when a stack repeats a subject and the landed commits were written again with new dates.
